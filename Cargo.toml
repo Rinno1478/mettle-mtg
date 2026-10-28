@@ -1,0 +1,70 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+kiln-types = { path = "crates/kiln-types" }
+kiln-cards = { path = "crates/kiln-cards" }
+kiln-data = { path = "crates/kiln-data" }
+kiln-engine = { path = "crates/kiln-engine" }
+kiln-policy = { path = "crates/kiln-policy" }
+kiln-sim = { path = "crates/kiln-sim" }
+kiln-protocol = { path = "crates/kiln-protocol" }
+kiln-testkit = { path = "crates/kiln-testkit" }
+kiln-playbook = { path = "crates/kiln-playbook" }
+kiln-mcp = { path = "crates/kiln-mcp" }
+kiln-search = { path = "crates/kiln-search" }
+
+# External
+anyhow = "1"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+rand_chacha = { version = "0.10", default-features = false }
+rand_core = { version = "0.10", default-features = false }
+rayon = "1"
+rmcp = { version = "3.8", features = ["server", "transport-io", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "sync", "time"] }
+# Playbooks (M8, Q30): sandboxed, deterministic (no time functions, no file modules).
+rhai = { version = "1.27", default-features = false, features = ["std", "sync", "no_time", "no_module", "serde"] }
+schemars = "1"
+yaml_serde = "0.10"
+clap = { version = "4", features = ["derive", "env"] }
+csv = "1"
+flate2 = "1"
+insta = { version = "1", features = ["json"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+proptest = "1"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+smallvec = { version = "1", features = ["serde", "union", "const_generics"] }
+strsim = "0.11"
+thiserror = "2"
+unicode-normalization = "0.1"
+ureq = "3"
+uuid = { version = "1", features = ["serde"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+semicolon_if_nothing_returned = "warn"
+redundant_closure_for_method_calls = "warn"
+explicit_iter_loop = "warn"
+manual_let_else = "warn"
+needless_pass_by_value = "warn"
+
+[profile.release]
+debug = "line-tables-only"
