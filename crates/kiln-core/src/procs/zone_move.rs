@@ -92,7 +92,6 @@ impl Game {
     }
 
     /// CR 701.24a: random order; nobody knows what any card is afterwards.
-    #[allow(dead_code, reason = "used by the mulligan procedure (E1 Task 7)")]
     pub(crate) fn shuffle_library(&mut self, p: PlayerId) {
         self.state_mut().shuffle_library(p);
         self.log(Event::Shuffled { player: p });

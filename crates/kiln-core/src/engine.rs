@@ -12,11 +12,26 @@ use crate::game::Game;
 use crate::ids::PlayerId;
 use crate::state::GameResult;
 
+type Players = SmallVec<[PlayerId; 8]>;
+
 /// A suspended rules procedure.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Task {
     /// CR 103.5: draw the opening hands.
     OpeningHands,
+    /// CR 103.5: players who have not kept declare, in turn order.
+    MulliganRound,
+    /// CR 103.5: `order[next]` declares; `takers` have chosen to mulligan.
+    MulliganDeclare {
+        order: Players,
+        next: usize,
+        takers: Players,
+    },
+    /// CR 103.5: `player` puts `remaining` more cards on the bottom.
+    MulliganBottom {
+        player: PlayerId,
+        remaining: u32,
+    },
     /// CR 500.1: the next turn begins.
     BeginTurn,
     BeginStep,
@@ -42,6 +57,15 @@ impl Game {
             };
             match task {
                 Task::OpeningHands => self.opening_hands(),
+                Task::MulliganRound => self.mulligan_round(),
+                Task::MulliganDeclare {
+                    order,
+                    next,
+                    takers,
+                } => self.mulligan_declare(order, next, takers),
+                Task::MulliganBottom { player, remaining } => {
+                    self.mulligan_bottom(player, remaining);
+                }
                 Task::BeginTurn => self.begin_turn(),
                 Task::BeginStep => self.begin_step(),
                 Task::EndStep => self.end_step(),
@@ -58,7 +82,20 @@ impl Game {
         match task {
             Task::Priority { .. } => self.priority_answer(decision, option),
             Task::Cleanup => self.cleanup_answer(decision, option),
-            Task::OpeningHands | Task::BeginTurn | Task::BeginStep | Task::EndStep | Task::Sba => {
+            Task::MulliganDeclare {
+                order,
+                next,
+                takers,
+            } => self.mulligan_answer(order.clone(), *next, takers.clone(), decision, option),
+            Task::MulliganBottom { player, remaining } => {
+                self.mulligan_bottom_answer(*player, *remaining, decision, option);
+            }
+            Task::OpeningHands
+            | Task::MulliganRound
+            | Task::BeginTurn
+            | Task::BeginStep
+            | Task::EndStep
+            | Task::Sba => {
                 unreachable!("{task:?} asks no decision")
             }
         }

@@ -3,7 +3,6 @@
 use kiln_types::cr::CrRef;
 
 /// CR 103.5: mulligans.
-#[allow(dead_code, reason = "used by the mulligan procedure (E1 Task 7)")]
 pub(crate) const MULLIGAN: CrRef = CrRef::from_parts(103, Some(5), None);
 /// CR 117.1: priority.
 pub(crate) const PRIORITY: CrRef = CrRef::from_parts(117, Some(1), None);
