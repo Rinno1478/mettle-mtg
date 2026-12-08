@@ -1,0 +1,7 @@
+# Keep every checkout LF (schemas and golden files are compared byte for byte).
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.gz binary
+*.bin binary
