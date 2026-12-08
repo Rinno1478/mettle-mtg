@@ -49,8 +49,15 @@ impl Runtime {
         &self.options
     }
 
-    pub(crate) fn options_mut(&mut self) -> &mut GameOptions {
-        &mut self.options
+    /// Turns event logging on or off. The flag in the options and the event
+    /// store change together, so they cannot disagree.
+    pub(crate) fn set_logging(&mut self, on: bool) {
+        self.options.log_events = on;
+        match (on, self.events.is_some()) {
+            (true, false) => self.events = Some(Vec::new()),
+            (false, true) => self.events = None,
+            _ => {}
+        }
     }
 
     pub(crate) fn decisions_applied(&self) -> u64 {

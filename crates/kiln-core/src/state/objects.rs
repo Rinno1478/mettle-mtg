@@ -18,7 +18,7 @@ pub struct FaceState {
     pub face_down: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct GameObject {
     card: DefId,
     owner: PlayerId,

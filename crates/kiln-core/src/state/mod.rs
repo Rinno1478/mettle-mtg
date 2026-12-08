@@ -105,6 +105,7 @@ impl GameState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::Event;
     use crate::game::Game;
     use crate::hash::{STATE_HASH_VERSION, stable_hash};
     use crate::ids::DefId;
@@ -166,9 +167,13 @@ mod tests {
         );
         let before = game.state_hash();
         assert_eq!(before, stable_hash(&(STATE_HASH_VERSION, game.state())));
-        game.runtime_mut().options_mut().log_events = true;
-        game.runtime_mut().count_decision();
-        assert_eq!(game.runtime_mut().decisions_applied(), 1);
+        let rt = game.runtime_mut();
+        rt.set_logging(true);
+        rt.emit(Event::GameOver);
+        rt.count_decision();
+        assert_eq!(rt.decisions_applied(), 1);
+        assert!(rt.options().log_events);
+        assert_eq!(rt.drain_events(), vec![Event::GameOver]);
         assert_eq!(game.state_hash(), before);
     }
 }
