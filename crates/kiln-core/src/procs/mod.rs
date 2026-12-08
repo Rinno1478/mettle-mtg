@@ -3,6 +3,7 @@
 
 mod cleanup;
 mod ending;
+mod mana;
 mod mulligan;
 mod priority;
 mod sba;

@@ -1,9 +1,13 @@
 //! Priority (CR 117).
 
+use crate::card::FaceDef;
 use crate::cr;
 use crate::decision::{Action, DecisionKind, PendingDecision};
 use crate::engine::Task;
+use crate::events::Event;
 use crate::game::Game;
+use crate::ids::PlayerId;
+use crate::state::{Place, ZoneId};
 
 impl Game {
     /// A player receives priority (CR 117.1).
@@ -26,10 +30,48 @@ impl Game {
             None => self.next_in_game(active),
         };
         self.state_mut().turn_mut().set_priority(Some(holder));
-        // Pass first; E1 Task 8 adds playing lands and mana abilities.
-        let actions = vec![Action::Pass];
+        let actions = self.priority_actions(holder);
         self.push_task(Task::Priority { checked: true });
         self.decide(holder, DecisionKind::Priority { actions }, cr::PRIORITY);
+    }
+
+    /// The legal actions of `p`, in the old engine's order: Pass, lands in
+    /// hand (hand order), then each permanent `p` controls (battlefield
+    /// order) with each of its mana abilities (definition order).
+    fn priority_actions(&self, p: PlayerId) -> Vec<Action> {
+        let mut actions = vec![Action::Pass];
+        let turn = self.state().turn();
+        // CR 305.1, CR 305.2: one land per turn, in a main phase of the
+        // player's own turn with the stack empty.
+        let may_play_land = turn.active() == p
+            && turn.step().is_main()
+            && self.state().stack_is_empty()
+            && self.state().player(p).lands_played() < 1;
+        if may_play_land {
+            for &id in self.state().zone(ZoneId::Hand(p)) {
+                if self.printed_face(id).is_some_and(FaceDef::is_land) {
+                    actions.push(Action::PlayLand(id));
+                }
+            }
+        }
+        for &id in self.state().zone(ZoneId::Battlefield) {
+            if self.state().object(id).is_none_or(|o| o.controller() != p) {
+                continue;
+            }
+            let count = self
+                .printed_face(id)
+                .map_or(0, |f| f.mana_abilities().len());
+            for i in 0..count {
+                let ability = u8::try_from(i).unwrap_or(u8::MAX);
+                if self.can_activate_mana(id, ability) {
+                    actions.push(Action::ActivateMana {
+                        source: id,
+                        ability,
+                    });
+                }
+            }
+        }
+        actions
     }
 
     /// The holder's answer.
@@ -54,8 +96,25 @@ impl Game {
                     self.push_task(Task::Priority { checked: false });
                 }
             }
-            Action::PlayLand(_) | Action::ActivateMana { .. } => {
-                unreachable!("not offered before E1 Task 8")
+            Action::PlayLand(id) => {
+                // CR 116.2a: a special action, no stack; CR 117.3c: the
+                // player keeps priority.
+                self.state_mut().turn_mut().reset_passes();
+                self.push_task(Task::Priority { checked: false });
+                self.state_mut().player_mut(p).play_land();
+                // CR 305.1: the player who plays it controls it.
+                if let Some(new) = self.move_object(id, ZoneId::Battlefield, Place::Top, Some(p)) {
+                    self.log(Event::LandPlayed {
+                        player: p,
+                        object: new,
+                    });
+                }
+            }
+            Action::ActivateMana { source, ability } => {
+                // CR 605.3b: a mana ability uses no stack; CR 117.3c.
+                self.state_mut().turn_mut().reset_passes();
+                self.push_task(Task::Priority { checked: false });
+                self.activate_mana(source, ability);
             }
         }
     }

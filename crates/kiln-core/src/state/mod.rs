@@ -94,6 +94,10 @@ impl GameState {
         self.objects.get(id)
     }
 
+    pub(crate) fn stack_is_empty(&self) -> bool {
+        self.stack.is_empty()
+    }
+
     pub fn result(&self) -> Option<&GameResult> {
         self.procedure.result()
     }
