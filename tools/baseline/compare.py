@@ -4,8 +4,11 @@
 Usage:
     python -I tools/baseline/compare.py <old_run_dir> <new_run_dir> [--ignore FIELD,...]
 
-Reads games.jsonl from each run directory and pairs games by (config, index). Per game it compares
-the fields present in both records (eliminations: only the keys present in both of each element).
+Reads games.jsonl from each run directory and pairs games by (config, index). A field is compared when
+some record of each run has it; then every paired game is compared, a missing value counting as None
+(the records omit winner, win_type and capped when None, so a value turning absent is a difference).
+Fields only one run has are listed as not compared. Eliminations compare only the keys present in both
+of each element. Prints a warning when the runs' run.json differ in card_db or spec_hash.
 Per field it prints how many games differ and the first 10 keys. Differing games whose old record
 has a ChooseName decision are marked "name choice" (explains design 5.8 item 1).
 Exit codes: 0 identical, 1 different, 2 usage error. Standard library only.
@@ -31,6 +34,14 @@ def load(run_dir):
                 rec = json.loads(line)
                 games[(rec["config"], rec["index"])] = rec
     return games
+
+
+def read_manifest(run_dir):
+    try:
+        with open(Path(run_dir) / "run.json", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
 
 
 def differs(field, a, b):
@@ -68,17 +79,32 @@ def main(argv=None):
         print(f"cannot read runs: {e}", file=sys.stderr)
         return 2
 
-    diffs = {f: [] for f in FIELDS if f not in ignore}
+    old_fields = {f for rec in old.values() for f in rec}
+    new_fields = {f for rec in new.values() for f in rec}
+    candidates = [f for f in FIELDS if f not in ignore]
+    one_sided = [f for f in candidates if (f in old_fields) != (f in new_fields)]
+    diffs = {f: [] for f in candidates if f in old_fields and f in new_fields}
     differing = set()
     for key in sorted(old.keys() & new.keys()):
         a, b = old[key], new[key]
         for f in diffs:
-            if f in a and f in b and differs(f, a[f], b[f]):
+            if differs(f, a.get(f), b.get(f)):
                 diffs[f].append(key)
                 differing.add(key)
     only_old = sorted(old.keys() - new.keys())
     only_new = sorted(new.keys() - old.keys())
 
+    manifests = (read_manifest(args.old), read_manifest(args.new))
+    for label, m in zip(("old", "new"), manifests):
+        if m is None:
+            print(f"warning: no readable run.json in the {label} run (card_db and spec_hash not checked)")
+    if all(manifests):
+        for key in ("card_db", "spec_hash"):
+            if manifests[0].get(key) != manifests[1].get(key):
+                print(f"warning: {key} differs: old {manifests[0].get(key)!r}, new {manifests[1].get(key)!r}")
+    if one_sided:
+        which = ", ".join(f"{f} (only in {'old' if f in old_fields else 'new'})" for f in one_sided)
+        print(f"not compared, present in only one run: {which}")
     print(f"games: old {len(old)}, new {len(new)}, compared {len(old.keys() & new.keys())}")
     for f, keys in diffs.items():
         if keys:

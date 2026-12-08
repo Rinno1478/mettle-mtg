@@ -28,6 +28,7 @@ jobs:
       # Offline: tests use the synthetic fixture; real-data tests skip without a card DB.
       - run: cargo nextest run --workspace
       - run: cargo test --workspace --doc
+      - run: python3 -I tools/baseline/test_baseline.py
 
   windows:
     name: tests on Windows
