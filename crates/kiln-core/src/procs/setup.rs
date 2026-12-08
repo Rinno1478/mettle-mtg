@@ -69,6 +69,17 @@ impl Game {
         });
         Ok(game)
     }
+
+    /// CR 103.5: each player in the game draws their starting hand, one card
+    /// at a time, in turn order from the starting player.
+    pub(crate) fn opening_hands(&mut self) {
+        let size = self.state().rules().starting_hand_size;
+        for p in self.turn_order_from(self.state().turn().starting_player()) {
+            for _ in 0..size {
+                self.draw(p);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ mod triggers;
 mod turn;
 mod zones;
 
+use crate::decision::PendingDecision;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::GameRules;
 use crate::rng::GameRng;
@@ -101,6 +102,19 @@ impl GameState {
         self.players.eliminations()
     }
 
+    /// Every seat, in seat order (players who left included).
+    pub(crate) fn seats(&self) -> impl Iterator<Item = PlayerId> + use<> {
+        self.players.seats()
+    }
+
+    pub(crate) fn pending(&self) -> Option<&PendingDecision> {
+        self.procedure.pending()
+    }
+
+    pub(crate) fn procedure_mut(&mut self) -> &mut Procedure {
+        &mut self.procedure
+    }
+
     pub(crate) fn player_mut(&mut self, p: PlayerId) -> &mut PlayerState {
         self.players.get_mut(p)
     }
@@ -139,6 +153,13 @@ impl GameState {
         id
     }
 
+    /// Taps or untaps an object.
+    pub(crate) fn set_tapped(&mut self, id: ObjectId, tapped: bool) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.set_tapped(tapped);
+        }
+    }
+
     /// CR 701.24a: puts the library in a random order; nobody knows the order
     /// or what any card is afterwards.
     pub(crate) fn shuffle_library(&mut self, p: PlayerId) {
@@ -155,6 +176,9 @@ impl GameState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cr;
+    use crate::decision::DecisionKind;
+    use crate::engine::Task;
     use crate::events::Event;
     use crate::game::Game;
     use crate::hash::{STATE_HASH_VERSION, stable_hash};
@@ -202,7 +226,15 @@ mod tests {
         changed(&s, "continuous");
         s.procedure.rng_mut().next_u64();
         changed(&s, "procedure rng");
-        s.procedure.set_result(GameResult::Draw {
+        s.procedure.push_task(Task::BeginTurn);
+        changed(&s, "procedure tasks");
+        s.procedure.ask(
+            P1,
+            DecisionKind::Mulligan { mulligans_taken: 0 },
+            cr::MULLIGAN,
+        );
+        changed(&s, "procedure pending");
+        s.procedure.end(GameResult::Draw {
             reason: DrawReason::AllLost,
             turn: 1,
         });

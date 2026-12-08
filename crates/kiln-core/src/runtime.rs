@@ -75,6 +75,11 @@ impl Runtime {
         }
     }
 
+    /// The events logged so far (empty when logging is off).
+    pub(crate) fn events(&self) -> &[Event] {
+        self.events.as_deref().unwrap_or_default()
+    }
+
     /// Takes the events logged so far (empty when logging is off).
     pub(crate) fn drain_events(&mut self) -> Vec<Event> {
         self.events.as_mut().map(std::mem::take).unwrap_or_default()

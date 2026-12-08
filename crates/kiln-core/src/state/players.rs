@@ -91,7 +91,7 @@ impl PlayerState {
             *slot += u32::from(n);
         }
     }
-    /// CR 500.4: mana empties from pools at the end of steps and phases.
+    /// CR 500.5: mana empties from pools at the end of steps and phases.
     pub(crate) fn empty_pool(&mut self) {
         self.pool = ManaPool::default();
     }
