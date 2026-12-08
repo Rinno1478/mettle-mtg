@@ -12,6 +12,7 @@ Exit codes: 0 done, 1 a run failed, 2 usage error or dirty tree. Standard librar
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -51,7 +52,10 @@ def main(argv=None):
         )
         return 2
 
-    kiln = args.kiln
+    kiln = shutil.which(args.kiln)  # finds target/release/kiln.exe on Windows too
+    if kiln is None:
+        print(f"cannot find the kiln binary {args.kiln!r}", file=sys.stderr)
+        return 2
     version = subprocess.run([kiln, "--version"], capture_output=True, text=True, check=True).stdout.strip()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
