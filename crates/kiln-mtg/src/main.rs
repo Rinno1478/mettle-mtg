@@ -87,7 +87,7 @@ enum DataCmd {
     },
     /// Build the binary card DB from a bulk file (offline).
     Build {
-        /// Scryfall oracle_cards file (JSONL or JSON, optionally .gz). Default: `<cache>/oracle_cards.jsonl`.
+        /// Scryfall oracle_cards file (JSONL or JSON, optionally .gz). Default: the cached `<cache>/oracle_cards.jsonl.gz` (or .jsonl, .json.gz, .json).
         #[arg(long)]
         input: Option<PathBuf>,
         /// Scryfall rulings file to attach ruling counts. Default: `<cache>/rulings.json*` if present.
@@ -793,10 +793,17 @@ fn data_fetch(cache: &Path, force: bool, rulings: bool, json: bool) -> Result<Ex
 }
 
 fn first_existing(cache: &Path, stem: &str) -> Option<PathBuf> {
-    ["jsonl", "json", "jsonl.gz", "json.gz"]
-        .iter()
-        .map(|ext| cache.join(format!("{stem}.{ext}")))
-        .find(|p| p.exists())
+    #[cfg(feature = "fetch")]
+    {
+        kiln_data::fetch::find_cached(cache, stem)
+    }
+    #[cfg(not(feature = "fetch"))]
+    {
+        ["jsonl.gz", "jsonl", "json.gz", "json"]
+            .iter()
+            .map(|ext| cache.join(format!("{stem}.{ext}")))
+            .find(|p| p.exists())
+    }
 }
 
 fn data_build(

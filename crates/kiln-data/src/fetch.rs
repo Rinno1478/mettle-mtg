@@ -59,9 +59,56 @@ struct BulkEntry {
     #[serde(rename = "type")]
     kind: String,
     updated_at: String,
-    download_uri: String,
+    // Scryfall no longer gives every entry a `download_uri`; some have only
+    // `jsonl_download_uri`.
+    #[serde(default)]
+    download_uri: Option<String>,
     #[serde(default)]
     jsonl_download_uri: Option<String>,
+}
+
+/// What to download for one bulk kind, decided from the bulk index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Download {
+    pub url: String,
+    /// File name inside the cache directory: `<kind>.jsonl.gz` or `<kind>.json`.
+    pub file_name: String,
+    pub updated_at: String,
+}
+
+/// Picks the download for `kind` from the bulk index JSON: the JSONL file
+/// (`jsonl_download_uri`, gzip-compressed) when offered, else `download_uri`.
+pub fn choose_download(index_json: &str, kind: &str) -> Result<Download, FetchError> {
+    let index: BulkIndex =
+        serde_json::from_str(index_json).map_err(|e| FetchError::Index(e.to_string()))?;
+    let entry = index
+        .data
+        .into_iter()
+        .find(|e| e.kind == kind)
+        .ok_or_else(|| FetchError::UnknownKind(kind.to_owned()))?;
+    let (url, file_name) = match (entry.jsonl_download_uri, entry.download_uri) {
+        (Some(u), _) => (u, format!("{kind}.jsonl.gz")),
+        (None, Some(u)) => (u, format!("{kind}.json")),
+        (None, None) => {
+            return Err(FetchError::Index(format!(
+                "entry {kind:?} has neither jsonl_download_uri nor download_uri"
+            )));
+        }
+    };
+    Ok(Download {
+        url,
+        file_name,
+        updated_at: entry.updated_at,
+    })
+}
+
+/// The cached file for `kind` in `dir`: the first that exists of
+/// `<kind>.jsonl.gz`, `.jsonl`, `.json.gz`, `.json`.
+pub fn find_cached(dir: &Path, kind: &str) -> Option<PathBuf> {
+    ["jsonl.gz", "jsonl", "json.gz", "json"]
+        .iter()
+        .map(|ext| dir.join(format!("{kind}.{ext}")))
+        .find(|p| p.exists())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -97,7 +144,7 @@ pub enum Fetched {
 }
 
 /// Downloads one Scryfall bulk file into `dir` unless a copy younger than
-/// 24 h exists (or `force`). The file is `dir/<kind>.jsonl` (or `.json`).
+/// 24 h exists (or `force`). The file is `dir/<kind>.jsonl.gz` (or `.json`), kept as downloaded.
 pub fn fetch_bulk(kind: &str, dir: &Path, force: bool) -> Result<Fetched, FetchError> {
     let io = |path: &Path| {
         let path = path.display().to_string();
@@ -107,34 +154,30 @@ pub fn fetch_bulk(kind: &str, dir: &Path, force: bool) -> Result<Fetched, FetchE
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    for ext in ["jsonl", "json"] {
-        let existing = dir.join(format!("{kind}.{ext}"));
-        if let Some(meta) = FetchMeta::read(&existing).filter(|_| existing.exists()) {
-            let age = now.saturating_sub(meta.fetched_at);
-            if !force && age < MIN_AGE_SECS {
-                return Ok(Fetched::CachedFresh {
-                    path: existing,
-                    meta,
-                    age_secs: age,
-                });
-            }
+    if let Some(existing) = find_cached(dir, kind)
+        && let Some(meta) = FetchMeta::read(&existing)
+    {
+        let age = now.saturating_sub(meta.fetched_at);
+        if !force && age < MIN_AGE_SECS {
+            return Ok(Fetched::CachedFresh {
+                path: existing,
+                meta,
+                age_secs: age,
+            });
         }
     }
 
-    let mut index_resp = get(BULK_INDEX)?;
-    let index: BulkIndex = serde_json::from_reader(index_resp.body_mut().as_reader())
+    let index_text = get(BULK_INDEX)?
+        .body_mut()
+        .read_to_string()
         .map_err(|e| FetchError::Index(e.to_string()))?;
-    let entry = index
-        .data
-        .into_iter()
-        .find(|e| e.kind == kind)
-        .ok_or_else(|| FetchError::UnknownKind(kind.to_owned()))?;
-    let (url, ext): (String, &str) = match entry.jsonl_download_uri {
-        Some(u) => (u, "jsonl"),
-        None => (entry.download_uri, "json"),
-    };
-    let path = dir.join(format!("{kind}.{ext}"));
-    let tmp = dir.join(format!(".{kind}.{ext}.part"));
+    let Download {
+        url,
+        file_name,
+        updated_at,
+    } = choose_download(&index_text, kind)?;
+    let path = dir.join(&file_name);
+    let tmp = dir.join(format!(".{file_name}.part"));
     let mut resp = get(&url)?;
     let mut reader = resp.body_mut().with_config().limit(u64::MAX).reader();
     let mut out = std::fs::File::create(&tmp).map_err(io(&tmp))?;
@@ -144,7 +187,7 @@ pub fn fetch_bulk(kind: &str, dir: &Path, force: bool) -> Result<Fetched, FetchE
     let meta = FetchMeta {
         kind: kind.to_owned(),
         source_url: url,
-        updated_at: entry.updated_at,
+        updated_at,
         size,
         fetched_at: now,
     };
