@@ -1,6 +1,6 @@
 ---
 type: adr
-status: proposed   # proposed | accepted | open | superseded
+status: accepted   # proposed | accepted | open | superseded
 decided: 2026-12-09
 supersedes: "[[ADR-0008 AI-Agent and External Interfaces]]"
 tags: [adr, interfaces, agents, policies]
