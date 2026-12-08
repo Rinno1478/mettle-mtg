@@ -47,6 +47,12 @@ impl CrRef {
         Some(Self { rule, sub, letter })
     }
 
+    /// Builds a reference without checking it. For constants only: the
+    /// result is not validated the way [`CrRef::new`] validates.
+    pub const fn from_parts(rule: u16, sub: Option<u16>, letter: Option<char>) -> Self {
+        Self { rule, sub, letter }
+    }
+
     pub fn rule(self) -> u16 {
         self.rule
     }

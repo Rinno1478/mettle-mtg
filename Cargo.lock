@@ -734,6 +734,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln-core"
+version = "0.1.0"
+dependencies = [
+ "kiln-cards",
+ "kiln-types",
+ "rand_chacha",
+ "rand_core",
+ "serde",
+ "smallvec",
+ "thiserror",
+]
+
+[[package]]
 name = "kiln-data"
 version = "0.1.0"
 dependencies = [
@@ -784,6 +797,20 @@ dependencies = [
  "kiln-sim",
  "kiln-testkit",
  "kiln-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kiln-parity"
+version = "0.1.0"
+dependencies = [
+ "kiln-cards",
+ "kiln-core",
+ "kiln-engine",
+ "kiln-policy",
+ "kiln-types",
+ "rayon",
  "serde",
  "serde_json",
 ]
