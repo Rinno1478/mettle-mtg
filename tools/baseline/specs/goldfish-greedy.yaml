@@ -1,0 +1,18 @@
+# Baseline: najeela goldfish with three passive opponents (as examples/specs/najeela-goldfish.yaml).
+spec: kiln-spec/1
+name: baseline-goldfish-greedy
+mode: goldfish
+games: 400
+seed: 20261209
+decks:
+  - { id: najeela, source: { file: ../../../tests/fixtures/decks/najeela.txt } }
+policies:
+  default: { kind: greedy }
+goldfish: { opponents: 3 }
+limits: { max_turns: 100 }
+metrics:
+  per_card: { enabled: true }
+  interaction: true
+  mana: true
+  decision_stats: true
+  timing: false

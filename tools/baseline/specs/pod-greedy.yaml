@@ -1,0 +1,19 @@
+# Baseline: the four test decks in a pod, greedy pilots. See tools/baseline/capture.py.
+spec: kiln-spec/1
+name: baseline-pod-greedy
+games: 400
+seed: 20261209
+decks:
+  - { id: kinnan, source: { file: ../../../tests/fixtures/decks/kinnan-verified.txt } }
+  - { id: thrasios_tymna, source: { file: ../../../tests/fixtures/decks/thrasios-tymna.txt } }
+  - { id: najeela, source: { file: ../../../tests/fixtures/decks/najeela.txt } }
+  - { id: rograkh_silas, source: { file: ../../../tests/fixtures/decks/rograkh-silas.txt } }
+policies:
+  default: { kind: greedy }
+limits: { max_turns: 100 }
+metrics:
+  per_card: { enabled: true }
+  interaction: true
+  mana: true
+  decision_stats: true
+  timing: false
