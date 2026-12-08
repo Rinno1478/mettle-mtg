@@ -7,7 +7,6 @@
 
 pub mod build;
 pub mod db;
-#[cfg(feature = "fetch")]
 pub mod fetch;
 pub mod names;
 pub mod normalize;

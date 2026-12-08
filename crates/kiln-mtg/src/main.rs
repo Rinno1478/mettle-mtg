@@ -793,17 +793,7 @@ fn data_fetch(cache: &Path, force: bool, rulings: bool, json: bool) -> Result<Ex
 }
 
 fn first_existing(cache: &Path, stem: &str) -> Option<PathBuf> {
-    #[cfg(feature = "fetch")]
-    {
-        kiln_data::fetch::find_cached(cache, stem)
-    }
-    #[cfg(not(feature = "fetch"))]
-    {
-        ["jsonl.gz", "jsonl", "json.gz", "json"]
-            .iter()
-            .map(|ext| cache.join(format!("{stem}.{ext}")))
-            .find(|p| p.exists())
-    }
+    kiln_data::fetch::find_cached(cache, stem)
 }
 
 fn data_build(
@@ -820,10 +810,7 @@ fn data_build(
         );
     };
     let rulings = rulings.or_else(|| first_existing(cache, "rulings"));
-    #[cfg(feature = "fetch")]
     let meta_date = kiln_data::fetch::FetchMeta::read(&input).map(|m| m.source_date());
-    #[cfg(not(feature = "fetch"))]
-    let meta_date: Option<String> = None;
     let source_date = source_date
         .or(meta_date)
         .unwrap_or_else(|| "unknown".into());

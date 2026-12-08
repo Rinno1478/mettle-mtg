@@ -4,18 +4,18 @@
 //! - Sends a descriptive User-Agent and an Accept header.
 //! - Caches for at least 24 hours: a fresh download is refused unless forced.
 
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 const BULK_INDEX: &str = "https://api.scryfall.com/bulk-data";
+#[cfg(feature = "fetch")]
 const USER_AGENT: &str = concat!(
     "kiln-mtg/",
     env!("CARGO_PKG_VERSION"),
     " (open-source rules engine; bulk-data ingestion)"
 );
+#[cfg(feature = "fetch")]
 const MIN_AGE_SECS: u64 = 24 * 60 * 60;
 
 /// Sidecar written next to each downloaded file (`<file>.meta.json`).
@@ -129,6 +129,7 @@ pub enum FetchError {
 }
 
 /// Outcome of a fetch request.
+#[cfg(feature = "fetch")]
 #[derive(Debug, Clone)]
 pub enum Fetched {
     Downloaded {
@@ -145,7 +146,10 @@ pub enum Fetched {
 
 /// Downloads one Scryfall bulk file into `dir` unless a copy younger than
 /// 24 h exists (or `force`). The file is `dir/<kind>.jsonl.gz` (or `.json`), kept as downloaded.
+#[cfg(feature = "fetch")]
 pub fn fetch_bulk(kind: &str, dir: &Path, force: bool) -> Result<Fetched, FetchError> {
+    use std::io::Write as _;
+    use std::time::{SystemTime, UNIX_EPOCH};
     let io = |path: &Path| {
         let path = path.display().to_string();
         move |source| FetchError::Io { path, source }
@@ -197,6 +201,7 @@ pub fn fetch_bulk(kind: &str, dir: &Path, force: bool) -> Result<Fetched, FetchE
     Ok(Fetched::Downloaded { path, meta })
 }
 
+#[cfg(feature = "fetch")]
 fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, FetchError> {
     ureq::get(url)
         .header("User-Agent", USER_AGENT)

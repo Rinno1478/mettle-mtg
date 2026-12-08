@@ -170,6 +170,9 @@ fn offline_pod_is_byte_identical_across_thread_counts() {
     let records = run_pod(&a, 1);
     run_pod(&b, 3);
     assert_eq!(records.len(), 12);
+    // Not a degenerate pin: every game made real decisions, so equal bytes mean something.
+    let least = records.iter().map(|r| r.decisions).min().unwrap_or(0);
+    assert!(least > 500, "a pod game has only {least} decisions");
     assert_eq!(read(&a, "games.jsonl"), read(&b, "games.jsonl"));
     assert_eq!(read(&a, "report.json"), read(&b, "report.json"));
     cleanup(&[&a, &b]);
