@@ -48,7 +48,7 @@ These are workflow-shaped and namespaced `kiln_*` tools, served by `kiln mcp ser
 - `kiln_sim_compare` adds `paired_ci95` per deck when both runs played the same seeds and seat orders (common random numbers).
 - `kiln_rules_scenario` returns `result` in the scenario format's words (`win P1 on turn 3`, `draw on turn N`, `in_progress`).
 - Errors come back as tool errors (`isError`) with the fix: unknown spec keys name the closest key, unknown runs point to `kiln_sim_run`, and misspelled cards get suggestions.
-- `tools/mcp-smoke/smoke.py` drives every tool over stdio.
+- `tools/mcp-smoke/smoke.py` drove every tool over stdio (removed with the server, ADR-0015).
 
 ## Evaluation (M8)
 Write about 15 realistic agent tasks (US-1 through US-8 variants), run them with Claude, and measure success, tool calls, tokens and errors. Iterate on descriptions.

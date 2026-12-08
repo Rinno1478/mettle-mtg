@@ -1,11 +1,14 @@
 ---
 type: design
-status: draft
+status: superseded
 tags: [interfaces, python]
-updated: 2026-10-22
+updated: 2026-12-09
 ---
 
 # Python Package (M12)
+
+> Superseded 2026-12-09: the Python package (kiln-py) was removed by [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]]. Kept as history.
+
 
 `pip install kiln-mtg`, imported as `kiln_mtg` (the bare `kiln` name is taken on PyPI; see [[ADR-0013 Project Name]]). PyO3 + maturin wheels for macOS, Linux and Windows.
 

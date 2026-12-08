@@ -1,8 +1,8 @@
 //! Scenario files (`docs/08 Testing/Scenario File Format.md`), M2 version.
 //!
 //! A scenario sets up a board, plays a script of choices matched by **option
-//! label**, and checks expectations. The same format serves tests, the judge
-//! tool and the MCP server later.
+//! label**, and checks expectations. The same format serves tests and the judge
+//! tool.
 //!
 //! ```yaml
 //! scenario: kiln-scenario/1

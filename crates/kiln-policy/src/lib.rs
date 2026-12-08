@@ -42,8 +42,8 @@ pub trait Policy: Send {
         Vec::new()
     }
 
-    /// Why the last decision was made, when the policy can say (an LLM's
-    /// reason, the options search weighed). Annotates replays (M10 plan L5).
+    /// Why the last decision was made, when the policy can say (the options
+    /// search weighed). Annotates replays (M10 plan L5).
     fn rationale(&self) -> Option<String> {
         None
     }
@@ -239,7 +239,7 @@ impl Policy for ScriptedPolicy {
 /// priority with at least two actions besides mana abilities, targets,
 /// attacks, blocks, discards, modes, names, players, card choices that
 /// search, take, discard, sacrifice or exile, and "may" choices. Search (M9)
-/// searches these, live play and the LLM adapter ask about them, and other
+/// searches these, and other
 /// decisions (payments, ordering, bottoming) go to a fallback.
 pub fn is_key_decision(d: &PendingDecision) -> bool {
     use kiln_engine::Action;

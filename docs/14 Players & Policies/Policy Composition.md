@@ -2,7 +2,7 @@
 type: design
 status: proposed
 tags: [policies, composition]
-updated: 2026-10-27
+updated: 2026-12-09
 ---
 
 # Policy Composition
@@ -34,7 +34,7 @@ policies:
   kinnan:
     kind: escalate
     base: { kind: search, budget: { iterations: 400 } }
-    expensive: { kind: llm, model: "<agent's choice>", max_calls_per_game: 5 }
+    expensive: { kind: search, budget: { iterations: 4000 } }
     when: [mulligan, win_attempt, respond_to_win_attempt]
 ```
 

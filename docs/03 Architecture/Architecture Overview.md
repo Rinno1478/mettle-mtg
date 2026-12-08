@@ -2,7 +2,7 @@
 type: architecture
 status: proposed
 tags: [architecture]
-updated: 2026-10-22
+updated: 2026-12-09
 ---
 
 # Architecture Overview
@@ -10,7 +10,7 @@ updated: 2026-10-22
 ## The shape in one picture
 ```
                     ┌──────────────────────── Interfaces ────────────────────────┐
-   AI agent ──MCP──▶│ kiln-mcp  │ kiln-mtg (JSON/REPL)│ kiln-py│ kiln-wasm│ protocol│
+   AI agent ──CLI──▶│ kiln-mtg (CLI: JSON / REPL) │ protocol (spec, report, records)│
                     └─────┬──────────────┬─────────────────┬──────────────────────┘
                           ▼              ▼                 ▼
                     ┌───────────── kiln-sim (experiments, runner, metrics, reports) ────────────┐
@@ -20,8 +20,8 @@ updated: 2026-10-22
                           ▼                                               ▼
    ┌──── kiln-policy ───────────────┐   PendingDecision    ┌────────── kiln-engine ─────────┐
    │ Policy trait, composition       │◀────────────────────│ GameState + rules procedures    │
-   │ baselines │ playbook │ search │ │────────────────────▶│ (turns, priority, stack, SBAs,  │
-   │ llm-bridge                     │      Choice          │  triggers, replacements, layers)│
+   │ baselines │ playbook │ search   │────────────────────▶│ (turns, priority, stack, SBAs,  │
+   │                                │      Choice          │  triggers, replacements, layers)│
    └────────────────────────────────┘                      │ emits Events                    │
                                                            └───────────┬────────────────────┘
                                                                        │ reads
