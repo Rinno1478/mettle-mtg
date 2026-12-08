@@ -2,7 +2,7 @@
 type: index
 status: living
 tags: [open-questions]
-updated: 2026-10-28
+updated: 2026-12-09
 ---
 
 # Open Questions
@@ -12,7 +12,7 @@ Each question has an owner note and a target milestone. Move a question to **Res
 ## Needs the user
 | # | Question | Notes | Target |
 |---|---|---|---|
-| Q2 | Review ADR-0008 and ADR-0011 when M7/M8 produce evidence (0004, 0005, 0007 and 0009 were accepted on 2026-10-21). | [[ADR Index]] | M7 |
+| Q2 | Review ADR-0011 when M7/M8 produce evidence (0004, 0005, 0007 and 0009 were accepted on 2026-10-21). ADR-0008 was superseded on 2026-12-09 by [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]], so its review is closed. | [[ADR Index]] | M7 |
 | Q4 | Should deck *optimization* (suggesting swaps from sims) become a goal later? | Currently a non-goal ([[Scope & Non-Goals]]) | post-M9 |
 | Q5 | Arena-only digital mechanics (Alchemy) ever? | Non-goal for now | — |
 
@@ -35,19 +35,19 @@ Each question has an owner note and a target milestone. Move a question to **Res
 ## Simulation & policies
 | # | Question | Owner note | Target |
 |---|---|---|---|
-| Q42 | **US-6 at scale.** The in-chat run piloted one game. Twenty games by an LLM need either a fresh agent session on `kiln mcp serve --live` or `{ kind: llm }` with an API key (about one request per key decision, roughly 100 per game). Run it when the user approves the spend? | [[C - LLM Live Decisions]] | M10 follow-up |
 | Q43 | **Tournament decklists for M11's exit criterion.** EDHTop16's API serves only the site's persisted queries now and its source isn't public, so card frequencies can't be fetched (lifting query ids from its JavaScript would work around a restriction they chose). M11 measures a proxy: decklist appearances in `tests/fixtures/decks`, Game Changers and EDHREC top 100. Options: ask EDHTop16 for access, or import exported tournament lists into a corpus folder and rerun `kiln data coverage --dashboard --decklists DIR`. See Q35. | [[M11 Full Card Pool]], [[cEDH Ground-Truth Data]] | M11 follow-up |
-| Q40 | **MCP over Streamable HTTP.** M8 serves MCP over stdio only. `rmcp`'s Streamable HTTP server needs an HTTP stack (axum/hyper/tower). Add it behind a cargo feature when remote agents need it? | [[MCP Server Tool Catalog]] | M10 |
 | Q39 | **No seat-1 advantage with baseline pilots.** In US-1 (5,000 greedy games) seat 1 wins 24.2% and seat 4 25.6%, while real cEDH shows a strong first-seat edge ([[Statistics for Multiplayer Simulation]]). Greedy games run long (median 46 turns), so turn order washes out. Reproducing the seat-1 advantage should be one of M9's play-quality checks ([[Measuring Play Quality]]). | [[Measuring Play Quality]] | M9 |
 | Q32 | Should `open_decklists` default to true? | [[Hidden Information & Player Views]] | M7 |
-| Q33 | Where run artifacts live for remote MCP clients | [[AI-Agent Integration Research]] | M8 |
-| Q34 | Observation encoding for the Python RL environment | [[Python Package]] | M12 |
 | Q35 | EDHTop16 data terms for bulk decklist import | [[cEDH Ground-Truth Data]] | M11 |
 | Q36 | Ingest Scryfall `oracle_tags` (functional categories) for per-card analytics; deferred from M1 | [[Card Data Sources]], [[Metrics Catalog]] | M7 |
 
 ## Resolved
 | # | Question | Resolution |
 |---|---|---|
+| Q42 | **US-6 at scale.** The in-chat run piloted one game. Twenty games by an LLM need either a fresh agent session on `kiln mcp serve --live` or `{ kind: llm }` with an API key (about one request per key decision, roughly 100 per game). Run it when the user approves the spend? | Moot (2026-12-09): the llm policy, live play and the MCP server were removed, so there is no LLM run to approve. See [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]]. |
+| Q40 | **MCP over Streamable HTTP.** M8 serves MCP over stdio only. `rmcp`'s Streamable HTTP server needs an HTTP stack (axum/hyper/tower). Add it behind a cargo feature when remote agents need it? | Moot (2026-12-09): the MCP server was removed, so there is no Streamable HTTP transport to add. See [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]]. |
+| Q33 | Where run artifacts live for remote MCP clients | Moot (2026-12-09): no MCP clients remain, so run artifacts stay in the local `runs/` directory. See [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]]. |
+| Q34 | Observation encoding for the Python RL environment | Moot (2026-12-09): `kiln-py` was removed, so there is no Python RL environment to encode observations for. See [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]]. |
 | Q31 | Multiplayer search backup rule | Opponent-model backups (M9): the tree holds only the searcher's decisions and each player's value is its own expected outcome, with greedy playing the others. With tens of iterations per decision, opponents' nodes in a max^n tree would get no visits. See [[ADR-0014 Search AI Design]]. |
 | Q41 | Turn limits in own turns? | Kept in game turns (they match the event log and the CR's turn numbers). The default `max_turns: 100` is 25 own turns in a pod; the 60-turn override in the goldfish example was the problem and is gone (Najeela goldfish capped 32.9% → 1.4%). The capped warning now states the limit in turns per player. The fastest-win hint ranks by the winner's own turn and puts wins by opponents decking last. |
 | Q30 | Playbook language | Rhai (M8): pure Rust, a built-in sandbox with limits, deterministic, JS-like syntax. See [[B - Playbooks]]. |
