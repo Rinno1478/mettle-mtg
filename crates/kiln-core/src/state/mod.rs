@@ -127,6 +127,27 @@ impl GameState {
         self.procedure.rng_mut()
     }
 
+    /// Records one simultaneous loss under a new group, with the current turn
+    /// number and each player's own turn count.
+    pub(crate) fn record_losses(&mut self, losses: &[(PlayerId, LossReason)]) {
+        let turn = &self.turn;
+        self.players
+            .record(losses, turn.number(), |p| turn.own_turns(p));
+    }
+
+    /// CR 800.4a: removes every object a player owns, wherever it is.
+    pub(crate) fn remove_objects_owned_by(&mut self, p: PlayerId) {
+        let owned: Vec<ObjectId> = self
+            .objects
+            .iter()
+            .filter(|(_, o)| o.owner() == p)
+            .map(|(id, _)| id)
+            .collect();
+        for id in owned {
+            self.detach(id);
+        }
+    }
+
     /// Takes an object out of its zone and the arena (the first half of a zone
     /// change, CR 400.7). Returns it with the zone it was in.
     pub(crate) fn detach(&mut self, id: ObjectId) -> Option<(GameObject, ZoneId)> {

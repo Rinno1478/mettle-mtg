@@ -1,0 +1,119 @@
+//! Losing, leaving the game and the end of the game (CR 104, CR 800.4).
+
+use crate::events::Event;
+use crate::game::Game;
+use crate::ids::PlayerId;
+use crate::state::{DrawReason, GameResult, LossReason, PlayerStatus};
+
+impl Game {
+    /// Players lose at the same time (CR 104.3): record one group, mark each
+    /// lost, then remove each from the game, then see whether the game ended.
+    pub(crate) fn players_lose(&mut self, losers: &[(PlayerId, LossReason)]) {
+        let losers: Vec<(PlayerId, LossReason)> = losers
+            .iter()
+            .copied()
+            .filter(|(p, _)| self.in_game(*p))
+            .collect();
+        self.state_mut().record_losses(&losers);
+        for &(player, reason) in &losers {
+            self.state_mut()
+                .player_mut(player)
+                .set_status(PlayerStatus::Lost(reason));
+            self.log(Event::PlayerLost { player, reason });
+        }
+        for &(player, _) in &losers {
+            self.remove_from_game(player);
+        }
+        self.check_game_over();
+    }
+
+    /// CR 800.4a: a player who left has every object they own removed. They
+    /// hold no mana and no priority.
+    pub(crate) fn remove_from_game(&mut self, p: PlayerId) {
+        self.state_mut().remove_objects_owned_by(p);
+        self.state_mut().player_mut(p).empty_pool();
+        self.state_mut().turn_mut().reset_passes();
+        if self.state().turn().priority() == Some(p) {
+            let next = self.next_in_game(p);
+            self.state_mut().turn_mut().set_priority(Some(next));
+        }
+        self.log(Event::PlayerLeft { player: p });
+    }
+
+    /// CR 104.2a: the last player in the game wins. CR 104.4a: if every
+    /// remaining player lost at once, the game is a draw.
+    pub(crate) fn check_game_over(&mut self) {
+        if self.result().is_some() {
+            return;
+        }
+        let turn = self.state().turn().number();
+        let remaining: Vec<PlayerId> = self.state().seats().filter(|p| self.in_game(*p)).collect();
+        match remaining[..] {
+            [] => self.end_game(GameResult::Draw {
+                reason: DrawReason::AllLost,
+                turn,
+            }),
+            [winner] => {
+                self.state_mut()
+                    .player_mut(winner)
+                    .set_status(PlayerStatus::Won);
+                self.end_game(GameResult::Win { winner, turn });
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::Task;
+    use crate::events::Event;
+    use crate::game::Game;
+    use crate::ids::PlayerId;
+    use crate::state::{GameResult, LossReason, PlayerStatus, ZoneId};
+    use crate::testing::{lands, mixed, setup};
+
+    const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
+
+    #[test] // CR 704.5a, CR 800.4a, CR 104.2a
+    fn zero_life_loses_and_takes_the_players_objects_along() {
+        let mut g = Game::setup(lands(), &setup(vec![mixed(12); 3], Some(P1)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        g.push_task(Task::BeginTurn);
+        g.run();
+        g.state_mut().player_mut(P2).add_life(-20);
+        g.sba();
+        assert_eq!(
+            g.state().player(P2).status(),
+            PlayerStatus::Lost(LossReason::ZeroLife)
+        );
+        assert!(g.state().zone(ZoneId::Library(P2)).is_empty());
+        assert_eq!(g.state().zone(ZoneId::Library(P1)).len(), 12);
+        assert!(g.result().is_none());
+        assert_eq!(
+            g.events()
+                .iter()
+                .filter(|e| matches!(e, Event::PlayerLost { .. } | Event::PlayerLeft { .. }))
+                .collect::<Vec<_>>(),
+            vec![
+                &Event::PlayerLost {
+                    player: P2,
+                    reason: LossReason::ZeroLife
+                },
+                &Event::PlayerLeft { player: P2 }
+            ]
+        );
+        g.state_mut().player_mut(P3).add_life(-20);
+        g.sba();
+        assert_eq!(
+            g.result(),
+            Some(&GameResult::Win {
+                winner: P1,
+                turn: 1
+            })
+        );
+        assert_eq!(g.state().player(P1).status(), PlayerStatus::Won);
+    }
+}

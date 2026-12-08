@@ -11,7 +11,7 @@ use crate::hash::{STATE_HASH_VERSION, stable_hash};
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::{GameOptions, GameSetup, SetupError};
 use crate::runtime::Runtime;
-use crate::state::{GameResult, GameState};
+use crate::state::{Elimination, GameResult, GameState};
 use crate::view::PlayerView;
 
 #[derive(Debug, Clone)]
@@ -90,7 +90,7 @@ impl Game {
         let (Some(decision), Some(task)) = (procedure.take_pending(), procedure.pop_task()) else {
             unreachable!("a pending decision always has its task on top");
         };
-        self.answer(task, decision, choice.option as usize);
+        self.answer(&task, decision, choice.option as usize);
         self.run();
         self.rt.count_decision();
         Ok(())
@@ -126,6 +126,11 @@ impl Game {
 
     pub fn result(&self) -> Option<&GameResult> {
         self.state.result()
+    }
+
+    /// Players who left the game, in the order they left.
+    pub fn eliminations(&self) -> &[Elimination] {
+        self.state.eliminations()
     }
 
     /// Decisions answered so far.

@@ -94,9 +94,8 @@ impl Game {
                     self.draw(active);
                 }
             }
-            // No priority in the cleanup step (CR 514.3). E1 Task 6 adds the
-            // cleanup procedure (CR 514.1).
-            Step::Cleanup => self.push_task(Task::EndStep),
+            // No priority in the cleanup step (CR 514.3).
+            Step::Cleanup => self.push_task(Task::Cleanup),
             Step::Upkeep
             | Step::PrecombatMain
             | Step::BeginCombat

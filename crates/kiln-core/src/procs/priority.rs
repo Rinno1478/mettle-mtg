@@ -1,18 +1,18 @@
 //! Priority (CR 117).
 
 use crate::cr;
-use crate::decision::{Action, DecisionKind};
+use crate::decision::{Action, DecisionKind, PendingDecision};
 use crate::engine::Task;
 use crate::game::Game;
-use crate::ids::PlayerId;
 
 impl Game {
     /// A player receives priority (CR 117.1).
     pub(crate) fn priority(&mut self, checked: bool) {
         if !checked {
-            // CR 117.5: state-based actions are performed before a player
-            // would receive priority. E1 Task 6 puts them on top of this task.
+            // CR 117.5, CR 704.3: state-based actions are performed before a
+            // player would receive priority.
             self.push_task(Task::Priority { checked: true });
+            self.push_task(Task::Sba);
             return;
         }
         let turn = self.state().turn();
@@ -33,8 +33,12 @@ impl Game {
     }
 
     /// The holder's answer.
-    pub(crate) fn priority_answer(&mut self, p: PlayerId, action: Action) {
-        match action {
+    pub(crate) fn priority_answer(&mut self, decision: PendingDecision, option: usize) {
+        let DecisionKind::Priority { actions } = decision.kind else {
+            unreachable!("priority asked {:?}", decision.kind);
+        };
+        let p = decision.player;
+        match actions[option] {
             Action::Pass => {
                 self.state_mut().turn_mut().add_pass();
                 let passes = self.state().turn().passes() as usize;

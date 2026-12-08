@@ -8,7 +8,6 @@ pub(crate) const MULLIGAN: CrRef = CrRef::from_parts(103, Some(5), None);
 /// CR 117.1: priority.
 pub(crate) const PRIORITY: CrRef = CrRef::from_parts(117, Some(1), None);
 /// CR 514.1: cleanup-step discard to maximum hand size.
-#[allow(dead_code, reason = "used by the cleanup procedure (E1 Task 6)")]
 pub(crate) const CLEANUP_DISCARD: CrRef = CrRef::from_parts(514, Some(1), None);
 
 #[cfg(test)]

@@ -20,6 +20,10 @@ pub(crate) enum Task {
     /// CR 500.1: the next turn begins.
     BeginTurn,
     BeginStep,
+    /// CR 514.1: the cleanup step's discard to maximum hand size.
+    Cleanup,
+    /// CR 704.3: state-based actions are performed, then checked again.
+    Sba,
     /// CR 500.5: the current step ends.
     EndStep,
     /// CR 117.5: `checked` means state-based actions were already performed
@@ -41,18 +45,22 @@ impl Game {
                 Task::BeginTurn => self.begin_turn(),
                 Task::BeginStep => self.begin_step(),
                 Task::EndStep => self.end_step(),
+                Task::Cleanup => self.cleanup(),
+                Task::Sba => self.sba(),
                 Task::Priority { checked } => self.priority(checked),
             }
         }
     }
 
     /// Gives the answer to the procedure of the task that asked.
-    pub(crate) fn answer(&mut self, task: Task, decision: PendingDecision, option: usize) {
-        match (task, decision.kind) {
-            (Task::Priority { .. }, DecisionKind::Priority { actions }) => {
-                self.priority_answer(decision.player, actions[option]);
+    pub(crate) fn answer(&mut self, task: &Task, decision: PendingDecision, option: usize) {
+        // One arm per task: the owning procedure handles its own decision.
+        match task {
+            Task::Priority { .. } => self.priority_answer(decision, option),
+            Task::Cleanup => self.cleanup_answer(decision, option),
+            Task::OpeningHands | Task::BeginTurn | Task::BeginStep | Task::EndStep | Task::Sba => {
+                unreachable!("{task:?} asks no decision")
             }
-            (task, kind) => unreachable!("{task:?} did not ask {kind:?}"),
         }
     }
 
