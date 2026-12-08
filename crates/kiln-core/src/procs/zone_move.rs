@@ -1,0 +1,246 @@
+//! The one zone-change pipeline (CR 400.7), drawing and shuffling.
+//!
+//! Later milestones add replacement effects, last-known information and
+//! triggers at the marked places in `move_object`.
+
+use crate::events::Event;
+use crate::game::Game;
+use crate::ids::{ObjectId, PlayerId, PlayerSet};
+use crate::state::{Knowledge, Place, ZoneId};
+
+/// Who knows what a moved object is and where it is (CR 400.2, CR 401.2).
+fn moved_knowledge(old: Knowledge, from: ZoneId, to: ZoneId, seats: usize) -> Knowledge {
+    // Public zones show their contents to everybody: playing a land
+    // (CR 305.1), discarding (CR 701.9a), and so on.
+    if from.is_public() || to.is_public() {
+        return Knowledge {
+            identity: PlayerSet::all(seats),
+            position: if matches!(to, ZoneId::Library(_)) {
+                PlayerSet::all(seats)
+            } else {
+                PlayerSet::empty()
+            },
+        };
+    }
+    // Private to private: those who knew the card still do; a hand's owner
+    // sees what is in it (CR 121.1).
+    let identity = match to {
+        ZoneId::Hand(owner) => old.identity.with(owner),
+        _ => old.identity,
+    };
+    // A card put into a library (CR 103.5, bottom of the library) stays
+    // known, in place, to those who know what it is.
+    let position = if matches!(to, ZoneId::Library(_)) {
+        identity
+    } else {
+        PlayerSet::empty()
+    };
+    Knowledge { identity, position }
+}
+
+impl Game {
+    /// The only way an object changes zone (CR 400.7: it becomes a new
+    /// object, so a new id comes back). `controller` applies only when
+    /// entering the battlefield; `None` means the owner.
+    pub(crate) fn move_object(
+        &mut self,
+        id: ObjectId,
+        to: ZoneId,
+        place: Place,
+        controller: Option<PlayerId>,
+    ) -> Option<ObjectId> {
+        let seats = self.state().player_count();
+        let old = self.state().object(id)?;
+        let (card, owner, old_knowledge) = (old.card(), old.owner(), old.knowledge());
+        // (E2+: replacement effects go here.)
+        let (_, from) = self.state_mut().detach(id)?;
+        // (E2+: last-known information goes here.)
+        let new_controller = match to {
+            ZoneId::Battlefield => controller.unwrap_or(owner),
+            _ => owner,
+        };
+        let knowledge = moved_knowledge(old_knowledge, from, to, seats);
+        let new = self
+            .state_mut()
+            .attach(card, owner, new_controller, knowledge, to, place);
+        self.log(Event::ZoneChange {
+            card,
+            owner,
+            from,
+            to,
+            old: id,
+            new,
+        });
+        // (E2+: zone-change triggers go here.)
+        Some(new)
+    }
+
+    /// CR 121.1: the top card of the library goes to the end of the hand.
+    /// CR 121.4: drawing from an empty library flags the player (checked as
+    /// a state-based action, CR 704.5b).
+    pub(crate) fn draw(&mut self, p: PlayerId) -> Option<ObjectId> {
+        let Some(&top) = self.state().zone(ZoneId::Library(p)).last() else {
+            self.state_mut().player_mut(p).flag_empty_draw();
+            return None;
+        };
+        let new = self.move_object(top, ZoneId::Hand(p), Place::Top, None)?;
+        self.log(Event::Drew {
+            player: p,
+            object: new,
+        });
+        Some(new)
+    }
+
+    /// CR 701.24a: random order; nobody knows what any card is afterwards.
+    pub(crate) fn shuffle_library(&mut self, p: PlayerId) {
+        self.state_mut().shuffle_library(p);
+        self.log(Event::Shuffled { player: p });
+    }
+
+    /// Records an event when logging is on.
+    pub(crate) fn log(&mut self, e: Event) {
+        self.runtime_mut().emit(e);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::GameObject;
+    use crate::testing::{lands, mixed, setup};
+
+    const P1: PlayerId = PlayerId(0);
+
+    fn two_player_game() -> Game {
+        Game::setup(lands(), &setup(vec![mixed(12), mixed(12)], Some(P1)))
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn knowledge(g: &Game, id: ObjectId) -> Knowledge {
+        g.state()
+            .object(id)
+            .map(GameObject::knowledge)
+            .unwrap_or_default()
+    }
+
+    fn drawn(g: &mut Game) -> ObjectId {
+        g.draw(P1).unwrap_or_else(|| panic!("no card"))
+    }
+
+    #[test] // CR 121.1, CR 400.7
+    fn draw_moves_the_top_card_and_tells_only_its_owner() {
+        let mut g = two_player_game();
+        let top = *g
+            .state()
+            .zone(ZoneId::Library(P1))
+            .last()
+            .unwrap_or_else(|| panic!("empty"));
+        let card = g.state().object(top).map(GameObject::card);
+        let new = g.draw(P1).unwrap_or_else(|| panic!("no card"));
+        assert_ne!(new, top);
+        assert!(g.state().object(top).is_none());
+        assert_eq!(g.state().zone_of(new), Some(ZoneId::Hand(P1)));
+        assert_eq!(g.state().object(new).map(GameObject::card), card);
+        assert_eq!(
+            knowledge(&g, new),
+            Knowledge {
+                identity: PlayerSet::empty().with(P1),
+                position: PlayerSet::empty()
+            }
+        );
+        let events = g.runtime_mut().drain_events();
+        assert!(events.contains(&Event::Drew {
+            player: P1,
+            object: new
+        }));
+    }
+
+    #[test] // CR 121.4
+    fn drawing_from_an_empty_library_flags_the_player() {
+        let mut g = Game::setup(lands(), &setup(vec![mixed(1), mixed(1)], Some(P1)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(g.draw(P1).is_some());
+        assert!(!g.state().player(P1).drew_from_empty());
+        assert!(g.draw(P1).is_none());
+        assert!(g.state().player(P1).drew_from_empty());
+        assert_eq!(g.state().zone(ZoneId::Hand(P1)).len(), 1);
+    }
+
+    #[test] // CR 305.1, CR 701.9a
+    fn public_moves_tell_everyone() {
+        let mut g = two_player_game();
+        let (a, b) = (drawn(&mut g), drawn(&mut g));
+        let on_bf = g
+            .move_object(a, ZoneId::Battlefield, Place::Top, Some(P1))
+            .unwrap_or_else(|| panic!("no move"));
+        let o = g.state().object(on_bf).unwrap_or_else(|| panic!("gone"));
+        assert_eq!(o.knowledge().identity, PlayerSet::all(2));
+        assert_eq!(o.controller(), P1);
+        assert!(!o.tapped());
+        let in_gy = g
+            .move_object(b, ZoneId::Graveyard(P1), Place::Top, None)
+            .unwrap_or_else(|| panic!("no move"));
+        assert_eq!(
+            knowledge(&g, in_gy),
+            Knowledge {
+                identity: PlayerSet::all(2),
+                position: PlayerSet::empty()
+            }
+        );
+    }
+
+    #[test] // CR 103.5
+    fn a_card_put_on_the_bottom_is_known_to_those_who_knew_it() {
+        let mut g = two_player_game();
+        let a = drawn(&mut g);
+        let back = g
+            .move_object(a, ZoneId::Library(P1), Place::Bottom, None)
+            .unwrap_or_else(|| panic!("no move"));
+        assert_eq!(g.state().zone(ZoneId::Library(P1))[0], back);
+        let only_p1 = PlayerSet::empty().with(P1);
+        assert_eq!(
+            knowledge(&g, back),
+            Knowledge {
+                identity: only_p1,
+                position: only_p1
+            }
+        );
+    }
+
+    #[test] // CR 701.24a
+    fn shuffling_forgets_identity_and_position() {
+        let mut g = two_player_game();
+        let a = drawn(&mut g);
+        g.move_object(a, ZoneId::Library(P1), Place::Bottom, None);
+        let before = g.state_mut().rng_mut().draws();
+        g.shuffle_library(P1);
+        let lib = g.state().zone(ZoneId::Library(P1)).to_vec();
+        assert_eq!(lib.len(), 12);
+        assert!(
+            lib.iter()
+                .all(|id| knowledge(&g, *id) == Knowledge::default())
+        );
+        assert!(g.state_mut().rng_mut().draws() >= before + 11);
+        assert!(
+            g.runtime_mut()
+                .drain_events()
+                .contains(&Event::Shuffled { player: P1 })
+        );
+    }
+
+    #[test] // CR 613.7d
+    fn each_move_takes_a_later_timestamp() {
+        let mut g = two_player_game();
+        let a = drawn(&mut g);
+        let t1 = g.state().object(a).map(GameObject::timestamp).unwrap_or(0);
+        let b = g
+            .move_object(a, ZoneId::Battlefield, Place::Top, None)
+            .unwrap_or_else(|| panic!("no move"));
+        let t2 = g.state().object(b).map(GameObject::timestamp).unwrap_or(0);
+        let c = g
+            .move_object(b, ZoneId::Graveyard(P1), Place::Top, None)
+            .unwrap_or_else(|| panic!("no move"));
+        let t3 = g.state().object(c).map(GameObject::timestamp).unwrap_or(0);
+        assert!(t1 < t2 && t2 < t3);
+    }
+}

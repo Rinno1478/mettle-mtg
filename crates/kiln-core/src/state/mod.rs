@@ -15,7 +15,7 @@ mod triggers;
 mod turn;
 mod zones;
 
-use crate::ids::{ObjectId, PlayerId};
+use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::GameRules;
 use crate::rng::GameRng;
 
@@ -99,6 +99,56 @@ impl GameState {
 
     pub fn eliminations(&self) -> &[Elimination] {
         self.players.eliminations()
+    }
+
+    pub(crate) fn player_mut(&mut self, p: PlayerId) -> &mut PlayerState {
+        self.players.get_mut(p)
+    }
+
+    pub(crate) fn turn_mut(&mut self) -> &mut TurnState {
+        &mut self.turn
+    }
+
+    pub(crate) fn rng_mut(&mut self) -> &mut GameRng {
+        self.procedure.rng_mut()
+    }
+
+    /// Takes an object out of its zone and the arena (the first half of a zone
+    /// change, CR 400.7). Returns it with the zone it was in.
+    pub(crate) fn detach(&mut self, id: ObjectId) -> Option<(GameObject, ZoneId)> {
+        let zone = self.zones.remove(id)?;
+        let object = self.objects.free(id)?;
+        Some((object, zone))
+    }
+
+    /// Creates a new object in a zone with the next timestamp (CR 613.7d).
+    pub(crate) fn attach(
+        &mut self,
+        card: DefId,
+        owner: PlayerId,
+        controller: PlayerId,
+        knowledge: Knowledge,
+        zone: ZoneId,
+        place: Place,
+    ) -> ObjectId {
+        let timestamp = self.continuous.next_timestamp();
+        let id = self.objects.alloc(GameObject::new(
+            card, owner, controller, timestamp, knowledge,
+        ));
+        self.zones.insert(id, zone, place);
+        id
+    }
+
+    /// CR 701.24a: puts the library in a random order; nobody knows the order
+    /// or what any card is afterwards.
+    pub(crate) fn shuffle_library(&mut self, p: PlayerId) {
+        self.zones.shuffle_library(p, self.procedure.rng_mut());
+        let ids: Vec<ObjectId> = self.zones.list(ZoneId::Library(p)).to_vec();
+        for id in ids {
+            if let Some(o) = self.objects.get_mut(id) {
+                o.set_knowledge(Knowledge::default());
+            }
+        }
     }
 }
 

@@ -6,6 +6,8 @@ use kiln_cards::ir::{self, Ability, ActivatedAbility, CostPart, ManaSpec};
 use kiln_types::Colors;
 
 use crate::card::{CardInput, CardPool, FaceInput, Layout};
+use crate::ids::{DefId, PlayerId};
+use crate::options::{GameOptions, GameRules, GameSetup};
 
 pub(crate) fn tap_for(symbol: &str) -> Ability {
     Ability::Activated(ActivatedAbility {
@@ -56,6 +58,25 @@ pub(crate) fn lands() -> Arc<CardPool> {
     .collect();
     inputs.push(land("Test Wastes", "Land", vec![tap_for("{C}")]));
     Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// A setup with the default rules, logging on, no limits and seed 7.
+pub(crate) fn setup(decks: Vec<Vec<DefId>>, first_player: Option<PlayerId>) -> GameSetup {
+    GameSetup {
+        rules: GameRules::default(),
+        options: GameOptions {
+            log_events: true,
+            ..GameOptions::default()
+        },
+        decks,
+        seed: 7,
+        first_player,
+    }
+}
+
+/// `n` cards cycling through the six lands.
+pub(crate) fn mixed(n: u32) -> Vec<DefId> {
+    (0..n).map(|i| DefId(i % 6)).collect()
 }
 
 #[cfg(test)]

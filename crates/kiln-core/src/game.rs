@@ -16,8 +16,6 @@ pub struct Game {
 }
 
 impl Game {
-    // Used by the game builder in a later task.
-    #[allow(dead_code)]
     /// Wraps a state with a runtime built from the pool and the decks.
     pub(crate) fn from_parts(
         state: GameState,
@@ -40,6 +38,10 @@ impl Game {
 
     pub fn pool(&self) -> &CardPool {
         self.rt.pool()
+    }
+
+    pub(crate) fn state_mut(&mut self) -> &mut GameState {
+        &mut self.state
     }
 
     #[allow(dead_code)]

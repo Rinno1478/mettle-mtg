@@ -8,6 +8,7 @@ pub mod game;
 pub mod hash;
 pub mod ids;
 pub mod options;
+pub(crate) mod procs;
 pub mod rng;
 pub(crate) mod runtime;
 pub mod state;
