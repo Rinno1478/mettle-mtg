@@ -2,7 +2,7 @@
 type: index
 status: living
 tags: [adr, index]
-updated: 2026-10-27
+updated: 2026-12-09
 ---
 
 # ADR Index
@@ -18,10 +18,11 @@ A live table is in `Decisions.base`. New ADRs use the [[ADR Template]]. Accepted
 | [[ADR-0005 Determinism and Replay]] | Seeded, replayable, bit-identical | ✅ accepted 2026-10-21 |
 | [[ADR-0006 Pluggable Decision-Makers]] | All four policy kinds | ✅ accepted |
 | [[ADR-0007 Card Definition Approach]] | How cards get behaviour | ✅ accepted 2026-10-21: D (hybrid) |
-| [[ADR-0008 AI-Agent and External Interfaces]] | Protocol + CLI + MCP + docs (+ Py/WASM) | ✅ accepted (M8) |
+| [[ADR-0008 AI-Agent and External Interfaces]] | Protocol + CLI + MCP + docs (+ Py/WASM) | superseded by [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]] |
 | [[ADR-0009 Card Data Source of Truth]] | Scryfall primary, MTGJSON secondary | ✅ accepted 2026-10-21 |
 | [[ADR-0010 Commander-First N-Player Core]] | Commander-first | ✅ accepted |
 | [[ADR-0011 Experiment Spec and Report Schema]] | Spec, report, replay schemas | ✅ accepted (M7) |
 | [[ADR-0012 Relationship to phase.rs]] | E3: borrow selectively (clean-room core) | ✅ accepted |
 | [[ADR-0013 Project Name]] | Kiln; crate `kiln-mtg`, `kiln-*` workspace | ✅ accepted |
 | [[ADR-0014 Search AI Design]] | Own-decision SO-ISMCTS, greedy playouts, integer PUCT | ✅ accepted 2026-10-28 (M9) |
+| [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]] | Delete MCP, the llm policy, live play, kiln-py, kiln-wasm | proposed 2026-12-09 |

@@ -1,4 +1,4 @@
-//! Events in words, each with its rule (the judge tool and live play, M10;
+//! Events in words, each with its rule (the judge tool, M10;
 //! [[Judge Tool UX]]: "every event shows its CR rule").
 
 use std::collections::BTreeMap;

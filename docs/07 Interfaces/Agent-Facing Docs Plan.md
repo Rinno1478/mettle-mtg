@@ -1,11 +1,13 @@
 ---
 type: plan
-status: draft
+status: superseded
 tags: [interfaces, docs, agents]
-updated: 2026-10-22
+updated: 2026-12-09
 ---
 
 # Agent-Facing Docs Plan (M8)
+
+> Superseded 2026-12-09 by [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]]. The MCP server, the llm policy and live play were removed; this note is kept as history.
 
 **Goal (FR-I5):** an AI agent with no prior knowledge can run US-1 end to end using only these docs.
 

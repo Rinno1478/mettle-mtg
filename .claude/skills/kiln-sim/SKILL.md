@@ -5,7 +5,7 @@ description: Run Magic: The Gathering Commander simulations with Kiln and read t
 
 # Kiln simulations
 
-Kiln plays thousands of rules-exact Commander games from decklists and an experiment spec, and reports results with 95% intervals. Read `docs/agents/AGENT_GUIDE.md` for the full guide. This skill is the short path through the CLI; if the `kiln` MCP server is connected, the `kiln_*` tools do the same steps.
+Kiln plays thousands of rules-exact Commander games from decklists and an experiment spec, and reports results with 95% intervals. This skill is the short path through the CLI.
 
 ## Steps
 

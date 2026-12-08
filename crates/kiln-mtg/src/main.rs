@@ -16,7 +16,6 @@ use serde::Serialize;
 
 mod game;
 mod judge;
-mod mcp;
 mod playbook;
 mod sim;
 
@@ -47,9 +46,6 @@ enum Command {
     /// Playbooks: check an AI-written playbook against its deck.
     #[command(subcommand)]
     Playbook(playbook::PlaybookCmd),
-    /// The MCP server for AI agents.
-    #[command(subcommand)]
-    Mcp(mcp::McpCmd),
     /// Rules judge: load a scenario, step through it, ask `why-not` and `why`.
     Judge(judge::JudgeArgs),
 }
@@ -377,7 +373,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Sim(cmd) => sim::sim(cmd),
         Command::Game(cmd) => game::game(cmd),
         Command::Playbook(cmd) => playbook::playbook(cmd),
-        Command::Mcp(cmd) => mcp::mcp(cmd),
         Command::Judge(args) => judge::judge(&args),
         Command::Dev(DevCmd::Puzzles {
             db,

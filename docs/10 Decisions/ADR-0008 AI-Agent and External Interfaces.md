@@ -1,11 +1,13 @@
 ---
 type: adr
-status: accepted
+status: superseded
 tags: [adr, interfaces, agents]
-updated: 2026-10-27
+updated: 2026-12-09
 ---
 
 # ADR-0008: AI-Agent and External Interfaces
+
+> Superseded 2026-12-09 by [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]]: the MCP server, agent docs and the Python/WASM packages are gone. The protocol, the library API and the CLI stay.
 
 ## Context
 The user asked for the best methods to be researched. See [[AI-Agent Integration Research]].

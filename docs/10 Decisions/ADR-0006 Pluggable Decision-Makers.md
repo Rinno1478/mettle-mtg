@@ -16,7 +16,7 @@ The user initially put AI opponents out of scope, then clarified that **the main
 Four policy kinds live in scope, in separate crates from the rules core, behind one `Policy` interface:
 - **A. Baselines** (random, greedy, passive, scripted): [[A - Baseline Policies]]
 - **B. AI-authored playbooks** (sandboxed scripts): [[B - Playbooks]]
-- **C. Live LLM decisions** (spot checks): [[C - LLM Live Decisions]]
+- **C. Live LLM decisions** (spot checks): [[C - LLM Live Decisions]] (removed 2026-12-09, see [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]])
 - **D. Generic search AI** (ISMCTS): [[D - Search AI]]
 
 They are composable per seat, per decision kind, and per condition ([[Policy Composition]]).

@@ -9,7 +9,7 @@ Crate and packages: `kiln-mtg` (crates.io, PyPI, npm). CLI binary: `kiln`.
 
 ## Status
 
-**Milestone M11 (full card pool) is done on its proxy measure.** The N-player Commander engine runs 402 verified real cards (every card in the four test decks and the original Kinnan list, 81% of the Game Changers, 93% of EDHREC's top 100); `kiln data coverage --dashboard` reports the rest. The simulation lab runs declarative experiments (`kiln sim run spec.yaml`) and reports win rates with 95% intervals, game shape, mulligans, per-card statistics, A/B comparisons and validity warnings. Decks can be piloted by AI-written Rhai playbooks, and agents drive everything through an MCP server (`kiln mcp serve`) or the CLI; see [docs/agents/AGENT_GUIDE.md](docs/agents/AGENT_GUIDE.md). Decks can also be piloted by a search AI (`{ kind: search }`) that looks ahead with sampled games. All scope, research, architecture and decisions live in the Obsidian vault under [`docs/`](docs/00%20Home.md). Start at **[docs/00 Home.md](docs/00%20Home.md)**.
+**Milestone M11 (full card pool) is done on its proxy measure.** The N-player Commander engine runs 402 verified real cards (every card in the four test decks and the original Kinnan list, 81% of the Game Changers, 93% of EDHREC's top 100); `kiln data coverage --dashboard` reports the rest. The simulation lab runs declarative experiments (`kiln sim run spec.yaml`) and reports win rates with 95% intervals, game shape, mulligans, per-card statistics, A/B comparisons and validity warnings. Decks can be piloted by AI-written Rhai playbooks, and agents drive everything through the CLI (see the `kiln-sim` skill in `.claude/skills/`). Decks can also be piloted by a search AI (`{ kind: search }`) that looks ahead with sampled games. All scope, research, architecture and decisions live in the Obsidian vault under [`docs/`](docs/00%20Home.md). Start at **[docs/00 Home.md](docs/00%20Home.md)**.
 
 ## Quick start
 
@@ -42,8 +42,8 @@ Cards are `verified` (hand-written definitions checked by scenarios), `parsed` (
 
 - **A rules-exact engine** written in Rust. Illegal actions are impossible to take, and every choice the Comprehensive Rules give a player is exposed and can be controlled, including trigger ordering, replacement ordering, targets, modes, X, and mana payment.
 - **Commander-first.** It is built for N players from day one, with cEDH 4-player pods as the headline use case.
-- **A simulation lab.** Experiments are seeded and parallel, use pluggable player policies (baseline, AI-authored playbooks, search AI, live LLM), and produce flag-controlled metrics.
-- **Agent-first interfaces.** An MCP server, a CLI with JSON output, and a Rust library, plus Python and WASM later.
+- **A simulation lab.** Experiments are seeded and parallel, use pluggable player policies (baseline, AI-authored playbooks, search AI), and produce flag-controlled metrics.
+- **Agent-first interfaces.** A CLI with JSON output and a Rust library.
 - **Also a rules judge.** You can set up a board, step through actions, and get explanations that cite CR rule numbers.
 
 ## What this is not

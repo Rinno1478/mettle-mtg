@@ -1,11 +1,13 @@
 ---
 type: design
-status: draft
+status: superseded
 tags: [policies, llm, agents]
-updated: 2026-10-22
+updated: 2026-12-09
 ---
 
 # C: LLM Live Decisions
+
+> Superseded 2026-12-09 by [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]]. The MCP server, the llm policy and live play were removed; this note is kept as history.
 
 ## Concept
 An LLM answers each decision for a seat. It's an *external* policy driven through the [[MCP Server Tool Catalog]] live toolset (`kiln_live_start` / `kiln_live_decide` / `kiln_live_view`), or a built-in adapter that calls an LLM API directly.

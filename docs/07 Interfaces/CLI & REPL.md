@@ -21,7 +21,6 @@ kiln game replay <replay-file> [--to-turn 5] [--annotate]
 kiln game inspect <run-id> <game-index>
 kiln judge <scenario.yaml> [--step] [--explain]    # interactive REPL with --step
 kiln playbook check <deck> <playbook>
-kiln mcp serve [--stdio | --http :8080]            # MCP server ([[MCP Server Tool Catalog]])
 ```
 
 ## Implemented (M7)
@@ -30,7 +29,7 @@ kiln mcp serve [--stdio | --http :8080]            # MCP server ([[MCP Server To
 - `kiln game replay <file>`: re-runs a `kiln-replay/1` file and checks it reproduces exactly (exit 5 if not). `kiln game inspect <dir> <index> [--config C] [--events N]`: plays a game of a run again with the event log and prints each seat's fate and the last events with card names.
 - `kiln judge <scenario.yaml> [-c <command>]…` (M10): the judge REPL below; `-c` runs commands without a terminal.
 - `kiln dev puzzles [--policy search|greedy]` (M9): the puzzle suite.
-- Not yet: `--detach` (with M8's MCP async pattern), `--to-turn` and `--annotate` for replays (replays carry annotations; print them with the MCP live tools or by reading the JSON).
+- Not yet: `--detach`, `--to-turn` and `--annotate` for replays (replays carry annotations; read the JSON). The MCP server was removed ([[ADR-0015 Remove MCP Server, LLM Policy and Bindings]]).
 
 ## Judge REPL (interactive)
 ```

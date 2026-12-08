@@ -15,7 +15,7 @@ updated: 2026-10-27
 
 ## The headline user story
 "Evaluate my Kinnan deck in a cEDH pod against Tymna/Kraum, Najeela and Thrasios/Tymna over 5,000 games, and tell me the win rates, how fast it wins, and which cards are pulling their weight." That request flows through these pieces:
-[[User Stories]] → [[Experiment Spec]] → [[MCP Server Tool Catalog]] → [[Policy Composition]] → [[Batch Runner & Parallelism]] → [[Metrics Catalog]] → [[Output Formats & Report Schema]]
+[[User Stories]] → [[Experiment Spec]] → [[Policy Composition]] → [[Batch Runner & Parallelism]] → [[Metrics Catalog]] → [[Output Formats & Report Schema]]
 
 ## Map of content
 | Area | Start here | What's inside |
@@ -27,9 +27,9 @@ updated: 2026-10-27
 | Rules map | [[CR to Subsystem Map]] | [[CR Structure]], [[Tricky Interactions Catalog]], [[CR Update Process]], `Rules Coverage.base` |
 | Card definitions | [[Card Definitions Problem Statement]] | Options, [[Oracle Text Corpus Analysis]], [[Evaluation Criteria]], [[Card Definition Spike Plan]] |
 | Card data | [[Card Data Sources]] | [[Ingestion Pipeline]], [[Card Data Model]], [[Legal & Licensing]] |
-| Interfaces | [[AI-Agent Integration Research]] | [[Library API]], [[CLI & REPL]], [[MCP Server Tool Catalog]], [[Python Package]], [[WASM Build]], [[Judge Tool UX]], [[Agent-Facing Docs Plan]], [[AGENT_GUIDE]] |
+| Interfaces | [[AI-Agent Integration Research]] | [[Library API]], [[CLI & REPL]], [[Judge Tool UX]] (the MCP, Python and WASM notes are superseded: [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]]) |
 | Simulation | [[Simulation Harness]] | [[Experiment Spec]], [[Deck Import]], [[Batch Runner & Parallelism]], [[Metrics Catalog]], [[Output Formats & Report Schema]], [[Reproducibility]], [[Validity & Caveats]] |
-| Players & policies | [[Policy Interface]] | [[A - Baseline Policies]], [[B - Playbooks]], [[C - LLM Live Decisions]], [[D - Search AI]], [[Policy Composition]], [[Measuring Play Quality]] |
+| Players & policies | [[Policy Interface]] | [[A - Baseline Policies]], [[B - Playbooks]], [[D - Search AI]], [[Policy Composition]], [[Measuring Play Quality]] |
 | Testing | [[Testing Strategy]] | [[CR-Cited Scenario Tests]], [[Scenario File Format]], [[Golden Replays]], [[Invariants & Property Tests]], [[Fuzzing via Random Play]] |
 | Roadmap | [[Roadmap]] | Milestones M0–M12, [[Curated cEDH Core Pool]] |
 | Decisions | [[ADR Index]] | ADR-0001 … ADR-0013 |

@@ -1,11 +1,13 @@
 ---
 type: design
-status: draft
+status: superseded
 tags: [interfaces, mcp, agents]
-updated: 2026-10-27
+updated: 2026-12-09
 ---
 
 # MCP Server Tool Catalog (draft)
+
+> Superseded 2026-12-09 by [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]]. The MCP server, the llm policy and live play were removed; this note is kept as history.
 
 These are workflow-shaped and namespaced `kiln_*` tools, served by `kiln mcp serve` as the `kiln` MCP server ([[AI-Agent Integration Research]]). The target is **≤ 10 tools** for the core server. Live-play tools sit behind a separate toolset flag so they don't spend context when unused.
 

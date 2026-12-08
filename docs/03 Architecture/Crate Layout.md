@@ -26,7 +26,7 @@ kiln-sim         ← experiment specs, seating, batch runner, metrics, reports, 
   ▲
 kiln-protocol    ← serde JSON schema for decisions/choices/views/specs/reports (+ JSON Schema export)
   ▲
-kiln-mtg  kiln-mcp  kiln-py  kiln-wasm   ← interface binaries/bindings (thin)
+kiln-mtg         ← the CLI binary (thin)
 
 kiln-testkit     ← scenario file loader, assertion helpers, golden replay runner, fuzz harness
                    (dev-dependency of engine/cards/sim)
@@ -44,9 +44,6 @@ kiln-testkit     ← scenario file loader, assertion helpers, golden replay runn
 | `kiln-search` | lib | — | M9 |
 | `kiln-protocol` | lib | `serde`, `schemars` | M7 |
 | `kiln-mtg` | bin | `clap` | M2 → M7 |
-| `kiln-mcp` | bin | `rmcp` (official MCP Rust SDK), `tokio` | M8 |
-| `kiln-py` | cdylib | `pyo3`, `maturin` | M12 |
-| `kiln-wasm` | cdylib | `wasm-bindgen`, `tsify` | M12 |
 | `kiln-testkit` | lib (dev) | `proptest`, `insta` | M1 |
 
 **Naming:** every crate uses the `kiln-` prefix. `kiln-core` and `kiln-cli` were already taken on crates.io, so the primitives crate is `kiln-types` and the CLI crate is `kiln-mtg`, which is also the crate users install (`cargo install kiln-mtg` gives the `kiln` binary). See [[ADR-0013 Project Name]].
@@ -80,8 +77,8 @@ Deck import landed in `kiln-sim` as this note says. If it stays CLI-only through
 
 ## Rules
 - **The engine doesn't know specific card names.** Card behaviour arrives only through the IR. The one exception is rules that name cards: the CR names a few, and some cards reference others by name, which goes through IR filters.
-- **Policies use only `kiln-engine`'s public API.** That keeps the API honest, because bots, the LLM bridge, and third-party users all hold the same capabilities.
-- **Interfaces are thin.** Business logic lives in `kiln-sim` and `kiln-engine` so that MCP, CLI, Python and WASM behave identically.
+- **Policies use only `kiln-engine`'s public API.** That keeps the API honest, because bots and third-party users all hold the same capabilities.
+- **Interfaces are thin.** Business logic lives in `kiln-sim` and `kiln-engine` so that every interface behaves identically. (`kiln-mcp`, `kiln-py` and `kiln-wasm` were removed: [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]].)
 - **Feature flags** cover heavy optional dependencies (parquet, network ingestion).
 
 ## Open questions
