@@ -92,8 +92,6 @@ pub struct ManaAbilityDef {
 }
 
 /// One compiled face. Types and subtypes are small integers; names are ids.
-// Fields beyond the lands-only needs are read by later tasks.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaceDef {
     pub(crate) name: NameId,
@@ -162,14 +160,13 @@ impl CardDef {
 
 /// The definitions in play in one game: the decks' cards (sorted, no
 /// duplicates) and each seat's deck size.
-// Used by the game state in later tasks.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GameCards {
     defs: BTreeSet<DefId>,
     deck_sizes: Vec<usize>,
 }
 
+// Queried by the game's rules in later tasks.
 #[allow(dead_code)]
 impl GameCards {
     pub(crate) fn from_decks(decks: &[Vec<DefId>]) -> GameCards {

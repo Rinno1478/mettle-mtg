@@ -1,0 +1,248 @@
+//! Per-player state: life, status, mana pool, and the elimination record.
+
+use serde::{Deserialize, Serialize};
+
+use crate::card::ManaBag;
+use crate::ids::PlayerId;
+
+/// Why a player lost (CR 104.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LossReason {
+    /// CR 104.3b
+    ZeroLife,
+    /// CR 104.3c
+    DrewFromEmptyLibrary,
+    /// CR 104.3d
+    Poison,
+    /// CR 903.10a
+    CommanderDamage,
+    /// CR 104.3a
+    Conceded,
+    /// CR 104.3e
+    Effect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PlayerStatus {
+    Playing,
+    Lost(LossReason),
+    Won,
+}
+
+/// Mana by type, in [`crate::ManaType`] order (CR 106.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ManaPool(pub [u32; 6]);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlayerState {
+    life: i64,
+    status: PlayerStatus,
+    pool: ManaPool,
+    lands_played: u32,
+    mulligans: u32,
+    kept: bool,
+    /// Drew from an empty library since state-based actions last ran (CR 704.5b).
+    empty_draw: bool,
+}
+
+impl PlayerState {
+    fn new(life: i64) -> PlayerState {
+        PlayerState {
+            life,
+            status: PlayerStatus::Playing,
+            pool: ManaPool::default(),
+            lands_played: 0,
+            mulligans: 0,
+            kept: false,
+            empty_draw: false,
+        }
+    }
+
+    pub fn life(&self) -> i64 {
+        self.life
+    }
+    pub fn status(&self) -> PlayerStatus {
+        self.status
+    }
+    pub fn in_game(&self) -> bool {
+        self.status == PlayerStatus::Playing
+    }
+    pub fn mana_pool(&self) -> ManaPool {
+        self.pool
+    }
+    pub fn lands_played(&self) -> u32 {
+        self.lands_played
+    }
+    pub fn mulligans(&self) -> u32 {
+        self.mulligans
+    }
+    pub fn kept(&self) -> bool {
+        self.kept
+    }
+
+    pub(crate) fn add_life(&mut self, delta: i64) {
+        self.life += delta;
+    }
+    pub(crate) fn set_status(&mut self, status: PlayerStatus) {
+        self.status = status;
+    }
+    pub(crate) fn add_mana(&mut self, bag: ManaBag) {
+        for (slot, n) in self.pool.0.iter_mut().zip(bag) {
+            *slot += u32::from(n);
+        }
+    }
+    /// CR 500.4: mana empties from pools at the end of steps and phases.
+    pub(crate) fn empty_pool(&mut self) {
+        self.pool = ManaPool::default();
+    }
+    pub(crate) fn play_land(&mut self) {
+        self.lands_played += 1;
+    }
+    pub(crate) fn reset_lands(&mut self) {
+        self.lands_played = 0;
+    }
+    pub(crate) fn flag_empty_draw(&mut self) {
+        self.empty_draw = true;
+    }
+    pub(crate) fn clear_empty_draw(&mut self) {
+        self.empty_draw = false;
+    }
+    pub(crate) fn drew_from_empty(&self) -> bool {
+        self.empty_draw
+    }
+    pub(crate) fn add_mulligan(&mut self) {
+        self.mulligans += 1;
+    }
+    pub(crate) fn keep(&mut self) {
+        self.kept = true;
+    }
+}
+
+/// One player leaving the game. Players eliminated by the same check share a
+/// `group` (CR 104.3, CR 800.4: simultaneous loss).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Elimination {
+    pub player: PlayerId,
+    pub reason: LossReason,
+    pub turn: u32,
+    pub own_turn: u32,
+    pub group: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Players {
+    states: Vec<PlayerState>,
+    eliminations: Vec<Elimination>,
+    next_group: u32,
+}
+
+impl Players {
+    pub(crate) fn new(seats: usize, starting_life: i64) -> Players {
+        Players {
+            states: vec![PlayerState::new(starting_life); seats],
+            eliminations: Vec::new(),
+            next_group: 0,
+        }
+    }
+
+    pub(crate) fn get(&self, p: PlayerId) -> &PlayerState {
+        &self.states[usize::from(p.0)]
+    }
+
+    pub(crate) fn get_mut(&mut self, p: PlayerId) -> &mut PlayerState {
+        &mut self.states[usize::from(p.0)]
+    }
+
+    /// Every seat, in seat order.
+    pub(crate) fn seats(&self) -> impl Iterator<Item = PlayerId> + use<> {
+        (0..self.states.len()).map(|i| PlayerId(u8::try_from(i).unwrap_or(u8::MAX)))
+    }
+
+    pub(crate) fn eliminations(&self) -> &[Elimination] {
+        &self.eliminations
+    }
+
+    /// Records one simultaneous loss, in seat order, under a new group.
+    pub(crate) fn record(
+        &mut self,
+        losses: &[(PlayerId, LossReason)],
+        turn: u32,
+        own_turn: impl Fn(PlayerId) -> u32,
+    ) {
+        if losses.is_empty() {
+            return;
+        }
+        let group = self.next_group;
+        self.next_group += 1;
+        let mut sorted = losses.to_vec();
+        sorted.sort_by_key(|(p, _)| *p);
+        for (player, reason) in sorted {
+            self.eliminations.push(Elimination {
+                player,
+                reason,
+                turn,
+                own_turn: own_turn(player),
+                group,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
+
+    #[test]
+    fn losses_in_one_call_share_a_group() {
+        let mut ps = Players::new(3, 20);
+        ps.record(
+            &[
+                (P2, LossReason::DrewFromEmptyLibrary),
+                (P3, LossReason::DrewFromEmptyLibrary),
+            ],
+            4,
+            |_| 1,
+        );
+        ps.record(&[(P1, LossReason::Conceded)], 5, |_| 2);
+        let g: Vec<(PlayerId, u32)> = ps
+            .eliminations()
+            .iter()
+            .map(|e| (e.player, e.group))
+            .collect();
+        assert_eq!(g, vec![(P2, 0), (P3, 0), (P1, 1)]);
+    }
+
+    #[test]
+    fn mana_accumulates_and_empties() {
+        let mut ps = Players::new(2, 40);
+        ps.get_mut(P1).add_mana([1, 0, 0, 0, 0, 2]);
+        ps.get_mut(P1).add_mana([1, 0, 0, 0, 0, 0]);
+        assert_eq!(ps.get(P1).mana_pool(), ManaPool([2, 0, 0, 0, 0, 2]));
+        ps.get_mut(P1).empty_pool();
+        assert_eq!(ps.get(P1).mana_pool(), ManaPool::default());
+        assert_eq!(ps.get(P2).life(), 40);
+        assert_eq!(ps.seats().collect::<Vec<_>>(), vec![P1, P2]);
+    }
+
+    #[test]
+    fn status_and_flags() {
+        let mut ps = Players::new(2, 20);
+        let p = ps.get_mut(P1);
+        assert!(p.in_game() && !p.kept() && !p.drew_from_empty());
+        p.keep();
+        p.add_mulligan();
+        p.play_land();
+        p.flag_empty_draw();
+        p.set_status(PlayerStatus::Lost(LossReason::ZeroLife));
+        assert!(!p.in_game() && p.kept() && p.drew_from_empty());
+        assert_eq!((p.mulligans(), p.lands_played()), (1, 1));
+        p.reset_lands();
+        p.clear_empty_draw();
+        assert_eq!(p.lands_played(), 0);
+        assert!(!p.drew_from_empty());
+    }
+}

@@ -1,0 +1,222 @@
+//! Turn structure (CR 500): the turn counter, step, priority and turn order.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{PlayerId, TurnId};
+
+/// A step of the turn (CR 501 to 514). Main phases count as one step each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Step {
+    Untap,
+    Upkeep,
+    Draw,
+    PrecombatMain,
+    BeginCombat,
+    DeclareAttackers,
+    DeclareBlockers,
+    FirstStrikeDamage,
+    CombatDamage,
+    EndCombat,
+    PostcombatMain,
+    End,
+    Cleanup,
+}
+
+impl Step {
+    pub fn is_main(self) -> bool {
+        matches!(self, Step::PrecombatMain | Step::PostcombatMain)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TurnState {
+    seats: u8,
+    number: u32,
+    active: PlayerId,
+    starting: PlayerId,
+    step: Step,
+    priority: Option<PlayerId>,
+    passes: u32,
+    own_turns: Vec<u32>,
+    /// Owner of the last regular (not extra) turn, once there is one.
+    regular_owner: Option<PlayerId>,
+    /// Extra turns still to take, last in first out (CR 500.7).
+    extra: Vec<PlayerId>,
+}
+
+impl TurnState {
+    pub(crate) fn new(seats: usize) -> TurnState {
+        TurnState {
+            seats: u8::try_from(seats).unwrap_or(u8::MAX),
+            number: 0,
+            active: PlayerId(0),
+            starting: PlayerId(0),
+            step: Step::Untap,
+            priority: None,
+            passes: 0,
+            own_turns: vec![0; seats],
+            regular_owner: None,
+            extra: Vec::new(),
+        }
+    }
+
+    pub fn number(&self) -> u32 {
+        self.number
+    }
+    pub fn id(&self) -> TurnId {
+        TurnId(self.number)
+    }
+    pub fn active(&self) -> PlayerId {
+        self.active
+    }
+    pub fn starting_player(&self) -> PlayerId {
+        self.starting
+    }
+    pub fn step(&self) -> Step {
+        self.step
+    }
+    pub fn priority(&self) -> Option<PlayerId> {
+        self.priority
+    }
+    /// Turns this player has started.
+    pub fn own_turns(&self, p: PlayerId) -> u32 {
+        self.own_turns.get(usize::from(p.0)).copied().unwrap_or(0)
+    }
+
+    /// CR 103.1: the starting player takes the first regular turn.
+    pub(crate) fn set_starting(&mut self, p: PlayerId) {
+        self.starting = p;
+        self.regular_owner = None;
+    }
+
+    pub(crate) fn begin(&mut self, next: PlayerId) {
+        self.number += 1;
+        self.active = next;
+        self.step = Step::Untap;
+        self.priority = None;
+        self.passes = 0;
+        if let Some(n) = self.own_turns.get_mut(usize::from(next.0)) {
+            *n += 1;
+        }
+    }
+
+    pub(crate) fn set_step(&mut self, step: Step) {
+        self.step = step;
+    }
+    pub(crate) fn set_priority(&mut self, p: Option<PlayerId>) {
+        self.priority = p;
+    }
+    pub(crate) fn passes(&self) -> u32 {
+        self.passes
+    }
+    pub(crate) fn add_pass(&mut self) {
+        self.passes += 1;
+    }
+    pub(crate) fn reset_passes(&mut self) {
+        self.passes = 0;
+    }
+
+    /// CR 500.7: an extra turn is taken right after the current one, the last
+    /// created first.
+    pub(crate) fn push_extra_turn(&mut self, p: PlayerId) {
+        self.extra.push(p);
+    }
+
+    /// Who takes the next turn: the newest extra turn whose owner is still in
+    /// the game, else the next regular turn in seat order (CR 800.4k skips
+    /// players who left). `None` if nobody is in the game.
+    pub(crate) fn next_turn_owner(
+        &mut self,
+        in_game: impl Fn(PlayerId) -> bool,
+    ) -> Option<PlayerId> {
+        while let Some(p) = self.extra.pop() {
+            if in_game(p) {
+                return Some(p);
+            }
+        }
+        let n = usize::from(self.seats);
+        let first = match self.regular_owner {
+            None => usize::from(self.starting.0),
+            Some(p) => usize::from(p.0) + 1,
+        };
+        let found = (0..n)
+            .map(|k| PlayerId(u8::try_from((first + k) % n).unwrap_or(0)))
+            .find(|p| in_game(*p))?;
+        self.regular_owner = Some(found);
+        Some(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
+    const P4: PlayerId = PlayerId(3);
+
+    #[test]
+    fn regular_turns_skip_players_who_left() {
+        // CR 800.4k
+        let mut t = TurnState::new(3);
+        t.set_starting(P1);
+        assert_eq!(t.next_turn_owner(|_| true), Some(P1));
+        t.begin(P1);
+        assert_eq!(t.next_turn_owner(|p| p != P2), Some(P3));
+    }
+
+    #[test]
+    fn extra_turns_are_last_in_first_out_then_regular_order_resumes() {
+        // CR 500.7
+        let mut t = TurnState::new(4);
+        t.set_starting(P1);
+        assert_eq!(t.next_turn_owner(|_| true), Some(P1));
+        t.begin(P1);
+        t.push_extra_turn(P3);
+        t.push_extra_turn(P2);
+        let mut order = Vec::new();
+        for _ in 0..3 {
+            let p = t.next_turn_owner(|_| true).unwrap_or(P4);
+            order.push(p);
+            t.begin(p);
+        }
+        assert_eq!(order, vec![P2, P3, P2]);
+    }
+
+    #[test]
+    fn own_turns_count_started_turns() {
+        let mut t = TurnState::new(2);
+        for p in [P1, P2, P1] {
+            t.begin(p);
+        }
+        assert_eq!(
+            (t.own_turns(P1), t.own_turns(P2), t.number(), t.id()),
+            (2, 1, 3, TurnId(3))
+        );
+    }
+
+    #[test]
+    fn extra_turns_of_players_who_left_are_dropped_and_nobody_left_is_none() {
+        let mut t = TurnState::new(2);
+        t.set_starting(P1);
+        t.push_extra_turn(P2);
+        assert_eq!(t.next_turn_owner(|p| p == P1), Some(P1));
+        assert_eq!(t.next_turn_owner(|_| false), None);
+    }
+
+    #[test]
+    fn begin_resets_step_priority_and_passes() {
+        let mut t = TurnState::new(2);
+        t.set_step(Step::End);
+        t.set_priority(Some(P2));
+        t.add_pass();
+        assert_eq!(t.passes(), 1);
+        t.begin(P2);
+        assert_eq!(
+            (t.step(), t.priority(), t.passes(), t.active()),
+            (Step::Untap, None, 0, P2)
+        );
+        assert!(Step::PostcombatMain.is_main() && !Step::End.is_main());
+    }
+}

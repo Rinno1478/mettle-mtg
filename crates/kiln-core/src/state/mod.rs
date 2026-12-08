@@ -1,0 +1,174 @@
+//! The game's value: every part that decides what happens next. `GameState`
+//! derives `Hash` over its parts, so a new field is hashed by default and
+//! cannot be forgotten. What is not part of the value lives in the `Runtime`.
+
+// The parts are read and written by the tasks that follow (E1 Tasks 4 to 8).
+#![allow(dead_code, unused_imports)]
+
+mod commander;
+mod continuous;
+mod objects;
+mod players;
+mod procedure;
+mod stack;
+mod triggers;
+mod turn;
+mod zones;
+
+use crate::ids::{ObjectId, PlayerId};
+use crate::options::GameRules;
+use crate::rng::GameRng;
+
+pub(crate) use commander::Commanders;
+pub(crate) use continuous::Continuous;
+pub(crate) use objects::Objects;
+pub use objects::{FaceState, GameObject, Knowledge};
+pub(crate) use players::Players;
+pub use players::{Elimination, LossReason, ManaPool, PlayerState, PlayerStatus};
+pub(crate) use procedure::Procedure;
+pub use procedure::{AbortReason, DrawReason, GameResult};
+pub(crate) use stack::Stack;
+pub(crate) use triggers::Triggers;
+pub use turn::{Step, TurnState};
+pub use zones::ZoneId;
+pub(crate) use zones::{Place, Zones};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GameState {
+    rules: GameRules,
+    objects: Objects,
+    zones: Zones,
+    stack: Stack,
+    turn: TurnState,
+    players: Players,
+    continuous: Continuous,
+    triggers: Triggers,
+    commander: Commanders,
+    procedure: Procedure,
+}
+
+impl GameState {
+    /// The only constructor: an empty game for `seats` players.
+    pub(crate) fn new(rules: GameRules, seats: usize, rng: GameRng) -> GameState {
+        let players = Players::new(seats, rules.starting_life);
+        GameState {
+            rules,
+            objects: Objects::default(),
+            zones: Zones::new(seats),
+            stack: Stack::default(),
+            turn: TurnState::new(seats),
+            players,
+            continuous: Continuous::default(),
+            triggers: Triggers,
+            commander: Commanders,
+            procedure: Procedure::new(rng),
+        }
+    }
+
+    pub fn rules(&self) -> &GameRules {
+        &self.rules
+    }
+
+    pub fn player_count(&self) -> usize {
+        self.players.seats().count()
+    }
+
+    pub fn player(&self, p: PlayerId) -> &PlayerState {
+        self.players.get(p)
+    }
+
+    pub fn turn(&self) -> &TurnState {
+        &self.turn
+    }
+
+    pub fn zone(&self, z: ZoneId) -> &[ObjectId] {
+        self.zones.list(z)
+    }
+
+    pub fn zone_of(&self, id: ObjectId) -> Option<ZoneId> {
+        self.zones.zone_of(id)
+    }
+
+    pub fn object(&self, id: ObjectId) -> Option<&GameObject> {
+        self.objects.get(id)
+    }
+
+    pub fn result(&self) -> Option<&GameResult> {
+        self.procedure.result()
+    }
+
+    pub fn eliminations(&self) -> &[Elimination] {
+        self.players.eliminations()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::Game;
+    use crate::hash::{STATE_HASH_VERSION, stable_hash};
+    use crate::ids::DefId;
+    use crate::options::GameOptions;
+    use crate::testing;
+
+    const P1: PlayerId = PlayerId(0);
+
+    fn fresh() -> GameState {
+        GameState::new(GameRules::default(), 3, GameRng::new(1))
+    }
+
+    #[test]
+    fn a_new_state_is_empty() {
+        let s = fresh();
+        assert_eq!(s.player_count(), 3);
+        assert_eq!(s.player(P1).life(), 20);
+        assert_eq!((s.turn().number(), s.turn().step()), (0, Step::Untap));
+        assert!(s.result().is_none() && s.eliminations().is_empty());
+        assert!(s.zone(ZoneId::Battlefield).is_empty() && s.stack.is_empty());
+    }
+
+    #[test]
+    fn hash_covers_every_subsystem_but_not_the_runtime() {
+        let mut s = fresh();
+        let mut seen = vec![stable_hash(&s)];
+        let mut changed = |s: &GameState, what: &str| {
+            let h = stable_hash(s);
+            assert!(!seen.contains(&h), "{what} did not change the hash");
+            seen.push(h);
+        };
+
+        s.players.get_mut(P1).add_life(-3);
+        changed(&s, "players");
+        let id = s
+            .objects
+            .alloc(GameObject::new(DefId(0), P1, P1, 0, Knowledge::default()));
+        changed(&s, "objects");
+        s.zones.insert(id, ZoneId::Hand(P1), Place::Top);
+        changed(&s, "zones");
+        s.turn.begin(P1);
+        changed(&s, "turn");
+        s.continuous.next_timestamp();
+        changed(&s, "continuous");
+        s.procedure.rng_mut().next_u64();
+        changed(&s, "procedure rng");
+        s.procedure.set_result(GameResult::Draw {
+            reason: DrawReason::AllLost,
+            turn: 1,
+        });
+        changed(&s, "procedure result");
+
+        // The runtime is not part of the value.
+        let mut game = Game::from_parts(
+            s,
+            testing::lands(),
+            &vec![vec![DefId(0)]; 3],
+            GameOptions::default(),
+        );
+        let before = game.state_hash();
+        assert_eq!(before, stable_hash(&(STATE_HASH_VERSION, game.state())));
+        game.runtime_mut().options_mut().log_events = true;
+        game.runtime_mut().count_decision();
+        assert_eq!(game.runtime_mut().decisions_applied(), 1);
+        assert_eq!(game.state_hash(), before);
+    }
+}

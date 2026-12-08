@@ -21,7 +21,9 @@ pub struct TurnId(pub u32);
 pub struct DecisionId(pub u64);
 
 /// A set of seats (up to 8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct PlayerSet(u8);
 
 impl PlayerSet {
