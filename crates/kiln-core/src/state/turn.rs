@@ -83,9 +83,12 @@ impl TurnState {
         self.own_turns.get(usize::from(p.0)).copied().unwrap_or(0)
     }
 
-    /// CR 103.1: the starting player takes the first regular turn.
+    /// CR 103.1: the starting player takes the first regular turn. Until a
+    /// turn begins there is no active player (CR 102.1); like the old engine,
+    /// the starting player is shown as active meanwhile.
     pub(crate) fn set_starting(&mut self, p: PlayerId) {
         self.starting = p;
+        self.active = p;
         self.regular_owner = None;
     }
 
@@ -203,6 +206,15 @@ mod tests {
         t.push_extra_turn(P2);
         assert_eq!(t.next_turn_owner(|p| p == P1), Some(P1));
         assert_eq!(t.next_turn_owner(|_| false), None);
+    }
+
+    #[test]
+    fn before_the_first_turn_the_starting_player_is_shown_as_active() {
+        // No turn has begun (CR 102.1 names no active player yet); like the
+        // old engine, the game shows the starting player (CR 103.1).
+        let mut t = TurnState::new(3);
+        t.set_starting(P3);
+        assert_eq!((t.number(), t.active(), t.starting_player()), (0, P3, P3));
     }
 
     #[test]
