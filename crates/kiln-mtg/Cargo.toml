@@ -20,6 +20,7 @@ kiln-cards.workspace = true
 kiln-types.workspace = true
 kiln-data = { workspace = true, default-features = false }
 kiln-engine.workspace = true
+kiln-parity.workspace = true
 kiln-policy.workspace = true
 kiln-sim.workspace = true
 kiln-protocol.workspace = true

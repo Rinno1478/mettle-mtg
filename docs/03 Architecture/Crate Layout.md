@@ -2,7 +2,7 @@
 type: architecture
 status: accepted-in-part
 tags: [architecture, rust, crates]
-updated: 2026-10-22
+updated: 2026-12-09
 ---
 
 # Crate Layout (proposed)
@@ -38,6 +38,8 @@ kiln-testkit     ← scenario file loader, assertion helpers, golden replay runn
 | `kiln-data` | lib + bin | `serde_json`, `reqwest` (blocking) or `ureq`, `flate2`, `bincode`/`rkyv` | M1 |
 | `kiln-cards` | lib | `nom` or `winnow` (if parser front-end), `serde` | M3 |
 | `kiln-engine` | lib | `rand_chacha`, `slotmap` or `rpds`/`im` (benchmark), `smallvec` | M2 |
+| `kiln-core` | lib | `kiln-types`, `kiln-cards`, `rand_chacha`, `rand_core`, `serde`, `smallvec`, `thiserror` (not `kiln-data`, not `kiln-engine`) | E1 |
+| `kiln-parity` | lib | `kiln-core`, `kiln-engine`, `kiln-policy`, `rayon` | E1 |
 | `kiln-policy` | lib | — | M2 |
 | `kiln-sim` | lib | `rayon`, `arrow`/`parquet` (optional feature), `statrs` | M7 |
 | `kiln-playbook` | lib | `rhai` (sandboxed) | M8 |
@@ -88,3 +90,7 @@ Deck import landed in `kiln-sim` as this note says. If it stays CLI-only through
 
 ## Related
 [[Architecture Overview]] · [[Rust Ecosystem]]
+
+## New engine core (engine plan E1)
+
+`kiln-core` is the engine's rewrite, built beside `kiln-engine` ([[ADR-0016 New Engine Core (kiln-core)]], proposed; design in `docs/superpowers/specs/2026-12-09-engine-core-design.md`). It depends only on `kiln-types` and `kiln-cards` among the workspace crates, never on `kiln-data` or `kiln-engine`. `kiln-parity` depends on both engines and the old random policy and runs them in lockstep ([[Testing Strategy]]). At the switch every crate moves to `kiln-core`, and `kiln-engine` and `kiln-parity` are deleted.

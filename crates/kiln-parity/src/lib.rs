@@ -5,6 +5,7 @@
 pub mod cards;
 pub mod decks;
 pub mod known;
+pub mod report;
 pub mod run;
 pub mod snapshot;
 pub mod suite;

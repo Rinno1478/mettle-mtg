@@ -205,6 +205,9 @@ enum DevCmd {
     },
     /// Fuzz the engine with random-policy games (M2 exit criterion).
     Fuzz(FuzzArgs),
+    /// Run the old engine and kiln-core side by side, decision by decision.
+    /// Exit code 1 if any divergence is unexplained, 2 for unknown names.
+    Parity(ParityArgs),
     /// Measure the M3 card-definition spike: parser coverage, renderer lint, phase.rs comparison.
     CardSpike {
         #[arg(long, default_value_t = 1000)]
@@ -223,6 +226,27 @@ enum DevCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Debug, Args)]
+struct ParityArgs {
+    /// `e1` (3,740 lands-only games) or `smoke`.
+    #[arg(long, default_value = "e1")]
+    suite: String,
+    /// Worker threads (default: all cores).
+    #[arg(long)]
+    threads: Option<usize>,
+    /// Run only this configuration.
+    #[arg(long)]
+    only: Option<String>,
+    /// With `--only`: run only this game (it keeps its seed).
+    #[arg(long)]
+    game: Option<u64>,
+    /// How many divergences to print in full.
+    #[arg(long, default_value_t = 10)]
+    show: usize,
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -370,6 +394,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             json,
         }) => cr_check(&cr, &paths, require, json),
         Command::Dev(DevCmd::Fuzz(args)) => fuzz(&args),
+        Command::Dev(DevCmd::Parity(args)) => parity(&args),
         Command::Sim(cmd) => sim::sim(cmd),
         Command::Game(cmd) => game::game(cmd),
         Command::Playbook(cmd) => playbook::playbook(cmd),
@@ -526,6 +551,44 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 mod spike;
+
+fn parity(a: &ParityArgs) -> Result<ExitCode> {
+    use kiln_parity::{cards::land_sets, report, suite};
+
+    let configs = match a.suite.as_str() {
+        "e1" => suite::e1(),
+        "smoke" => suite::smoke(),
+        other => {
+            eprintln!("unknown suite {other} (e1 or smoke)");
+            return Ok(ExitCode::from(2));
+        }
+    };
+    let configs = match suite::select(configs, a.only.as_deref(), a.game) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return Ok(ExitCode::from(2));
+        }
+    };
+    let cards = land_sets().map_err(|e| anyhow::anyhow!(e))?;
+    let started = Instant::now();
+    let result = suite::run_suite(&cards, &configs, a.threads);
+    let secs = started.elapsed().as_secs_f64();
+    if a.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report::render_json(&result, &a.suite))?
+        );
+    } else {
+        print!("{}", report::render_text(&result, &a.suite, a.show));
+    }
+    eprintln!("elapsed: {secs:.1}s");
+    Ok(if result.unexplained() == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
 
 fn fuzz(a: &FuzzArgs) -> Result<ExitCode> {
     use std::sync::Arc;

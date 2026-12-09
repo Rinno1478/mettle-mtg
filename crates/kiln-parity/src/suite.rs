@@ -26,6 +26,9 @@ pub struct Config {
     pub checks: bool,
     pub games: u64,
     pub seed: u64,
+    /// The number of the first game: game `index` is game `first_game +
+    /// index` of the full set (so a single game picked out keeps its seed).
+    pub first_game: u64,
 }
 
 impl Config {
@@ -40,7 +43,7 @@ impl Config {
             keep_permille: self.keep_permille,
             concede_permille: self.concede_permille,
             checks: self.checks,
-            seed: game_seed(self.seed, index),
+            seed: game_seed(self.seed, self.first_game + index),
         }
     }
 }
@@ -178,9 +181,87 @@ pub fn smoke() -> Vec<Config> {
                 checks: true,
                 games,
                 seed: splitmix64(0x2026_1209 ^ i as u64),
+                first_game: 0,
             },
         )
         .collect()
+}
+
+/// The E1 gate: 80 configurations, 3,740 lands-only games. `x100` is the size
+/// of a Commander game (100 cards, 40 life) without commander objects. Every
+/// configuration has `checks` on; configuration `i` gets the seed
+/// `splitmix64(0x2026_1209 ^ i)`.
+pub fn e1() -> Vec<Config> {
+    /// (label, deck size, life, turn limit)
+    const DECKS: [(&str, usize, i64, u32); 3] = [
+        ("c40", 40, 20, 200),
+        ("x100", 100, 40, 500),
+        ("s60", 60, 20, 30),
+    ];
+    // (label, players, deck size, life, turn limit, pass, keep, concede, games)
+    type Row = (&'static str, usize, usize, i64, u32, u64, u64, u64, u64);
+    let mut rows: Vec<Row> = Vec::new();
+    for players in 2..=5 {
+        for (deck, size, life, limit) in DECKS {
+            for pass in [500, 800, 950] {
+                for concede in [0, 2] {
+                    rows.push((deck, players, size, life, limit, pass, 700, concede, 50));
+                }
+            }
+        }
+    }
+    for players in 2..=5 {
+        rows.push(("t5", players, 5, 20, 10, 500, 850, 0, 10));
+    }
+    for players in 2..=5 {
+        rows.push(("c40", players, 40, 20, 200, 800, 0, 0, 25));
+    }
+    rows.into_iter()
+        .enumerate()
+        .map(
+            |(i, (deck, players, deck_size, life, turns, pass, keep, concede, games))| Config {
+                name: format!("p{players}-{deck}-pass{pass}-keep{keep}-concede{concede}"),
+                players,
+                deck_size,
+                starting_life: life,
+                max_turns: turns,
+                pass_permille: pass,
+                keep_permille: keep,
+                concede_permille: concede,
+                checks: true,
+                games,
+                seed: splitmix64(0x2026_1209 ^ i as u64),
+                first_game: 0,
+            },
+        )
+        .collect()
+}
+
+/// Narrows `configs` to the one named `only` and, with `game`, to that single
+/// game (which keeps its seed, see [`Config::first_game`]). `game` needs
+/// `only`; unknown names and games past the end are errors.
+pub fn select(
+    configs: Vec<Config>,
+    only: Option<&str>,
+    game: Option<u64>,
+) -> Result<Vec<Config>, String> {
+    let Some(only) = only else {
+        return match game {
+            Some(_) => Err("--game needs --only".to_owned()),
+            None => Ok(configs),
+        };
+    };
+    let Some(mut config) = configs.into_iter().find(|c| c.name == only) else {
+        return Err(format!("no configuration named {only}"));
+    };
+    if let Some(g) = game {
+        if g >= config.games {
+            return Err(format!("{only} has {} games, no game {g}", config.games));
+        }
+        config.first_game = g;
+        config.games = 1;
+    }
+    Ok(vec![config])
 }
 
 /// Runs every game of every configuration, on `threads` threads (rayon's
@@ -194,7 +275,7 @@ pub fn run_suite(cards: &CardSets, configs: &[Config], threads: Option<usize>) -
         jobs.par_iter()
             .map(|(c, i)| GameEntry {
                 config: c.name.clone(),
-                index: *i,
+                index: c.first_game + *i,
                 report: run_game(cards, &c.spec(*i), &[]),
             })
             .collect()

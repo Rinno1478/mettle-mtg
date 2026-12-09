@@ -10,6 +10,7 @@
 - `tests/scenarios/*.yaml` are CR-cited rules scenarios on synthetic cards (format: `docs/08 Testing/Scenario File Format.md`); `tests/golden/*.json` are golden replays (re-bless with `KILN_BLESS=1 cargo test -p kiln-sim --test golden` and say why).
 - `tests/fixtures/` holds **synthetic** card fixtures (`cards-mini.jsonl` in Scryfall's shape; `synthetic-ir-cards.yaml`, made-up IR cards for engine tests) and decklists. Real card data stays in `data/cache/` (gitignored).
 - Experiments: `kiln-protocol` holds the wire formats (`kiln-spec/1`, `kiln-report/1`, game records; JSON Schemas in `crates/kiln-protocol/schemas/`, re-bless with `KILN_BLESS=1 cargo test -p kiln-protocol --test schemas`). `kiln-sim::experiment` resolves decks, plays games, checkpoints `runs/<name>/games.jsonl` and builds reports from those records. `runs/` is gitignored.
+- New engine core (in progress): `crates/kiln-core` is the rewrite of the engine's core (design `docs/superpowers/specs/2026-12-09-engine-core-design.md`, ADR-0016 proposed). It sits beside `kiln-engine` until the switch; E1 covers lands-only games. `crates/kiln-parity` runs both engines in lockstep and compares them decision by decision (known differences in `crates/kiln-parity/src/known.rs`); it goes away with `kiln-engine` at the switch.
 - Search AI: `crates/kiln-search` (SO-ISMCTS, ADR-0014), determinization in `crates/kiln-engine/src/determinize.rs`, puzzles in `tests/puzzles/` (`kiln_testkit::puzzle`).
 - Agents: `crates/kiln-playbook` (Rhai playbooks), `.claude/skills/kiln-sim/`. The MCP server, the llm policy, live play and the Python/WASM crates were removed (ADR-0015).
 - `tools/corpus-analysis/` has Python scripts for Oracle-text statistics. Run them with `python3 -I`.
@@ -35,6 +36,7 @@ cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all --check
 ./target/release/kiln dev cr-check      # every `CR x.y` citation in docs/ and crates/ must exist in the CR
 ./target/release/kiln data build --input docs/_external/oracle-cards.jsonl.gz --source-date 2026-10-20
 ./target/release/kiln deck check tests/fixtures/decks/kinnan.txt --json
+./target/release/kiln dev parity --suite e1 --threads 22   # old engine vs kiln-core, decision by decision (E1: lands-only games)
 ./target/release/kiln dev fuzz --games 10000 --invariants --views --replay-every 100   # engine fuzzing (--verified / --library for real cards; --commander, --concede N)
 ./target/release/kiln dev fuzz --verified --decks tests/fixtures/decks/{kinnan-verified,thrasios-tymna,najeela,rograkh-silas}.txt --policy mixed   # real decks
 ./target/release/kiln sim run examples/specs/m6-pod.yaml --threads 2                  # an experiment (kiln-spec/1) → runs/m6-pod/report.md

@@ -791,6 +791,7 @@ dependencies = [
  "kiln-cards",
  "kiln-data",
  "kiln-engine",
+ "kiln-parity",
  "kiln-policy",
  "kiln-protocol",
  "kiln-search",
