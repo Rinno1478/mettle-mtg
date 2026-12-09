@@ -1,5 +1,6 @@
-use mettle_parity::cards::land_sets;
+use mettle_parity::cards::card_sets;
 use mettle_parity::report::render_json;
+use mettle_parity::run::DeckKind;
 use mettle_parity::suite::{e1, run_suite, select, smoke};
 
 #[test]
@@ -13,12 +14,15 @@ fn e1_has_the_planned_shape() {
         names.contains("p5-x100-pass950-keep700-concede2")
             && names.contains("p3-t5-pass500-keep850-concede0")
     );
-    assert!(c.iter().all(|c| c.checks && c.first_game == 0));
+    assert!(
+        c.iter()
+            .all(|c| c.checks && c.first_game == 0 && c.deck == DeckKind::Lands)
+    );
 }
 
 #[test]
 fn suite_reports_do_not_depend_on_the_thread_count() {
-    let cards = land_sets().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
     let one = render_json(&run_suite(&cards, &smoke(), Some(1)), "smoke");
     let three = render_json(&run_suite(&cards, &smoke(), Some(3)), "smoke");
     assert_eq!(one, three);

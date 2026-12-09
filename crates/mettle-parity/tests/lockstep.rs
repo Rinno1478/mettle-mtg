@@ -1,14 +1,14 @@
 //! Whole games in lockstep: the old engine and mettle-core with the same seeds
 //! and the old engine's AI streams (F1), stopping at the first divergence.
 
-use mettle_parity::cards::land_sets;
-use mettle_parity::run::{DivergenceKind, GameSpec, Input, run_game};
+use mettle_parity::cards::card_sets;
+use mettle_parity::run::{DeckKind, DivergenceKind, GameSpec, Input, run_game};
 use mettle_parity::snapshot::old_eliminations;
 use mettle_parity::suite::{run_suite, smoke};
 
 #[test]
 fn smoke_games_match_old_engine() {
-    let cards = land_sets().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
     let report = run_suite(&cards, &smoke(), Some(2));
     assert_eq!(report.games.len(), 24);
     assert_eq!(
@@ -75,7 +75,7 @@ fn old_eliminations_are_grouped_by_consecutive_player_lost_events() {
 
 #[test]
 fn a_scripted_game_reports_its_inputs_and_matches() {
-    let cards = land_sets().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
     // Like a p2-s60 smoke game; the script makes the starting player take a
     // mulligan at the first decision (CR 103.5), then the AI streams play on.
     let spec = GameSpec {
@@ -88,6 +88,7 @@ fn a_scripted_game_reports_its_inputs_and_matches() {
         concede_permille: 0,
         checks: true,
         seed: 7,
+        deck: DeckKind::Lands,
     };
     let report = run_game(&cards, &spec, &[Input::Choose(1)]);
     assert!(report.divergence.is_none(), "{:?}", report.divergence);
@@ -105,7 +106,7 @@ fn a_scripted_game_reports_its_inputs_and_matches() {
 
 #[test]
 fn a_refused_input_stops_the_game_with_what_reproduces_it() {
-    let cards = land_sets().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
     let spec = GameSpec {
         players: 3,
         deck_size: 40,
@@ -116,6 +117,7 @@ fn a_refused_input_stops_the_game_with_what_reproduces_it() {
         concede_permille: 0,
         checks: true,
         seed: 11,
+        deck: DeckKind::Lands,
     };
     // The first decision is a mulligan (two options): option 5 is refused by both.
     let report = run_game(&cards, &spec, &[Input::Choose(5)]);
@@ -135,7 +137,7 @@ fn a_refused_input_stops_the_game_with_what_reproduces_it() {
 
 #[test]
 fn the_same_setup_refusal_from_both_engines_is_no_divergence() {
-    let cards = land_sets().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
     for players in [1, 9] {
         let spec = GameSpec {
             players,
@@ -147,6 +149,7 @@ fn the_same_setup_refusal_from_both_engines_is_no_divergence() {
             concede_permille: 0,
             checks: true,
             seed: 3,
+            deck: DeckKind::Lands,
         };
         let report = run_game(&cards, &spec, &[]);
         assert_eq!(report.divergence, None, "{players} players");
@@ -160,10 +163,36 @@ fn the_same_setup_refusal_from_both_engines_is_no_divergence() {
 
 #[test]
 fn the_report_does_not_depend_on_the_thread_count() {
-    let cards = land_sets().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
     let configs = &smoke()[..2];
     assert_eq!(
         run_suite(&cards, configs, Some(1)),
         run_suite(&cards, configs, Some(3))
     );
+}
+
+#[test]
+fn spell_games_match_decision_by_decision() {
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
+    let mut tags = std::collections::BTreeSet::new();
+    for seed in 0..12 {
+        let spec = GameSpec {
+            players: 2 + (seed % 3) as usize,
+            deck_size: 40,
+            starting_life: 20,
+            max_turns: 60,
+            pass_permille: 300,
+            keep_permille: 700,
+            concede_permille: 0,
+            checks: true,
+            seed,
+            deck: DeckKind::Spells { land_permille: 450 },
+        };
+        let r = run_game(&cards, &spec, &[]);
+        assert!(r.divergence.is_none(), "seed {seed}: {:?}", r.divergence);
+        tags.extend(r.tags.keys().cloned());
+    }
+    for tag in ["ChooseTarget", "PayMana", "Priority"] {
+        assert!(tags.contains(tag), "{tag}: {tags:?}");
+    }
 }

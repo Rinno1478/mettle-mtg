@@ -1,6 +1,7 @@
 //! What the two engines are compared on, in the same plain form for both: the
 //! pending decision, the state (hidden zones included), and how the game
-//! ended. Objects are named by their cards' names, never by their ids.
+//! ended. Objects are named by their cards' names and their places (zone and
+//! position, [`ObjRef`]), never by their ids.
 
 use std::collections::BTreeMap;
 
@@ -22,8 +23,8 @@ pub struct DecisionSnapshot {
 }
 
 /// What a decision carries besides its labels, in one form for both engines:
-/// its numbers, and the objects its options refer to by name, in option
-/// order.
+/// its numbers, and the objects its options refer to by name and place, in
+/// option order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum DecisionDetail {
     Mulligan {
@@ -31,17 +32,15 @@ pub enum DecisionDetail {
     },
     BottomCard {
         remaining: u32,
-        cards: Vec<String>,
+        cards: Vec<ObjRef>,
     },
     Discard {
         remaining: u32,
-        cards: Vec<String>,
+        cards: Vec<ObjRef>,
     },
     Priority {
         actions: Vec<ActionSnapshot>,
     },
-    /// The casting decisions. Only `of_new` fills them so far; `of_old`
-    /// still gives `Other` for them until the snapshots are reworked.
     ChooseTarget {
         slot: u8,
         targets: Vec<Option<TargetRef>>,
@@ -56,19 +55,28 @@ pub enum DecisionDetail {
     Other,
 }
 
-/// A target: a seat, or an object by name.
+/// An object by name and place: its zone and its index in that zone's order
+/// (`gone` and 0 when it no longer exists). Two same-named cards differ.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ObjRef {
+    pub name: String,
+    pub zone: String,
+    pub index: usize,
+}
+
+/// A target: a seat, or an object by name and place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum TargetRef {
     Player(u8),
-    Object(String),
+    Object(ObjRef),
 }
 
-/// A payment plan: each activation (source by name, its mana ability's
-/// position among the face's mana abilities, the outcome), then the mana
-/// spent from the pool, W U B R G C.
+/// A payment plan: each activation (source, its mana ability's position
+/// among the face's mana abilities, the outcome), then the mana spent from
+/// the pool, W U B R G C.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlanSnapshot {
-    pub activations: Vec<(String, u8, [u8; 6])>,
+    pub activations: Vec<(ObjRef, u8, [u8; 6])>,
     pub spend: [u32; 6],
 }
 
@@ -76,57 +84,93 @@ pub struct PlanSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum StepSnapshot {
     Activate {
-        source: String,
+        source: ObjRef,
         ability: u8,
         bag: [u8; 6],
     },
     Spend(String),
 }
 
-/// An action offered at priority, its objects by name. `Activate` exists
-/// only in the old engine so far.
+/// An action offered at priority, its objects by name and place. `Activate`
+/// exists only in the old engine so far.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum ActionSnapshot {
     Pass,
-    PlayLand(String),
-    ActivateMana { source: String, ability: u8 },
-    Cast(String),
-    Activate { source: String, ability: u8 },
+    PlayLand(ObjRef),
+    ActivateMana { source: ObjRef, ability: u8 },
+    Cast(ObjRef),
+    Activate { source: ObjRef, ability: u8 },
 }
 
 impl DecisionSnapshot {
     pub fn of_old(g: &kiln_engine::Game) -> Option<Self> {
-        use kiln_engine::{Action as A, DecisionKind as K};
+        use kiln_engine::{Action as A, DecisionKind as K, ManaStep as M};
         let d = g.pending()?;
-        let names =
-            |ids: &[mettle_types::ObjectId]| ids.iter().map(|id| old_name(g, *id)).collect();
+        let refs = |ids: &[mettle_types::ObjectId]| ids.iter().map(|id| old_ref(g, *id)).collect();
         let detail = match &d.kind {
             K::Mulligan { mulligans_taken } => DecisionDetail::Mulligan {
                 mulligans_taken: *mulligans_taken,
             },
             K::BottomCard { remaining, cards } => DecisionDetail::BottomCard {
                 remaining: *remaining,
-                cards: names(cards),
+                cards: refs(cards),
             },
             K::Discard { remaining, cards } => DecisionDetail::Discard {
                 remaining: *remaining,
-                cards: names(cards),
+                cards: refs(cards),
             },
             K::Priority { actions } => DecisionDetail::Priority {
                 actions: actions
                     .iter()
                     .map(|a| match *a {
                         A::Pass => ActionSnapshot::Pass,
-                        A::PlayLand(id) => ActionSnapshot::PlayLand(old_name(g, id)),
+                        A::PlayLand(id) => ActionSnapshot::PlayLand(old_ref(g, id)),
                         A::ActivateMana { source, ability } => ActionSnapshot::ActivateMana {
-                            source: old_name(g, source),
+                            source: old_ref(g, source),
                             ability,
                         },
-                        A::Cast(id) => ActionSnapshot::Cast(old_name(g, id)),
+                        A::Cast(id) => ActionSnapshot::Cast(old_ref(g, id)),
                         A::Activate { source, ability } => ActionSnapshot::Activate {
-                            source: old_name(g, source),
+                            source: old_ref(g, source),
                             ability,
                         },
+                    })
+                    .collect(),
+            },
+            K::ChooseTarget { slot, targets, .. } => DecisionDetail::ChooseTarget {
+                slot: *slot,
+                targets: targets
+                    .iter()
+                    .map(|t| t.map(|t| old_target(g, t)))
+                    .collect(),
+            },
+            K::PayMana { plans, .. } => DecisionDetail::PayMana {
+                plans: plans
+                    .iter()
+                    .map(|plan| PlanSnapshot {
+                        activations: plan
+                            .activations
+                            .iter()
+                            .map(|&(source, ability, bag)| (old_ref(g, source), ability, bag))
+                            .collect(),
+                        spend: plan.spend,
+                    })
+                    .collect(),
+            },
+            K::ManaStep { steps, .. } => DecisionDetail::ManaStep {
+                steps: steps
+                    .iter()
+                    .map(|s| match *s {
+                        M::Activate {
+                            source,
+                            ability,
+                            bag,
+                        } => StepSnapshot::Activate {
+                            source: old_ref(g, source),
+                            ability,
+                            bag,
+                        },
+                        M::Spend(m) => StepSnapshot::Spend(m.symbol().to_owned()),
                     })
                     .collect(),
             },
@@ -146,30 +190,30 @@ impl DecisionSnapshot {
     }
 
     pub fn of_new(g: &mettle_core::Game) -> Option<Self> {
-        use mettle_core::{Action as A, DecisionKind as K};
+        use mettle_core::{Action as A, DecisionKind as K, ManaStep as M};
         let d = g.pending()?;
-        let names = |ids: &[mettle_core::ObjectId]| ids.iter().map(|id| new_name(g, *id)).collect();
+        let refs = |ids: &[mettle_core::ObjectId]| ids.iter().map(|id| new_ref(g, *id)).collect();
         let detail = match &d.kind {
             K::Mulligan { mulligans_taken } => DecisionDetail::Mulligan {
                 mulligans_taken: *mulligans_taken,
             },
             K::BottomCard { remaining, cards } => DecisionDetail::BottomCard {
                 remaining: *remaining,
-                cards: names(cards),
+                cards: refs(cards),
             },
             K::Discard { remaining, cards } => DecisionDetail::Discard {
                 remaining: *remaining,
-                cards: names(cards),
+                cards: refs(cards),
             },
             K::Priority { actions } => DecisionDetail::Priority {
                 actions: actions
                     .iter()
                     .map(|a| match *a {
                         A::Pass => ActionSnapshot::Pass,
-                        A::PlayLand(id) => ActionSnapshot::PlayLand(new_name(g, id)),
-                        A::Cast { card, .. } => ActionSnapshot::Cast(new_name(g, card)),
+                        A::PlayLand(id) => ActionSnapshot::PlayLand(new_ref(g, id)),
+                        A::Cast { card, .. } => ActionSnapshot::Cast(new_ref(g, card)),
                         A::ActivateMana { source, ability } => ActionSnapshot::ActivateMana {
-                            source: new_name(g, source),
+                            source: new_ref(g, source),
                             ability: new_ability_index(g, source, ability),
                         },
                     })
@@ -179,12 +223,7 @@ impl DecisionSnapshot {
                 slot: *slot,
                 targets: targets
                     .iter()
-                    .map(|t| {
-                        t.map(|t| match t {
-                            mettle_core::Target::Player(p) => TargetRef::Player(p.0),
-                            mettle_core::Target::Object(id) => TargetRef::Object(new_name(g, id)),
-                        })
-                    })
+                    .map(|t| t.map(|t| new_target(g, t)))
                     .collect(),
             },
             K::PayMana { plans, .. } => DecisionDetail::PayMana {
@@ -196,7 +235,7 @@ impl DecisionSnapshot {
                             .iter()
                             .map(|&(source, ability, bag)| {
                                 (
-                                    new_name(g, source),
+                                    new_ref(g, source),
                                     new_ability_index(g, source, ability),
                                     bag,
                                 )
@@ -210,18 +249,16 @@ impl DecisionSnapshot {
                 steps: steps
                     .iter()
                     .map(|s| match *s {
-                        mettle_core::ManaStep::Activate {
+                        M::Activate {
                             source,
                             ability,
                             bag,
                         } => StepSnapshot::Activate {
-                            source: new_name(g, source),
+                            source: new_ref(g, source),
                             ability: new_ability_index(g, source, ability),
                             bag,
                         },
-                        mettle_core::ManaStep::Spend(m) => {
-                            StepSnapshot::Spend(m.symbol().to_owned())
-                        }
+                        M::Spend(m) => StepSnapshot::Spend(m.symbol().to_owned()),
                     })
                     .collect(),
             },
@@ -249,6 +286,109 @@ fn new_name(g: &mettle_core::Game, id: mettle_core::ObjectId) -> String {
         .object(id)
         .map_or("?", |o| g.pool().card_name(o.card()))
         .to_owned()
+}
+
+/// A zone's name, the same for both engines: `Library(P1)`, `Hand(P1)`,
+/// `Graveyard(P1)`, `Battlefield`, `Stack`, `Exile` or `Command`.
+fn zone_name(kind: &str, owner: Option<PlayerId>) -> String {
+    match owner {
+        Some(p) => format!("{kind}({p})"),
+        None => kind.to_owned(),
+    }
+}
+
+fn old_zone(z: kiln_engine::ZoneId) -> String {
+    use kiln_engine::ZoneId as Z;
+    match z {
+        Z::Library(p) => zone_name("Library", Some(p)),
+        Z::Hand(p) => zone_name("Hand", Some(p)),
+        Z::Graveyard(p) => zone_name("Graveyard", Some(p)),
+        Z::Battlefield => zone_name("Battlefield", None),
+        Z::Stack => zone_name("Stack", None),
+        Z::Exile => zone_name("Exile", None),
+        Z::Command => zone_name("Command", None),
+    }
+}
+
+fn new_zone(z: mettle_core::ZoneId) -> String {
+    use mettle_core::ZoneId as Z;
+    match z {
+        Z::Library(p) => zone_name("Library", Some(p)),
+        Z::Hand(p) => zone_name("Hand", Some(p)),
+        Z::Graveyard(p) => zone_name("Graveyard", Some(p)),
+        Z::Battlefield => zone_name("Battlefield", None),
+        Z::Stack => zone_name("Stack", None),
+        Z::Exile => zone_name("Exile", None),
+        Z::Command => zone_name("Command", None),
+    }
+}
+
+/// An object that no longer exists (or is in no zone's order).
+fn gone(name: String) -> ObjRef {
+    ObjRef {
+        name,
+        zone: "gone".to_owned(),
+        index: 0,
+    }
+}
+
+/// An old-engine object by name and place.
+fn old_ref(g: &kiln_engine::Game, id: mettle_types::ObjectId) -> ObjRef {
+    let place = g
+        .object(id)
+        .and_then(|o| Some((o.zone, g.objects_in(o.zone).iter().position(|x| *x == id)?)));
+    match place {
+        Some((zone, index)) => ObjRef {
+            name: old_name(g, id),
+            zone: old_zone(zone),
+            index,
+        },
+        None => gone(old_name(g, id)),
+    }
+}
+
+/// A mettle-core object by name and place.
+fn new_ref(g: &mettle_core::Game, id: mettle_core::ObjectId) -> ObjRef {
+    let s = g.state();
+    let place = s
+        .zone_of(id)
+        .and_then(|z| Some((z, s.zone(z).iter().position(|x| *x == id)?)));
+    match place {
+        Some((zone, index)) => ObjRef {
+            name: new_name(g, id),
+            zone: new_zone(zone),
+            index,
+        },
+        None => gone(new_name(g, id)),
+    }
+}
+
+/// An old-engine target. An ability on the stack (never one in E2) is named
+/// by its source, `StackAbility({ability})` and which of the identical ones
+/// it is, so it matches no target mettle-core can give.
+fn old_target(g: &kiln_engine::Game, t: kiln_engine::Target) -> TargetRef {
+    use kiln_engine::Target as T;
+    match t {
+        T::Player(p) => TargetRef::Player(p.0),
+        T::Object(id) => TargetRef::Object(old_ref(g, id)),
+        T::StackAbility {
+            source,
+            ability,
+            nth,
+        } => TargetRef::Object(ObjRef {
+            name: old_name(g, source),
+            zone: format!("StackAbility({ability})"),
+            index: usize::from(nth),
+        }),
+    }
+}
+
+/// A mettle-core target.
+fn new_target(g: &mettle_core::Game, t: mettle_core::Target) -> TargetRef {
+    match t {
+        mettle_core::Target::Player(p) => TargetRef::Player(p.0),
+        mettle_core::Target::Object(id) => TargetRef::Object(new_ref(g, id)),
+    }
 }
 
 /// The name of an old decision kind: every variant, by name.
@@ -289,7 +429,8 @@ pub fn old_tag(k: &kiln_engine::DecisionKind) -> &'static str {
 
 /// One player's state. Zones by card names in zone order: the hand as held,
 /// the library and the graveyard bottom first (the top is last). Mana in
-/// W U B R G C order.
+/// W U B R G C order. Lands played this turn (CR 305.2) and mulligans taken
+/// (CR 103.5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlayerSummary {
     pub in_game: bool,
@@ -298,20 +439,32 @@ pub struct PlayerSummary {
     pub library: Vec<String>,
     pub graveyard: Vec<String>,
     pub mana_pool: [u32; 6],
+    pub lands_played: u32,
+    pub mulligans: u32,
 }
 
-/// A permanent, in battlefield order.
+/// A permanent, in battlefield order, with the damage marked on it (CR 120.3e).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PermanentSummary {
     pub name: String,
     pub owner: u8,
     pub controller: u8,
     pub tapped: bool,
+    pub damage: u32,
+}
+
+/// An item on the stack (CR 405.1): its name, its controller and its targets
+/// (CR 115.1), each by name and place as it is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StackSummary {
+    pub name: String,
+    pub controller: u8,
+    pub targets: Vec<TargetRef>,
 }
 
 /// What both engines show of a game: the public zones (CR 400.2) and, since
 /// this is a test oracle, the hidden ones too (hands and libraries, in
-/// order). `stack` counts the objects in the stack zone (CR 405).
+/// order). `stack` holds the stack's items, bottom first (CR 405.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PublicSummary {
     pub turn: u32,
@@ -320,7 +473,7 @@ pub struct PublicSummary {
     pub players: Vec<PlayerSummary>,
     pub battlefield: Vec<PermanentSummary>,
     pub exile: Vec<String>,
-    pub stack: usize,
+    pub stack: Vec<StackSummary>,
 }
 
 fn seat(i: usize) -> PlayerId {
@@ -343,6 +496,8 @@ impl PublicSummary {
                     library: names(ZoneId::Library(p)),
                     graveyard: names(ZoneId::Graveyard(p)),
                     mana_pool: s.pool.0,
+                    lands_played: s.lands_played,
+                    mulligans: s.mulligans,
                 }
             })
             .collect();
@@ -356,7 +511,17 @@ impl PublicSummary {
                     owner: o.owner.0,
                     controller: o.controller.0,
                     tapped: o.tapped,
+                    damage: o.damage,
                 })
+            })
+            .collect();
+        let stack = g
+            .stack_items()
+            .iter()
+            .map(|item| StackSummary {
+                name: name(item.object),
+                controller: item.controller.0,
+                targets: item.targets.iter().map(|t| old_target(g, *t)).collect(),
             })
             .collect();
         let turn = g.turn();
@@ -367,7 +532,7 @@ impl PublicSummary {
             players,
             battlefield,
             exile: names(ZoneId::Exile),
-            stack: g.objects_in(ZoneId::Stack).len(),
+            stack,
         }
     }
 
@@ -387,6 +552,8 @@ impl PublicSummary {
                     library: names(ZoneId::Library(p)),
                     graveyard: names(ZoneId::Graveyard(p)),
                     mana_pool: ps.mana_pool().0,
+                    lands_played: ps.lands_played(),
+                    mulligans: ps.mulligans(),
                 })
             })
             .collect();
@@ -400,7 +567,22 @@ impl PublicSummary {
                     owner: o.owner().0,
                     controller: o.controller().0,
                     tapped: o.tapped(),
+                    damage: o.damage(),
                 })
+            })
+            .collect();
+        let stack = s
+            .stack()
+            .iter()
+            .map(|item| StackSummary {
+                name: name(item.object()),
+                controller: item.controller().0,
+                targets: item
+                    .cast()
+                    .targets()
+                    .iter()
+                    .map(|t| new_target(g, *t))
+                    .collect(),
             })
             .collect();
         let turn = s.turn();
@@ -411,7 +593,7 @@ impl PublicSummary {
             players,
             battlefield,
             exile: names(ZoneId::Exile),
-            stack: s.zone(ZoneId::Stack).len(),
+            stack,
         }
     }
 }

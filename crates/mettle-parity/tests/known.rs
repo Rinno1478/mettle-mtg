@@ -1,9 +1,9 @@
 //! KD-1 is recognised as exactly the old engine's empty first turn.
 
-use mettle_parity::cards::land_sets;
+use mettle_parity::cards::card_sets;
 use mettle_parity::known::explain;
-use mettle_parity::run::{Divergence, DivergenceKind, GameSpec, Input, run_game};
-use mettle_parity::snapshot::{PlayerSummary, PublicSummary};
+use mettle_parity::run::{DeckKind, Divergence, DivergenceKind, GameSpec, Input, run_game};
+use mettle_parity::snapshot::{PlayerSummary, PublicSummary, StackSummary};
 
 fn spec() -> GameSpec {
     GameSpec {
@@ -16,12 +16,13 @@ fn spec() -> GameSpec {
         concede_permille: 0,
         checks: true,
         seed: 11,
+        deck: DeckKind::Lands,
     }
 }
 
 #[test]
 fn starting_player_leaving_before_turn_one_is_explained() {
-    let cards = land_sets().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
     let r = run_game(&cards, &spec(), &[Input::Concede]);
     let d = r
         .divergence
@@ -46,11 +47,13 @@ fn summary(turn: u32, active: u8, in_game: [bool; 3]) -> PublicSummary {
                 library: Vec::new(),
                 graveyard: Vec::new(),
                 mana_pool: [0; 6],
+                lands_played: 0,
+                mulligans: 0,
             })
             .collect(),
         battlefield: Vec::new(),
         exile: Vec::new(),
-        stack: 0,
+        stack: Vec::new(),
     }
 }
 
@@ -119,6 +122,23 @@ fn kd1_does_not_explain_other_divergences() {
     // Something besides the active player differs.
     let mut other = summary(1, 1, gone);
     other.players[1].life = 19;
+    assert_eq!(
+        explain(&divergence(Summary, summary(1, 0, gone), other)),
+        None
+    );
+    // Or one of the fields E2 added: a mulligan count, a stack item.
+    let mut other = summary(1, 1, gone);
+    other.players[2].mulligans = 1;
+    assert_eq!(
+        explain(&divergence(Summary, summary(1, 0, gone), other)),
+        None
+    );
+    let mut other = summary(1, 1, gone);
+    other.stack.push(StackSummary {
+        name: "Test Renewal".to_owned(),
+        controller: 1,
+        targets: Vec::new(),
+    });
     assert_eq!(
         explain(&divergence(Summary, summary(1, 0, gone), other)),
         None

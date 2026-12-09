@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::cards::CardSets;
-use crate::run::{GameReport, GameSpec, run_game};
+use crate::run::{DeckKind, GameReport, GameSpec, run_game};
 use crate::snapshot::EndSnapshot;
 
 /// `games` games that share their settings; game `i` gets its own seed.
@@ -29,6 +29,7 @@ pub struct Config {
     /// The number of the first game: game `index` is game `first_game +
     /// index` of the full set (so a single game picked out keeps its seed).
     pub first_game: u64,
+    pub deck: DeckKind,
 }
 
 impl Config {
@@ -44,6 +45,7 @@ impl Config {
             concede_permille: self.concede_permille,
             checks: self.checks,
             seed: game_seed(self.seed, self.first_game + index),
+            deck: self.deck,
         }
     }
 }
@@ -182,6 +184,7 @@ pub fn smoke() -> Vec<Config> {
                 games,
                 seed: splitmix64(0x2026_1209 ^ i as u64),
                 first_game: 0,
+                deck: DeckKind::Lands,
             },
         )
         .collect()
@@ -232,6 +235,7 @@ pub fn e1() -> Vec<Config> {
                 games,
                 seed: splitmix64(0x2026_1209 ^ i as u64),
                 first_game: 0,
+                deck: DeckKind::Lands,
             },
         )
         .collect()
@@ -316,6 +320,7 @@ mod tests {
             ]
         );
         assert_eq!(configs.iter().map(|c| c.games).sum::<u64>(), 24);
+        assert!(configs.iter().all(|c| c.deck == DeckKind::Lands));
         assert_eq!(configs[3].seed, splitmix64(0x2026_1209 ^ 3));
         assert_eq!(configs[3].spec(1).seed, game_seed(configs[3].seed, 1));
         let c40 = &configs[4];

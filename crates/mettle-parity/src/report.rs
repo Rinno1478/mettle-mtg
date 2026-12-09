@@ -3,9 +3,11 @@
 
 use std::fmt::Write;
 
+use mettle_types::PlayerId;
 use serde_json::{Value, json};
 
 use crate::run::{Divergence, Input};
+use crate::snapshot::{PublicSummary, TargetRef};
 use crate::suite::{GameEntry, SuiteReport};
 
 /// One configuration's line: games, decisions, matches, explained and
@@ -51,6 +53,37 @@ fn inputs(g: &GameEntry) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// A stack, bottom first: each item's name, controller and targets, an
+/// object target by name and place (`Test Bolt (P1) -> Test Wall [Battlefield 2]`).
+fn stack_text(summary: Option<&PublicSummary>) -> String {
+    let Some(summary) = summary else {
+        return "(no game)".to_owned();
+    };
+    if summary.stack.is_empty() {
+        return "(empty)".to_owned();
+    }
+    summary
+        .stack
+        .iter()
+        .map(|item| {
+            let mut s = format!("{} ({})", item.name, PlayerId(item.controller));
+            let targets: Vec<String> = item
+                .targets
+                .iter()
+                .map(|t| match t {
+                    TargetRef::Player(p) => PlayerId(*p).to_string(),
+                    TargetRef::Object(o) => format!("{} [{} {}]", o.name, o.zone, o.index),
+                })
+                .collect();
+            if !targets.is_empty() {
+                let _ = write!(s, " -> {}", targets.join(", "));
+            }
+            s
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 fn counts(map: &std::collections::BTreeMap<String, u64>) -> String {
@@ -113,6 +146,11 @@ pub fn render_text(report: &SuiteReport, suite: &str, show: usize) -> String {
         );
         let _ = writeln!(s, "  old: {}", d.old);
         let _ = writeln!(s, "  new: {}", d.new);
+        let has_stack = |x: &Option<PublicSummary>| x.as_ref().is_some_and(|x| !x.stack.is_empty());
+        if has_stack(&d.old_summary) || has_stack(&d.new_summary) {
+            let _ = writeln!(s, "  old stack: {}", stack_text(d.old_summary.as_ref()));
+            let _ = writeln!(s, "  new stack: {}", stack_text(d.new_summary.as_ref()));
+        }
         let _ = writeln!(s, "  inputs: {}", inputs(g));
         for (i, deck) in g.report.decks.iter().enumerate() {
             let _ = writeln!(s, "  deck {i}: {}", deck.join(", "));
@@ -163,4 +201,50 @@ pub fn render_json(report: &SuiteReport, suite: &str) -> Value {
         "eliminations": report.eliminations(),
         "divergences": divergences,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::{ObjRef, StackSummary};
+
+    #[test]
+    fn a_stack_shows_items_bottom_first_with_their_targets() {
+        let mut summary = PublicSummary {
+            turn: 3,
+            active: 0,
+            step: "PrecombatMain".to_owned(),
+            players: Vec::new(),
+            battlefield: Vec::new(),
+            exile: Vec::new(),
+            stack: Vec::new(),
+        };
+        assert_eq!(stack_text(None), "(no game)");
+        assert_eq!(stack_text(Some(&summary)), "(empty)");
+        summary.stack = vec![
+            StackSummary {
+                name: "Test Murder".to_owned(),
+                controller: 1,
+                targets: vec![TargetRef::Object(ObjRef {
+                    name: "Test Wall".to_owned(),
+                    zone: "Battlefield".to_owned(),
+                    index: 2,
+                })],
+            },
+            StackSummary {
+                name: "Test Bolt".to_owned(),
+                controller: 0,
+                targets: vec![TargetRef::Player(1)],
+            },
+            StackSummary {
+                name: "Test Insight".to_owned(),
+                controller: 0,
+                targets: Vec::new(),
+            },
+        ];
+        assert_eq!(
+            stack_text(Some(&summary)),
+            "Test Murder (P2) -> Test Wall [Battlefield 2] | Test Bolt (P1) -> P2 | Test Insight (P1)"
+        );
+    }
 }

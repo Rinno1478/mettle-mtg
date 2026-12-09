@@ -562,7 +562,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 mod spike;
 
 fn parity(a: &ParityArgs) -> Result<ExitCode> {
-    use mettle_parity::{cards::land_sets, report, suite};
+    use mettle_parity::{cards::card_sets, report, suite};
 
     let configs = match a.suite.as_str() {
         "e1" => suite::e1(),
@@ -579,7 +579,7 @@ fn parity(a: &ParityArgs) -> Result<ExitCode> {
             return Ok(ExitCode::from(2));
         }
     };
-    let cards = land_sets().map_err(|e| anyhow::anyhow!(e))?;
+    let cards = card_sets().map_err(|e| anyhow::anyhow!(e))?;
     let started = Instant::now();
     let result = suite::run_suite(&cards, &configs, a.threads);
     let secs = started.elapsed().as_secs_f64();

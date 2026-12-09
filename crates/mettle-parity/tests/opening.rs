@@ -1,12 +1,12 @@
 //! Setup and opening hands (F1, F2) against the old engine.
 
-use mettle_parity::cards::land_sets;
+use mettle_parity::cards::card_sets;
 use mettle_parity::decks::land_deck;
 use mettle_types::PlayerId;
 
 #[test]
 fn starting_player_libraries_and_opening_hands_match_old_engine() {
-    let sets = land_sets().unwrap_or_else(|e| panic!("{e}"));
+    let sets = card_sets().unwrap_or_else(|e| panic!("{e}"));
     for players in 2..=5usize {
         for seed in 0..40u64 {
             let decks: Vec<Vec<u32>> = (0..players).map(|seat| land_deck(seed, seat, 40)).collect();
