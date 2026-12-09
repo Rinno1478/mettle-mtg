@@ -34,7 +34,7 @@ cargo build --release
 cargo nextest run --workspace          # real-data tests skip unless data/cache/current or METTLE_CARD_DB exists
 cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all --check
 ./target/release/mettle dev cr-check      # every `CR x.y` citation in docs/ and crates/ must exist in the CR
-python -I tools/vault/check_links.py docs   # vault wikilinks whose target is missing (file<TAB>target; empty when all resolve)
+python3 -I tools/vault/check_links.py docs   # vault wikilinks whose target is missing (file<TAB>target; empty when all resolve)
 ./target/release/mettle data build --input docs/_external/oracle-cards.jsonl.gz --source-date 2026-10-20
 ./target/release/mettle deck check tests/fixtures/decks/kinnan.txt --json
 ./target/release/mettle dev parity --suite e1 --threads 22   # old engine vs mettle-core, decision by decision (E1: lands-only games)

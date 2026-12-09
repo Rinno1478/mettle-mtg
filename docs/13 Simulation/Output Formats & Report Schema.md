@@ -46,7 +46,7 @@ runs/<run-id>/
 The `next` hints follow the agent-tool guidance to steer follow-up calls ([[AI-Agent Integration Research]]).
 
 ## Detailed report
-The full `report.json` holds every enabled metric section, paginated when served over MCP (`page`, `page_size`, `filter`), with artifact paths for the bulk tables.
+The full `report.json` holds every enabled metric section, with artifact paths for the bulk tables.
 
 ## Tables
 - **games:** `game_index, seed, seating[], winner, win_type, turns, capped, mulligans[], first_out, …, policy_time_ms[]`

@@ -74,7 +74,7 @@ pub fn load(path: &Path) -> Result<Puzzle, String> {
 }
 
 /// Parses a puzzle document; `label` names it in errors. Reads the current
-/// format id and the upstream `mettle-puzzle/1`.
+/// format id and the upstream `kiln-puzzle/1`.
 pub fn parse(text: &str, label: &str) -> Result<Puzzle, String> {
     let p: Puzzle = yaml_serde::from_str(text).map_err(|e| format!("{label}: {e}"))?;
     if p.puzzle != PUZZLE_FORMAT && p.puzzle != LEGACY_PUZZLE_FORMAT {

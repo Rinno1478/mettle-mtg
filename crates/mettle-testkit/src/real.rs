@@ -24,6 +24,12 @@ pub fn repo_root() -> PathBuf {
 
 /// The local card DB: `METTLE_CARD_DB`, else `data/cache/current`. `None` if there's none.
 pub fn locate_db() -> Option<CardDb> {
+    static WARN_LEGACY: std::sync::Once = std::sync::Once::new();
+    if std::env::var_os("KILN_CARD_DB").is_some() {
+        WARN_LEGACY.call_once(|| {
+            eprintln!("warning: `KILN_CARD_DB` is no longer read; set `METTLE_CARD_DB` instead");
+        });
+    }
     let explicit = std::env::var_os("METTLE_CARD_DB").map(PathBuf::from);
     let path = CardDb::locate(explicit.as_deref(), &repo_root().join("data/cache")).ok()?;
     CardDb::load(&path).ok()

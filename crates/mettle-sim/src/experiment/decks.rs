@@ -127,8 +127,8 @@ fn check(
             id: id.to_owned(),
             cards: unsupported,
             gate: "unsupported cards can't be played (no setting allows them: replace them \
-                   with supported cards, checking candidates' engine_support with \
-                   mettle_card_lookup or `mettle data coverage`)"
+                   with supported cards, checking candidates with `mettle deck check <deck> --json` (each \
+                   card's `coverage`) or `mettle data coverage`)"
                 .into(),
         });
     }

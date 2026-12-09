@@ -2,7 +2,7 @@
 type: reference
 status: generated
 tags: [cards, coverage]
-updated: 2026-12-09
+updated: 2026-10-20
 ---
 
 # Coverage Report
