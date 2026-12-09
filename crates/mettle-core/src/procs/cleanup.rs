@@ -4,7 +4,8 @@ use crate::cr;
 use crate::decision::{DecisionKind, PendingDecision};
 use crate::engine::Task;
 use crate::game::Game;
-use crate::state::{Place, ZoneId};
+use crate::procs::MoveRequest;
+use crate::state::ZoneId;
 
 impl Game {
     /// CR 514.1: the active player discards down to the maximum hand size,
@@ -33,12 +34,10 @@ impl Game {
         let DecisionKind::Discard { cards, .. } = decision.kind else {
             unreachable!("cleanup asked {:?}", decision.kind);
         };
-        self.move_object(
+        self.move_object(MoveRequest::new(
             cards[option],
             ZoneId::Graveyard(decision.player),
-            Place::Top,
-            None,
-        );
+        ));
         self.push_task(Task::Cleanup);
     }
 }

@@ -50,7 +50,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 17_760_619_700_632_572_144);
+    assert_eq!(g.state_hash(), 11_752_195_933_368_693_104);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -100,9 +100,9 @@ fn state_hash_with_mana_in_a_pool_and_a_tapped_land_is_pinned() {
     assert_eq!(g.state_hash(), PINNED_WITH_MANA);
 }
 
-const PINNED_AFTER_CONCESSION: u64 = 4_427_264_965_547_493_060;
-const PINNED_AT_DISCARD: u64 = 12_700_141_101_887_545_848;
-const PINNED_WITH_MANA: u64 = 17_049_055_635_372_285_778;
+const PINNED_AFTER_CONCESSION: u64 = 17_351_465_014_967_109_092;
+const PINNED_AT_DISCARD: u64 = 15_573_767_690_422_932_376;
+const PINNED_WITH_MANA: u64 = 22_567_617_054_925_266;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

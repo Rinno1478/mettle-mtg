@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
-use crate::state::{PlayerState, PlayerStatus, ZoneId};
+use crate::state::{PlayerState, PlayerStatus, StackItem, ZoneId};
 
 impl Game {
     /// Every zone of this game, per-player zones in seat order.
@@ -72,13 +72,38 @@ impl Game {
             if !matches!(zone, ZoneId::Library(_)) && !k.position.is_empty() {
                 return Err(format!("{id} has a known position outside a library"));
             }
+            // (4) Only a permanent has damage marked on it (CR 120.3e, CR 400.7).
+            if o.damage() > 0 && *zone != ZoneId::Battlefield {
+                return Err(format!(
+                    "{id} has damage outside the battlefield, in {zone:?}"
+                ));
+            }
             match owned.get_mut(usize::from(o.owner().0)) {
                 Some(n) => *n += 1,
                 None => return Err(format!("{id} has the unknown owner {}", o.owner())),
             }
         }
 
-        // (4) a player in the game owns all their deck, (5) one who left owns nothing (CR 800.4a).
+        // (5) The stack items are the stack zone's objects, in its order (CR 405.2).
+        let items: Vec<ObjectId> = state.stack().iter().map(StackItem::object).collect();
+        if items != state.zone(ZoneId::Stack) {
+            return Err(format!(
+                "the stack zone holds {:?} but the stack items are for {items:?}",
+                state.zone(ZoneId::Stack)
+            ));
+        }
+        // (6) Each spell's controller is in the game (CR 800.4a).
+        for item in state.stack() {
+            let who = item.controller();
+            if !state.player(who).is_some_and(PlayerState::in_game) {
+                return Err(format!(
+                    "{} is controlled by {who}, who is not in the game",
+                    item.object()
+                ));
+            }
+        }
+
+        // (7) a player in the game owns all their deck, (8) one who left owns nothing (CR 800.4a).
         for p in state.seats() {
             let count = owned[usize::from(p.0)];
             if matches!(
@@ -96,7 +121,7 @@ impl Game {
             }
         }
 
-        // (6) The game is over or waiting for a player who is in it.
+        // (9) The game is over or waiting for a player who is in it.
         match (state.result(), self.pending()) {
             (None, None) => return Err("the game is not over and asks nothing".to_owned()),
             (None, Some(d)) => {
@@ -169,7 +194,7 @@ mod tests {
     use crate::game::Game;
     use crate::ids::{DefId, PlayerId, PlayerSet};
     use crate::state::{Knowledge, LossReason, PlayerStatus, ZoneId};
-    use crate::testing::{lands, mixed, setup};
+    use crate::testing::{BOLT, MURDER, WALL, lands, main_phase, mixed, put, setup};
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
@@ -181,6 +206,13 @@ mod tests {
     fn only(p: PlayerId) -> Knowledge {
         Knowledge {
             identity: PlayerSet::empty().with(p),
+            position: PlayerSet::empty(),
+        }
+    }
+
+    fn everyone() -> Knowledge {
+        Knowledge {
+            identity: PlayerSet::all(2),
             position: PlayerSet::empty(),
         }
     }
@@ -258,6 +290,38 @@ mod tests {
             .set_status(PlayerStatus::Lost(LossReason::Conceded));
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(e.contains("left the game and still owns"), "{e}");
+    }
+
+    #[test] // CR 405.1, CR 800.4a, CR 120.3e
+    fn the_stack_and_damage_must_agree_with_the_zones() {
+        let first_error = |g: &Game| {
+            g.check_invariants()
+                .err()
+                .unwrap_or_else(|| panic!("no violation"))
+        };
+        // An object on the stack without its stack item.
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        g.runtime_mut().cards_mut().add(BOLT, P1);
+        g.create_object_known_by(BOLT, P1, everyone(), ZoneId::Stack);
+        let e = first_error(&g);
+        assert!(e.contains("the stack zone holds"), "{e}");
+        // A spell controlled by a player who is no longer in the game.
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        put(&mut g, BOLT, P2, ZoneId::Stack);
+        g.state_mut()
+            .player_mut(P2)
+            .set_status(PlayerStatus::Lost(LossReason::Conceded));
+        let e = first_error(&g);
+        assert!(
+            e.contains("controlled by P2, who is not in the game"),
+            "{e}"
+        );
+        // Damage on an object that is not a permanent.
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let wall = put(&mut g, WALL, P1, ZoneId::Hand(P1));
+        g.state_mut().add_damage(wall, 1);
+        let e = first_error(&g);
+        assert!(e.contains("damage outside the battlefield"), "{e}");
     }
 
     #[test]

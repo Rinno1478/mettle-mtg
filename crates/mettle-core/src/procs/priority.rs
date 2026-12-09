@@ -6,7 +6,8 @@ use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::PlayerId;
-use crate::state::{Place, ZoneId};
+use crate::procs::MoveRequest;
+use crate::state::ZoneId;
 
 impl Game {
     /// A player receives priority (CR 117.1).
@@ -106,7 +107,9 @@ impl Game {
                 self.push_task(Task::Priority { checked: false });
                 self.state_mut().player_mut(p).play_land();
                 // CR 305.1: the player who plays it controls it.
-                if let Some(new) = self.move_object(id, ZoneId::Battlefield, Place::Top, Some(p)) {
+                if let Some(new) =
+                    self.move_object(MoveRequest::new(id, ZoneId::Battlefield).controller(p))
+                {
                     self.log(Event::LandPlayed {
                         player: p,
                         object: new,

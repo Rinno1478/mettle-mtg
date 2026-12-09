@@ -11,6 +11,7 @@ use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::PlayerId;
+use crate::procs::MoveRequest;
 use crate::state::{Place, PlayerState, ZoneId};
 
 type Players = SmallVec<[PlayerId; 8]>;
@@ -94,7 +95,7 @@ impl Game {
             // The hand goes back card by card, then the library is shuffled (CR 103.5).
             let hand = self.state().zone(ZoneId::Hand(p)).to_vec();
             for c in hand {
-                self.move_object(c, ZoneId::Library(p), Place::Top, None);
+                self.move_object(MoveRequest::new(c, ZoneId::Library(p)));
             }
             self.shuffle_library(p);
             for _ in 0..size {
@@ -171,7 +172,9 @@ impl Game {
         let DecisionKind::BottomCard { cards, .. } = decision.kind else {
             unreachable!("bottoming asked {:?}", decision.kind);
         };
-        self.move_object(cards[option], ZoneId::Library(player), Place::Bottom, None);
+        self.move_object(
+            MoveRequest::new(cards[option], ZoneId::Library(player)).place(Place::Bottom),
+        );
         self.push_task(Task::MulliganBottom {
             player,
             remaining: remaining - 1,

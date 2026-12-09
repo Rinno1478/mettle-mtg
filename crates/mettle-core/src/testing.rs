@@ -1,5 +1,5 @@
 //! Test fixtures: the six synthetic lands and the E2 spells (the old engine's
-//! `test_set`).
+//! `test_set`), and ways to reach a game position (`main_phase`, `put`).
 
 use std::sync::Arc;
 
@@ -7,8 +7,11 @@ use mettle_cards::ir::{self, Ability, ActivatedAbility, CostPart, ManaSpec};
 use mettle_types::{Colors, ManaCost};
 
 use crate::card::{CardInput, CardPool, FaceInput, Layout};
-use crate::ids::{DefId, PlayerId};
+use crate::game::Game;
+use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::{GameOptions, GameRules, GameSetup};
+use crate::procs::{MoveCause, MoveRequest};
+use crate::state::{Place, Step, ZoneId};
 
 pub(crate) fn tap_for(symbol: &str) -> Ability {
     Ability::Activated(ActivatedAbility {
@@ -212,6 +215,55 @@ pub(crate) fn setup(decks: Vec<Vec<DefId>>, first_player: Option<PlayerId>) -> G
 /// `n` cards cycling through the six lands.
 pub(crate) fn mixed(n: u32) -> Vec<DefId> {
     (0..n).map(|i| DefId(i % 6)).collect()
+}
+
+/// P1 first with `players` copies of `deck`; everyone keeps; runs to P1's
+/// first priority in turn 1's precombat main phase.
+pub(crate) fn main_phase(players: usize, deck: Vec<DefId>) -> Game {
+    let p1 = PlayerId(0);
+    let mut g = Game::new(spells(), &setup(vec![deck; players], Some(p1)))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let there = |g: &Game| {
+        let turn = g.state().turn();
+        turn.number() == 1
+            && turn.step() == Step::PrecombatMain
+            && g.pending()
+                .is_some_and(|d| d.player == p1 && d.kind.tag() == "Priority")
+    };
+    // Option 0 keeps every hand and passes every priority.
+    while !there(&g) {
+        assert!(
+            g.pending().is_some(),
+            "the game ended before turn 1's main phase"
+        );
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    }
+    g
+}
+
+/// Creates `card` for `owner` in `zone` through the pipeline (a stack object
+/// gets a stack item cast by its owner), then asks the pending decision again.
+pub(crate) fn put(g: &mut Game, card: DefId, owner: PlayerId, zone: ZoneId) -> ObjectId {
+    // The card joins its owner's deck, so the invariants still hold.
+    g.runtime_mut().cards_mut().add(card, owner);
+    let id = if zone == ZoneId::Stack {
+        let in_hand = g.create_object(card, owner, ZoneId::Hand(owner), Place::Top);
+        let cast = MoveCause::Cast {
+            caster: owner,
+            face: 0,
+        };
+        g.move_object(
+            MoveRequest::new(in_hand, ZoneId::Stack)
+                .controller(owner)
+                .cause(cast),
+        )
+        .unwrap_or_else(|| panic!("{card:?} could not be cast"))
+    } else {
+        g.create_object(card, owner, zone, Place::Top)
+    };
+    g.ask_again();
+    id
 }
 
 #[cfg(test)]

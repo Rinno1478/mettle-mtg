@@ -72,7 +72,8 @@ mod tests {
     use crate::cr;
     use crate::engine::Task;
     use crate::ids::PlayerId;
-    use crate::state::{Place, ZoneId};
+    use crate::procs::MoveRequest;
+    use crate::state::ZoneId;
     use crate::testing::{FOREST, WASTES, lands, setup};
 
     const P1: PlayerId = PlayerId(0);
@@ -84,7 +85,7 @@ mod tests {
 
     fn on_battlefield(g: &mut Game, p: PlayerId) -> ObjectId {
         let id = drawn(g, p);
-        g.move_object(id, ZoneId::Battlefield, Place::Top, None)
+        g.move_object(MoveRequest::new(id, ZoneId::Battlefield))
             .unwrap_or_else(|| panic!("no move"))
     }
 
@@ -182,7 +183,7 @@ mod tests {
         let mut g = Game::setup(lands(), &setup(vec![vec![WASTES; 2]; 2], None))
             .unwrap_or_else(|e| panic!("{e}"));
         let old = drawn(&mut g, P1);
-        g.move_object(old, ZoneId::Graveyard(P1), Place::Top, None);
+        g.move_object(MoveRequest::new(old, ZoneId::Graveyard(P1)));
         g.decide(
             P1,
             DecisionKind::Discard {

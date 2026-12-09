@@ -117,7 +117,8 @@ mod tests {
     use crate::card::{Filter, Keywords, SpellEffect};
     use crate::game::Game;
     use crate::ids::PlayerId;
-    use crate::state::{Place, ZoneId};
+    use crate::procs::MoveRequest;
+    use crate::state::ZoneId;
     use crate::testing::{BOLT, FOREST, WALL, WASTES, lands, setup, spells};
 
     const P1: PlayerId = PlayerId(0);
@@ -151,7 +152,7 @@ mod tests {
         };
         assert!(c.mana_ability(other).is_none());
         let moved = g
-            .move_object(forest, ZoneId::Graveyard(P1), Place::Top, None)
+            .move_object(MoveRequest::new(forest, ZoneId::Graveyard(P1)))
             .unwrap_or_else(|| panic!("no move"));
         assert!(g.chars(forest).is_none() && g.chars(moved).is_some());
     }

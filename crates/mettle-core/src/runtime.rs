@@ -58,6 +58,11 @@ impl Runtime {
         &self.cards
     }
 
+    #[cfg(test)]
+    pub(crate) fn cards_mut(&mut self) -> &mut GameCards {
+        &mut self.cards
+    }
+
     pub(crate) fn options(&self) -> &GameOptions {
         &self.options
     }

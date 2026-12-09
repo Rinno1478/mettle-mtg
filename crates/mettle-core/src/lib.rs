@@ -32,7 +32,8 @@ pub use game::Game;
 pub use ids::{DecisionId, DefId, NameId, ObjectId, PlayerId, PlayerSet, TurnId};
 pub use options::{GameLimits, GameOptions, GameRules, GameSetup, SetupError};
 pub use state::{
-    AbortReason, DrawReason, Elimination, FaceState, GameObject, GameResult, GameState, Knowledge,
-    LossReason, ManaPool, PlayerState, PlayerStatus, Step, TurnState, ZoneId,
+    AbortReason, CastInfo, DrawReason, Elimination, FaceState, GameObject, GameResult, GameState,
+    Knowledge, LossReason, ManaPool, PlayerState, PlayerStatus, StackItem, Step, Target, TurnState,
+    ZoneId,
 };
 pub use view::{PlayerView, PublicPlayer, SharedView, VisibleObject};

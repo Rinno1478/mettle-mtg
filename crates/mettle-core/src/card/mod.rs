@@ -278,4 +278,14 @@ impl GameCards {
             .copied()
             .unwrap_or(0)
     }
+
+    /// Test only: one more `def` in `seat`'s deck, for an object a test
+    /// creates in the middle of a game (`testing::put`).
+    #[cfg(test)]
+    pub(crate) fn add(&mut self, def: DefId, seat: PlayerId) {
+        self.defs.insert(def);
+        if let Some(n) = self.deck_sizes.get_mut(usize::from(seat.0)) {
+            *n += 1;
+        }
+    }
 }

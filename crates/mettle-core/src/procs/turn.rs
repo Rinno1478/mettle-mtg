@@ -151,7 +151,8 @@ mod tests {
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::PlayerId;
-    use crate::state::{GameObject, LossReason, Place, PlayerState, PlayerStatus, Step, ZoneId};
+    use crate::procs::MoveRequest;
+    use crate::state::{GameObject, LossReason, PlayerState, PlayerStatus, Step, ZoneId};
     use crate::testing::{lands, mixed, setup};
 
     const P1: PlayerId = PlayerId(0);
@@ -170,7 +171,7 @@ mod tests {
         for p in [P1, P2] {
             let id = g.draw(p).unwrap_or_else(|| panic!("no card"));
             let id = g
-                .move_object(id, ZoneId::Battlefield, Place::Top, None)
+                .move_object(MoveRequest::new(id, ZoneId::Battlefield))
                 .unwrap_or_else(|| panic!("no move"));
             g.state_mut().set_tapped(id, true);
             tapped.push(id);
