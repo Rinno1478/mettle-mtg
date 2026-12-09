@@ -52,6 +52,7 @@ impl Game {
             return;
         }
         self.state_mut().turn_mut().begin(next);
+        self.state_mut().turn_mut().schedule_turn();
         for p in self.state().seats() {
             self.state_mut().player_mut(p).reset_lands();
         }
@@ -129,25 +130,16 @@ impl Game {
         for p in self.state().seats() {
             self.state_mut().player_mut(p).empty_pool();
         }
-        let next = match self.state().turn().step() {
-            Step::Untap => Step::Upkeep,
-            Step::Upkeep => Step::Draw,
-            Step::Draw => Step::PrecombatMain,
-            Step::PrecombatMain => Step::BeginCombat,
-            Step::BeginCombat => Step::DeclareAttackers,
+        if self.state().turn().step() == Step::DeclareAttackers {
             // CR 508.8: with no attackers the declare blockers and combat
-            // damage steps are skipped. Nothing attacks in E1.
-            Step::DeclareAttackers => Step::EndCombat,
-            // CR 510.4: no first strike in E1.
-            Step::DeclareBlockers | Step::FirstStrikeDamage => Step::CombatDamage,
-            Step::CombatDamage => Step::EndCombat,
-            Step::EndCombat => Step::PostcombatMain,
-            Step::PostcombatMain => Step::End,
-            Step::End => Step::Cleanup,
-            Step::Cleanup => {
-                self.push_task(Task::BeginTurn);
-                return;
-            }
+            // damage steps are skipped. Nothing attacks until plan E4.
+            self.state_mut()
+                .turn_mut()
+                .skip_steps(&[Step::DeclareBlockers, Step::CombatDamage]);
+        }
+        let Some(next) = self.state_mut().turn_mut().next_step() else {
+            self.push_task(Task::BeginTurn);
+            return;
         };
         self.state_mut().turn_mut().set_step(next);
         self.push_task(Task::BeginStep);
