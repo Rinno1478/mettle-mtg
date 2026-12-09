@@ -3,6 +3,7 @@
 
 pub mod card;
 pub(crate) mod chars;
+pub(crate) mod cost;
 pub(crate) mod cr;
 pub mod decision;
 pub(crate) mod engine;

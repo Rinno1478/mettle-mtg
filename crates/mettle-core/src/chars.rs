@@ -5,7 +5,8 @@
 
 use mettle_types::CardType;
 
-use crate::card::{AbilityRef, AbilitySlot, CardPool, FaceDef, ManaAbilityDef};
+use crate::card::{AbilityRef, AbilitySlot, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef};
+use crate::cost::CostReq;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId};
 
@@ -33,6 +34,13 @@ impl Game {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by plan E2: casting and resolving (CR 601.2, CR 608.3)"
+    )
+)]
 impl<'g> Chars<'g> {
     pub(crate) fn name(&self) -> &'g str {
         self.pool.name(self.def.name())
@@ -44,6 +52,41 @@ impl<'g> Chars<'g> {
 
     pub(crate) fn has_type(&self, t: CardType) -> bool {
         self.def.has_type(t)
+    }
+
+    /// The mana cost to pay, if the face has one (CR 202.1a).
+    pub(crate) fn cost(&self) -> Option<CostReq> {
+        self.def.cost
+    }
+
+    pub(crate) fn power(&self) -> Option<i32> {
+        self.def.power
+    }
+
+    pub(crate) fn toughness(&self) -> Option<i32> {
+        self.def.toughness
+    }
+
+    pub(crate) fn keywords(&self) -> Keywords {
+        self.def.keywords
+    }
+
+    pub(crate) fn spell(&self) -> Option<&'g SpellDef> {
+        self.def.spell.as_ref()
+    }
+
+    /// CR 110.4: artifact, battle, creature, enchantment, land or planeswalker.
+    pub(crate) fn is_permanent(&self) -> bool {
+        [
+            CardType::Artifact,
+            CardType::Battle,
+            CardType::Creature,
+            CardType::Enchantment,
+            CardType::Land,
+            CardType::Planeswalker,
+        ]
+        .into_iter()
+        .any(|t| self.has_type(t))
     }
 
     pub(crate) fn mana_abilities(&self) -> &'g [ManaAbilityDef] {
@@ -71,10 +114,11 @@ impl<'g> Chars<'g> {
 #[cfg(test)]
 mod tests {
     use crate::card::{AbilityRef, AbilitySlot, EngineAbility, ManaType};
+    use crate::card::{Filter, Keywords, SpellEffect};
     use crate::game::Game;
     use crate::ids::PlayerId;
     use crate::state::{Place, ZoneId};
-    use crate::testing::{FOREST, WASTES, lands, setup};
+    use crate::testing::{BOLT, FOREST, WALL, WASTES, lands, setup, spells};
 
     const P1: PlayerId = PlayerId(0);
 
@@ -110,5 +154,33 @@ mod tests {
             .move_object(forest, ZoneId::Graveyard(P1), Place::Top, None)
             .unwrap_or_else(|| panic!("no move"));
         assert!(g.chars(forest).is_none() && g.chars(moved).is_some());
+    }
+
+    #[test] // CR 110.4, CR 202.1a
+    fn chars_read_cost_stats_keywords_and_spell() {
+        let g = Game::setup(
+            spells(),
+            &setup(vec![vec![WALL, BOLT], vec![FOREST; 2]], None),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let lib = g.state().zone(ZoneId::Library(P1));
+        let (bolt, wall) = (lib[0], lib[1]);
+        let (w, b) = (
+            g.chars(wall).unwrap_or_else(|| panic!("no chars")),
+            g.chars(bolt).unwrap_or_else(|| panic!("no chars")),
+        );
+        assert_eq!(
+            (w.power(), w.toughness(), w.is_permanent(), w.spell()),
+            (Some(0), Some(4), true, None)
+        );
+        assert!(w.keywords().has(Keywords::DEFENDER) && !b.keywords().has(Keywords::DEFENDER));
+        assert_eq!(w.cost().map(|c| c.total()), Some(2));
+        assert_eq!(b.power(), None);
+        assert!(!b.is_permanent());
+        let s = b.spell().unwrap_or_else(|| panic!("a spell"));
+        assert_eq!(
+            (s.effect, s.targets[0].filter),
+            (SpellEffect::DamageTarget(3), Filter::ANY)
+        );
     }
 }
