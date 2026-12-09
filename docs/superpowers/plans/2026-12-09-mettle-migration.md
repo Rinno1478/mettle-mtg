@@ -1,6 +1,6 @@
 ---
 type: plan
-status: proposed
+status: complete
 tags: [naming, licensing, migration, fork]
 updated: 2026-12-09
 ---
