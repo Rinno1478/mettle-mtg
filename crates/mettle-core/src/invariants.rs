@@ -92,10 +92,14 @@ impl Game {
                 state.zone(ZoneId::Stack)
             ));
         }
-        // (6) Each spell's controller is in the game (CR 800.4a).
+        // (6) Each spell's controller has not left the game (CR 800.4a); a
+        // game can end with the winner's spells on the stack (CR 104.2a).
         for item in state.stack() {
             let who = item.controller();
-            if !state.player(who).is_some_and(PlayerState::in_game) {
+            let left = state
+                .player(who)
+                .is_none_or(|s| matches!(s.status(), PlayerStatus::Lost(_)));
+            if left {
                 return Err(format!(
                     "{} is controlled by {who}, who is not in the game",
                     item.object()
@@ -193,8 +197,11 @@ mod tests {
     use crate::engine::Task;
     use crate::game::Game;
     use crate::ids::{DefId, PlayerId, PlayerSet};
-    use crate::state::{Knowledge, LossReason, PlayerStatus, ZoneId};
-    use crate::testing::{BOLT, MURDER, WALL, lands, main_phase, mixed, put, setup};
+    use crate::state::{GameResult, Knowledge, LossReason, PlayerStatus, ZoneId};
+    use crate::testing::{
+        BOLT, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, cast, lands, main_phase, mixed,
+        pass_until_resolved, put, setup, zone_names,
+    };
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
@@ -322,6 +329,31 @@ mod tests {
         g.state_mut().add_damage(wall, 1);
         let e = first_error(&g);
         assert!(e.contains("damage outside the battlefield"), "{e}");
+    }
+
+    #[test] // CR 104.2a, CR 800.4a
+    fn a_game_won_with_the_winners_spell_on_the_stack_is_consistent() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        g.state_mut().player_mut(P2).add_life(-17);
+        for card in [RENEWAL, BOLT] {
+            put(&mut g, card, P1, ZoneId::Hand(P1));
+        }
+        for card in [PLAINS, MOUNTAIN] {
+            put(&mut g, card, P1, ZoneId::Battlefield);
+        }
+        // Bolt goes on top of Renewal (CR 117.3c), resolves first and wins the game.
+        cast(&mut g, "Test Renewal", &[]);
+        cast(&mut g, "Test Bolt", &["Target P2"]);
+        pass_until_resolved(&mut g);
+        assert_eq!(
+            g.result(),
+            Some(&GameResult::Win {
+                winner: P1,
+                turn: 1
+            })
+        );
+        assert_eq!(zone_names(&g, ZoneId::Stack), ["Test Renewal"]);
+        assert_eq!(g.check_invariants(), Ok(()));
     }
 
     #[test]

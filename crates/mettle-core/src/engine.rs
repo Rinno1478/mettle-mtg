@@ -51,6 +51,8 @@ pub(crate) enum Task {
     Cast(CastTask),
     /// CR 601.2g: paying a spell's mana cost by hand.
     ManualPay(ManualPayTask),
+    /// CR 608.1: the top item of the stack resolves.
+    Resolve,
     /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
     /// rule that a procedure changes nothing before it asks.
     #[cfg(test)]
@@ -111,6 +113,7 @@ impl Game {
                 Task::Priority { checked } => self.priority(checked),
                 Task::Cast(t) => self.cast_step(t),
                 Task::ManualPay(t) => self.manual_pay_step(t),
+                Task::Resolve => self.resolve_top(),
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
             }
@@ -140,7 +143,8 @@ impl Game {
             | Task::BeginTurn
             | Task::BeginStep
             | Task::EndStep
-            | Task::Sba => {
+            | Task::Sba
+            | Task::Resolve => {
                 unreachable!("{task:?} asks no decision")
             }
         }

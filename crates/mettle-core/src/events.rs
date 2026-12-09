@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::card::ManaBag;
 use crate::ids::{DefId, ObjectId, PlayerId};
-use crate::state::{LossReason, Step, ZoneId};
+use crate::state::{LossReason, Step, Target, ZoneId};
 
 /// One thing that happened. Logging never changes the game's value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +67,38 @@ pub enum Event {
     /// CR 733.1: a cast that could not be completed was reversed (KD-2).
     CastRewound {
         player: PlayerId,
+        object: ObjectId,
+    },
+    /// CR 608.1: the spell `object` resolved.
+    Resolved {
+        object: ObjectId,
+        card: DefId,
+    },
+    /// CR 608.2b: every target of the spell `object` was illegal, so it did
+    /// not resolve.
+    DidNotResolve {
+        object: ObjectId,
+        card: DefId,
+    },
+    /// CR 120.3: `source` dealt `amount` damage to `target`.
+    Damage {
+        source: ObjectId,
+        target: Target,
+        amount: u32,
+    },
+    /// CR 119.3
+    LifeLost {
+        player: PlayerId,
+        amount: u32,
+    },
+    /// CR 119.3
+    LifeGained {
+        player: PlayerId,
+        amount: u32,
+    },
+    /// CR 701.8a: `object` was destroyed, by an effect or by lethal damage
+    /// (CR 704.5g).
+    Destroyed {
         object: ObjectId,
     },
     PlayerLost {

@@ -110,10 +110,6 @@ impl Stack {
         &self.items
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by plan E2: resolving (CR 608.1)")
-    )]
     pub(crate) fn top(&self) -> Option<&StackItem> {
         self.items.last()
     }

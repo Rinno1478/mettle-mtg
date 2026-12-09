@@ -86,13 +86,7 @@ impl PlayerState {
         self.kept
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by plan E2: damage and life loss from spells (CR 120.3a, CR 119.3)"
-        )
-    )]
+    /// CR 119.3: the life total changes by `delta`.
     pub(crate) fn add_life(&mut self, delta: i64) {
         self.life += delta;
     }

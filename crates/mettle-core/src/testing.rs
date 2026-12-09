@@ -290,7 +290,6 @@ pub(crate) fn cast(g: &mut Game, card: &str, targets: &[&str]) {
 }
 
 /// Option 0 while the decision is Priority and the stack is not empty.
-#[expect(dead_code, reason = "used by plan E2: resolving (CR 608)")]
 pub(crate) fn pass_until_resolved(g: &mut Game) {
     while g.pending().is_some_and(|d| d.kind.tag() == "Priority") && !g.state().stack().is_empty() {
         g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));

@@ -9,7 +9,8 @@ use crate::state::ZoneId;
 
 impl Game {
     /// CR 514.1: the active player discards down to the maximum hand size,
-    /// one card at a time. No player receives priority (CR 514.3).
+    /// one card at a time; then damage wears off (CR 514.2). No player
+    /// receives priority (CR 514.3).
     pub(crate) fn cleanup(&mut self) {
         let active = self.state().turn().active();
         let max = self.state().rules().max_hand_size as usize;
@@ -24,6 +25,10 @@ impl Game {
                 Task::Cleanup,
             );
         } else {
+            // CR 514.2: damage marked on permanents is removed. Nothing
+            // performs a state-based action after that in E2, so CR 514.3a
+            // never applies (G8).
+            self.state_mut().clear_damage();
             self.push_task(Task::EndStep);
         }
     }

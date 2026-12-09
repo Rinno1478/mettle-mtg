@@ -167,10 +167,17 @@ impl Game {
                 self.state_mut().turn_mut().add_pass();
                 let passes = self.state().turn().passes() as usize;
                 if passes >= self.players_in_game() {
-                    // CR 117.4, CR 500.2: all players passed in succession
-                    // with the stack empty (always so in E1): the step ends.
+                    // CR 117.4: all players passed in succession.
                     self.state_mut().turn_mut().reset_passes();
-                    self.push_task(Task::EndStep);
+                    if self.state().stack_is_empty() {
+                        // CR 500.2: with the stack empty the step ends.
+                        self.push_task(Task::EndStep);
+                    } else {
+                        // CR 405.5: the top item resolves; then priority
+                        // (CR 117.3b), state-based actions first (CR 117.5).
+                        self.push_task(Task::Priority { checked: false });
+                        self.push_task(Task::Resolve);
+                    }
                 } else {
                     // CR 117.3d: the next player in turn order receives priority.
                     let next = self.next_in_game(p);

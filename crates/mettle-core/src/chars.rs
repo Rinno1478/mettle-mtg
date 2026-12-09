@@ -34,13 +34,6 @@ impl Game {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "used by plan E2: casting and resolving (CR 601.2, CR 608.3)"
-    )
-)]
 impl<'g> Chars<'g> {
     pub(crate) fn name(&self) -> &'g str {
         self.pool.name(self.def.name())
@@ -59,6 +52,10 @@ impl<'g> Chars<'g> {
         self.def.cost
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by plan E4: combat damage (CR 510.1a)")
+    )]
     pub(crate) fn power(&self) -> Option<i32> {
         self.def.power
     }
@@ -67,6 +64,13 @@ impl<'g> Chars<'g> {
         self.def.toughness
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by plan E4: keyword abilities in combat (CR 702.3b)"
+        )
+    )]
     pub(crate) fn keywords(&self) -> Keywords {
         self.def.keywords
     }

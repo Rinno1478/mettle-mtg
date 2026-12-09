@@ -128,15 +128,16 @@ impl GameState {
         self.stack.items()
     }
 
+    /// The item that resolves next (CR 405.5).
+    pub(crate) fn stack_top(&self) -> Option<&StackItem> {
+        self.stack.top()
+    }
+
     pub(crate) fn stack_item_mut(&mut self, object: ObjectId) -> Option<&mut StackItem> {
         self.stack.item_mut(object)
     }
 
     /// CR 120.3e: marks damage on an object.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by plan E2: damage (CR 120.3e)")
-    )]
     pub(crate) fn add_damage(&mut self, id: ObjectId, amount: u32) {
         if let Some(o) = self.objects.get_mut(id) {
             o.add_damage(amount);
@@ -144,10 +145,6 @@ impl GameState {
     }
 
     /// CR 514.2: damage on every permanent wears off.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by plan E2: the cleanup step (CR 514.2)")
-    )]
     pub(crate) fn clear_damage(&mut self) {
         for &id in self.zones.list(ZoneId::Battlefield) {
             if let Some(o) = self.objects.get_mut(id) {
