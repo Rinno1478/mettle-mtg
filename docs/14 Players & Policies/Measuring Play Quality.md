@@ -2,7 +2,7 @@
 type: design
 status: draft
 tags: [policies, evaluation, validity]
-updated: 2026-10-20
+updated: 2026-12-09
 ---
 
 # Measuring Play Quality
@@ -28,7 +28,7 @@ Without measurement, "the search AI plays decently" is just a claim ([[Design Pr
 - Monotone in budget.
 
 ## As implemented (M9)
-- Puzzle suite: `tests/puzzles/*.yaml` (`kiln-puzzle/1`: a scenario board plus `kind`, `solver`, `within_turns`, `opponents`), run with `kiln dev puzzles --policy search|greedy [--iterations N]`. Nine "win now" and five "stop the win" puzzles on real cards.
+- Puzzle suite: `tests/puzzles/*.yaml` (`mettle-puzzle/1`: a scenario board plus `kind`, `solver`, `within_turns`, `opponents`; upstream Kiln's `kiln-puzzle/1` files are read as the same format), run with `mettle dev puzzles --policy search|greedy [--iterations N]`. Nine "win now" and five "stop the win" puzzles on real cards.
 - Ladder: `examples/specs/m9-ladder-najeela.yaml` (two search and two greedy Najeela seats); budget monotonicity: `examples/specs/m9-budget-najeela.yaml`.
 - Results against the v1 bar are in [[M9 Search AI]]: 8/9 and 5/5 puzzles, 82% mirror share, monotone in budget.
 

@@ -2,38 +2,39 @@
 type: design
 status: draft
 tags: [interfaces, cli]
-updated: 2026-10-27
+updated: 2026-12-09
 ---
 
 # CLI & REPL
 
-A single binary, `kiln`, with subcommands. Every command supports `--json` for machine output. Human output is the default on a TTY.
+A single binary, `mettle`, with subcommands. Every command supports `--json` for machine output. Human output is the default on a TTY.
 
 ## Command sketch
 ```
-kiln data fetch|build|coverage|diff            # see Ingestion Pipeline
-kiln deck check <file|url> [--format commander] [--json]
-kiln sim run <spec.yaml> [--threads N] [--json] [--detach]
-kiln sim status <run-id> [--json]
-kiln sim report <run-id> [--sections win_rates,per_card] [--format concise|detailed|markdown] [--json]
-kiln sim compare <run-a> <run-b> [--metric win_rate]
-kiln game replay <replay-file> [--to-turn 5] [--annotate]
-kiln game inspect <run-id> <game-index>
-kiln judge <scenario.yaml> [--step] [--explain]    # interactive REPL with --step
-kiln playbook check <deck> <playbook>
+mettle data fetch|build|coverage|diff            # see Ingestion Pipeline
+mettle deck check <file|url> [--format commander] [--json]
+mettle sim run <spec.yaml> [--threads N] [--json] [--detach]
+mettle sim status <run-id> [--json]
+mettle sim report <run-id> [--sections win_rates,per_card] [--format concise|detailed|markdown] [--json]
+mettle sim compare <run-a> <run-b> [--metric win_rate]
+mettle game replay <replay-file> [--to-turn 5] [--annotate]
+mettle game inspect <run-id> <game-index>
+mettle judge <scenario.yaml> [--step] [--explain]    # interactive REPL with --step
+mettle playbook check <deck> <playbook>
 ```
 
 ## Implemented (M7)
-- `kiln sim run <spec> [--threads N] [--dir D] [--json]`: runs or resumes, writes the run directory, prints the markdown summary (or the concise report with `--json`).
-- `kiln sim status <dir>`, `kiln sim report <dir> [--format concise|detailed|markdown]`, `kiln sim compare <dir-a> <dir-b>` (per-deck differences, a two-proportion test and an interval-overlap flag; independent runs, so causal card questions belong in `mode: ab`).
-- `kiln game replay <file>`: re-runs a `kiln-replay/1` file and checks it reproduces exactly (exit 5 if not). `kiln game inspect <dir> <index> [--config C] [--events N]`: plays a game of a run again with the event log and prints each seat's fate and the last events with card names.
-- `kiln judge <scenario.yaml> [-c <command>]…` (M10): the judge REPL below; `-c` runs commands without a terminal.
-- `kiln dev puzzles [--policy search|greedy]` (M9): the puzzle suite.
+- `mettle sim run <spec> [--threads N] [--dir D] [--json]`: runs or resumes, writes the run directory, prints the markdown summary (or the concise report with `--json`).
+- `mettle sim status <dir>`, `mettle sim report <dir> [--format concise|detailed|markdown]`, `mettle sim compare <dir-a> <dir-b>` (per-deck differences, a two-proportion test and an interval-overlap flag; independent runs, so causal card questions belong in `mode: ab`).
+- `mettle game replay <file>`: re-runs a `kiln-replay/1` file and checks it reproduces exactly (exit 5 if not). `mettle game inspect <dir> <index> [--config C] [--events N]`: plays a game of a run again with the event log and prints each seat's fate and the last events with card names.
+- `mettle judge <scenario.yaml> [-c <command>]…` (M10): the judge REPL below; `-c` runs commands without a terminal.
+- `mettle dev puzzles [--policy search|greedy]` (M9): the puzzle suite.
+- Environment variables are `METTLE_*` (`METTLE_CARD_DB`, `METTLE_CACHE_DIR`, …). Leftover `KILN_*` variables from before the rename are not read; every command warns about each one and names its `METTLE_*` replacement ([[ADR-0017 Project Name Mettle]]).
 - Not yet: `--detach`, `--to-turn` and `--annotate` for replays (replays carry annotations; read the JSON). The MCP server was removed ([[ADR-0015 Remove MCP Server, LLM Policy and Bindings]]).
 
 ## Judge REPL (interactive)
 ```
-kiln judge scenarios/thoracle-vs-angel.yaml --step
+mettle judge scenarios/thoracle-vs-angel.yaml --step
 [Turn 4 · P1 main 1 · P1 priority]  options:
   0) Cast Thassa's Oracle ({U}{U})        1) Pass priority
 > 0

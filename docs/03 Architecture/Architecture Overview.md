@@ -10,15 +10,15 @@ updated: 2026-12-09
 ## The shape in one picture
 ```
                     ┌──────────────────────── Interfaces ────────────────────────┐
-   AI agent ──CLI──▶│ kiln-mtg (CLI: JSON / REPL) │ protocol (spec, report, records)│
+   AI agent ──CLI──▶│ mettle-mtg (CLI: JSON/REPL) │ protocol (spec, report, records)│
                     └─────┬──────────────┬─────────────────┬──────────────────────┘
                           ▼              ▼                 ▼
-                    ┌───────────── kiln-sim (experiments, runner, metrics, reports) ────────────┐
+                    ┌───────────── mettle-sim (experiments, runner, metrics, reports) ──────────┐
                     │  spec → seat assignment → per-game seeds → parallel games → aggregate     │
                     └─────┬───────────────────────────────────────────────┬────────────────────┘
                           │ drives                                        │ observes
                           ▼                                               ▼
-   ┌──── kiln-policy ───────────────┐   PendingDecision    ┌────────── kiln-engine ─────────┐
+   ┌──── mettle-policy ─────────────┐   PendingDecision    ┌────────── kiln-engine ─────────┐
    │ Policy trait, composition       │◀────────────────────│ GameState + rules procedures    │
    │ baselines │ playbook │ search   │────────────────────▶│ (turns, priority, stack, SBAs,  │
    │                                │      Choice          │  triggers, replacements, layers)│
@@ -26,12 +26,12 @@ updated: 2026-12-09
                                                            └───────────┬────────────────────┘
                                                                        │ reads
                                                            ┌───────────▼────────────────────┐
-                                                           │ kiln-cards: compiled card IR    │
+                                                           │ mettle-cards: compiled card IR  │
                                                            │ (from DSL / parser / escapes)   │
                                                            └───────────┬────────────────────┘
                                                                        │ built from
                                                            ┌───────────▼────────────────────┐
-                                                           │ kiln-data: Scryfall/MTGJSON     │
+                                                           │ mettle-data: Scryfall/MTGJSON   │
                                                            │ ingestion → versioned card DB   │
                                                            └────────────────────────────────┘
 ```

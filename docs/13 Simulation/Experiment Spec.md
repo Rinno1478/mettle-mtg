@@ -2,16 +2,16 @@
 type: design
 status: proposed
 tags: [simulation, spec, schema]
-updated: 2026-10-27
+updated: 2026-12-09
 ---
 
 # Experiment Spec
 
-A declarative, versioned (`kiln-spec/1`) YAML/JSON document. Decision record: [[ADR-0011 Experiment Spec and Report Schema]].
+A declarative, versioned (`mettle-spec/1`) YAML/JSON document. Decision record: [[ADR-0011 Experiment Spec and Report Schema]].
 
 ## Example: the headline cEDH pod (US-1)
 ```yaml
-spec: kiln-spec/1
+spec: mettle-spec/1
 name: kinnan-vs-meta-oct26
 format: commander            # rules variant + deck validation
 mode: pod
@@ -78,7 +78,7 @@ paired: true                 # same seeds per pair → common random numbers
 - The resolved spec, with defaults filled in, is echoed back and stored in the run directory, and its hash goes into the report.
 
 ## As implemented (M7)
-- Types live in `kiln-protocol` (`crates/kiln-protocol/src/spec.rs`); the JSON Schema is `crates/kiln-protocol/schemas/kiln-spec-1.schema.json`. Examples: `examples/specs/`.
+- Types live in `mettle-protocol` (`crates/mettle-protocol/src/spec.rs`); the JSON Schema is `crates/mettle-protocol/schemas/mettle-spec-1.schema.json`. Examples: `examples/specs/`.
 - Defaults: `format: commander`, `mode: pod`, `games: 1000`, `seed: 0`, `seating: balanced_rotation`, `limits: { max_turns: 100, max_decisions: 200000, coverage: require_verified }`, metrics `win_rates`, `game_shape` and `mulligans` on, `outputs: { dir: runs/<name>, summary: json, tables: jsonl, replays: { keep: interesting, max: 50 } }`.
 - Policy kinds now: `random { pass }`, `greedy` (the default), `passive`, `playbook { playbook, fallback }` and `compose { chain }` (M8), and `search { budget: { iterations, rollout_depth, ms }, guide }` (M9; defaults 32 iterations, depth 100, guide greedy). `llm { model, ask: key|all, max_calls, effort, fallback }` (M10) asks Claude through the Anthropic API at key decisions (or all) and hands the rest to `fallback` (greedy by default); it costs money per request and isn't reproducible, and the report says so. A search `guide` must always answer and not search; a playbook guide makes it playbook-guided search ([[D - Search AI]]). Policies follow the deck; a variant uses its own entry, else its base deck's, else `default`.
 - Deck sources: `file` (relative to the spec), `text`, `moxfield_export` (pasted text). URLs arrive with M8.

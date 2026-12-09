@@ -2,7 +2,7 @@
 type: roadmap
 status: living
 tags: [roadmap]
-updated: 2026-10-28
+updated: 2026-12-09
 ---
 
 # Roadmap
@@ -28,7 +28,7 @@ M0 Groundwork ─► M1 Foundations & Data ─► M2 Core Game Loop ─► M3 Ca
 | # | Milestone | Goal (one line) | Key exit criterion |
 |---|---|---|---|
 | M0 | [[M0 Groundwork]] | Scope, research, vault, decisions | This vault. ADRs 1–3, 6 and 10 accepted |
-| M1 | [[M1 Foundations & Data]] | Toolchain, workspace, core types, card DB, deck import, CR parser, phase.rs evaluation | `kiln deck check` validates a real Commander list with coverage output |
+| M1 | [[M1 Foundations & Data]] | Toolchain, workspace, core types, card DB, deck import, CR parser, phase.rs evaluation | `mettle deck check` validates a real Commander list with coverage output |
 | M2 | [[M2 Core Game Loop]] | N-player turns, priority, stack, mana, lands, vanilla creatures, basic combat, SBAs, decisions, replay | 1M random 4-player vanilla games, no invariant violations, deterministic replays |
 | M3 | [[M3 Card Definitions v1]] | Card-definition spike → ADR-0007, IR v1, evergreen keywords | 100 cards verified, including targeted spells, activated abilities, counterspells |
 | M4 | [[M4 Triggers & Replacement]] | Triggers, replacements, full SBAs, loops and shortcuts | Tricky catalog T30–T37 pass (T12 moved to M5); **in review** |
@@ -42,6 +42,8 @@ M0 Groundwork ─► M1 Foundations & Data ─► M2 Core Game Loop ─► M3 Ca
 | M12 | [[M12 More Formats & Bindings]] | 1v1, 2HG and teams, Limited, Python, WASM | Each format has its own scenario suite. Wheels and npm published |
 
 **Ongoing from M1:** the [[CR Update Process]], card DB refreshes, and validation against [[cEDH Ground-Truth Data]].
+
+**2026-12-09: moved to Mettle** ([[ADR-0017 Project Name Mettle]]). The fork of Kiln continues as its own project in https://github.com/Rinno1478/mettle-mtg, renamed before engine plan E2.
 
 ## GitHub mirroring (later)
 Each milestone becomes a GitHub milestone. Each `- [ ]` item becomes an issue labelled `area:<subsystem>`, `kind:<feature|research|test|docs>`, and `cr:<section>` where applicable.
