@@ -210,13 +210,18 @@ impl Game {
 
     /// The next step of paying by hand, until nothing remains (CR 601.2g).
     pub(crate) fn manual_pay_step(&mut self, t: ManualPayTask) {
-        // Paid, or the spell left with its caster (CR 800.4a).
-        let on_stack = self.state().stack().iter().any(|i| i.object() == t.spell);
-        if t.remaining.is_paid() || !on_stack {
+        if t.remaining.is_paid() {
             return;
         }
+        // No check that the spell is still on the stack: when the payer
+        // conceded, the old engine's `manual_pay_step` (kiln `cast.rs`) asks
+        // the departed payer an empty ManaStep and `concede` discards the ask.
+        // Asking too keeps decision ids equal (CR 800.4a).
         let steps = self.manual_steps(t.payer, &t.remaining);
-        debug_assert!(!steps.is_empty(), "a payable cost has a next step");
+        debug_assert!(
+            !steps.is_empty() || !self.in_game(t.payer),
+            "a payable cost has a next step"
+        );
         self.decide(
             t.payer,
             DecisionKind::ManaStep {
@@ -528,6 +533,29 @@ mod tests {
             g.pending().map(|d| (d.kind.tag(), d.player)),
             Some(("Priority", P2))
         );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// The old engine asks the departed payer a ManaStep that `concede`
+    /// discards (kiln `cast.rs` `manual_pay_step`), which spends a decision
+    /// id; mettle-core asks it too, so the ids stay equal (CR 800.4a).
+    #[test]
+    fn a_payer_who_concedes_is_still_asked_so_decision_ids_match_the_old_engine() {
+        let mut g = main_phase(3, vec![MURDER; 20]);
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        choose(&mut g, "Cast Test Bolt");
+        choose(&mut g, "Target P2");
+        choose(&mut g, "Pay manually");
+        let step = g.pending().unwrap_or_else(|| panic!("a ManaStep"));
+        assert_eq!(step.kind.tag(), "ManaStep");
+        let id = step.id.0;
+        assert!(g.concede(P1));
+        assert!(g.state().stack().is_empty());
+        let next = g.pending().unwrap_or_else(|| panic!("a decision"));
+        assert_eq!((next.kind.tag(), next.player), ("Priority", P2));
+        assert_eq!(next.id.0, id + 2);
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 

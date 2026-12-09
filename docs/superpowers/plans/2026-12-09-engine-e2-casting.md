@@ -1,6 +1,6 @@
 ---
 type: plan
-status: draft
+status: complete
 tags: [engine, fork]
 updated: 2026-12-09
 ---
@@ -202,7 +202,7 @@ impl Game {
 }
 ```
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `crates/mettle-core/src/invariants.rs` の `mod tests` に（`Task` に `#[cfg(test)] TestBumpThenAsk` を足す。その手続きは P1 のライフを 1 増やしてから `Priority { actions: vec![Action::Pass] }` を `resume = Task::TestBumpThenAsk` で出す。答えは何もしない）：
 
@@ -239,21 +239,21 @@ fn rerun_catches_a_procedure_that_changes_the_game_before_asking() {
 
 （Mulligan の選択肢は 0 が Keep、1 が Mulligan。`Game::setup` は E1 の、最初のタスクを積む前の試合を返す関数。）
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core rerun`
 Expected: FAIL（`check_rerun` と `TestBumpThenAsk` がない）
 
-- [ ] **Step 3: `decide` に `resume` を足し、E1 の判断を出す場所（優先権、クリンナップ、マリガンの宣言、下に置くカード）をすべて書き換え、`check_rerun` を実装する**
+- [x] **Step 3: `decide` に `resume` を足し、E1 の判断を出す場所（優先権、クリンナップ、マリガンの宣言、下に置くカード）をすべて書き換え、`check_rerun` を実装する**
 
 `check_rerun`：`fork` した試合で保留中の判断を取り、一番上のタスクを取って積み直し、`run` する。出た判断が元と（ID 以外）等しいことを確かめ、`restore_decision_ids` で ID を戻してから `GameState` を `==` で比べる。違えば、判断の種類と、違った部品の名前を返す。`tests/common/mod.rs` の `passive` と `until` は、判断ごとに `check_rerun` を呼んで、失敗したら panic する。`mettle-parity` の `check_new` は、不変条件とビューの監査の前に `check_rerun` を呼ぶ。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`
 Expected: PASS（E1 のテストと照合のテストも通る）
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core crates/mettle-parity
@@ -290,7 +290,7 @@ impl TurnState {
 pub const STATE_HASH_VERSION: u32 = 2;
 ```
 
-- [ ] **Step 1: 落ちるテストを書く**（`state/turn.rs` の `mod tests`）
+- [x] **Step 1: 落ちるテストを書く**（`state/turn.rs` の `mod tests`）
 
 ```rust
 #[test] // CR 500.1, CR 508.8
@@ -319,21 +319,21 @@ fn an_added_step_comes_next() {
 }
 ```
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core --lib turn`
 Expected: FAIL
 
-- [ ] **Step 3: 列を実装し、`end_step` を書き換える**
+- [x] **Step 3: 列を実装し、`end_step` を書き換える**
 
 `begin_turn` が `begin` の後で `schedule_turn` を呼ぶ。`end_step`：マナ・プールを空にし、今のステップが `DeclareAttackers` なら（E2 ではいつも攻撃クリーチャーがいないので）`skip_steps(&[DeclareBlockers, CombatDamage])`（CR 508.8）、`next_step()` が `Some(s)` なら `set_step(s)` して `BeginStep`、`None` なら `BeginTurn`。列は `TurnState` の項目なので `GameState` の形が変わる：`STATE_HASH_VERSION` を 2 にし、`tests/fork.rs` の固定の値を新しい値に書き直す（決めたことの13）。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo build --release`、`./target/release/mettle dev parity --suite e1 --threads 22`
 Expected: PASS。e1 は説明なし 0（説明済みは KD-1 だけ）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -397,7 +397,7 @@ pub(crate) const PLAINS: DefId = DefId(0); /* ISLAND 1, SWAMP 2, MOUNTAIN 3, FOR
 
 `Game::printed_face` は `chars.rs` の中だけで使う非公開の関数にする。規則のコード（優先権、マナ、表示、ビュー、不変条件）は `chars` から読む。
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `chars.rs` の `mod tests`：
 
@@ -424,21 +424,21 @@ fn chars_read_the_shown_face_and_name_its_abilities() {
 
 `label.rs` の `labels_name_cards_in_option_order` を、`ActivateMana` が `AbilityRef` を持つ形に直す（表示は変わらない）。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core chars label`
 Expected: FAIL
 
-- [ ] **Step 3: `chars` を実装し、`Action::ActivateMana` を `AbilityRef` に変え、読み出しを `chars` に寄せる**
+- [x] **Step 3: `chars` を実装し、`Action::ActivateMana` を `AbilityRef` に変え、読み出しを `chars` に寄せる**
 
 照合の `ActionSnapshot::ActivateMana { source, ability: u8 }` は変えず、新しいエンジンの側で `AbilityRef` を「その面のマナ能力の並びの中の位置」（`mana_abilities().iter().position(|m| m.slot == r.slot)`）に直して比べる。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`./target/release/mettle dev parity --suite smoke`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core crates/mettle-parity
@@ -531,7 +531,7 @@ pub(crate) fn spells() -> Arc<CardPool>;
 | クリーチャーのマナ能力 | `ability {i}: a creature's mana ability needs summoning sickness (plan E4)` |
 | インスタントかソーサリーで、上の4つの形の呪文の能力がちょうど1つでない、または代替コスト、追加コスト、対象ごとの追加コスト、コストの減少がある | `ability {i}: not supported before plan E3`（能力がないなら `an instant or sorcery needs one spell ability`） |
 
-- [ ] **Step 1: 落ちるテストを書く**（`tests/cards.rs` と `card/lower.rs` の `mod tests`、`cost.rs` の `mod tests`）
+- [x] **Step 1: 落ちるテストを書く**（`tests/cards.rs` と `card/lower.rs` の `mod tests`、`cost.rs` の `mod tests`）
 
 ```rust
 #[test] // CR 202.1a, CR 107.4b
@@ -579,21 +579,21 @@ fn lower_names_what_it_cannot_run_yet() {
 
 （`card`、`keyword`、`damage_any` は `testing.rs` に足す小さな作り方の関数。名前は実装者が決めてよい。）
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core cost lower cards`
 Expected: FAIL
 
-- [ ] **Step 3: `CostReq`、定義の型、`lower`、`Chars` の追加、`spells()` を実装する**
+- [x] **Step 3: `CostReq`、定義の型、`lower`、`Chars` の追加、`spells()` を実装する**
 
 `CostReq` の各関数は古い `mana.rs:35-89` の意味を写す。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -696,7 +696,7 @@ pub(crate) fn put(g: &mut Game, card: DefId, owner: PlayerId, zone: ZoneId) -> O
 
 不変条件（`check_invariants`）に足す：スタックの領域の並びと、スタックの項目のオブジェクトの並びが同じ。項目のコントローラーが試合にいる。ダメージがあるのは戦場のオブジェクトだけ。
 
-- [ ] **Step 1: 落ちるテストを書く**（`procs/zone_move.rs`、`procs/targets.rs`、`state/stack.rs` の `mod tests`）
+- [x] **Step 1: 落ちるテストを書く**（`procs/zone_move.rs`、`procs/targets.rs`、`state/stack.rs` の `mod tests`）
 
 ```rust
 #[test] // CR 601.2a, CR 405.1, CR 400.7
@@ -752,21 +752,21 @@ fn damage_stays_on_the_object_until_it_moves_or_wears_off() {
 }
 ```
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core --lib`
 Expected: FAIL
 
-- [ ] **Step 3: スタックの部品、`MoveRequest`、`forget`、ダメージ、対象、不変条件、テストの道具を実装する**
+- [x] **Step 3: スタックの部品、`MoveRequest`、`forget`、ダメージ、対象、不変条件、テストの道具を実装する**
 
 `GameState` の形が変わるので、`tests/fork.rs` の固定のハッシュを書き直す（版は 2 のまま、決めたことの13）。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`./target/release/mettle dev parity --suite e1 --threads 22`
 Expected: PASS。e1 は説明なし 0。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -822,7 +822,7 @@ impl Game {
 }
 ```
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `cost.rs` の `mod tests` に、古い `mana.rs:820-929` のテストの道具（`bag`、`src`、`land`、`req`。`testing::land` とは別の、このモジュールだけのもの）と4つのテスト（`feasibility`、`multi_mana_sources`、`plans_are_outcome_distinct`、`plans_use_pool_mana`）を、同じ入力と同じ期待のまま写す（`Source` の `abilities` は `AbilityRef { card: DefId(def), face: 0, slot: AbilitySlot::Printed(0) }` で作り、`key` は `(DefId(def), 0)`。古い `pool.add(t, n)` は `pool.0[t.index()] += n`）。それに加えて：
 
@@ -875,21 +875,21 @@ fn manual_steps_keep_the_payment_possible() {
 
 （`names` の中身は Task 7 の表示と同じ文字列を作る小さな関数。Task 7 の後はその表示を使ってよい。）
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core cost pay`
 Expected: FAIL
 
-- [ ] **Step 3: `payable`、`enumerate_plans`、`mana_sources`、`pay_with_plan`、`manual_steps` を実装する**
+- [x] **Step 3: `payable`、`enumerate_plans`、`mana_sources`、`pay_with_plan`、`manual_steps` を実装する**
 
 `payable` と `enumerate_plans` は `mana.rs:143-408` の意味を写す（G4）。`mana_sources` の鍵は（カードの定義、ダメージ）。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -974,7 +974,7 @@ pub(crate) fn zone_names(g: &Game, z: ZoneId) -> Vec<String>;
 
 どの段階も、判断を出す前に状態を変えない（Task 1 の `check_rerun` が確かめる）。対象の段階で、必須の欄に候補が1つもなければ（投了で回し直したときだけ起きる）、呪文を `CastInfo::from` の一番上へ戻し（`MoveRequest::new(spell, from)`）、`CastRewound` を記録して手続きを終える（決めたことの9）。優先権の行動は G1 の並びにする（手札を1回だけなめ、土地なら `PlayLand`、そうでなければ `Cast`）。
 
-- [ ] **Step 1: 落ちるテストを書く**（`procs/cast.rs` の `mod tests`）
+- [x] **Step 1: 落ちるテストを書く**（`procs/cast.rs` の `mod tests`）
 
 ```rust
 #[test] // G1, CR 305.2, CR 601.2
@@ -1100,21 +1100,21 @@ fn every_casting_decision_can_be_asked_again() {
 }
 ```
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core --lib cast`
 Expected: FAIL
 
-- [ ] **Step 3: 唱える手続き、行動の候補、表示、判断の種類を実装する**
+- [x] **Step 3: 唱える手続き、行動の候補、表示、判断の種類を実装する**
 
 表示は G10。`DecisionKind::PayMana` の最後の選択肢（`plans.len()` 番）が手動。`engine.rs` の `answer` は `Task::Cast` を `cast_answer` に、`Task::ManualPay` を `manual_pay_answer` に渡す。`priority_answer` の `Action::Cast` は、パスを 0 にし、`Priority { checked: false }` を積み、`begin_cast` を呼ぶ。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core crates/mettle-parity
@@ -1162,7 +1162,7 @@ impl Game {
 
 `priority_answer` の `Pass` は、全員がパスしたとき、スタックが空ならステップの終わり、空でなければ `Priority { checked: false }` を積み、その上に `Resolve` を積む（G5）。状態起因処理は G7 の順（CR 704.5f と 704.5g を足す）。クリンナップは捨てる判断の後で `clear_damage`（G8）。
 
-- [ ] **Step 1: 落ちるテストを書く**（`procs/resolve.rs` の `mod tests`。道具は Task 7 の `testing.rs` のもの）
+- [x] **Step 1: 落ちるテストを書く**（`procs/resolve.rs` の `mod tests`。道具は Task 7 の `testing.rs` のもの）
 
 ```rust
 #[test] // CR 608.2n, CR 120.3a, CR 117.3b
@@ -1321,21 +1321,21 @@ fn state_based_actions_move_dying_creatures_before_players_lose() {
 
 （CR 704.5f のタフネス 0 は、E2 のカードでは起きない。古いエンジンと同じ順で実装だけする。）
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core --lib resolve`
 Expected: FAIL
 
-- [ ] **Step 3: 解決、効果、ダメージとライフ、破壊、状態起因処理、クリンナップを実装する**
+- [x] **Step 3: 解決、効果、ダメージとライフ、破壊、状態起因処理、クリンナップを実装する**
 
 `resolve_top` の効果（`SpellEffect`）は、各欄の対象のうち `target_ok` が真のものにだけ働く。`DamageTarget(n)` の発生源はスタックの呪文のオブジェクト。インスタントとソーサリーは効果の後で墓地へ（同じ関数の中で順に行ってよい。E3 で効果がタスクになったら、墓地へ置くことを効果の下に積む）。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -1383,7 +1383,7 @@ impl GameState {
 
 `audit_view(me)` は E1 の確かめの後で `audit_differential(me, |g| g.view(me).snapshot())` を呼ぶ。`audit_differential`：`me` が正体を知らない（`knowledge().identity` に `me` がいない）オブジェクトをアリーナの順に見て、最初の1つと、それより後でカードが違う最初の1つを選び、その2つのカードを入れ替えた `fork` を作る。元と `fork` で `snapshot` の値が等しくなければ、2つの ID と両方の値を書いたエラーを返す。そういう2つがなければ何もしない。
 
-- [ ] **Step 1: 落ちるテストを書く**（どちらも `view.rs` の `mod tests`）
+- [x] **Step 1: 落ちるテストを書く**（どちらも `view.rs` の `mod tests`）
 
 ```rust
 #[test] // CR 400.2, CR 405.1
@@ -1412,21 +1412,21 @@ fn the_differential_audit_catches_a_view_that_depends_on_a_hidden_card() {
 }
 ```
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core view`
 Expected: FAIL
 
-- [ ] **Step 3: ビューのスタックとダメージ、`ViewSnapshot`、差分の監査を実装する**
+- [x] **Step 3: ビューのスタックとダメージ、`ViewSnapshot`、差分の監査を実装する**
 
 `SharedView` も同じものを見せる（E1 の作りのまま、`stack` と `snapshot` が使える）。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -1492,7 +1492,7 @@ pub struct StackSummary { pub name: String, pub controller: u8, pub targets: Vec
 
 マナ能力の番号（`u8`）は、新しいエンジンでは `AbilityRef` を面のマナ能力の並びの位置に直したもの（Task 3）。`ManaStep::Spend` は記号の文字列（`{R}`）。パニックの持ち主（Q49 の1）：`lockstep` は、どちらのエンジンを呼んでいるか（`kiln-engine`、`mettle-core`、`mettle-parity`）を覚えておき、パニックの `Divergence` の `old` と `new` は、パニックした側に `panic in {持ち主}: {メッセージ}`、もう一方に `no panic` と書く。
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `tests/cards.rs`：
 
@@ -1532,21 +1532,21 @@ fn spell_games_match_decision_by_decision() {
 
 既存のテストの `GameSpec` には `deck: DeckKind::Lands` を足す。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-parity`
 Expected: FAIL
 
-- [ ] **Step 3: カード、デッキ、写し、パニックの持ち主を実装する**
+- [x] **Step 3: カード、デッキ、写し、パニックの持ち主を実装する**
 
 `card_sets` は、古い `CardPool::test_set()` から `by_name` で各カードの定義を引き、`CardInput`（名前、マナ・コスト、タイプ行、色、P/T、忠誠度、`abilities`）にして `mettle_core::CardPool::from_inputs` に渡す。`run_game` は `spec.deck` でデッキを作り、古いエンジンには `old_ids` で直した DefId を渡す。`report.rs` のずれの表示は、新しい写しの形に合わせる。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo build --release`、`./target/release/mettle dev parity --suite e1 --threads 22`
 Expected: PASS。e1 は説明なし 0。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-parity crates/mettle-mtg
@@ -1583,7 +1583,7 @@ const KD_2: KnownDifference;   // KNOWN = &[KD_1, KD_2]
 
 KD-2（CR 733.1）：古いエンジンのスタックの一番上にある呪文が、新しいエンジンではスタックになく、そのコントローラーの手札の最後にあり、ほかに要約の違いがないずれ（種類は `Decision` か `Summary`）。
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `tests/known.rs` に：
 
@@ -1625,19 +1625,19 @@ fn greedy_pilots_and_concessions_of_others_match() {
 
 （`concede_other_permille` が小さすぎて `ConcedeSeat` が1度も起きなければ、テストの中の値を上げる。試合は種で決まるので、一度通れば変わらない。）
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-parity`
 Expected: FAIL
 
-- [ ] **Step 3: `ConcedeSeat`、greedy、KD-2 を実装する**
+- [x] **Step 3: `ConcedeSeat`、greedy、KD-2 を実装する**
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-parity
@@ -1673,7 +1673,7 @@ pub fn e2_smoke() -> Vec<Config>;
 
 合計 84 の設定、3,460 試合。`e2_smoke()`：`p2-c40-land500-pass300-keep700-concede0-random`、`p3-c40-land500-pass300-keep700-concede5-random`、`p4-c40-land400-concede0-greedy`、`p2-t10-land500-pass500-keep850-concede0-random`、各3試合。
 
-- [ ] **Step 1: 落ちるテストを書く**（`tests/suite.rs`）
+- [x] **Step 1: 落ちるテストを書く**（`tests/suite.rs`）
 
 ```rust
 #[test]
@@ -1699,29 +1699,29 @@ fn e2_smoke_matches_and_reaches_every_casting_decision() {
 
 （`ManaStep` に届かなければ、`e2_smoke` の試合数を、届くまで増やしてよい。）
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-parity --test suite`
 Expected: FAIL
 
-- [ ] **Step 3: `e2`、`e2_smoke`、`select` と CLI の組の名前を実装する**
+- [x] **Step 3: `e2`、`e2_smoke`、`select` と CLI の組の名前を実装する**
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all --check`
 Expected: PASS
 
-- [ ] **Step 5: 出口のゲートを回す**
+- [x] **Step 5: 出口のゲートを回す**
 
 Run: `cargo build --release` の後、`./target/release/mettle dev parity --suite e2 --threads 22` と `./target/release/mettle dev parity --suite e1 --threads 22`
 Expected: どちらも終了コード 0、説明なし 0。e2 は合計 3,460 試合、説明済みは KD-1 と KD-2 だけ（数件の見込み）。判断の種類 `Mulligan`、`BottomCard`、`Priority`、`Discard`、`ChooseTarget`、`PayMana`、`ManaStep` がどれも 1 以上。脱落の理由に `ZeroLife`、`DrewFromEmptyLibrary`、`Conceded` がある。e1 は E1 のときと同じ数（3,740 試合、説明済みは KD-1 だけ）。実測の時間、判断の総数、KD-1 と KD-2 の件数をコミットメッセージに書く。ずれが出たら、`reproduce:` の行で1試合を回し、新しいコアを直す（古いエンジンが CR に反しているなら、known.rs に載せる前にユーザーに確かめる）。
 
-- [ ] **Step 6: 残りの確認**
+- [x] **Step 6: 残りの確認**
 
 Run: `./target/release/mettle dev cr-check`、`python3 -I tools/vault/check_links.py docs`（この Windows では `python3` が Store のスタブなので `py -3 -I`）。WSL でも `CARGO_TARGET_DIR=$HOME/mettle-target cargo test --workspace`。
-Expected: cr-check が通る。リンクの確かめは何も出さない。WSL のテストが通る。
+Expected: cr-check が通る。リンクの確かめは何も出さない。WSL のテストが通る。（実行時の記録：WSL には Rust のツールチェーンがなく、WSL のテストは回していない。終わりにユーザーに確かめる。）
 
-- [ ] **Step 7: 文書を直す**
+- [x] **Step 7: 文書を直す**
 
 - `CLAUDE.md`：「Current phase」を、E2 が済み E3（定義と実行）が次、に。「Build, test, check」に `./target/release/mettle dev parity --suite e2 --threads 22   # E2: spells, targets, payment, the stack`。
 - `docs/00 Home.md`：Phase の行を同じく。
@@ -1729,7 +1729,7 @@ Expected: cr-check が通る。リンクの確かめは何も出さない。WSL 
 - `docs/12 Open Questions.md`：Q48、Q49、Q50、Q51 を Resolved へ（この計画と、どのタスクで直したかへのリンク）。Q47 は「`MoveRequest` の形は E2、再開できるタスクは E4（最初の置換効果と一緒に）」に書き直して target を engine plan E4 に。Q52 は (3) を済みとし、(1) をプロジェクト4、(2) を E4 の `determinize` に書き直す。Q29 に「mettle-core は対象の段階で候補がなくなった唱える手続きを巻き戻す（KD-2）。ほかの CR 733 の場面は残る」を足す。
 - この計画の frontmatter を `status: complete` にし、チェックを付ける。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add crates/mettle-parity crates/mettle-mtg CLAUDE.md docs

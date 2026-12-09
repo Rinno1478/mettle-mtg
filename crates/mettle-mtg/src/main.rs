@@ -235,7 +235,7 @@ enum DevCmd {
 
 #[derive(Debug, Args)]
 struct ParityArgs {
-    /// `e1` (3,740 lands-only games) or `smoke`.
+    /// `e1` (3,740 lands-only games), `smoke`, `e2` (3,460 games with spells) or `e2-smoke`.
     #[arg(long, default_value = "e1")]
     suite: String,
     /// Worker threads (default: all cores).
@@ -567,8 +567,10 @@ fn parity(a: &ParityArgs) -> Result<ExitCode> {
     let configs = match a.suite.as_str() {
         "e1" => suite::e1(),
         "smoke" => suite::smoke(),
+        "e2" => suite::e2(),
+        "e2-smoke" => suite::e2_smoke(),
         other => {
-            eprintln!("unknown suite {other} (e1 or smoke)");
+            eprintln!("unknown suite {other} (e1, smoke, e2 or e2-smoke)");
             return Ok(ExitCode::from(2));
         }
     };

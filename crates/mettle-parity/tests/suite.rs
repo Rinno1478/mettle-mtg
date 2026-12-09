@@ -1,7 +1,7 @@
 use mettle_parity::cards::card_sets;
 use mettle_parity::report::render_json;
 use mettle_parity::run::DeckKind;
-use mettle_parity::suite::{e1, run_suite, select, smoke};
+use mettle_parity::suite::{e1, e2, e2_smoke, run_suite, select, smoke};
 
 #[test]
 fn e1_has_the_planned_shape() {
@@ -43,4 +43,26 @@ fn a_selected_game_keeps_its_original_seed() {
     let one =
         select(smoke(), Some("p2-s60-pass500-keep500"), Some(1)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(one[0].spec(0).seed, all[0].spec(1).seed);
+}
+
+#[test]
+fn e2_has_the_planned_shape() {
+    let c = e2();
+    assert_eq!(c.len(), 84);
+    assert_eq!(c.iter().map(|c| c.games).sum::<u64>(), 3_460);
+    let names: std::collections::BTreeSet<&str> = c.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names.len(), 84);
+    assert!(names.contains("p5-x100-land600-pass700-keep700-concede3-random"));
+    assert!(names.contains("p2-c40-land400-concede0-greedy"));
+}
+
+#[test]
+fn e2_smoke_matches_and_reaches_every_casting_decision() {
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
+    let r = run_suite(&cards, &e2_smoke(), Some(2));
+    assert_eq!(r.unexplained(), 0);
+    let tags = r.tags();
+    for tag in ["ChooseTarget", "PayMana", "ManaStep"] {
+        assert!(tags.contains_key(tag), "{tag}: {tags:?}");
+    }
 }
