@@ -17,6 +17,12 @@ fn smoke_games_match_old_engine() {
         "{:?}",
         report.games.iter().find(|g| g.report.divergence.is_some())
     );
+    assert_eq!(report.explained(), 0);
+    for g in &report.games {
+        let at = format!("{} #{}", g.config, g.index);
+        assert!(g.report.decisions > 0, "{at}: no decision");
+        assert!(g.report.end.is_some(), "{at}: no end");
+    }
     let tags = report.tags();
     for t in ["Mulligan", "BottomCard", "Priority", "Discard"] {
         assert!(tags.get(t).copied().unwrap_or(0) > 0, "{t}");
@@ -106,8 +112,8 @@ fn a_refused_input_stops_the_game_with_what_reproduces_it() {
     let report = run_game(&cards, &spec, &[Input::Choose(5)]);
     let d = report.divergence.unwrap_or_else(|| panic!("no divergence"));
     assert_eq!(
-        (d.kind, d.decision, d.turn),
-        (DivergenceKind::Decision, 0, 0)
+        (d.kind, d.decision, d.turn, d.step.as_str()),
+        (DivergenceKind::Decision, 0, 0, "Untap")
     );
     assert!(d.old.contains("OutOfRange") && d.new.contains("OutOfRange"));
     assert_eq!(d.explained, None);
@@ -116,6 +122,29 @@ fn a_refused_input_stops_the_game_with_what_reproduces_it() {
     assert!(!d.new_events.is_empty() && d.new_events.len() <= 12);
     assert_eq!(report.inputs, vec![Input::Choose(5)]);
     assert_eq!((report.decisions, report.end), (0, None));
+}
+
+#[test]
+fn the_same_setup_refusal_from_both_engines_is_no_divergence() {
+    let cards = land_sets().unwrap_or_else(|e| panic!("{e}"));
+    for players in [1, 9] {
+        let spec = GameSpec {
+            players,
+            deck_size: 40,
+            starting_life: 20,
+            max_turns: 10,
+            pass_permille: 500,
+            keep_permille: 500,
+            seed: 3,
+        };
+        let report = run_game(&cards, &spec, &[]);
+        assert_eq!(report.divergence, None, "{players} players");
+        assert_eq!(
+            (report.decisions, report.end),
+            (0, None),
+            "{players} players"
+        );
+    }
 }
 
 #[test]

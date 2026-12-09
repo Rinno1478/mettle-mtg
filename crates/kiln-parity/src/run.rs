@@ -1,16 +1,17 @@
 //! One game in lockstep. The old engine and kiln-core get the same seed, decks
-//! and inputs; before every decision their pending decisions are compared,
-//! and at each new turn and at the end their public states. The first
+//! and inputs; before every decision their pending decisions and their states
+//! are compared, and at the end their states and endings. The first
 //! difference stops the game and is reported with what reproduces it.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use kiln_policy::{Policy, RandomPolicy};
 use kiln_types::PlayerId;
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::cards::CardSets;
 use crate::decks::{land_deck, policy_seed};
@@ -43,11 +44,11 @@ pub enum Input {
 /// What was found to differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum DivergenceKind {
-    /// Exactly one engine refused the setup.
+    /// One engine refused the setup, or both did for different reasons.
     Setup,
     /// The pending decisions differ, or an engine refused an input.
     Decision,
-    /// The public states differ.
+    /// The states differ ([`PublicSummary`]).
     Summary,
     /// The results or the eliminations differ.
     Ending,
@@ -58,13 +59,15 @@ pub enum DivergenceKind {
 }
 
 /// The first difference in a game: where (`decision` inputs applied, the old
-/// engine's turn), what each engine showed, both public states and last
-/// events at that point, and the known difference that explains it.
+/// engine's turn and step), what each engine showed (for a state or an
+/// ending, the first place they differ), both states and last events at that
+/// point, and the known difference that explains it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Divergence {
     pub kind: DivergenceKind,
     pub decision: u64,
     pub turn: u32,
+    pub step: String,
     pub old: String,
     pub new: String,
     pub old_summary: Option<PublicSummary>,
@@ -201,15 +204,21 @@ fn lockstep(
     );
     let (old, new) = match (old, new) {
         (Ok(o), Ok(n)) => games.insert((o, n)),
-        (Err(_), Err(_)) => return None,
+        // The same refusal from both is no divergence.
+        (Err(o), Err(n)) => {
+            let (o, n) = (old_setup_error(&o), new_setup_error(&n));
+            return (o != n).then(|| diverge(DivergenceKind::Setup, 0, None, None, o, n));
+        }
         (o, n) => {
             return Some(diverge(
                 DivergenceKind::Setup,
                 0,
                 o.as_ref().ok(),
                 n.as_ref().ok(),
-                setup_text(&o),
-                setup_text(&n),
+                o.as_ref()
+                    .map_or_else(old_setup_error, |_| "set up".to_owned()),
+                n.as_ref()
+                    .map_or_else(new_setup_error, |_| "set up".to_owned()),
             ));
         }
     };
@@ -223,7 +232,6 @@ fn lockstep(
         })
         .collect();
     let mut script = script.iter().copied();
-    let mut compared_turn = None;
     loop {
         let (o, n) = (DecisionSnapshot::of_old(old), DecisionSnapshot::of_new(new));
         if o != n {
@@ -237,12 +245,8 @@ fn lockstep(
             ));
         }
         let Some(decision) = o else { break };
-        let turn = old.turn().number;
-        if compared_turn != Some(turn) {
-            compared_turn = Some(turn);
-            if let Some(d) = compare_summaries(report.decisions, old, new) {
-                return Some(d);
-            }
+        if let Some(d) = compare_summaries(report.decisions, old, new) {
+            return Some(d);
         }
 
         let input = script
@@ -273,13 +277,14 @@ fn lockstep(
     }
     let new_end = EndSnapshot::of_new(new);
     (end != new_end).then(|| {
+        let (a, b) = difference_text(&end, &new_end);
         diverge(
             DivergenceKind::Ending,
             report.decisions,
             Some(&*old),
             Some(&*new),
-            format!("{end:?}"),
-            format!("{new_end:?}"),
+            a,
+            b,
         )
     })
 }
@@ -297,15 +302,18 @@ fn ai_choice(old: &kiln_engine::Game, policies: &mut [RandomPolicy]) -> u32 {
         .map_or(0, |p| p.decide(&old.view(decider), d))
 }
 
-/// A [`DivergenceKind::Summary`] divergence naming the first differing part,
-/// if the public states differ.
+/// A [`DivergenceKind::Summary`] divergence if the states differ, naming the
+/// first place they do.
 fn compare_summaries(
     decision: u64,
     old: &kiln_engine::Game,
     new: &kiln_core::Game,
 ) -> Option<Divergence> {
     let (o, n) = (PublicSummary::of_old(old), PublicSummary::of_new(new));
-    let (a, b) = first_difference(&o, &n)?;
+    if o == n {
+        return None;
+    }
+    let (a, b) = difference_text(&o, &n);
     Some(diverge(
         DivergenceKind::Summary,
         decision,
@@ -316,27 +324,54 @@ fn compare_summaries(
     ))
 }
 
-/// The first part of two summaries that differs, as `part: value` for each.
-fn first_difference(o: &PublicSummary, n: &PublicSummary) -> Option<(String, String)> {
-    fn part<T: Debug>(name: &str, a: &T, b: &T) -> (String, String, String) {
-        (name.to_owned(), format!("{a:?}"), format!("{b:?}"))
+/// Explains two unequal values: where they first differ, as `path: value`
+/// for each, or their whole Debug text if no place can be named. Only the
+/// text; whether they differ is decided by `!=`.
+fn difference_text<T: Serialize + Debug>(o: &T, n: &T) -> (String, String) {
+    if let (Ok(a), Ok(b)) = (serde_json::to_value(o), serde_json::to_value(n))
+        && let Some((path, x, y)) = first_difference("", &a, &b)
+    {
+        return (format!("{path}: {x}"), format!("{path}: {y}"));
     }
-    let mut parts = vec![
-        part("turn", &o.turn, &n.turn),
-        part("active", &o.active, &n.active),
-        part("step", &o.step, &n.step),
-        part("players", &o.players.len(), &n.players.len()),
-    ];
-    for (i, (a, b)) in o.players.iter().zip(&n.players).enumerate() {
-        parts.push(part(&format!("players[{i}]"), a, b));
+    (format!("{o:?}"), format!("{n:?}"))
+}
+
+/// The first place two serialized values differ: fields in name order, list
+/// items in order, then list lengths.
+fn first_difference(path: &str, a: &Value, b: &Value) -> Option<(String, String, String)> {
+    if a == b {
+        return None;
     }
-    parts.push(part("battlefield", &o.battlefield, &n.battlefield));
-    parts.push(part("exile", &o.exile, &n.exile));
-    parts.push(part("stack", &o.stack, &n.stack));
-    parts
-        .into_iter()
-        .find(|(_, a, b)| a != b)
-        .map(|(name, a, b)| (format!("{name}: {a}"), format!("{name}: {b}")))
+    let at = |key: &str| {
+        if path.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{path}.{key}")
+        }
+    };
+    let shown = |v: Option<&Value>| v.map_or_else(|| "missing".to_owned(), Value::to_string);
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            let keys: BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+            keys.into_iter().find_map(|k| match (x.get(k), y.get(k)) {
+                (Some(va), Some(vb)) => first_difference(&at(k), va, vb),
+                (va, vb) => Some((at(k), shown(va), shown(vb))),
+            })
+        }
+        (Value::Array(x), Value::Array(y)) => x
+            .iter()
+            .zip(y)
+            .enumerate()
+            .find_map(|(i, (va, vb))| first_difference(&format!("{path}[{i}]"), va, vb))
+            .or_else(|| {
+                Some((
+                    format!("{path} length"),
+                    x.len().to_string(),
+                    y.len().to_string(),
+                ))
+            }),
+        _ => Some((path.to_owned(), a.to_string(), b.to_string())),
+    }
 }
 
 fn diverge(
@@ -354,6 +389,10 @@ fn diverge(
             .map(|g| g.turn().number)
             .or_else(|| new.map(|g| g.state().turn().number()))
             .unwrap_or(0),
+        step: old
+            .map(|g| format!("{:?}", g.turn().step))
+            .or_else(|| new.map(|g| format!("{:?}", g.state().turn().step())))
+            .unwrap_or_default(),
         old: old_text,
         new: new_text,
         old_summary: old.map(PublicSummary::of_old),
@@ -387,10 +426,28 @@ fn describe(d: Option<&DecisionSnapshot>) -> String {
     }
 }
 
-fn setup_text<T, E: Debug>(r: &Result<T, E>) -> String {
-    match r {
-        Ok(_) => "set up".to_owned(),
-        Err(e) => format!("{e:?}"),
+/// A setup refusal in one form for both engines (their messages differ).
+fn old_setup_error(e: &kiln_engine::SetupError) -> String {
+    use kiln_engine::SetupError as E;
+    match e {
+        E::TooFewPlayers(n) => format!("TooFewPlayers({n})"),
+        E::TooManyPlayers(n) => format!("TooManyPlayers({n})"),
+        E::UnknownDef { seat, def } => format!("UnknownDef {{ seat: {seat}, def: {} }}", def.0),
+        E::BadFirstPlayer(p) => format!("BadFirstPlayer({p})"),
+        E::TooManyCommanders { seat, count } => {
+            format!("TooManyCommanders {{ seat: {seat}, count: {count} }}")
+        }
+    }
+}
+
+/// See [`old_setup_error`].
+fn new_setup_error(e: &kiln_core::SetupError) -> String {
+    use kiln_core::SetupError as E;
+    match e {
+        E::TooFewPlayers(n) => format!("TooFewPlayers({n})"),
+        E::TooManyPlayers(n) => format!("TooManyPlayers({n})"),
+        E::UnknownDef { seat, def } => format!("UnknownDef {{ seat: {seat}, def: {} }}", def.0),
+        E::BadFirstPlayer(p) => format!("BadFirstPlayer({p})"),
     }
 }
 
@@ -412,4 +469,91 @@ fn old_card_name(cards: &CardSets, i: u32) -> String {
 
 fn seat(s: usize) -> PlayerId {
     PlayerId(u8::try_from(s).unwrap_or(u8::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_refusals_have_one_form_for_both_engines() {
+        use kiln_core::SetupError as N;
+        use kiln_engine::SetupError as O;
+        let pairs = [
+            (O::TooFewPlayers(1), N::TooFewPlayers(1)),
+            (O::TooManyPlayers(9), N::TooManyPlayers(9)),
+            (
+                O::UnknownDef {
+                    seat: 1,
+                    def: kiln_engine::DefId(9),
+                },
+                N::UnknownDef {
+                    seat: 1,
+                    def: kiln_core::DefId(9),
+                },
+            ),
+            (
+                O::BadFirstPlayer(PlayerId(4)),
+                N::BadFirstPlayer(PlayerId(4)),
+            ),
+        ];
+        for (o, n) in &pairs {
+            assert_eq!(old_setup_error(o), new_setup_error(n));
+        }
+        assert_ne!(
+            old_setup_error(&O::TooFewPlayers(1)),
+            new_setup_error(&N::TooManyPlayers(1))
+        );
+        assert_ne!(
+            old_setup_error(&O::TooFewPlayers(1)),
+            new_setup_error(&N::TooFewPlayers(0))
+        );
+    }
+
+    #[test]
+    fn the_difference_text_points_at_the_first_differing_place() {
+        let summary = |hand: &[&str], tapped: bool| PublicSummary {
+            turn: 3,
+            active: 0,
+            step: "Draw".to_owned(),
+            players: vec![crate::snapshot::PlayerSummary {
+                in_game: true,
+                life: 20,
+                hand: hand.iter().map(|s| (*s).to_owned()).collect(),
+                library: vec!["Test Island".to_owned()],
+                graveyard: Vec::new(),
+                mana_pool: [0; 6],
+            }],
+            battlefield: vec![crate::snapshot::PermanentSummary {
+                name: "Test Wastes".to_owned(),
+                owner: 0,
+                controller: 0,
+                tapped,
+            }],
+            exile: Vec::new(),
+            stack: 0,
+        };
+        let a = summary(&["Test Forest", "Test Plains"], false);
+        assert_eq!(
+            difference_text(&a, &summary(&["Test Forest", "Test Swamp"], false)),
+            (
+                "players[0].hand[1]: \"Test Plains\"".to_owned(),
+                "players[0].hand[1]: \"Test Swamp\"".to_owned()
+            )
+        );
+        assert_eq!(
+            difference_text(&a, &summary(&["Test Forest"], false)),
+            (
+                "players[0].hand length: 2".to_owned(),
+                "players[0].hand length: 1".to_owned()
+            )
+        );
+        assert_eq!(
+            difference_text(&a, &summary(&["Test Forest", "Test Plains"], true)),
+            (
+                "battlefield[0].tapped: false".to_owned(),
+                "battlefield[0].tapped: true".to_owned()
+            )
+        );
+    }
 }

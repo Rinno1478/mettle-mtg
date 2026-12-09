@@ -79,14 +79,15 @@ pub fn old_tag(k: &kiln_engine::DecisionKind) -> &'static str {
     }
 }
 
-/// One player's public state. Libraries and hands by size; the graveyard by
-/// names, bottom first; mana in W U B R G C order.
+/// One player's state. Zones by card names in zone order: the hand as held,
+/// the library and the graveyard bottom first (the top is last). Mana in
+/// W U B R G C order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlayerSummary {
     pub in_game: bool,
     pub life: i64,
-    pub hand: usize,
-    pub library: usize,
+    pub hand: Vec<String>,
+    pub library: Vec<String>,
     pub graveyard: Vec<String>,
     pub mana_pool: [u32; 6],
 }
@@ -100,8 +101,9 @@ pub struct PermanentSummary {
     pub tapped: bool,
 }
 
-/// The public state of a game (CR 400.2). `stack` counts the objects in the
-/// stack zone (CR 405).
+/// What both engines show of a game: the public zones (CR 400.2) and, since
+/// this is a test oracle, the hidden ones too (hands and libraries, in
+/// order). `stack` counts the objects in the stack zone (CR 405).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PublicSummary {
     pub turn: u32,
@@ -129,8 +131,8 @@ impl PublicSummary {
                 PlayerSummary {
                     in_game: s.in_game(),
                     life: s.life,
-                    hand: s.hand.len(),
-                    library: s.library.len(),
+                    hand: names(ZoneId::Hand(p)),
+                    library: names(ZoneId::Library(p)),
                     graveyard: names(ZoneId::Graveyard(p)),
                     mana_pool: s.pool.0,
                 }
@@ -179,8 +181,8 @@ impl PublicSummary {
                 PlayerSummary {
                     in_game: ps.in_game(),
                     life: ps.life(),
-                    hand: s.zone(ZoneId::Hand(p)).len(),
-                    library: s.zone(ZoneId::Library(p)).len(),
+                    hand: names(ZoneId::Hand(p)),
+                    library: names(ZoneId::Library(p)),
                     graveyard: names(ZoneId::Graveyard(p)),
                     mana_pool: ps.mana_pool().0,
                 }
