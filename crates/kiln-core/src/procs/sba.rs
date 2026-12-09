@@ -16,7 +16,7 @@ impl Game {
             .seats()
             .filter(|p| self.in_game(*p))
             .filter_map(|p| {
-                let player = self.state().player(p);
+                let player = self.state().player(p)?;
                 if player.life() <= 0 {
                     Some((p, LossReason::ZeroLife))
                 } else if player.drew_from_empty() {

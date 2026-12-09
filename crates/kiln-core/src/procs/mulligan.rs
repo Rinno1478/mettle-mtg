@@ -11,7 +11,7 @@ use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::PlayerId;
-use crate::state::{Place, ZoneId};
+use crate::state::{Place, PlayerState, ZoneId};
 
 type Players = SmallVec<[PlayerId; 8]>;
 
@@ -27,12 +27,17 @@ impl Game {
         }
     }
 
+    /// Mulligans `p` has taken (0 for a seat the game does not have).
+    fn mulligans_of(&self, p: PlayerId) -> u32 {
+        self.state().player(p).map_or(0, PlayerState::mulligans)
+    }
+
     /// A round of declarations by the players in the game who have not kept.
     pub(crate) fn mulligan_round(&mut self) {
         let order: Players = self
             .turn_order_from(self.state().turn().starting_player())
             .into_iter()
-            .filter(|p| !self.state().player(*p).kept())
+            .filter(|p| !self.state().player(*p).is_some_and(PlayerState::kept))
             .collect();
         if !order.is_empty() {
             self.push_task(Task::MulliganDeclare {
@@ -47,9 +52,9 @@ impl Game {
     /// the takers mulligan together.
     pub(crate) fn mulligan_declare(&mut self, order: Players, next: usize, takers: Players) {
         if let Some(&p) = order.get(next) {
+            let mulligans_taken = self.mulligans_of(p);
             // CR 103.5: a player can mulligan until the opening hand would be zero cards.
-            let can = self.state().rules().starting_hand_size
-                > self.bottom_count(self.state().player(p).mulligans());
+            let can = self.state().rules().starting_hand_size > self.bottom_count(mulligans_taken);
             if !self.in_game(p) {
                 // A player who left makes no more declarations (CR 800.4a).
                 self.push_task(Task::MulliganDeclare {
@@ -58,7 +63,6 @@ impl Game {
                     takers,
                 });
             } else if can {
-                let mulligans_taken = self.state().player(p).mulligans();
                 self.push_task(Task::MulliganDeclare {
                     order,
                     next,
@@ -93,7 +97,7 @@ impl Game {
                 self.draw(p);
             }
             self.state_mut().player_mut(p).add_mulligan();
-            let count = self.state().player(p).mulligans();
+            let count = self.mulligans_of(p);
             self.log(Event::Mulligan { player: p, count });
             let in_hand = u32::try_from(self.state().zone(ZoneId::Hand(p)).len()).unwrap_or(0);
             bottoms.push(Task::MulliganBottom {

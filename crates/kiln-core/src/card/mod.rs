@@ -166,8 +166,6 @@ pub(crate) struct GameCards {
     deck_sizes: Vec<usize>,
 }
 
-// Queried by the game's rules in later tasks.
-#[allow(dead_code)]
 impl GameCards {
     pub(crate) fn from_decks(decks: &[Vec<DefId>]) -> GameCards {
         GameCards {
@@ -185,9 +183,5 @@ impl GameCards {
             .get(usize::from(seat.0))
             .copied()
             .unwrap_or(0)
-    }
-
-    pub(crate) fn defs(&self) -> impl Iterator<Item = DefId> + '_ {
-        self.defs.iter().copied()
     }
 }

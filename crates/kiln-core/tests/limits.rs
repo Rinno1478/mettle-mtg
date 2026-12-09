@@ -76,6 +76,51 @@ fn decision_limit_aborts_after_the_last_allowed_choice() {
 }
 
 #[test]
+fn a_decision_limit_of_zero_aborts_at_the_first_decision() {
+    // Like the old harness, which stopped before deciding once the count of
+    // answered decisions reached the limit.
+    let g = new_game(&setup(
+        vec![mixed(60); 2],
+        None,
+        GameLimits {
+            max_decisions: Some(0),
+            ..GameLimits::default()
+        },
+    ));
+    assert_eq!(g.decisions_applied(), 0);
+    assert!(g.pending().is_none());
+    assert_eq!(
+        g.result(),
+        Some(&GameResult::Aborted {
+            reason: AbortReason::DecisionLimit,
+            turn: 0
+        })
+    );
+}
+
+#[test]
+fn a_decision_limit_of_one_allows_exactly_one_answer() {
+    let mut g = new_game(&setup(
+        vec![mixed(60); 2],
+        None,
+        GameLimits {
+            max_decisions: Some(1),
+            ..GameLimits::default()
+        },
+    ));
+    assert!(g.pending().is_some());
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(g.decisions_applied(), 1);
+    assert!(matches!(
+        g.result(),
+        Some(GameResult::Aborted {
+            reason: AbortReason::DecisionLimit,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn decision_limit_reached_on_the_final_choice_keeps_the_real_result() {
     let decks = vec![same(FOREST, 10), same(FOREST, 10)];
     let mut free = new_game(&setup(decks.clone(), Some(P1), GameLimits::default()));

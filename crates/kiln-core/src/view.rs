@@ -2,6 +2,7 @@
 //! the public zones (CR 400.2), each library's size, and a hidden object only
 //! where its knowledge mask says the viewer knows it.
 
+use std::fmt;
 use std::sync::Arc;
 
 use crate::decision::PendingDecision;
@@ -34,10 +35,30 @@ pub struct VisibleObject<'g> {
 }
 
 /// A player's borrowed window on a game.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct PlayerView<'g> {
     game: &'g Game,
     me: PlayerId,
+}
+
+/// Only what anyone may know: whose view it is, the turn and step, and each
+/// player's public counts. Never a card, so `{:?}` leaks no hidden zone.
+impl fmt::Debug for PlayerView<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let turn = self.turn();
+        let players: Vec<PublicPlayer> = self
+            .game
+            .state()
+            .seats()
+            .filter_map(|p| self.player(p))
+            .collect();
+        f.debug_struct("PlayerView")
+            .field("me", &self.me)
+            .field("turn", &turn.number())
+            .field("step", &turn.step())
+            .field("players", &players)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'g> PlayerView<'g> {
@@ -61,18 +82,19 @@ impl<'g> PlayerView<'g> {
         self.game.state().turn()
     }
 
-    /// What anyone may know of player `p`: only the sizes of the hidden zones.
-    pub fn player(&self, p: PlayerId) -> PublicPlayer {
+    /// What anyone may know of player `p`: only the sizes of the hidden
+    /// zones. `None` if the game has no seat `p`.
+    pub fn player(&self, p: PlayerId) -> Option<PublicPlayer> {
         let state = self.game.state();
-        let ps = state.player(p);
-        PublicPlayer {
+        let ps = state.player(p)?;
+        Some(PublicPlayer {
             id: p,
             in_game: ps.in_game(),
             life: ps.life(),
             hand_count: state.zone(ZoneId::Hand(p)).len(),
             library_count: state.zone(ZoneId::Library(p)).len(),
             mana_pool: ps.mana_pool().0,
-        }
+        })
     }
 
     /// This player's hand.
@@ -122,10 +144,17 @@ impl<'g> PlayerView<'g> {
 
 /// An owned, read-only window for one player that can go to another thread:
 /// it holds a private copy of the game and gives no way to the full state.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SharedView {
     game: Arc<Game>,
     me: PlayerId,
+}
+
+/// What [`PlayerView`]'s `Debug` shows; never the copy of the game.
+impl fmt::Debug for SharedView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SharedView").field(&self.view()).finish()
+    }
 }
 
 impl SharedView {
@@ -153,11 +182,10 @@ impl Game {
     }
 
     /// A copy that evolves on its own: the state and the runtime, without
-    /// the event log (logging is off in the copy).
+    /// the event log, which is not copied (logging is off in the copy). Use
+    /// it rather than `clone` to look ahead.
     pub fn fork(&self) -> Game {
-        let mut rt = self.runtime().clone();
-        rt.set_logging(false);
-        Game::from_state_and_runtime(self.state().clone(), rt)
+        Game::from_state_and_runtime(self.state().clone(), self.runtime().fork())
     }
 
     /// Checks that everything `me`'s view shows, the player may know.

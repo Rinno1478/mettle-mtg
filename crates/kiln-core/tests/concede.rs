@@ -154,3 +154,19 @@ fn concession_after_the_end_or_by_a_departed_player_does_nothing() {
     assert!(!g.concede(P2));
     assert_eq!(g.state_hash(), hash);
 }
+
+#[test]
+fn a_seat_that_does_not_exist_concedes_nothing_and_reads_as_none() {
+    let mut g = new_game(&setup(vec![mixed(60); 3], Some(P1), GameLimits::default()));
+    let hash = g.state_hash();
+    let nobody = PlayerId(5);
+    assert!(!g.concede(nobody));
+    assert!(!g.concede(PlayerId(200)));
+    assert_eq!(g.state_hash(), hash);
+    assert!(g.state().player(nobody).is_none());
+    assert!(g.view(P1).player(nobody).is_none());
+    assert!(g.view(P1).player(P2).is_some());
+    // A view for a seat that does not exist shows nothing.
+    let v = g.view(nobody);
+    assert!(v.pending().is_none() && v.hand().is_empty());
+}

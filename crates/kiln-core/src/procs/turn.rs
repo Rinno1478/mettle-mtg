@@ -159,7 +159,7 @@ mod tests {
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::PlayerId;
-    use crate::state::{GameObject, LossReason, Place, PlayerStatus, Step, ZoneId};
+    use crate::state::{GameObject, LossReason, Place, PlayerState, PlayerStatus, Step, ZoneId};
     use crate::testing::{lands, mixed, setup};
 
     const P1: PlayerId = PlayerId(0);
@@ -224,14 +224,14 @@ mod tests {
         g.state_mut().player_mut(P2).add_mana([0, 0, 0, 0, 1, 0]);
         g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
-            g.state().player(P2).mana_pool(),
-            crate::state::ManaPool([0, 0, 0, 0, 1, 0])
+            g.state().player(P2).map(PlayerState::mana_pool),
+            Some(crate::state::ManaPool([0, 0, 0, 0, 1, 0]))
         );
         g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(g.state().turn().step(), Step::Draw);
         assert_eq!(
-            g.state().player(P2).mana_pool(),
-            crate::state::ManaPool::default()
+            g.state().player(P2).map(PlayerState::mana_pool),
+            Some(crate::state::ManaPool::default())
         );
     }
 }

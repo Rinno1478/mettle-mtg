@@ -3,7 +3,9 @@
 mod common;
 
 use common::*;
-use kiln_core::{Event, Game, GameLimits, GameObject, ManaPool, ObjectId, PlayerId, Step, ZoneId};
+use kiln_core::{
+    Event, Game, GameLimits, GameObject, ManaPool, ObjectId, PlayerId, PlayerState, Step, ZoneId,
+};
 
 fn two_players() -> Game {
     new_game(&setup(
@@ -44,6 +46,13 @@ fn battlefield_of(g: &Game, p: PlayerId) -> Vec<ObjectId> {
         .copied()
         .filter(|id| g.state().object(*id).is_some_and(|o| o.controller() == p))
         .collect()
+}
+
+fn pool(g: &Game, p: PlayerId) -> ManaPool {
+    g.state()
+        .player(p)
+        .map(PlayerState::mana_pool)
+        .unwrap_or_else(|| panic!("no seat {p}"))
 }
 
 fn tapped(g: &Game, id: ObjectId) -> bool {
@@ -103,7 +112,7 @@ fn tapping_for_mana_fills_the_pool_and_keeps_priority() {
         .position(|s| *s == sym)
         .unwrap_or_else(|| panic!("no symbol"));
     want.0[index] = 1;
-    assert_eq!(g.state().player(P1).mana_pool(), want);
+    assert_eq!(pool(&g, P1), want);
     let lands = battlefield_of(&g, P1);
     assert_eq!(lands.len(), 1);
     assert!(tapped(&g, lands[0]));
@@ -119,10 +128,10 @@ fn tapping_for_mana_fills_the_pool_and_keeps_priority() {
 fn mana_empties_between_steps() {
     let mut g = two_players();
     p1_land_tapped(&mut g);
-    assert_ne!(g.state().player(P1).mana_pool(), ManaPool::default());
+    assert_ne!(pool(&g, P1), ManaPool::default());
     until(&mut g, priority_in(Step::BeginCombat, 1));
     // CR 500.5
-    assert_eq!(g.state().player(P1).mana_pool(), ManaPool::default());
+    assert_eq!(pool(&g, P1), ManaPool::default());
 }
 
 #[test]

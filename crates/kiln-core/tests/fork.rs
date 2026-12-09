@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use kiln_core::GameLimits;
+use kiln_core::{DecisionKind, Game, GameLimits, GameObject, ManaPool, PlayerState, Step, ZoneId};
 
 #[test]
 fn fork_copies_the_state_but_not_the_events() {
@@ -49,4 +49,65 @@ fn state_hash_of_a_fixed_game_is_pinned() {
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
     assert_eq!(g.state_hash(), 12_090_564_643_071_280_517);
+}
+
+// More pinned hashes, each over parts the first one leaves at their defaults,
+// so a layout change there also forces a STATE_HASH_VERSION bump.
+
+#[test]
+fn state_hash_after_a_concession_is_pinned() {
+    // Three players, mixed(40) each, P1 first, seed 7, passive; P2 concedes
+    // at the first priority of turn 2's upkeep (CR 104.3a, CR 800.4a): the
+    // elimination record, the status and the emptied seat are hashed.
+    let mut g = new_game(&setup(vec![mixed(40); 3], Some(P1), GameLimits::default()));
+    until(&mut g, priority_in(Step::Upkeep, 2));
+    assert!(g.concede(P2));
+    assert_eq!(g.eliminations().len(), 1);
+    assert!(g.state().zone(ZoneId::Library(P2)).is_empty());
+    assert_eq!(g.state_hash(), PINNED_AFTER_CONCESSION);
+}
+
+#[test]
+fn state_hash_at_a_pending_discard_is_pinned() {
+    // Two players, mixed(40) each, P1 first, seed 7, passive, at the first
+    // cleanup discard (CR 514.1): the pending decision is hashed.
+    let mut g = new_game(&setup(vec![mixed(40); 2], Some(P1), GameLimits::default()));
+    until(&mut g, |g| {
+        g.pending()
+            .is_some_and(|d| matches!(d.kind, DecisionKind::Discard { .. }))
+    });
+    assert!(g.pending().is_some());
+    assert_eq!(g.state_hash(), PINNED_AT_DISCARD);
+}
+
+#[test]
+fn state_hash_with_mana_in_a_pool_and_a_tapped_land_is_pinned() {
+    // Two players, mixed(40) each, P1 first, seed 7: in turn 1's first main
+    // phase P1 plays their first land (CR 305.1) and taps it for mana
+    // (CR 605.3b); the pool and the tapped permanent are hashed.
+    let mut g = new_game(&setup(vec![mixed(40); 2], Some(P1), GameLimits::default()));
+    until(&mut g, priority_in(Step::PrecombatMain, 1));
+    choose(&mut g, "Play ");
+    choose(&mut g, "Tap ");
+    let land = g.state().zone(ZoneId::Battlefield)[0];
+    assert!(g.state().object(land).is_some_and(GameObject::tapped));
+    assert_ne!(
+        g.state().player(P1).map(PlayerState::mana_pool),
+        Some(ManaPool::default())
+    );
+    assert_eq!(g.state_hash(), PINNED_WITH_MANA);
+}
+
+const PINNED_AFTER_CONCESSION: u64 = 16_437_889_451_945_268_875;
+const PINNED_AT_DISCARD: u64 = 5_783_882_709_315_275_873;
+const PINNED_WITH_MANA: u64 = 8_631_086_932_289_070_098;
+
+/// Answers the pending decision with its first option whose label starts with `prefix`.
+fn choose(g: &mut Game, prefix: &str) {
+    let i = labels(g)
+        .iter()
+        .position(|l| l.starts_with(prefix))
+        .unwrap_or_else(|| panic!("no option {prefix}…: {:?}", labels(g)));
+    g.apply_option(u32::try_from(i).unwrap_or(u32::MAX))
+        .unwrap_or_else(|e| panic!("{e}"));
 }

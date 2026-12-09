@@ -176,16 +176,16 @@ impl PublicSummary {
         let names = |zone| s.zone(zone).iter().copied().map(name).collect();
         let players = (0..s.player_count())
             .map(seat)
-            .map(|p| {
-                let ps = s.player(p);
-                PlayerSummary {
+            .filter_map(|p| {
+                let ps = s.player(p)?;
+                Some(PlayerSummary {
                     in_game: ps.in_game(),
                     life: ps.life(),
                     hand: names(ZoneId::Hand(p)),
                     library: names(ZoneId::Library(p)),
                     graveyard: names(ZoneId::Graveyard(p)),
                     mana_pool: ps.mana_pool().0,
-                }
+                })
             })
             .collect();
         let battlefield = s

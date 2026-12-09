@@ -80,6 +80,13 @@ impl PlayerState {
         self.kept
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by plan E2: damage and life loss from spells (CR 120.3a, CR 119.3)"
+        )
+    )]
     pub(crate) fn add_life(&mut self, delta: i64) {
         self.life += delta;
     }
@@ -145,10 +152,14 @@ impl Players {
         }
     }
 
-    pub(crate) fn get(&self, p: PlayerId) -> &PlayerState {
-        &self.states[usize::from(p.0)]
+    /// The seat's state; `None` for a seat the game does not have.
+    pub(crate) fn get(&self, p: PlayerId) -> Option<&PlayerState> {
+        self.states.get(usize::from(p.0))
     }
 
+    /// The seat's state, for the rules to change. `p` must be a seat of the
+    /// game (the rules only name seats they took from the game); panics
+    /// otherwise.
     pub(crate) fn get_mut(&mut self, p: PlayerId) -> &mut PlayerState {
         &mut self.states[usize::from(p.0)]
     }
@@ -221,10 +232,17 @@ mod tests {
         let mut ps = Players::new(2, 40);
         ps.get_mut(P1).add_mana([1, 0, 0, 0, 0, 2]);
         ps.get_mut(P1).add_mana([1, 0, 0, 0, 0, 0]);
-        assert_eq!(ps.get(P1).mana_pool(), ManaPool([2, 0, 0, 0, 0, 2]));
+        assert_eq!(
+            ps.get(P1).map(PlayerState::mana_pool),
+            Some(ManaPool([2, 0, 0, 0, 0, 2]))
+        );
         ps.get_mut(P1).empty_pool();
-        assert_eq!(ps.get(P1).mana_pool(), ManaPool::default());
-        assert_eq!(ps.get(P2).life(), 40);
+        assert_eq!(
+            ps.get(P1).map(PlayerState::mana_pool),
+            Some(ManaPool::default())
+        );
+        assert_eq!(ps.get(P2).map(PlayerState::life), Some(40));
+        assert!(ps.get(PlayerId(2)).is_none());
         assert_eq!(ps.seats().collect::<Vec<_>>(), vec![P1, P2]);
     }
 

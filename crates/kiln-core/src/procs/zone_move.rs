@@ -1,12 +1,36 @@
-//! The one zone-change pipeline (CR 400.7), drawing and shuffling.
+//! The one zone-change pipeline (CR 400.7), drawing and shuffling. Every
+//! object is created, moved and removed here: `create_object`, `move_object`
+//! and `remove_object` are the only callers of `GameState::attach` and
+//! `GameState::detach`, which take a [`Pipeline`] that only this module can
+//! make.
 //!
 //! Later milestones add replacement effects, last-known information and
 //! triggers at the marked places in `move_object`.
 
 use crate::events::Event;
 use crate::game::Game;
-use crate::ids::{ObjectId, PlayerId, PlayerSet};
+use crate::ids::{DefId, ObjectId, PlayerId, PlayerSet};
 use crate::state::{Knowledge, Place, ZoneId};
+
+/// Proof that the caller is the zone-change pipeline. Its field is private
+/// to this module, so no other module can make one, and `GameState::attach`
+/// and `GameState::detach` cannot be called from anywhere else.
+#[derive(Debug)]
+pub(crate) struct Pipeline(());
+
+/// Who knows a newly created object: everybody in a public zone (CR 400.2),
+/// nobody in a library (CR 401.2), its owner in a hand.
+fn created_knowledge(zone: ZoneId, seats: usize) -> Knowledge {
+    let identity = match zone {
+        ZoneId::Library(_) => PlayerSet::empty(),
+        ZoneId::Hand(owner) => PlayerSet::empty().with(owner),
+        _ => PlayerSet::all(seats),
+    };
+    Knowledge {
+        identity,
+        position: PlayerSet::empty(),
+    }
+}
 
 /// Who knows what a moved object is and where it is (CR 400.2, CR 401.2).
 fn moved_knowledge(old: Knowledge, from: ZoneId, to: ZoneId, seats: usize) -> Knowledge {
@@ -39,6 +63,43 @@ fn moved_knowledge(old: Knowledge, from: ZoneId, to: ZoneId, seats: usize) -> Kn
 }
 
 impl Game {
+    /// The only way an object comes into being: the libraries at setup
+    /// (CR 103.3); later, tokens (CR 111.2). It enters `zone` under its
+    /// owner's control with the next timestamp (CR 613.7d), known as
+    /// [`created_knowledge`] says.
+    pub(crate) fn create_object(
+        &mut self,
+        card: DefId,
+        owner: PlayerId,
+        zone: ZoneId,
+        place: Place,
+    ) -> ObjectId {
+        let knowledge = created_knowledge(zone, self.state().player_count());
+        // (E2+: the created-object event and triggers go here.)
+        self.state_mut()
+            .attach(Pipeline(()), card, owner, owner, knowledge, zone, place)
+    }
+
+    /// CR 800.4a: an object leaves the game with its owner. It goes to no
+    /// zone; it is removed. Returns the zone it was in.
+    pub(crate) fn remove_object(&mut self, id: ObjectId) -> Option<ZoneId> {
+        let (_, from) = self.state_mut().detach(Pipeline(()), id)?;
+        Some(from)
+    }
+
+    /// CR 800.4a: removes every object `p` owns, wherever it is, in arena order.
+    pub(crate) fn remove_objects_owned_by(&mut self, p: PlayerId) {
+        let owned: Vec<ObjectId> = self
+            .state()
+            .objects()
+            .filter(|(_, o)| o.owner() == p)
+            .map(|(id, _)| id)
+            .collect();
+        for id in owned {
+            self.remove_object(id);
+        }
+    }
+
     /// The only way an object changes zone (CR 400.7: it becomes a new
     /// object, so a new id comes back). `controller` applies only when
     /// entering the battlefield; `None` means the owner.
@@ -53,16 +114,22 @@ impl Game {
         let old = self.state().object(id)?;
         let (card, owner, old_knowledge) = (old.card(), old.owner(), old.knowledge());
         // (E2+: replacement effects go here.)
-        let (_, from) = self.state_mut().detach(id)?;
+        let (_, from) = self.state_mut().detach(Pipeline(()), id)?;
         // (E2+: last-known information goes here.)
         let new_controller = match to {
             ZoneId::Battlefield => controller.unwrap_or(owner),
             _ => owner,
         };
         let knowledge = moved_knowledge(old_knowledge, from, to, seats);
-        let new = self
-            .state_mut()
-            .attach(card, owner, new_controller, knowledge, to, place);
+        let new = self.state_mut().attach(
+            Pipeline(()),
+            card,
+            owner,
+            new_controller,
+            knowledge,
+            to,
+            place,
+        );
         self.log(Event::ZoneChange {
             card,
             owner,
@@ -101,12 +168,32 @@ impl Game {
     pub(crate) fn log(&mut self, e: Event) {
         self.runtime_mut().emit(e);
     }
+
+    /// Test only: an object with any knowledge, to build broken states.
+    #[cfg(test)]
+    pub(crate) fn create_object_known_by(
+        &mut self,
+        card: DefId,
+        owner: PlayerId,
+        knowledge: Knowledge,
+        zone: ZoneId,
+    ) -> ObjectId {
+        self.state_mut().attach(
+            Pipeline(()),
+            card,
+            owner,
+            owner,
+            knowledge,
+            zone,
+            Place::Top,
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::GameObject;
+    use crate::state::{GameObject, PlayerState};
     use crate::testing::{lands, mixed, setup};
 
     const P1: PlayerId = PlayerId(0);
@@ -148,8 +235,7 @@ mod tests {
                 position: PlayerSet::empty()
             }
         );
-        let events = g.runtime_mut().drain_events();
-        assert!(events.contains(&Event::Drew {
+        assert!(g.events().contains(&Event::Drew {
             player: P1,
             object: new
         }));
@@ -160,9 +246,14 @@ mod tests {
         let mut g = Game::setup(lands(), &setup(vec![mixed(1), mixed(1)], Some(P1)))
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(g.draw(P1).is_some());
-        assert!(!g.state().player(P1).drew_from_empty());
+        let flagged = |g: &Game| {
+            g.state()
+                .player(P1)
+                .is_some_and(PlayerState::drew_from_empty)
+        };
+        assert!(!flagged(&g));
         assert!(g.draw(P1).is_none());
-        assert!(g.state().player(P1).drew_from_empty());
+        assert!(flagged(&g));
         assert_eq!(g.state().zone(ZoneId::Hand(P1)).len(), 1);
     }
 
@@ -212,7 +303,7 @@ mod tests {
         let mut g = two_player_game();
         let a = drawn(&mut g);
         g.move_object(a, ZoneId::Library(P1), Place::Bottom, None);
-        let before = g.state_mut().rng_mut().draws();
+        let before = g.state_mut().procedure_mut().rng_mut().draws();
         g.shuffle_library(P1);
         let lib = g.state().zone(ZoneId::Library(P1)).to_vec();
         assert_eq!(lib.len(), 12);
@@ -220,12 +311,8 @@ mod tests {
             lib.iter()
                 .all(|id| knowledge(&g, *id) == Knowledge::default())
         );
-        assert!(g.state_mut().rng_mut().draws() >= before + 11);
-        assert!(
-            g.runtime_mut()
-                .drain_events()
-                .contains(&Event::Shuffled { player: P1 })
-        );
+        assert!(g.state_mut().procedure_mut().rng_mut().draws() >= before + 11);
+        assert!(g.events().contains(&Event::Shuffled { player: P1 }));
     }
 
     #[test] // CR 613.7d

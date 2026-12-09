@@ -3,7 +3,9 @@
 mod common;
 
 use common::*;
-use kiln_core::{DecisionKind, Event, Game, GameLimits, PendingDecision, PlayerSet, ZoneId};
+use kiln_core::{
+    DecisionKind, Event, Game, GameLimits, PendingDecision, PlayerSet, PlayerState, ZoneId,
+};
 
 /// Answers every decision with `f` until the game ends.
 fn script(g: &mut Game, mut f: impl FnMut(&PendingDecision) -> u32) {
@@ -139,7 +141,10 @@ fn mulligans_continue_until_the_hand_would_be_empty() {
             _ => 0,
         });
         assert_eq!((mulligans, bottoms), (asked, 28), "{seats} seats");
-        assert_eq!(g.state().player(P1).mulligans(), asked);
+        assert_eq!(
+            g.state().player(P1).map(PlayerState::mulligans),
+            Some(asked)
+        );
         // The starting player of a two-player game skips the first draw (CR 103.8a).
         let expected_hand = if seats == 2 { 0 } else { 1 };
         assert_eq!(g.state().zone(ZoneId::Hand(P1)).len(), expected_hand);

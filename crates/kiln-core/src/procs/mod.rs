@@ -10,3 +10,5 @@ mod sba;
 mod setup;
 mod turn;
 mod zone_move;
+
+pub(crate) use zone_move::Pipeline;

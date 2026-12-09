@@ -27,4 +27,18 @@ fn stable_hash_matches_old_engine() {
             kiln_core::hash::stable_hash(&v)
         );
     }
+    // The old hasher writes 128-bit integers in native order, which is the
+    // same as kiln-core's little-endian on the machines both run on.
+    for v in [0u128, 1, 42, u128::from(u64::MAX) + 1, u128::MAX] {
+        assert_eq!(
+            kiln_engine::state::stable_hash(&v),
+            kiln_core::hash::stable_hash(&v)
+        );
+    }
+    for v in [0i128, -1, 42, i128::MIN, i128::MAX] {
+        assert_eq!(
+            kiln_engine::state::stable_hash(&v),
+            kiln_core::hash::stable_hash(&v)
+        );
+    }
 }

@@ -121,6 +121,13 @@ impl TurnState {
 
     /// CR 500.7: an extra turn is taken right after the current one, the last
     /// created first.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by plan E3: effects that give extra turns (CR 500.7)"
+        )
+    )]
     pub(crate) fn push_extra_turn(&mut self, p: PlayerId) {
         self.extra.push(p);
     }

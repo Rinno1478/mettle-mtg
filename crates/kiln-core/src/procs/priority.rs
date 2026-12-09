@@ -46,7 +46,7 @@ impl Game {
         let may_play_land = turn.active() == p
             && turn.step().is_main()
             && self.state().stack_is_empty()
-            && self.state().player(p).lands_played() < 1;
+            && self.state().player(p).is_some_and(|s| s.lands_played() < 1);
         if may_play_land {
             for &id in self.state().zone(ZoneId::Hand(p)) {
                 if self.printed_face(id).is_some_and(FaceDef::is_land) {

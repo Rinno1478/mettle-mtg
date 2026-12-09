@@ -2,9 +2,6 @@
 //! derives `Hash` over its parts, so a new field is hashed by default and
 //! cannot be forgotten. What is not part of the value lives in the `Runtime`.
 
-// The parts are read and written by the tasks that follow (E1 Tasks 4 to 8).
-#![allow(dead_code, unused_imports)]
-
 mod commander;
 mod continuous;
 mod objects;
@@ -18,6 +15,7 @@ mod zones;
 use crate::decision::PendingDecision;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::GameRules;
+use crate::procs::Pipeline;
 use crate::rng::GameRng;
 
 pub(crate) use commander::Commanders;
@@ -74,7 +72,8 @@ impl GameState {
         self.players.seats().count()
     }
 
-    pub fn player(&self, p: PlayerId) -> &PlayerState {
+    /// The player in seat `p`; `None` if the game has no such seat.
+    pub fn player(&self, p: PlayerId) -> Option<&PlayerState> {
         self.players.get(p)
     }
 
@@ -132,10 +131,6 @@ impl GameState {
         &mut self.turn
     }
 
-    pub(crate) fn rng_mut(&mut self) -> &mut GameRng {
-        self.procedure.rng_mut()
-    }
-
     /// Records one simultaneous loss under a new group, with the current turn
     /// number and each player's own turn count.
     pub(crate) fn record_losses(&mut self, losses: &[(PlayerId, LossReason)]) {
@@ -144,30 +139,25 @@ impl GameState {
             .record(losses, turn.number(), |p| turn.own_turns(p));
     }
 
-    /// CR 800.4a: removes every object a player owns, wherever it is.
-    pub(crate) fn remove_objects_owned_by(&mut self, p: PlayerId) {
-        let owned: Vec<ObjectId> = self
-            .objects
-            .iter()
-            .filter(|(_, o)| o.owner() == p)
-            .map(|(id, _)| id)
-            .collect();
-        for id in owned {
-            self.detach(id);
-        }
-    }
-
     /// Takes an object out of its zone and the arena (the first half of a zone
-    /// change, CR 400.7). Returns it with the zone it was in.
-    pub(crate) fn detach(&mut self, id: ObjectId) -> Option<(GameObject, ZoneId)> {
+    /// change, CR 400.7). Returns it with the zone it was in. Only the
+    /// zone-change pipeline can call it: it alone can make a [`Pipeline`].
+    pub(crate) fn detach(&mut self, _: Pipeline, id: ObjectId) -> Option<(GameObject, ZoneId)> {
         let zone = self.zones.remove(id)?;
         let object = self.objects.free(id)?;
         Some((object, zone))
     }
 
     /// Creates a new object in a zone with the next timestamp (CR 613.7d).
+    /// Only the zone-change pipeline can call it: it alone can make a
+    /// [`Pipeline`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the token and every field a new object starts with"
+    )]
     pub(crate) fn attach(
         &mut self,
+        _: Pipeline,
         card: DefId,
         owner: PlayerId,
         controller: PlayerId,
@@ -226,7 +216,7 @@ mod tests {
     fn a_new_state_is_empty() {
         let s = fresh();
         assert_eq!(s.player_count(), 3);
-        assert_eq!(s.player(P1).life(), 20);
+        assert_eq!(s.player(P1).map(PlayerState::life), Some(20));
         assert_eq!((s.turn().number(), s.turn().step()), (0, Step::Untap));
         assert!(s.result().is_none() && s.eliminations().is_empty());
         assert!(s.zone(ZoneId::Battlefield).is_empty() && s.stack.is_empty());
@@ -275,17 +265,19 @@ mod tests {
             s,
             testing::lands(),
             &vec![vec![DefId(0)]; 3],
-            GameOptions::default(),
+            GameOptions {
+                log_events: true,
+                ..GameOptions::default()
+            },
         );
         let before = game.state_hash();
         assert_eq!(before, stable_hash(&(STATE_HASH_VERSION, game.state())));
         let rt = game.runtime_mut();
-        rt.set_logging(true);
         rt.emit(Event::GameOver);
         rt.count_decision();
         assert_eq!(rt.decisions_applied(), 1);
         assert!(rt.options().log_events);
-        assert_eq!(rt.drain_events(), vec![Event::GameOver]);
+        assert_eq!(rt.events(), &[Event::GameOver]);
         assert_eq!(game.state_hash(), before);
     }
 }

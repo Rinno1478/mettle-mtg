@@ -9,7 +9,8 @@ impl Game {
     /// CR 104.3a: `p` concedes; they leave the game at once and lose. The
     /// pending decision is derived again for the game that remains. Not an
     /// answer to a decision, so it is not counted in `decisions_applied`.
-    /// Returns `false` if the game is over or `p` is not in the game.
+    /// Returns `false` if the game is over, `p` is not in the game, or the
+    /// game has no seat `p`.
     pub fn concede(&mut self, p: PlayerId) -> bool {
         if self.result().is_some() || !self.in_game(p) {
             return false;
@@ -58,7 +59,7 @@ impl Game {
     /// CR 800.4a: a player who left has every object they own removed. They
     /// hold no mana and no priority.
     pub(crate) fn remove_from_game(&mut self, p: PlayerId) {
-        self.state_mut().remove_objects_owned_by(p);
+        self.remove_objects_owned_by(p);
         self.state_mut().player_mut(p).empty_pool();
         self.state_mut().turn_mut().reset_passes();
         if self.state().turn().priority() == Some(p) {
@@ -98,7 +99,7 @@ mod tests {
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::PlayerId;
-    use crate::state::{GameResult, LossReason, PlayerStatus, ZoneId};
+    use crate::state::{GameResult, LossReason, PlayerState, PlayerStatus, ZoneId};
     use crate::testing::{lands, mixed, setup};
 
     const P1: PlayerId = PlayerId(0);
@@ -114,8 +115,8 @@ mod tests {
         g.state_mut().player_mut(P2).add_life(-20);
         g.sba();
         assert_eq!(
-            g.state().player(P2).status(),
-            PlayerStatus::Lost(LossReason::ZeroLife)
+            g.state().player(P2).map(PlayerState::status),
+            Some(PlayerStatus::Lost(LossReason::ZeroLife))
         );
         assert!(g.state().zone(ZoneId::Library(P2)).is_empty());
         assert_eq!(g.state().zone(ZoneId::Library(P1)).len(), 12);
@@ -142,6 +143,9 @@ mod tests {
                 turn: 1
             })
         );
-        assert_eq!(g.state().player(P1).status(), PlayerStatus::Won);
+        assert_eq!(
+            g.state().player(P1).map(PlayerState::status),
+            Some(PlayerStatus::Won)
+        );
     }
 }

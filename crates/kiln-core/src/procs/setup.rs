@@ -8,7 +8,7 @@ use crate::game::Game;
 use crate::ids::PlayerId;
 use crate::options::{GameSetup, SetupError};
 use crate::rng::GameRng;
-use crate::state::{GameState, Knowledge, Place, ZoneId};
+use crate::state::{GameState, Place, ZoneId};
 
 impl Game {
     /// Checks the setup, picks the first player and builds the libraries.
@@ -49,21 +49,14 @@ impl Game {
 
         let mut state = GameState::new(setup.rules.clone(), n, rng);
         state.turn_mut().set_starting(starting);
+        let mut game = Game::from_parts(state, pool, &setup.decks, setup.options.clone());
         for (seat, cards) in shuffled.iter().enumerate() {
             let owner = PlayerId(u8::try_from(seat).unwrap_or(0));
             for def in cards {
                 // Nobody knows a library card or its place (CR 401.2).
-                state.attach(
-                    *def,
-                    owner,
-                    owner,
-                    Knowledge::default(),
-                    ZoneId::Library(owner),
-                    Place::Top,
-                );
+                game.create_object(*def, owner, ZoneId::Library(owner), Place::Top);
             }
         }
-        let mut game = Game::from_parts(state, pool, &setup.decks, setup.options.clone());
         game.log(Event::GameStarted {
             starting_player: starting,
         });
@@ -86,7 +79,7 @@ impl Game {
 mod tests {
     use super::*;
     use crate::ids::DefId;
-    use crate::state::GameObject;
+    use crate::state::{GameObject, Knowledge};
     use crate::testing::{lands, mixed, setup};
 
     const P1: PlayerId = PlayerId(0);
@@ -157,7 +150,7 @@ mod tests {
         assert_eq!(cards_in(&g, ZoneId::Library(P2)), d1);
         // No first-player draw: the stream stands where the two shuffles left it.
         let mut g = g;
-        assert_eq!(g.state_mut().rng_mut().draws(), rng.draws());
+        assert_eq!(g.state_mut().procedure_mut().rng_mut().draws(), rng.draws());
     }
 
     #[test] // F2
@@ -179,11 +172,11 @@ mod tests {
 
     #[test]
     fn setup_logs_game_started() {
-        let mut g = Game::setup(lands(), &setup(vec![mixed(3), mixed(3)], Some(P1)))
+        let g = Game::setup(lands(), &setup(vec![mixed(3), mixed(3)], Some(P1)))
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
-            g.runtime_mut().drain_events(),
-            vec![Event::GameStarted {
+            g.events(),
+            &[Event::GameStarted {
                 starting_player: P1
             }]
         );

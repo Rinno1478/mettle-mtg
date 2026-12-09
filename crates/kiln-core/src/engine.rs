@@ -10,7 +10,7 @@ use crate::decision::{DecisionKind, PendingDecision};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::PlayerId;
-use crate::state::GameResult;
+use crate::state::{GameResult, PlayerState};
 
 type Players = SmallVec<[PlayerId; 8]>;
 
@@ -116,8 +116,9 @@ impl Game {
         self.log(Event::GameOver);
     }
 
+    /// Whether `p` is a seat of the game and still in it.
     pub(crate) fn in_game(&self, p: PlayerId) -> bool {
-        self.state().player(p).in_game()
+        self.state().player(p).is_some_and(PlayerState::in_game)
     }
 
     pub(crate) fn players_in_game(&self) -> usize {

@@ -14,6 +14,11 @@ use crate::runtime::Runtime;
 use crate::state::{AbortReason, Elimination, GameResult, GameState};
 use crate::view::PlayerView;
 
+/// A game: its value and the runtime around it.
+///
+/// `Clone` copies everything, the event log included, which grows with every
+/// event of the game. An AI that looks ahead should use [`Game::fork`], which
+/// copies the state and the runtime without the log.
 #[derive(Debug, Clone)]
 pub struct Game {
     state: GameState,
@@ -29,6 +34,7 @@ impl Game {
         game.push_task(Task::MulliganRound);
         game.push_task(Task::OpeningHands);
         game.run();
+        game.check_decision_limit();
         Ok(game)
     }
 
@@ -99,6 +105,16 @@ impl Game {
         self.answer(&task, decision, choice.option as usize);
         self.run();
         self.rt.count_decision();
+        self.check_decision_limit();
+        Ok(())
+    }
+
+    /// The decision limit, checked as a decision is offered (like the old
+    /// harness, which stopped before deciding once `max_decisions` were
+    /// answered): with that many answered, the game aborts instead of asking
+    /// another. `Some(0)` aborts at the first decision; a game that ended on
+    /// its last allowed answer keeps its result.
+    fn check_decision_limit(&mut self) {
         let limit = self.rt.options().limits.max_decisions;
         if limit.is_some_and(|m| self.rt.decisions_applied() >= m) && self.pending().is_some() {
             let turn = self.state.turn().number();
@@ -107,7 +123,6 @@ impl Game {
                 turn,
             });
         }
-        Ok(())
     }
 
     /// Answers the pending decision by option index.

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
-use crate::state::{PlayerStatus, ZoneId};
+use crate::state::{PlayerState, PlayerStatus, ZoneId};
 
 impl Game {
     /// Every zone of this game, per-player zones in seat order.
@@ -55,7 +55,7 @@ impl Game {
             if !self.runtime().cards().contains(o.card()) {
                 return Err(format!("{id} is {:?}, which is not in the game", o.card()));
             }
-            // (3) Knowledge (CR 400.2, CR 401.3).
+            // (3) Knowledge (CR 400.2, CR 401.2).
             let k = o.knowledge();
             if k.position.union(k.identity) != k.identity {
                 return Err(format!("{id}: its position is known beyond its identity"));
@@ -81,7 +81,10 @@ impl Game {
         // (4) a player in the game owns all their deck, (5) one who left owns nothing (CR 800.4a).
         for p in state.seats() {
             let count = owned[usize::from(p.0)];
-            if matches!(state.player(p).status(), PlayerStatus::Lost(_)) {
+            if matches!(
+                state.player(p).map(PlayerState::status),
+                Some(PlayerStatus::Lost(_))
+            ) {
                 if count != 0 {
                     return Err(format!("{p} left the game and still owns {count} objects"));
                 }
@@ -98,7 +101,7 @@ impl Game {
             (None, None) => return Err("the game is not over and asks nothing".to_owned()),
             (None, Some(d)) => {
                 let who: PlayerId = self.decider().unwrap_or(d.player);
-                if !state.player(who).in_game() {
+                if !state.player(who).is_some_and(PlayerState::in_game) {
                     return Err(format!("the decision is for {who}, who is not in the game"));
                 }
             }
@@ -112,7 +115,7 @@ impl Game {
 mod tests {
     use crate::game::Game;
     use crate::ids::{DefId, PlayerId, PlayerSet};
-    use crate::state::{Knowledge, LossReason, Place, PlayerStatus, ZoneId};
+    use crate::state::{Knowledge, LossReason, PlayerStatus, ZoneId};
     use crate::testing::{lands, mixed, setup};
 
     const P1: PlayerId = PlayerId(0);
@@ -133,8 +136,7 @@ mod tests {
     fn broken(zone: ZoneId, knowledge: Knowledge, def: DefId) -> String {
         let mut g = game();
         assert_eq!(g.check_invariants(), Ok(()));
-        g.state_mut()
-            .attach(def, P1, P1, knowledge, zone, Place::Top);
+        g.create_object_known_by(def, P1, knowledge, zone);
         g.check_invariants()
             .err()
             .unwrap_or_else(|| panic!("no violation"))
@@ -189,7 +191,7 @@ mod tests {
         );
         let mut g = game();
         let id = g.state().zone(ZoneId::Library(P1))[0];
-        g.state_mut().detach(id);
+        g.remove_object(id);
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(e.contains("owns 19 objects"), "{e}");
     }

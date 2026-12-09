@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use kiln_core::{
     DecisionKind, DefId, DrawReason, Elimination, GameLimits, GameObject, GameResult, LossReason,
-    PlayerId, PlayerStatus, Step, ZoneId,
+    PlayerId, PlayerState, PlayerStatus, Step, ZoneId,
 };
 
 fn e(player: PlayerId, reason: LossReason, turn: u32, own_turn: u32, group: u32) -> Elimination {
@@ -151,7 +151,10 @@ fn the_turn_continues_without_its_active_player() {
         GameLimits::default(),
     ));
     until(&mut g, priority_in(Step::Draw, 13));
-    assert_eq!(g.state().player(P1).status(), PlayerStatus::Lost(EMPTY));
+    assert_eq!(
+        g.state().player(P1).map(PlayerState::status),
+        Some(PlayerStatus::Lost(EMPTY))
+    );
     assert_eq!(g.state().turn().active(), P1);
     assert_eq!(g.pending().map(|d| d.player), Some(P2)); // CR 800.4j
     let mut deciders = Vec::new();

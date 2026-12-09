@@ -33,9 +33,40 @@ fn other_hands_and_libraries_are_hidden() {
             .iter()
             .all(|id| !v.can_see(*id))
     );
-    assert_eq!(v.player(P2).hand_count, 7);
-    assert_eq!(v.player(P2).library_count, 33);
+    let p2 = v.player(P2).unwrap_or_else(|| panic!("no seat P2"));
+    assert_eq!((p2.hand_count, p2.library_count), (7, 33));
     assert!(g.audit_view(P1).is_ok() && g.audit_view(P2).is_ok());
+}
+
+#[test]
+fn a_views_debug_text_names_no_hidden_card() {
+    // P1's deck is all Test Forest, P2's all Test Island: P2's hand and both
+    // libraries hold cards P1 may not know (CR 400.2, CR 401.2), and Debug
+    // must not print them, nor any other card of the pool.
+    let g = new_game(&setup(
+        vec![same(FOREST, 40), same(ISLAND, 40)],
+        Some(P1),
+        GameLimits::default(),
+    ));
+    let texts = [format!("{:?}", g.view(P1)), format!("{:?}", g.share(P1))];
+    for text in &texts {
+        for name in [
+            "Test Plains",
+            "Test Island",
+            "Test Swamp",
+            "Test Mountain",
+            "Test Forest",
+            "Test Wastes",
+        ] {
+            assert!(!text.contains(name), "{name} in {text}");
+        }
+        assert!(
+            !text.contains("DefId") && !text.contains("knowledge"),
+            "{text}"
+        );
+        // It still says whose view it is.
+        assert!(text.contains("me: PlayerId(0)"), "{text}");
+    }
 }
 
 #[test]
