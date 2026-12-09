@@ -1,0 +1,244 @@
+//! Sets of comparison games: configurations, the smoke set, and running them
+//! in parallel with results that do not depend on the number of threads.
+
+use std::collections::BTreeMap;
+
+use kiln_engine::rng::{game_seed, splitmix64};
+use rayon::prelude::*;
+use serde::Serialize;
+
+use crate::cards::CardSets;
+use crate::run::{GameReport, GameSpec, run_game};
+use crate::snapshot::EndSnapshot;
+
+/// `games` games that share their settings; game `i` gets its own seed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Config {
+    pub name: String,
+    pub players: usize,
+    pub deck_size: usize,
+    pub starting_life: i64,
+    pub max_turns: u32,
+    pub pass_permille: u64,
+    pub keep_permille: u64,
+    pub games: u64,
+    pub seed: u64,
+}
+
+impl Config {
+    /// Game `index` of this configuration.
+    pub fn spec(&self, index: u64) -> GameSpec {
+        GameSpec {
+            players: self.players,
+            deck_size: self.deck_size,
+            starting_life: self.starting_life,
+            max_turns: self.max_turns,
+            pass_permille: self.pass_permille,
+            keep_permille: self.keep_permille,
+            seed: game_seed(self.seed, index),
+        }
+    }
+}
+
+/// One game of a suite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GameEntry {
+    pub config: String,
+    pub index: u64,
+    pub report: GameReport,
+}
+
+/// Every game, in configuration order and, within one, by game number.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SuiteReport {
+    pub games: Vec<GameEntry>,
+}
+
+impl SuiteReport {
+    /// Decisions answered in all games.
+    pub fn decisions(&self) -> u64 {
+        self.games.iter().map(|g| g.report.decisions).sum()
+    }
+
+    /// Decisions answered, by kind.
+    pub fn tags(&self) -> BTreeMap<String, u64> {
+        let mut out = BTreeMap::new();
+        for g in &self.games {
+            for (tag, n) in &g.report.tags {
+                *out.entry(tag.clone()).or_default() += n;
+            }
+        }
+        out
+    }
+
+    /// Games by kind of result: `win`, `draw`, `aborted {reason:?}`, or
+    /// `none` for a game that did not end.
+    pub fn results(&self) -> BTreeMap<String, u64> {
+        let mut out = BTreeMap::new();
+        for g in &self.games {
+            *out.entry(result_kind(g.report.end.as_ref())).or_default() += 1;
+        }
+        out
+    }
+
+    /// Players eliminated, by reason.
+    pub fn eliminations(&self) -> BTreeMap<String, u64> {
+        let mut out = BTreeMap::new();
+        for e in self.games.iter().filter_map(|g| g.report.end.as_ref()) {
+            for x in &e.eliminations {
+                *out.entry(x.reason.clone()).or_default() += 1;
+            }
+        }
+        out
+    }
+
+    /// Games stopped by a divergence that a known difference explains.
+    pub fn explained(&self) -> usize {
+        self.stopped(true)
+    }
+
+    /// Games stopped by a divergence that nothing explains.
+    pub fn unexplained(&self) -> usize {
+        self.stopped(false)
+    }
+
+    fn stopped(&self, explained: bool) -> usize {
+        self.games
+            .iter()
+            .filter_map(|g| g.report.divergence.as_ref())
+            .filter(|d| d.explained.is_some() == explained)
+            .count()
+    }
+}
+
+/// The kind of a result string (see [`EndSnapshot`]): its first word, and the
+/// reason too for an aborted game.
+fn result_kind(end: Option<&EndSnapshot>) -> String {
+    let Some(end) = end else {
+        return "none".to_owned();
+    };
+    let r = end.result.as_str();
+    match r.strip_prefix("aborted ") {
+        Some(rest) => format!("aborted {}", rest.split(" turn ").next().unwrap_or(rest)),
+        None => r.split(' ').next().unwrap_or(r).to_owned(),
+    }
+}
+
+/// A quick set that reaches every E1 decision and every kind of ending: 60
+/// cards with a turn limit (aborted games, cleanup discards), 40 cards played
+/// out (wins by decking), always taking mulligans, and 5-card decks (every
+/// player draws from an empty library at once: draws). Configuration `i`
+/// gets the seed `splitmix64(0x2026_1209 ^ i)`.
+pub fn smoke() -> Vec<Config> {
+    // (deck label, players, deck size, life, turn limit, pass, keep, games)
+    let mut rows = Vec::new();
+    for players in [2, 4] {
+        for pass in [500, 950] {
+            rows.push(("s60", players, 60, 20, 30, pass, 500, 2));
+        }
+    }
+    for players in [2, 4] {
+        for pass in [500, 950] {
+            rows.push(("c40", players, 40, 20, 200, pass, 500, 2));
+        }
+    }
+    for players in [2, 4] {
+        rows.push(("s60", players, 60, 20, 30, 800, 0, 1));
+    }
+    for players in [2, 3] {
+        rows.push(("t5", players, 5, 20, 10, 500, 850, 1));
+    }
+    rows.into_iter()
+        .enumerate()
+        .map(
+            |(i, (deck, players, deck_size, starting_life, max_turns, pass, keep, games))| Config {
+                name: format!("p{players}-{deck}-pass{pass}-keep{keep}"),
+                players,
+                deck_size,
+                starting_life,
+                max_turns,
+                pass_permille: pass,
+                keep_permille: keep,
+                games,
+                seed: splitmix64(0x2026_1209 ^ i as u64),
+            },
+        )
+        .collect()
+}
+
+/// Runs every game of every configuration, on `threads` threads (rayon's
+/// default when `None`). The report does not depend on the thread count.
+pub fn run_suite(cards: &CardSets, configs: &[Config], threads: Option<usize>) -> SuiteReport {
+    let jobs: Vec<(&Config, u64)> = configs
+        .iter()
+        .flat_map(|c| (0..c.games).map(move |i| (c, i)))
+        .collect();
+    let run = || -> Vec<GameEntry> {
+        jobs.par_iter()
+            .map(|(c, i)| GameEntry {
+                config: c.name.clone(),
+                index: *i,
+                report: run_game(cards, &c.spec(*i), &[]),
+            })
+            .collect()
+    };
+    let pool = threads.and_then(|n| rayon::ThreadPoolBuilder::new().num_threads(n).build().ok());
+    let games = match pool {
+        Some(pool) => pool.install(run),
+        None => run(),
+    };
+    SuiteReport { games }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smoke_has_twenty_games_in_table_order() {
+        let configs = smoke();
+        let names: Vec<&str> = configs.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "p2-s60-pass500-keep500",
+                "p2-s60-pass950-keep500",
+                "p4-s60-pass500-keep500",
+                "p4-s60-pass950-keep500",
+                "p2-c40-pass500-keep500",
+                "p2-c40-pass950-keep500",
+                "p4-c40-pass500-keep500",
+                "p4-c40-pass950-keep500",
+                "p2-s60-pass800-keep0",
+                "p4-s60-pass800-keep0",
+                "p2-t5-pass500-keep850",
+                "p3-t5-pass500-keep850",
+            ]
+        );
+        assert_eq!(configs.iter().map(|c| c.games).sum::<u64>(), 20);
+        assert_eq!(configs[3].seed, splitmix64(0x2026_1209 ^ 3));
+        assert_eq!(configs[3].spec(1).seed, game_seed(configs[3].seed, 1));
+        let c40 = &configs[4];
+        assert_eq!(
+            (c40.deck_size, c40.starting_life, c40.max_turns),
+            (40, 20, 200)
+        );
+    }
+
+    #[test]
+    fn result_kinds() {
+        let end = |r: &str| EndSnapshot {
+            result: r.to_owned(),
+            eliminations: Vec::new(),
+        };
+        for (r, kind) in [
+            ("win P2 turn 61", "win"),
+            ("draw turn 1", "draw"),
+            ("aborted TurnLimit turn 30", "aborted TurnLimit"),
+            ("none", "none"),
+        ] {
+            assert_eq!(result_kind(Some(&end(r))), kind);
+        }
+        assert_eq!(result_kind(None), "none");
+    }
+}
