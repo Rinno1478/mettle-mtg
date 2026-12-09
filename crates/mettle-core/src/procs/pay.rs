@@ -12,13 +12,6 @@ use crate::game::Game;
 use crate::ids::PlayerId;
 use crate::state::{PlayerState, ZoneId};
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "used by plan E2: paying for a spell (CR 601.2g, CR 601.2h)"
-    )
-)]
 impl Game {
     /// G4: `p`'s untapped permanents with {T}-only mana abilities, battlefield order.
     /// Each ability is named by its [`crate::AbilityRef`], in definition

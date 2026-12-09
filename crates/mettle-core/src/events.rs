@@ -58,6 +58,17 @@ pub enum Event {
         player: PlayerId,
         mana: ManaBag,
     },
+    /// CR 601.2i: the spell `object` became cast.
+    SpellCast {
+        player: PlayerId,
+        object: ObjectId,
+        card: DefId,
+    },
+    /// CR 733.1: a cast that could not be completed was reversed (KD-2).
+    CastRewound {
+        player: PlayerId,
+        object: ObjectId,
+    },
     PlayerLost {
         player: PlayerId,
         reason: LossReason,

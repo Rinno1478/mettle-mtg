@@ -26,10 +26,6 @@ pub(crate) enum MoveCause {
     Rule,
     /// CR 601.2a: `caster` moves the card to the stack to cast it, with face
     /// `face` up.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by plan E2: casting (CR 601.2a)")
-    )]
     Cast { caster: PlayerId, face: u8 },
 }
 
@@ -66,10 +62,6 @@ impl MoveRequest {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by plan E2: casting (CR 601.2a)")
-    )]
     pub(crate) fn cause(self, cause: MoveCause) -> MoveRequest {
         MoveRequest { cause, ..self }
     }

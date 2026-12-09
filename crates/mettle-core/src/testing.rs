@@ -1,5 +1,7 @@
 //! Test fixtures: the six synthetic lands and the E2 spells (the old engine's
-//! `test_set`), and ways to reach a game position (`main_phase`, `put`).
+//! `test_set`), ways to reach a game position (`main_phase`, `put`), and ways
+//! to play by option label (`choose`, `cast`, `pass_until_resolved`,
+//! `pass_until`, `zone_names`).
 
 use std::sync::Arc;
 
@@ -266,10 +268,76 @@ pub(crate) fn put(g: &mut Game, card: DefId, owner: PlayerId, zone: ZoneId) -> O
     id
 }
 
+/// Applies the first option with this label; panics if there is none.
+pub(crate) fn choose(g: &mut Game, label: &str) {
+    let labels = g.option_labels();
+    let Some(i) = labels.iter().position(|l| l == label) else {
+        panic!("no option {label:?} among {labels:?}");
+    };
+    let option = u32::try_from(i).unwrap_or_else(|e| panic!("{e}"));
+    g.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Chooses `Cast {card}`, then each target label in order, then the first payment plan.
+pub(crate) fn cast(g: &mut Game, card: &str, targets: &[&str]) {
+    choose(g, &format!("Cast {card}"));
+    for target in targets {
+        choose(g, target);
+    }
+    let tag = g.pending().map(|d| d.kind.tag());
+    assert_eq!(tag, Some("PayMana"), "casting {card}");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Option 0 while the decision is Priority and the stack is not empty.
+#[expect(dead_code, reason = "used by plan E2: resolving (CR 608)")]
+pub(crate) fn pass_until_resolved(g: &mut Game) {
+    while g.pending().is_some_and(|d| d.kind.tag() == "Priority") && !g.state().stack().is_empty() {
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+/// Option 0 until `stop` holds (or the game ends).
+pub(crate) fn pass_until(g: &mut Game, stop: impl Fn(&Game) -> bool) {
+    while g.pending().is_some() && !stop(g) {
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+/// The card names in zone `z`, in its order.
+pub(crate) fn zone_names(g: &Game, z: ZoneId) -> Vec<String> {
+    g.state()
+        .zone(z)
+        .iter()
+        .filter_map(|id| g.state().object(*id))
+        .map(|o| g.pool().card_name(o.card()).to_owned())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ids::DefId;
+
+    const P1: PlayerId = PlayerId(0);
+
+    #[test] // CR 601.2, CR 601.2h
+    fn cast_chooses_the_targets_then_the_first_payment_plan() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        cast(&mut g, "Test Bolt", &["Target P2"]);
+        assert_eq!(zone_names(&g, ZoneId::Stack), ["Test Bolt"]);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+    }
+
+    #[test]
+    fn pass_until_stops_once_the_condition_holds() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        pass_until(&mut g, |g| g.state().turn().number() == 2);
+        assert_eq!(g.state().turn().number(), 2);
+        assert!(g.pending().is_some());
+    }
 
     #[test]
     fn six_lands_in_order() {

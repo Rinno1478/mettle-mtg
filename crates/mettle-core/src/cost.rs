@@ -24,10 +24,6 @@ pub(crate) struct CostReq {
     pub(crate) generic: u32,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by plan E2: paying for a spell (CR 601.2h)")
-)]
 impl CostReq {
     /// `None` if the cost has a symbol other than generic, colored or {C}
     /// (plan E3).
@@ -247,10 +243,6 @@ struct ActClass {
 /// Class indices 0..6 are pool mana by type; activations follow. Consecutive
 /// demand units of the same kind take non-decreasing classes, which skips
 /// permutations; mana floated by an earlier activation may always be spent.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by plan E2: paying for a spell (CR 601.2h)")
-)]
 pub(crate) fn enumerate_plans(
     req: &CostReq,
     pool: &ManaPool,

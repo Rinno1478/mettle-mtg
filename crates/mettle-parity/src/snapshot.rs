@@ -40,12 +40,51 @@ pub enum DecisionDetail {
     Priority {
         actions: Vec<ActionSnapshot>,
     },
+    /// The casting decisions. Only `of_new` fills them so far; `of_old`
+    /// still gives `Other` for them until the snapshots are reworked.
+    ChooseTarget {
+        slot: u8,
+        targets: Vec<Option<TargetRef>>,
+    },
+    PayMana {
+        plans: Vec<PlanSnapshot>,
+    },
+    ManaStep {
+        steps: Vec<StepSnapshot>,
+    },
     /// A kind mettle-core does not have yet (the tag says which).
     Other,
 }
 
-/// An action offered at priority, its objects by name. `Cast` and
-/// `Activate` exist only in the old engine so far.
+/// A target: a seat, or an object by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum TargetRef {
+    Player(u8),
+    Object(String),
+}
+
+/// A payment plan: each activation (source by name, its mana ability's
+/// position among the face's mana abilities, the outcome), then the mana
+/// spent from the pool, W U B R G C.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlanSnapshot {
+    pub activations: Vec<(String, u8, [u8; 6])>,
+    pub spend: [u32; 6],
+}
+
+/// One step of paying by hand; a spend names its mana symbol (`{R}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum StepSnapshot {
+    Activate {
+        source: String,
+        ability: u8,
+        bag: [u8; 6],
+    },
+    Spend(String),
+}
+
+/// An action offered at priority, its objects by name. `Activate` exists
+/// only in the old engine so far.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum ActionSnapshot {
     Pass,
@@ -128,10 +167,61 @@ impl DecisionSnapshot {
                     .map(|a| match *a {
                         A::Pass => ActionSnapshot::Pass,
                         A::PlayLand(id) => ActionSnapshot::PlayLand(new_name(g, id)),
+                        A::Cast { card, .. } => ActionSnapshot::Cast(new_name(g, card)),
                         A::ActivateMana { source, ability } => ActionSnapshot::ActivateMana {
                             source: new_name(g, source),
                             ability: new_ability_index(g, source, ability),
                         },
+                    })
+                    .collect(),
+            },
+            K::ChooseTarget { slot, targets, .. } => DecisionDetail::ChooseTarget {
+                slot: *slot,
+                targets: targets
+                    .iter()
+                    .map(|t| {
+                        t.map(|t| match t {
+                            mettle_core::Target::Player(p) => TargetRef::Player(p.0),
+                            mettle_core::Target::Object(id) => TargetRef::Object(new_name(g, id)),
+                        })
+                    })
+                    .collect(),
+            },
+            K::PayMana { plans, .. } => DecisionDetail::PayMana {
+                plans: plans
+                    .iter()
+                    .map(|plan| PlanSnapshot {
+                        activations: plan
+                            .activations
+                            .iter()
+                            .map(|&(source, ability, bag)| {
+                                (
+                                    new_name(g, source),
+                                    new_ability_index(g, source, ability),
+                                    bag,
+                                )
+                            })
+                            .collect(),
+                        spend: plan.spend,
+                    })
+                    .collect(),
+            },
+            K::ManaStep { steps, .. } => DecisionDetail::ManaStep {
+                steps: steps
+                    .iter()
+                    .map(|s| match *s {
+                        mettle_core::ManaStep::Activate {
+                            source,
+                            ability,
+                            bag,
+                        } => StepSnapshot::Activate {
+                            source: new_name(g, source),
+                            ability: new_ability_index(g, source, ability),
+                            bag,
+                        },
+                        mettle_core::ManaStep::Spend(m) => {
+                            StepSnapshot::Spend(m.symbol().to_owned())
+                        }
                     })
                     .collect(),
             },

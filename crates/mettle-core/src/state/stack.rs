@@ -54,10 +54,6 @@ impl CastInfo {
         &self.slots
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by plan E2: choosing targets (CR 601.2c)")
-    )]
     pub(crate) fn add_target(&mut self, target: Target, slot: u8) {
         self.targets.push(target);
         self.slots.push(slot);
@@ -93,10 +89,6 @@ impl StackItem {
         &self.cast
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by plan E2: choosing targets (CR 601.2c)")
-    )]
     pub(crate) fn cast_mut(&mut self) -> &mut CastInfo {
         &mut self.cast
     }

@@ -1,4 +1,5 @@
-//! Priority (CR 117).
+//! Priority (CR 117): the actions a player may take, the one judge of
+//! whether they may take one now, and the answer.
 
 use crate::cr;
 use crate::decision::{Action, DecisionKind, PendingDecision};
@@ -7,9 +8,89 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::PlayerId;
 use crate::procs::MoveRequest;
-use crate::state::ZoneId;
+use crate::state::{GameObject, ZoneId};
+
+/// Why a player may not take an action now (design §5.4). An action is
+/// legal when [`Game::check_action`] finds no refusal: the priority action
+/// list and castability are both "no refusal", so one judge serves both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// CR 117.1: only the player with priority may take an action.
+    NoPriority,
+    /// CR 601.3, CR 305.1: a rule must allow the play; E2's rules allow
+    /// playing and casting cards from the player's own hand (CR 302.1,
+    /// CR 304.1, CR 307.1).
+    NotInHand,
+    /// CR 117.1a, CR 307.1, CR 305.1: a noninstant spell, or a land, needs a
+    /// main phase of the player's own turn with the stack empty.
+    SorceryTiming,
+    /// CR 305.2: the player has already played a land this turn.
+    NoLandPlayLeft,
+    /// CR 305.1: only a land card is played as a land.
+    NotALand,
+    /// CR 305.1, CR 305.9: a land is played, never cast.
+    IsALand,
+    /// CR 712.11: a spell is cast front face up (another face is plan E3).
+    Face,
+    /// CR 601.2c: target slot `slot` has no legal target.
+    NoLegalTarget { slot: u8 },
+    /// CR 202.1b, CR 118.6: a card with no mana cost has an unpayable cost.
+    NoManaCost,
+    /// CR 601.2h, CR 118.3: the mana pool and the mana sources can't pay the cost.
+    CannotPay,
+    /// CR 602.2: only a permanent's controller activates its abilities.
+    NotYourPermanent,
+    /// CR 107.5, CR 118.3: the permanent has no such mana ability, or can't
+    /// pay its {T} cost.
+    CannotActivate,
+}
 
 impl Game {
+    /// Every reason `p` may not take `action` now; empty when they may
+    /// (design §5.4). Cheap checks come first; a cast's payability, the
+    /// costly one, is checked only when nothing else refused it.
+    pub(crate) fn check_action(&self, p: PlayerId, action: &Action) -> Vec<Refusal> {
+        let mut refusals = Vec::new();
+        if self.state().turn().priority() != Some(p) {
+            refusals.push(Refusal::NoPriority);
+        }
+        match *action {
+            Action::Pass => {}
+            Action::PlayLand(id) => {
+                if self.state().zone_of(id) != Some(ZoneId::Hand(p)) {
+                    refusals.push(Refusal::NotInHand);
+                    return refusals;
+                }
+                if !self.chars(id).is_some_and(|c| c.is_land()) {
+                    refusals.push(Refusal::NotALand);
+                }
+                if !self.sorcery_timing(p) {
+                    refusals.push(Refusal::SorceryTiming);
+                }
+                if self.state().player(p).is_none_or(|s| s.lands_played() >= 1) {
+                    refusals.push(Refusal::NoLandPlayLeft);
+                }
+            }
+            Action::Cast { card, face } => self.cast_refusals(p, card, face, &mut refusals),
+            Action::ActivateMana { source, ability } => {
+                let yours = self.state().zone_of(source) == Some(ZoneId::Battlefield)
+                    && self.state().object(source).map(GameObject::controller) == Some(p);
+                if !yours {
+                    refusals.push(Refusal::NotYourPermanent);
+                } else if !self.can_activate_mana(source, ability) {
+                    refusals.push(Refusal::CannotActivate);
+                }
+            }
+        }
+        refusals
+    }
+
+    /// CR 117.1a, CR 307.1: `p`'s main phase with the stack empty.
+    pub(crate) fn sorcery_timing(&self, p: PlayerId) -> bool {
+        let turn = self.state().turn();
+        turn.active() == p && turn.step().is_main() && self.state().stack_is_empty()
+    }
+
     /// A player receives priority (CR 117.1).
     pub(crate) fn priority(&mut self, checked: bool) {
         if !checked {
@@ -39,23 +120,23 @@ impl Game {
         );
     }
 
-    /// The legal actions of `p`, in the old engine's order: Pass, lands in
-    /// hand (hand order), then each permanent `p` controls (battlefield
-    /// order) with each of its mana abilities (definition order).
+    /// The actions `p` may take, those [`Game::check_action`] does not
+    /// refuse, in the old engine's order (G1): Pass; then the hand in hand
+    /// order, a land as `PlayLand` and any other card as `Cast`; then each
+    /// permanent `p` controls (battlefield order) with each of its mana
+    /// abilities (definition order).
     fn priority_actions(&self, p: PlayerId) -> Vec<Action> {
         let mut actions = vec![Action::Pass];
-        let turn = self.state().turn();
-        // CR 305.1, CR 305.2: one land per turn, in a main phase of the
-        // player's own turn with the stack empty.
-        let may_play_land = turn.active() == p
-            && turn.step().is_main()
-            && self.state().stack_is_empty()
-            && self.state().player(p).is_some_and(|s| s.lands_played() < 1);
-        if may_play_land {
-            for &id in self.state().zone(ZoneId::Hand(p)) {
-                if self.chars(id).is_some_and(|c| c.is_land()) {
-                    actions.push(Action::PlayLand(id));
-                }
+        let mut offer = |action: Action| {
+            if self.check_action(p, &action).is_empty() {
+                actions.push(action);
+            }
+        };
+        for &id in self.state().zone(ZoneId::Hand(p)) {
+            if self.chars(id).is_some_and(|c| c.is_land()) {
+                offer(Action::PlayLand(id));
+            } else {
+                offer(Action::Cast { card: id, face: 0 });
             }
         }
         for &id in self.state().zone(ZoneId::Battlefield) {
@@ -66,13 +147,10 @@ impl Game {
                 continue;
             };
             for m in c.mana_abilities() {
-                let ability = c.ability(m.slot);
-                if self.can_activate_mana(id, ability) {
-                    actions.push(Action::ActivateMana {
-                        source: id,
-                        ability,
-                    });
-                }
+                offer(Action::ActivateMana {
+                    source: id,
+                    ability: c.ability(m.slot),
+                });
             }
         }
         actions
@@ -115,6 +193,12 @@ impl Game {
                         object: new,
                     });
                 }
+            }
+            Action::Cast { card, face } => {
+                // CR 117.3c: the caster receives priority after casting.
+                self.state_mut().turn_mut().reset_passes();
+                self.push_task(Task::Priority { checked: false });
+                self.begin_cast(p, card, face);
             }
             Action::ActivateMana { source, ability } => {
                 // CR 605.3b: a mana ability uses no stack; CR 117.3c.

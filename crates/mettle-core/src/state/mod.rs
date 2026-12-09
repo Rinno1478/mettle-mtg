@@ -128,10 +128,6 @@ impl GameState {
         self.stack.items()
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by plan E2: choosing targets (CR 601.2c)")
-    )]
     pub(crate) fn stack_item_mut(&mut self, object: ObjectId) -> Option<&mut StackItem> {
         self.stack.item_mut(object)
     }

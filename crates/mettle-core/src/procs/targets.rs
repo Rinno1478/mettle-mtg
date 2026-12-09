@@ -8,13 +8,6 @@ use crate::game::Game;
 use crate::ids::PlayerId;
 use crate::state::{Target, ZoneId};
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "used by plan E2: choosing targets and resolving (CR 601.2c, CR 608.2b)"
-    )
-)]
 impl Game {
     /// G11: players in the game in seat order, then permanents in battlefield order.
     pub(crate) fn legal_targets(&self, filter: Filter, you: PlayerId) -> Vec<Target> {
