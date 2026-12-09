@@ -245,13 +245,14 @@ fn lockstep(
     loop {
         let (o, n) = (DecisionSnapshot::of_old(old), DecisionSnapshot::of_new(new));
         if o != n {
+            let (a, b) = decision_text(o.as_ref(), n.as_ref());
             return Some(diverge(
                 DivergenceKind::Decision,
                 report.decisions,
                 Some(&*old),
                 Some(&*new),
-                describe(o.as_ref()),
-                describe(n.as_ref()),
+                a,
+                b,
             ));
         }
         if spec.checks
@@ -476,13 +477,30 @@ fn describe(d: Option<&DecisionSnapshot>) -> String {
     match d {
         None => "no decision".to_owned(),
         Some(d) => format!(
-            "{} for {} by {} (CR {}): {}",
+            "decision {}: {} for {} by {} (CR {}): {}",
+            d.id,
             d.tag,
             PlayerId(d.player),
             PlayerId(d.decider),
             d.cr,
             d.labels.join(" | ")
         ),
+    }
+}
+
+/// Two unequal decisions as text: each described, and when both exist, the
+/// first place they differ (an id or a payload can differ under equal labels).
+fn decision_text(o: Option<&DecisionSnapshot>, n: Option<&DecisionSnapshot>) -> (String, String) {
+    let (a, b) = (describe(o), describe(n));
+    match (o, n) {
+        (Some(x), Some(y)) => {
+            let (dx, dy) = difference_text(x, y);
+            (
+                format!("{a}; differs at {dx}"),
+                format!("{b}; differs at {dy}"),
+            )
+        }
+        _ => (a, b),
     }
 }
 
@@ -568,6 +586,35 @@ mod tests {
             old_setup_error(&O::TooFewPlayers(1)),
             new_setup_error(&N::TooFewPlayers(0))
         );
+    }
+
+    #[test]
+    fn a_decision_divergence_names_where_the_decisions_differ() {
+        use crate::snapshot::DecisionDetail;
+        let d = |id: u64, taken: u32| DecisionSnapshot {
+            id,
+            tag: "Mulligan".to_owned(),
+            player: 0,
+            decider: 0,
+            cr: "103.5".to_owned(),
+            labels: vec!["Keep".to_owned(), "Mulligan".to_owned()],
+            detail: DecisionDetail::Mulligan {
+                mulligans_taken: taken,
+            },
+        };
+        let (a, b) = decision_text(Some(&d(3, 0)), Some(&d(3, 1)));
+        assert_eq!(
+            (a.as_str(), b.as_str()),
+            (
+                "decision 3: Mulligan for P1 by P1 (CR 103.5): Keep | Mulligan; differs at detail.Mulligan.mulligans_taken: 0",
+                "decision 3: Mulligan for P1 by P1 (CR 103.5): Keep | Mulligan; differs at detail.Mulligan.mulligans_taken: 1"
+            )
+        );
+        let (a, b) = decision_text(Some(&d(3, 0)), Some(&d(4, 0)));
+        assert!(a.ends_with("differs at id: 3") && b.ends_with("differs at id: 4"));
+        let (a, b) = decision_text(None, Some(&d(0, 0)));
+        assert_eq!(a, "no decision");
+        assert!(b.starts_with("decision 0: Mulligan"));
     }
 
     #[test]

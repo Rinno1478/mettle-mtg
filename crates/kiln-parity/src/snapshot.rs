@@ -1,26 +1,99 @@
 //! What the two engines are compared on, in the same plain form for both: the
-//! pending decision, the public state, and how the game ended.
+//! pending decision, the state (hidden zones included), and how the game
+//! ended. Objects are named by their cards' names, never by their ids.
 
 use std::collections::BTreeMap;
 
 use kiln_types::PlayerId;
 use serde::Serialize;
 
-/// A pending decision as the players see it: its kind, who decides, the rule
-/// that asks, and the option labels in option order (F9).
+/// A pending decision: its id (both engines number decisions from 0, one
+/// per decision asked), its kind, who decides, the rule that asks, the option
+/// labels in option order (F9), and its payload ([`DecisionDetail`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DecisionSnapshot {
+    pub id: u64,
     pub tag: String,
     pub player: u8,
     pub decider: u8,
     pub cr: String,
     pub labels: Vec<String>,
+    pub detail: DecisionDetail,
+}
+
+/// What a decision carries besides its labels, in one form for both engines:
+/// its numbers, and the objects its options refer to by name, in option
+/// order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum DecisionDetail {
+    Mulligan {
+        mulligans_taken: u32,
+    },
+    BottomCard {
+        remaining: u32,
+        cards: Vec<String>,
+    },
+    Discard {
+        remaining: u32,
+        cards: Vec<String>,
+    },
+    Priority {
+        actions: Vec<ActionSnapshot>,
+    },
+    /// A kind kiln-core does not have yet (the tag says which).
+    Other,
+}
+
+/// An action offered at priority, its objects by name. `Cast` and
+/// `Activate` exist only in the old engine so far.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum ActionSnapshot {
+    Pass,
+    PlayLand(String),
+    ActivateMana { source: String, ability: u8 },
+    Cast(String),
+    Activate { source: String, ability: u8 },
 }
 
 impl DecisionSnapshot {
     pub fn of_old(g: &kiln_engine::Game) -> Option<Self> {
+        use kiln_engine::{Action as A, DecisionKind as K};
         let d = g.pending()?;
+        let names = |ids: &[kiln_types::ObjectId]| ids.iter().map(|id| old_name(g, *id)).collect();
+        let detail = match &d.kind {
+            K::Mulligan { mulligans_taken } => DecisionDetail::Mulligan {
+                mulligans_taken: *mulligans_taken,
+            },
+            K::BottomCard { remaining, cards } => DecisionDetail::BottomCard {
+                remaining: *remaining,
+                cards: names(cards),
+            },
+            K::Discard { remaining, cards } => DecisionDetail::Discard {
+                remaining: *remaining,
+                cards: names(cards),
+            },
+            K::Priority { actions } => DecisionDetail::Priority {
+                actions: actions
+                    .iter()
+                    .map(|a| match *a {
+                        A::Pass => ActionSnapshot::Pass,
+                        A::PlayLand(id) => ActionSnapshot::PlayLand(old_name(g, id)),
+                        A::ActivateMana { source, ability } => ActionSnapshot::ActivateMana {
+                            source: old_name(g, source),
+                            ability,
+                        },
+                        A::Cast(id) => ActionSnapshot::Cast(old_name(g, id)),
+                        A::Activate { source, ability } => ActionSnapshot::Activate {
+                            source: old_name(g, source),
+                            ability,
+                        },
+                    })
+                    .collect(),
+            },
+            _ => DecisionDetail::Other,
+        };
         Some(DecisionSnapshot {
+            id: d.id.0,
             tag: old_tag(&d.kind).to_owned(),
             player: d.player.0,
             decider: g.decider().unwrap_or(d.player).0,
@@ -28,19 +101,63 @@ impl DecisionSnapshot {
             labels: (0..d.option_count())
                 .map(|i| g.option_label(i).unwrap_or_default())
                 .collect(),
+            detail,
         })
     }
 
     pub fn of_new(g: &kiln_core::Game) -> Option<Self> {
+        use kiln_core::{Action as A, DecisionKind as K};
         let d = g.pending()?;
+        let names = |ids: &[kiln_core::ObjectId]| ids.iter().map(|id| new_name(g, *id)).collect();
+        let detail = match &d.kind {
+            K::Mulligan { mulligans_taken } => DecisionDetail::Mulligan {
+                mulligans_taken: *mulligans_taken,
+            },
+            K::BottomCard { remaining, cards } => DecisionDetail::BottomCard {
+                remaining: *remaining,
+                cards: names(cards),
+            },
+            K::Discard { remaining, cards } => DecisionDetail::Discard {
+                remaining: *remaining,
+                cards: names(cards),
+            },
+            K::Priority { actions } => DecisionDetail::Priority {
+                actions: actions
+                    .iter()
+                    .map(|a| match *a {
+                        A::Pass => ActionSnapshot::Pass,
+                        A::PlayLand(id) => ActionSnapshot::PlayLand(new_name(g, id)),
+                        A::ActivateMana { source, ability } => ActionSnapshot::ActivateMana {
+                            source: new_name(g, source),
+                            ability,
+                        },
+                    })
+                    .collect(),
+            },
+        };
         Some(DecisionSnapshot {
+            id: d.id.0,
             tag: d.kind.tag().to_owned(),
             player: d.player.0,
             decider: g.decider().unwrap_or(d.player).0,
             cr: d.cr.to_string(),
             labels: g.option_labels(),
+            detail,
         })
     }
+}
+
+/// An object's card name in the old engine; `?` if it is gone.
+fn old_name(g: &kiln_engine::Game, id: kiln_types::ObjectId) -> String {
+    g.object_name(id).unwrap_or("?").to_owned()
+}
+
+/// An object's card name in kiln-core; `?` if it is gone.
+fn new_name(g: &kiln_core::Game, id: kiln_core::ObjectId) -> String {
+    g.state()
+        .object(id)
+        .map_or("?", |o| g.pool().card_name(o.card()))
+        .to_owned()
 }
 
 /// The name of an old decision kind: every variant, by name.
@@ -122,7 +239,7 @@ fn seat(i: usize) -> PlayerId {
 impl PublicSummary {
     pub fn of_old(g: &kiln_engine::Game) -> Self {
         use kiln_engine::ZoneId;
-        let name = |id| g.object_name(id).unwrap_or("?").to_owned();
+        let name = |id| old_name(g, id);
         let names = |zone| g.objects_in(zone).into_iter().map(name).collect();
         let players = (0..g.player_count())
             .map(seat)
@@ -166,13 +283,7 @@ impl PublicSummary {
     pub fn of_new(g: &kiln_core::Game) -> Self {
         use kiln_core::ZoneId;
         let s = g.state();
-        let name = |id| {
-            s.object(id)
-                .map_or("?", |o: &kiln_core::GameObject| {
-                    g.pool().card_name(o.card())
-                })
-                .to_owned()
-        };
+        let name = |id| new_name(g, id);
         let names = |zone| s.zone(zone).iter().copied().map(name).collect();
         let players = (0..s.player_count())
             .map(seat)
