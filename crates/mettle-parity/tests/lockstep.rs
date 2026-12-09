@@ -2,7 +2,7 @@
 //! and the old engine's AI streams (F1), stopping at the first divergence.
 
 use mettle_parity::cards::card_sets;
-use mettle_parity::run::{DeckKind, DivergenceKind, GameSpec, Input, run_game};
+use mettle_parity::run::{DeckKind, DivergenceKind, GameSpec, Input, Pilots, run_game};
 use mettle_parity::snapshot::old_eliminations;
 use mettle_parity::suite::{run_suite, smoke};
 
@@ -89,6 +89,8 @@ fn a_scripted_game_reports_its_inputs_and_matches() {
         checks: true,
         seed: 7,
         deck: DeckKind::Lands,
+        pilots: Pilots::Random,
+        concede_other_permille: 0,
     };
     let report = run_game(&cards, &spec, &[Input::Choose(1)]);
     assert!(report.divergence.is_none(), "{:?}", report.divergence);
@@ -118,6 +120,8 @@ fn a_refused_input_stops_the_game_with_what_reproduces_it() {
         checks: true,
         seed: 11,
         deck: DeckKind::Lands,
+        pilots: Pilots::Random,
+        concede_other_permille: 0,
     };
     // The first decision is a mulligan (two options): option 5 is refused by both.
     let report = run_game(&cards, &spec, &[Input::Choose(5)]);
@@ -150,6 +154,8 @@ fn the_same_setup_refusal_from_both_engines_is_no_divergence() {
             checks: true,
             seed: 3,
             deck: DeckKind::Lands,
+            pilots: Pilots::Random,
+            concede_other_permille: 0,
         };
         let report = run_game(&cards, &spec, &[]);
         assert_eq!(report.divergence, None, "{players} players");
@@ -187,6 +193,8 @@ fn spell_games_match_decision_by_decision() {
             checks: true,
             seed,
             deck: DeckKind::Spells { land_permille: 450 },
+            pilots: Pilots::Random,
+            concede_other_permille: 0,
         };
         let r = run_game(&cards, &spec, &[]);
         assert!(r.divergence.is_none(), "seed {seed}: {:?}", r.divergence);
@@ -195,4 +203,42 @@ fn spell_games_match_decision_by_decision() {
     for tag in ["ChooseTarget", "PayMana", "Priority"] {
         assert!(tags.contains(tag), "{tag}: {tags:?}");
     }
+}
+
+#[test]
+fn greedy_pilots_and_concessions_of_others_match() {
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
+    let mut conceded_others = 0;
+    for seed in 0..10 {
+        let spec = GameSpec {
+            players: 4,
+            deck_size: 40,
+            starting_life: 20,
+            max_turns: 80,
+            pass_permille: 300,
+            keep_permille: 700,
+            concede_permille: 3,
+            checks: true,
+            seed,
+            deck: DeckKind::Spells { land_permille: 400 },
+            pilots: if seed % 2 == 0 {
+                Pilots::Greedy
+            } else {
+                Pilots::Random
+            },
+            concede_other_permille: 8,
+        };
+        let r = run_game(&cards, &spec, &[]);
+        assert!(
+            r.divergence.as_ref().is_none_or(|d| d.explained.is_some()),
+            "seed {seed}: {:?}",
+            r.divergence
+        );
+        conceded_others += r
+            .inputs
+            .iter()
+            .filter(|i| matches!(i, Input::ConcedeSeat(_)))
+            .count();
+    }
+    assert!(conceded_others > 0);
 }

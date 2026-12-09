@@ -50,6 +50,7 @@ fn inputs(g: &GameEntry) -> String {
         .map(|i| match i {
             Input::Choose(n) => n.to_string(),
             Input::Concede => "c".to_owned(),
+            Input::ConcedeSeat(p) => format!("c{}", u16::from(*p) + 1),
         })
         .collect::<Vec<_>>()
         .join(" ")

@@ -2,7 +2,7 @@
 
 use mettle_parity::cards::card_sets;
 use mettle_parity::known::explain;
-use mettle_parity::run::{DeckKind, Divergence, DivergenceKind, GameSpec, Input, run_game};
+use mettle_parity::run::{DeckKind, Divergence, DivergenceKind, GameSpec, Input, Pilots, run_game};
 use mettle_parity::snapshot::{PlayerSummary, PublicSummary, StackSummary};
 
 fn spec() -> GameSpec {
@@ -17,6 +17,8 @@ fn spec() -> GameSpec {
         checks: true,
         seed: 11,
         deck: DeckKind::Lands,
+        pilots: Pilots::Random,
+        concede_other_permille: 0,
     }
 }
 
@@ -141,6 +143,33 @@ fn kd1_does_not_explain_other_divergences() {
     });
     assert_eq!(
         explain(&divergence(Summary, summary(1, 0, gone), other)),
+        None
+    );
+}
+
+#[test] // CR 733.1
+fn a_rewound_cast_is_explained() {
+    // old: P1's Test Murder on the stack (no targets); new: the same card last in P1's hand.
+    let mut old = summary(4, 0, [true, true, false]);
+    old.stack = vec![StackSummary {
+        name: "Test Murder".into(),
+        controller: 0,
+        targets: vec![],
+    }];
+    let mut new = summary(4, 0, [true, true, false]);
+    new.players[0].hand.push("Test Murder".into());
+    assert_eq!(
+        explain(&divergence(
+            DivergenceKind::Decision,
+            old.clone(),
+            new.clone()
+        )),
+        Some("KD-2")
+    );
+    // Anything else different too: not explained.
+    new.players[1].life = 19;
+    assert_eq!(
+        explain(&divergence(DivergenceKind::Decision, old, new)),
         None
     );
 }

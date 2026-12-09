@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::cards::CardSets;
-use crate::run::{DeckKind, GameReport, GameSpec, run_game};
+use crate::run::{DeckKind, GameReport, GameSpec, Pilots, run_game};
 use crate::snapshot::EndSnapshot;
 
 /// `games` games that share their settings; game `i` gets its own seed.
@@ -30,6 +30,8 @@ pub struct Config {
     /// index` of the full set (so a single game picked out keeps its seed).
     pub first_game: u64,
     pub deck: DeckKind,
+    pub pilots: Pilots,
+    pub concede_other_permille: u64,
 }
 
 impl Config {
@@ -46,6 +48,8 @@ impl Config {
             checks: self.checks,
             seed: game_seed(self.seed, self.first_game + index),
             deck: self.deck,
+            pilots: self.pilots,
+            concede_other_permille: self.concede_other_permille,
         }
     }
 }
@@ -185,6 +189,8 @@ pub fn smoke() -> Vec<Config> {
                 seed: splitmix64(0x2026_1209 ^ i as u64),
                 first_game: 0,
                 deck: DeckKind::Lands,
+                pilots: Pilots::Random,
+                concede_other_permille: 0,
             },
         )
         .collect()
@@ -236,6 +242,8 @@ pub fn e1() -> Vec<Config> {
                 seed: splitmix64(0x2026_1209 ^ i as u64),
                 first_game: 0,
                 deck: DeckKind::Lands,
+                pilots: Pilots::Random,
+                concede_other_permille: 0,
             },
         )
         .collect()

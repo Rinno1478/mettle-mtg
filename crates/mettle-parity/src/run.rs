@@ -10,7 +10,7 @@ use std::fmt::Debug;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use kiln_engine::rng::{GameRng, splitmix64};
-use mettle_policy::{Policy, RandomPolicy};
+use mettle_policy::{GreedyPolicy, Policy, RandomPolicy};
 use mettle_types::PlayerId;
 use serde::Serialize;
 use serde_json::Value;
@@ -32,6 +32,16 @@ pub enum DeckKind {
     Spells { land_permille: u64 },
 }
 
+/// Who decides for the seats on the old engine's view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Pilots {
+    /// The old harness's random AI ([`RandomPolicy`], F1).
+    Random,
+    /// [`GreedyPolicy`] for every seat and every decision, mulligans too;
+    /// `pass_permille` and `keep_permille` are not used.
+    Greedy,
+}
+
 /// One comparison game: the seats, the generated decks' kind and size, the
 /// rules constants, the old harness's random AI (F1) and the game's seed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -50,6 +60,11 @@ pub struct GameSpec {
     pub checks: bool,
     pub seed: u64,
     pub deck: DeckKind,
+    pub pilots: Pilots,
+    /// Chance per mille, drawn from its own stream only when above 0 and only
+    /// when the deciding player did not concede, that another player still in
+    /// the game concedes (CR 104.3a: at any time).
+    pub concede_other_permille: u64,
 }
 
 /// An answer given to both engines.
@@ -59,6 +74,8 @@ pub enum Input {
     Choose(u32),
     /// The player of the pending decision concedes (CR 104.3a).
     Concede,
+    /// A player who is not deciding concedes (CR 104.3a: at any time).
+    ConcedeSeat(u8),
 }
 
 /// What was found to differ.
@@ -202,9 +219,12 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
                     new,
                     a.clone(),
                     b.clone(),
+                    &owner,
                 )
             }));
-            Some(d.unwrap_or_else(|_| diverge(DivergenceKind::Panic, decision, None, None, a, b)))
+            Some(d.unwrap_or_else(|_| {
+                diverge(DivergenceKind::Panic, decision, None, None, a, b, &owner)
+            }))
         }
     };
     report
@@ -282,7 +302,7 @@ fn lockstep(
         // The same refusal from both is no divergence.
         (Err(o), Err(n)) => {
             let (o, n) = (old_setup_error(&o), new_setup_error(&n));
-            return (o != n).then(|| diverge(DivergenceKind::Setup, 0, None, None, o, n));
+            return (o != n).then(|| diverge(DivergenceKind::Setup, 0, None, None, o, n, owner));
         }
         (o, n) => {
             return Some(diverge(
@@ -294,20 +314,30 @@ fn lockstep(
                     .map_or_else(old_setup_error, |_| "set up".to_owned()),
                 n.as_ref()
                     .map_or_else(new_setup_error, |_| "set up".to_owned()),
+                owner,
             ));
         }
     };
 
-    let mut policies: Vec<RandomPolicy> = (0..spec.players)
+    let mut policies: Vec<Box<dyn Policy>> = (0..spec.players)
         .map(|s| {
-            let mut p = RandomPolicy::new(spec.pass_permille);
-            p.keep_permille = spec.keep_permille;
+            let mut p: Box<dyn Policy> = match spec.pilots {
+                Pilots::Random => {
+                    let mut r = RandomPolicy::new(spec.pass_permille);
+                    r.keep_permille = spec.keep_permille;
+                    Box::new(r)
+                }
+                Pilots::Greedy => Box::new(GreedyPolicy::default()),
+            };
             p.begin_game(seat(s), policy_seed(spec.seed, s));
             p
         })
         .collect();
     let mut script = script.iter().copied();
     let mut concede_rng = GameRng::new(splitmix64(spec.seed ^ 0x00C0_4CED));
+    // Drawn from only when `concede_other_permille > 0`, so the other streams
+    // are the same as without it.
+    let mut other_rng = GameRng::new(splitmix64(spec.seed ^ 0x00C0_4CEE));
     loop {
         let o = calling(owner, KilnEngine, || DecisionSnapshot::of_old(old));
         let n = calling(owner, MettleCore, || DecisionSnapshot::of_new(new));
@@ -320,6 +350,7 @@ fn lockstep(
                 Some(&*new),
                 a,
                 b,
+                owner,
             ));
         }
         if spec.checks
@@ -332,6 +363,7 @@ fn lockstep(
                 Some(&*new),
                 "no check run on the old engine".to_owned(),
                 violation,
+                owner,
             ));
         }
         let Some(decision) = o else { break };
@@ -341,10 +373,26 @@ fn lockstep(
 
         let input = script.next().unwrap_or_else(|| {
             if spec.concede_permille > 0 && concede_rng.below(1000) < spec.concede_permille {
-                Input::Concede
-            } else {
-                Input::Choose(calling(owner, KilnEngine, || ai_choice(old, &mut policies)))
+                return Input::Concede;
             }
+            if spec.concede_other_permille > 0
+                && other_rng.below(1000) < spec.concede_other_permille
+            {
+                // Seats still in the game other than the decider, in seat order.
+                let others: Vec<u8> = calling(owner, KilnEngine, || {
+                    (0..spec.players)
+                        .map(seat)
+                        .filter(|p| {
+                            *p != PlayerId(decision.player) && old.player_state(*p).in_game()
+                        })
+                        .map(|p| p.0)
+                        .collect()
+                });
+                if !others.is_empty() {
+                    return Input::ConcedeSeat(others[other_rng.index(others.len())]);
+                }
+            }
+            Input::Choose(calling(owner, KilnEngine, || ai_choice(old, &mut policies)))
         });
         report.inputs.push(input);
         let (ro, rn) = match input {
@@ -352,10 +400,13 @@ fn lockstep(
                 calling(owner, KilnEngine, || old.apply_option(option)),
                 calling(owner, MettleCore, || new.apply_option(option)),
             ),
-            Input::Concede => {
+            Input::Concede | Input::ConcedeSeat(_) => {
                 // Not an answer to a decision: both engines derive the game
                 // again and the next loop compares what they now ask.
-                let p = decision.player;
+                let p = match input {
+                    Input::ConcedeSeat(p) => p,
+                    _ => decision.player,
+                };
                 let a = calling(owner, KilnEngine, || old.concede(PlayerId(p)));
                 let b = calling(owner, MettleCore, || new.concede(mettle_core::PlayerId(p)));
                 if a != b || !a {
@@ -366,6 +417,7 @@ fn lockstep(
                         Some(&*new),
                         format!("{input:?}: {a}"),
                         format!("{input:?}: {b}"),
+                        owner,
                     ));
                 }
                 continue;
@@ -379,6 +431,7 @@ fn lockstep(
                 Some(&*new),
                 format!("{input:?}: {ro:?}"),
                 format!("{input:?}: {rn:?}"),
+                owner,
             ));
         }
         *report.tags.entry(decision.tag).or_default() += 1;
@@ -400,6 +453,7 @@ fn lockstep(
             Some(&*new),
             a,
             b,
+            owner,
         )
     })
 }
@@ -418,7 +472,7 @@ fn check_new(new: &mettle_core::Game, players: usize) -> Option<String> {
 
 /// The seat's AI answers the old engine's pending decision on the decider's
 /// view; one option is answered 0 without asking (`mettle_sim::runner`, F1).
-fn ai_choice(old: &kiln_engine::Game, policies: &mut [RandomPolicy]) -> u32 {
+fn ai_choice(old: &kiln_engine::Game, policies: &mut [Box<dyn Policy>]) -> u32 {
     let Some(d) = old.pending() else { return 0 };
     if d.option_count() == 1 {
         return 0;
@@ -450,6 +504,7 @@ fn compare_summaries(
         Some(new),
         a,
         b,
+        owner,
     ))
 }
 
@@ -503,6 +558,8 @@ fn first_difference(path: &str, a: &Value, b: &Value) -> Option<(String, String,
     }
 }
 
+/// Builds the divergence. Reading each engine's state counts as that engine
+/// (see [`Owner`]), so a panic while reading is its own.
 fn diverge(
     kind: DivergenceKind,
     decision: u64,
@@ -510,24 +567,35 @@ fn diverge(
     new: Option<&mettle_core::Game>,
     old_text: String,
     new_text: String,
+    owner: &Cell<Owner>,
 ) -> Divergence {
+    let (old_turn, old_step, old_summary, old_events) = calling(owner, Owner::KilnEngine, || {
+        (
+            old.map(|g| g.turn().number),
+            old.map(|g| format!("{:?}", g.turn().step)),
+            old.map(PublicSummary::of_old),
+            old.map(|g| last_events(g.events())).unwrap_or_default(),
+        )
+    });
+    let (new_turn, new_step, new_summary, new_events) = calling(owner, Owner::MettleCore, || {
+        (
+            new.map(|g| g.state().turn().number()),
+            new.map(|g| format!("{:?}", g.state().turn().step())),
+            new.map(PublicSummary::of_new),
+            new.map(|g| last_events(g.events())).unwrap_or_default(),
+        )
+    });
     let mut d = Divergence {
         kind,
         decision,
-        turn: old
-            .map(|g| g.turn().number)
-            .or_else(|| new.map(|g| g.state().turn().number()))
-            .unwrap_or(0),
-        step: old
-            .map(|g| format!("{:?}", g.turn().step))
-            .or_else(|| new.map(|g| format!("{:?}", g.state().turn().step())))
-            .unwrap_or_default(),
+        turn: old_turn.or(new_turn).unwrap_or(0),
+        step: old_step.or(new_step).unwrap_or_default(),
         old: old_text,
         new: new_text,
-        old_summary: old.map(PublicSummary::of_old),
-        new_summary: new.map(PublicSummary::of_new),
-        old_events: old.map(|g| last_events(g.events())).unwrap_or_default(),
-        new_events: new.map(|g| last_events(g.events())).unwrap_or_default(),
+        old_summary,
+        new_summary,
+        old_events,
+        new_events,
         explained: None,
     };
     d.explained = explain(&d);
