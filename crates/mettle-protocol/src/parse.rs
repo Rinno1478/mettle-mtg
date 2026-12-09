@@ -37,13 +37,20 @@ pub fn parse_spec(text: &str) -> Result<Spec, SpecError> {
         .map_err(|e| SpecError::Parse(with_suggestion(&e.to_string())))?;
     // An upstream `kiln-spec/1` is refused here, naming the id this build reads
     // (it is never read silently).
-    if spec.spec != SPEC_VERSION {
-        return Err(SpecError::Invalid(vec![format!(
-            "`spec` is {:?}; this version reads {SPEC_VERSION:?}",
-            spec.spec
-        )]));
+    if let Some(e) = version_error(&spec) {
+        return Err(SpecError::Invalid(vec![e]));
     }
     Ok(spec)
+}
+
+/// The one spec-version check, shared by `parse_spec` and `validate`.
+fn version_error(spec: &Spec) -> Option<String> {
+    (spec.spec != SPEC_VERSION).then(|| {
+        format!(
+            "`spec` is {:?}; this version reads {SPEC_VERSION:?}",
+            spec.spec
+        )
+    })
 }
 
 /// "unknown field `gmaes`, expected one of `games`, …" gains "(did you mean `games`?)".
@@ -87,12 +94,7 @@ pub fn players(spec: &Spec) -> usize {
 pub fn validate(mut spec: Spec) -> Result<ResolvedSpec, SpecError> {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
-    if spec.spec != SPEC_VERSION {
-        errors.push(format!(
-            "`spec` is {:?}; this version reads {SPEC_VERSION:?}",
-            spec.spec
-        ));
-    }
+    errors.extend(version_error(&spec));
     if spec.name.is_empty()
         || !spec
             .name
