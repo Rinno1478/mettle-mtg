@@ -1,6 +1,6 @@
 ---
 type: plan
-status: proposed
+status: complete
 tags: [engine, fork]
 updated: 2026-12-09
 ---
@@ -20,7 +20,7 @@ updated: 2026-12-09
 ## Global Constraints
 
 - ADR-0004：判断の状態機械。エンジンは合法な選択肢だけを出す。CR がプレイヤーに与える選択を黙って自動で決めない。断る選択肢は 0 番（設計 §3、§5.5）。
-- ADR-0005：試合の動きと出力のバイト列に、HashMap の反復順、浮動小数点、壁時計を使わない。BTreeMap か並べた Vec を使う。`kiln dev parity --json` の出力にも時間を入れない（文字の出力に経過時間を書くのはよい）。
+- ADR-0005：試合の動きと出力のバイト列に、HashMap の反復順、浮動小数点、壁時計を使わない。BTreeMap か並べた Vec を使う。`kiln dev parity` の標準出力（文字の出力も `--json` も）には時間を入れない。経過時間は標準エラーに `elapsed: <秒>s` として出す。だから標準出力は、スレッドの数によらず同じになる。
 - CR の番号を引用し、`docs/_external/cr-lf.txt`（2026-06-19 版）で確かめる。`./target/release/kiln dev cr-check` が通ること。
 - `unsafe` は使わない（ワークスペースで forbid）。
 - ツールチェーンは 1.99.1。Windows（MSVC）と WSL の両方で通す。WSL では `CARGO_TARGET_DIR=$HOME/kiln-target` を使い、Windows の `target/` と混ぜない。
@@ -265,7 +265,7 @@ pub(crate) const PRIORITY: CrRef;        // CR 117.1
 pub(crate) const CLEANUP_DISCARD: CrRef; // CR 514.1
 ```
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 kiln-core の各モジュールの `#[cfg(test)] mod tests` に：
 
@@ -332,21 +332,21 @@ fn stable_hash_matches_old_engine() {
 }
 ```
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p kiln-core -p kiln-parity`
 Expected: FAIL（クレートと型がない）
 
-- [ ] **Step 3: クレートと `CrRef::from_parts` を作り、ID、ハッシュ、乱数、CR の定数を実装する**
+- [x] **Step 3: クレートと `CrRef::from_parts` を作り、ID、ハッシュ、乱数、CR の定数を実装する**
 
 乱数は F1 の表のとおりに書く（`rand` のサンプリングは使わない）。`lib.rs` は `#![forbid(unsafe_code)]` を持たなくてよい（ワークスペースの lint）。両方の `Cargo.toml` に `[lints] workspace = true`。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test -p kiln-core -p kiln-parity -p kiln-types`、`cargo clippy --workspace --all-targets -- -D warnings`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add Cargo.toml crates/kiln-types/src/cr.rs crates/kiln-core crates/kiln-parity
@@ -417,7 +417,7 @@ pub fn land_sets() -> Result<CardSets, String>;          // old = CardPool::test
 | 基本土地タイプ（`TypeLine::basic_land_types()` の順） | 印刷された能力の後に `ManaAbilityDef { slot: Engine(BasicLandMana(その色)), bags: [その色の1マナ], tap_only: true }`（CR 305.6） |
 | プールの中で名前が重なる | reason に `duplicate card name` |
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `crates/kiln-core/tests/cards.rs`（`land(name, type_line, abilities) -> CardInput` と、`kiln_engine::card::tap_for` と同じ形の `tap_for(symbol) -> ir::Ability` をこのファイルに置く）：
 
@@ -491,21 +491,21 @@ fn land_sets_share_ids_names_and_mana() {
 }
 ```
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p kiln-core --test cards`、`cargo test -p kiln-parity --test cards`
 Expected: FAIL（型がない）
 
-- [ ] **Step 3: 定義、`lower`、`CardPool::from_inputs`、`GameCards`、`kiln_parity::cards` を実装する**
+- [x] **Step 3: 定義、`lower`、`CardPool::from_inputs`、`GameCards`、`kiln_parity::cards` を実装する**
 
 `FaceDef` はタイプをビット集合、サブタイプを `Names` の整数の ID で持ち、名前は `NameId` で持つ（設計 §5.3）。実行中に文字列を比べない。`testing.rs` には `pub(crate) fn lands() -> Arc<CardPool>`（F10 の6つ、同じ順）を置く。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test -p kiln-core -p kiln-parity`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/kiln-core crates/kiln-parity
@@ -601,7 +601,7 @@ impl Game { pub fn state(&self) -> &GameState; pub fn state_hash(&self) -> u64; 
 // state_hash = stable_hash(&(STATE_HASH_VERSION, &self.state))
 ```
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 ```rust
 #[test] // objects.rs（CR 400.7）
@@ -679,21 +679,21 @@ fn hash_covers_every_subsystem_but_not_the_runtime() {
 
 （`P1`〜`P4` は `PlayerId(0)`〜`PlayerId(3)`。最後のテストは `crate::testing::lands()` で `Game` を crate の中で組み立てる。）
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p kiln-core`
 Expected: FAIL（型がない）
 
-- [ ] **Step 3: 部品、`GameState::new`、`Runtime`、`Game` の骨組み、`Event` を実装する**
+- [x] **Step 3: 部品、`GameState::new`、`Runtime`、`Game` の骨組み、`Event` を実装する**
 
 `TurnState::next_turn_owner`：追加ターンの列（後入れ先出し）から、試合にいる人を取り出す（去った人は捨てる）。列が空なら、通常のターンの持ち主がまだいなければ開始プレイヤーから、いれば最後の通常のターンの持ち主の次から、席の順に最初の試合にいる人を返し、それを通常のターンの持ち主として覚える。誰もいなければ `None`。古いエンジンとは、列が空で開始プレイヤーが試合にいる限り同じ人を返す（違いは KD-1 だけ）。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test -p kiln-core`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/kiln-core
@@ -739,7 +739,7 @@ impl Game {
 | 非公開から非公開へ：手札 → ライブラリ（マリガンで戻す、下に置く CR 103.5） | 前の `identity` | 移動の後の `identity` |
 | 切り直す（CR 701.24a） | そのライブラリの全オブジェクトで空 | 空 |
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 ```rust
 #[test] // setup.rs（F1 の1と2）
@@ -813,21 +813,21 @@ fn each_move_takes_a_later_timestamp() {
 
 （このタスクで `crate::testing` に `setup(decks, first) -> GameSetup`（`GameRules::default()`、`log_events: true`、上限なし、種 7）と `mixed(n) -> Vec<DefId>`（`DefId(i % 6)` の並び）を足す。`cards_in`、`knowledge`、`err`、`two_player_game` はテストの中の小さな関数。）
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p kiln-core procs::`
 Expected: FAIL
 
-- [ ] **Step 3: `Game::setup`、`move_object`、`draw`、`shuffle_library`、`log` を実装する**
+- [x] **Step 3: `Game::setup`、`move_object`、`draw`、`shuffle_library`、`log` を実装する**
 
 `Game::setup` は `GameState::new` を1回呼び、席の順に F1 の2のとおり並べたデッキの順でオブジェクトを作り、`Zones::insert(id, Library(seat), Place::Top)` で積む。開始プレイヤーを `TurnState::set_starting` で覚え、`Runtime` に `GameCards::from_decks` を入れ、`Event::GameStarted` を記録する。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test -p kiln-core`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/kiln-core
@@ -892,7 +892,7 @@ pub fn land_deck(game_seed: u64, seat: usize, size: usize) -> Vec<u32>; // GameR
 - 手続き：`OpeningHands` は F2、`BeginTurn` / `BeginStep` / `EndStep` は F4（Cleanup のステップは、このタスクではすぐステップの終わり。Task 6 が置き換える）、`Priority` は F5 のうち状態起因処理を除いたもの（Task 6 が足す）と、選択肢 `[Pass]` だけ（Task 8 が足す）。ターンの始まりの全体の上限は `end_game(GameResult::Aborted { reason: AbortReason::TurnLimit, turn: number })`。最初のターンの持ち主は `TurnState::next_turn_owner`（KD-1）。
 - 表示（`label.rs`）は F9 の4つ。名前は `CardPool::name(face.name())`。面は `pub(crate) fn printed_face(&self, id: ObjectId) -> Option<&FaceDef>`（`FaceState` の面を返す1つの関数、設計 §5.7）から取る。
 
-- [ ] **Step 1: テストの道具と落ちるテストを書く**
+- [x] **Step 1: テストの道具と落ちるテストを書く**
 
 `crates/kiln-core/tests/common/mod.rs`：`P1`〜`P5`、`PLAINS`〜`WASTES`（`DefId(0)`〜`DefId(5)`）、`lands() -> Arc<CardPool>`（F10 の6つ）、`same(card, n)`、`mixed(n)`、`setup(decks, first, limits) -> GameSetup`（`GameRules::default()`、`log_events: true`、種 7）、`new_game(&GameSetup) -> Game`、`passive(&mut Game)`（`drive(|_, _| 0)`）、`until(&mut Game, stop: impl Fn(&Game) -> bool)`（止まる条件か試合の終わりまで 0 を選ぶ）、`labels(&Game) -> Vec<String>`、`hand_names(&Game, PlayerId) -> Vec<String>`、`priority_in(step, turn) -> impl Fn(&Game) -> bool`。
 
@@ -980,19 +980,19 @@ fn starting_player_libraries_and_opening_hands_match_old_engine() {
 }
 ```
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p kiln-core --test turns`、`cargo test -p kiln-parity --test opening`
 Expected: FAIL
 
-- [ ] **Step 3: タスクのスタック、判断、表示、手続き、`drive`、最小の `PlayerView`、`land_deck` を実装する**
+- [x] **Step 3: タスクのスタック、判断、表示、手続き、`drive`、最小の `PlayerView`、`land_deck` を実装する**
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test -p kiln-core -p kiln-parity`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/kiln-core crates/kiln-parity
@@ -1024,7 +1024,7 @@ impl Game {
 - 脱落の記録：`Elimination { player, reason, turn: 今のターン番号, own_turn: TurnState::own_turns(player), group }`。`Event::PlayerLost` を順に記録してから除き、除くごとに `Event::PlayerLeft`。
 - 引き分けは `GameResult::Draw { reason: DrawReason::AllLost, turn }`、勝ちは `Win { winner, turn }` で、勝った人の状態を `Won` にする。すべての終わりは `end_game` を通り、`end_game` は `Event::GameOver` を記録し、保留中の判断とタスクを捨てる。
 
-- [ ] **Step 1: 落ちるテストを書く**（`crates/kiln-core/tests/endings.rs`）
+- [x] **Step 1: 落ちるテストを書く**（`crates/kiln-core/tests/endings.rs`）
 
 ```rust
 fn e(player: PlayerId, reason: LossReason, turn: u32, own_turn: u32, group: u32) -> Elimination {
@@ -1096,19 +1096,19 @@ fn the_turn_continues_without_its_active_player() {
 }
 ```
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p kiln-core --test endings`
 Expected: FAIL
 
-- [ ] **Step 3: クリンナップ（F6）、状態起因処理（F7）、負け・除く・終わり（F7）を実装する**
+- [x] **Step 3: クリンナップ（F6）、状態起因処理（F7）、負け・除く・終わり（F7）を実装する**
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test -p kiln-core`
 Expected: PASS（Task 5 のテストも通る）
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/kiln-core
@@ -1127,7 +1127,7 @@ git commit -m "kiln-core: cleanup discards, drawing from an empty library, elimi
 - Consumes: Task 4 の `move_object`、`shuffle_library`、`draw`。Task 5 の `decide`。
 - Produces: 判断 `Mulligan`、`BottomCard`（F3、F9）。`Event::Mulligan { player, count }` と `Event::Kept { player, hand_size }`。
 
-- [ ] **Step 1: 落ちるテストを書く**（`crates/kiln-core/tests/mulligan.rs`。`script(&mut g, f)` は、判断ごとに `f(&PendingDecision) -> u32` で選んで終わりまたは `max_turns` まで回すテストの中の関数）
+- [x] **Step 1: 落ちるテストを書く**（`crates/kiln-core/tests/mulligan.rs`。`script(&mut g, f)` は、判断ごとに `f(&PendingDecision) -> u32` で選んで終わりまたは `max_turns` まで回すテストの中の関数）
 
 ```rust
 #[test]
@@ -1178,19 +1178,19 @@ fn mulligans_continue_until_the_hand_would_be_empty() {
 
 （4人戦の最後の確認は、`mulligans_continue...` の中で `seats == 2` なら手札 0、`4` なら 1 とする。）
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p kiln-core --test mulligan`
 Expected: FAIL
 
-- [ ] **Step 3: F3 のとおりに実装する**
+- [x] **Step 3: F3 のとおりに実装する**
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test -p kiln-core`
 Expected: PASS（それまでのテストは、0 がキープなので変わらない）
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/kiln-core
@@ -1209,7 +1209,7 @@ git commit -m "kiln-core: London mulligan with the multiplayer free mulligan, ma
 - Consumes: Task 2 の `FaceDef::mana_abilities`、Task 4 の `move_object`、Task 5 の優先権。
 - Produces: F5 の選択肢の並びと答え。`pub(crate) fn activate_mana(&mut self, source: ObjectId, ability: u8)`（タップしてマナを足す。E3 で IR の実行に置き換える）。`Event::LandPlayed`、`Event::Tapped`、`Event::ManaAdded`、`Event::Untapped`。
 
-- [ ] **Step 1: 落ちるテストを書く**（`crates/kiln-core/tests/lands.rs`）
+- [x] **Step 1: 落ちるテストを書く**（`crates/kiln-core/tests/lands.rs`）
 
 ```rust
 #[test]
@@ -1255,19 +1255,19 @@ fn wastes_taps_for_colorless() {
 }
 ```
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p kiln-core --test lands`
 Expected: FAIL
 
-- [ ] **Step 3: F5 の選択肢と答え、`activate_mana`、表示を実装する**
+- [x] **Step 3: F5 の選択肢と答え、`activate_mana`、表示を実装する**
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test -p kiln-core`
 Expected: PASS（それまでのテストは、0 がパスなので変わらない）
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/kiln-core
@@ -1363,7 +1363,7 @@ loop:
 | `p{2,4}-s60-pass800-keep0` | 2、4 | 60 | 20 | 30 | 800 | 0 | 各1 |
 | `p{2,3}-t5-pass500-keep850` | 2、3 | 5 | 20 | 10 | 500 | 850 | 各1 |
 
-- [ ] **Step 1: 落ちるテストを書く**（`crates/kiln-parity/tests/lockstep.rs`）
+- [x] **Step 1: 落ちるテストを書く**（`crates/kiln-parity/tests/lockstep.rs`）
 
 ```rust
 #[test]
@@ -1401,19 +1401,19 @@ fn a_scripted_game_reports_its_inputs_and_matches() {
 }
 ```
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p kiln-parity --test lockstep`
 Expected: FAIL
 
-- [ ] **Step 3: 写し、`run_game`、`known.rs`（空の一覧）、`smoke` と `run_suite` を実装する**
+- [x] **Step 3: 写し、`run_game`、`known.rs`（空の一覧）、`smoke` と `run_suite` を実装する**
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test -p kiln-parity`
 Expected: PASS。ずれが出たら、ずれの報告から新しいコアの誤りを直す（古いエンジンが CR に反している場合だけ、Task 10 の KD-1 と同じ形で `known.rs` に載せる）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/kiln-parity
@@ -1449,7 +1449,7 @@ pub enum Input { Choose(u32), Concede }                         // Concede は�
 
 KD-1（`known.rs`）：`id: "KD-1"`、`cr: "800.4k"`、`summary: "old engine begins turn 1 for a starting player who left before it"`、`matches`：`kind == Summary` で、古い側の要約の `turn == 1`、かつ古い側のアクティブ・プレイヤーが `in_game == false`。
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `crates/kiln-core/tests/concede.rs`（`concede_when(&mut g, stop, who)`：止まる条件まで 0 を選んでから `who` が投了するテストの中の関数）：
 
@@ -1556,19 +1556,19 @@ fn kd1_does_not_explain_other_divergences() {
 
 `suite.rs` の `smoke()` に `p{2,4}-s60-pass500-keep700-concede5`（各2試合）を足し、`smoke_games_match_old_engine` の試合数を 24 にして、`eliminations()` に `Conceded` があることも確かめる。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p kiln-core --test concede --test limits`、`cargo test -p kiln-parity`
 Expected: FAIL
 
-- [ ] **Step 3: 投了（F8）、2つの上限、kiln-parity の投了と KD-1 を実装する**
+- [x] **Step 3: 投了（F8）、2つの上限、kiln-parity の投了と KD-1 を実装する**
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test -p kiln-core -p kiln-parity`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/kiln-core crates/kiln-parity
@@ -1614,7 +1614,7 @@ impl Game {
 
 不変条件（`invariants.rs`）：(1) 生きているオブジェクトはどれもちょうど1つの領域の並びにあり、`zone_of` と一致する。(2) どのオブジェクトの定義も `GameCards` にある。(3) `Hand(p)` のオブジェクトの `identity` に p がある。公開領域のオブジェクトの `identity` は全席。`position` は `identity` に含まれ、ライブラリの外では空。(4) 試合にいる人がオーナーのオブジェクトの数は、その人のデッキの枚数。(5) 試合にいない人がオーナーのオブジェクトはない（CR 800.4a）。(6) 結果がなければ判断があり、判断の人は試合にいる。ビューの監査：`zone`、`hand`、`object` で見える物が、公開領域にあるか `identity` に me を含む。
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `crates/kiln-core/tests/views.rs`：
 
@@ -1677,21 +1677,21 @@ fn state_hash_of_a_fixed_game_is_pinned() {
 }
 ```
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p kiln-core --test views --test fork`
 Expected: FAIL
 
-- [ ] **Step 3: ビュー、`share`、`fork`、不変条件、kiln-parity の確認を実装する**
+- [x] **Step 3: ビュー、`share`、`fork`、不変条件、kiln-parity の確認を実装する**
 
 `smoke()` の全部の設定で `checks: true` にする。それまでのテストの `GameSpec` の書き方（Task 9、10）に `checks` を足す。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test -p kiln-core -p kiln-parity`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/kiln-core crates/kiln-parity
@@ -1729,9 +1729,9 @@ pub fn render_json(report: &SuiteReport, suite: &str) -> serde_json::Value;   //
 
 合計 80 の設定、3,740 試合。x100 は統率者戦の大きさ（統率者のオブジェクトなし、決めたことの1）。
 
-CLI：`kiln dev parity [--suite e1|smoke] [--threads N] [--only CONFIG] [--game INDEX] [--show N（既定 10）] [--json]`。終了コードは、説明のつかないずれがなければ 0、あれば 1、知らない組や設定、`--only` なしの `--game` は 2。文字の出力：組の名前と試合数、設定ごとの1行（試合、判断、一致、説明済み、説明なし）、合計、判断の種類ごとの数、結果ごとの数、脱落の理由ごとの数、経過時間、そして最大 `--show` 件のずれ（説明なしを先に）。ずれ1件には、設定、試合の番号、種（16進）、種類、判断の番号、ターン、古い側と新しい側、入力の列（`Choose(i)` は `i`、投了は `c`）、デッキ、両方の最後のイベント、`reproduce: kiln dev parity --suite <組> --only <設定> --game <番号>` を出す。
+CLI：`kiln dev parity [--suite e1|smoke] [--threads N] [--only CONFIG] [--game INDEX] [--show N（既定 10）] [--json]`。終了コードは、説明のつかないずれがなければ 0、あれば 1、知らない組や設定、`--only` なしの `--game` は 2。文字の出力：組の名前と試合数、設定ごとの1行（試合、判断、一致、説明済み、説明なし）、合計、判断の種類ごとの数、結果ごとの数、脱落の理由ごとの数、そして最大 `--show` 件のずれ（説明なしを先に）。経過時間は文字の出力に入れず、標準エラーに `elapsed: <秒>s` として出す。ずれ1件には、設定、試合の番号、種（16進）、種類、判断の番号、ターン、古い側と新しい側、入力の列（`Choose(i)` は `i`、投了は `c`）、デッキ、両方の最後のイベント、`reproduce: kiln dev parity --suite <組> --only <設定> --game <番号>` を出す。
 
-- [ ] **Step 1: 落ちるテストを書く**（`crates/kiln-parity/tests/suite.rs`）
+- [x] **Step 1: 落ちるテストを書く**（`crates/kiln-parity/tests/suite.rs`）
 
 ```rust
 #[test]
@@ -1763,29 +1763,29 @@ fn select_narrows_to_one_game_and_rejects_unknown_names() {
 
 `--game i` に絞った設定でも、試合の種は元の番号 i の種（`game_seed(config.seed, i)`）になるようにする（`Config` に `pub first_game: u64` を足し、`spec(index)` は `first_game + index` の種を使う。既定は 0）。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p kiln-parity --test suite`
 Expected: FAIL
 
-- [ ] **Step 3: `e1`、`select`、出力、CLI を実装する**
+- [x] **Step 3: `e1`、`select`、出力、CLI を実装する**
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all --check`
 Expected: PASS
 
-- [ ] **Step 5: 出口のゲートを回す**
+- [x] **Step 5: 出口のゲートを回す**
 
 Run: `cargo build --release` の後、`./target/release/kiln dev parity --suite e1 --threads 22`
 Expected: 終了コード 0。合計 3,740 試合、説明なし 0。説明済みは KD-1 だけ（投了ありの設定で、開始プレイヤーが最初のターンの前に投了した試合。数件の見込み）。判断の種類 `Mulligan`、`BottomCard`、`Priority`、`Discard` がどれも 1 以上。結果に `win`、`draw`（t5 の 40 試合はすべて引き分け）、`aborted TurnLimit`（s60 の投了なしの 600 試合）がある。脱落の理由に `DrewFromEmptyLibrary` と `Conceded` がある。所要時間の目安は、この PC（i7-13700F）のリリース・ビルドで 22 スレッドなら 1〜3 分（1 スレッドなら 15〜40 分。x100 の5人戦が1試合 3〜4 万判断で、時間の大半を占める）。実測の時間、判断の総数、KD-1 の件数をコミットメッセージに書く。
 
-- [ ] **Step 6: 残りの確認**
+- [x] **Step 6: 残りの確認**
 
 Run: `./target/release/kiln dev cr-check`。WSL でも `CARGO_TARGET_DIR=$HOME/kiln-target cargo test --workspace`。
 Expected: どちらも通る。
 
-- [ ] **Step 7: 文書を直す**
+- [x] **Step 7: 文書を直す**
 
 - `CLAUDE.md`：「Where things are」に kiln-core（作り直し中の新しいコア。設計 `docs/superpowers/specs/2026-12-09-engine-core-design.md`）と kiln-parity（乗り換えまでの照合の道具）。「Build, test, check」に `./target/release/kiln dev parity --suite e1 --threads 22   # old engine vs kiln-core, decision by decision (E1: lands-only games)`。
 - `docs/03 Architecture/Crate Layout.md`：kiln-core と kiln-parity の行（依存と、乗り換えで kiln-engine と kiln-parity が消えること）。
@@ -1793,7 +1793,7 @@ Expected: どちらも通る。
 - `docs/10 Decisions/ADR-0016 New Engine Core (kiln-core).md`（proposed）：方式 B、`GameState` と `Runtime`、derive した版付きのハッシュ（ADR-0005 のハッシュの形式を置き換える）、`CardInput` を `lower` でコンパイルする定義（ADR-0007 の定義の扱いの一部）、隠れた札のモデルのつなぎ目（ADR-0014 の決定化の一部）。M2 の D1（N 個から1つ）と D10（上限はエンジン）を守ること（設計 §5.11）。`ADR Index.md` に足す。
 - `docs/12 Open Questions.md`：KD-1（古いエンジンの、開始プレイヤーが去った後の空のターン1）を見つけたことと、新しいコアでの扱い（CR 800.4k）を記録する。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add crates/kiln-parity crates/kiln-mtg CLAUDE.md docs
