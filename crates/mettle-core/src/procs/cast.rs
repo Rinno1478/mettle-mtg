@@ -575,4 +575,25 @@ mod tests {
                 .unwrap_or_else(|e| panic!("after {label}: {e}"));
         }
     }
+
+    #[test] // CR 800.4a, CR 601.2c
+    fn a_target_choice_is_asked_again_without_the_departed_player() {
+        let mut g = main_phase(3, vec![MURDER; 20]);
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        choose(&mut g, "Cast Test Bolt");
+        let before = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!((before.kind.tag(), before.player), ("ChooseTarget", P1));
+        assert!(g.option_labels().iter().any(|l| l == "Target P3"));
+        assert!(g.concede(P3));
+        let after = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!((after.kind.tag(), after.player), ("ChooseTarget", P1));
+        assert_eq!(after.id.0, before.id.0 + 1);
+        let labels = g.option_labels();
+        assert!(!labels.iter().any(|l| l == "Target P3"), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "Target P1"), "{labels:?}");
+        assert!(labels.iter().any(|l| l == "Target P2"), "{labels:?}");
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
 }

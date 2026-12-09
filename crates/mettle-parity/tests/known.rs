@@ -4,6 +4,7 @@ use mettle_parity::cards::card_sets;
 use mettle_parity::known::explain;
 use mettle_parity::run::{DeckKind, Divergence, DivergenceKind, GameSpec, Input, Pilots, run_game};
 use mettle_parity::snapshot::{PlayerSummary, PublicSummary, StackSummary};
+use mettle_parity::suite::Config;
 
 fn spec() -> GameSpec {
     GameSpec {
@@ -188,6 +189,43 @@ fn rewound_pair() -> (PublicSummary, PublicSummary) {
     let mut new = summary(4, 0, [true, true, false]);
     new.players[0].hand.push("Test Murder".into());
     (old, new)
+}
+
+#[test] // CR 733.1, spec §5.9: a test that reproduces it
+fn a_rewound_cast_against_the_old_engine_is_explained() {
+    // A 3-player spell game: P1's Murder has only one target, the Wall of
+    // the player who concedes while the target is being chosen.
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
+    let c = Config {
+        name: "kd2".into(),
+        players: 3,
+        deck_size: 40,
+        starting_life: 20,
+        max_turns: 80,
+        pass_permille: 300,
+        keep_permille: 700,
+        concede_permille: 0,
+        checks: true,
+        games: 1,
+        seed: 0x5EED_0000,
+        first_game: 0,
+        deck: DeckKind::Spells { land_permille: 400 },
+        pilots: Pilots::Random,
+        concede_other_permille: 2,
+    };
+    let r = run_game(&cards, &c.spec(1352), &[]);
+    let d = r
+        .divergence
+        .unwrap_or_else(|| panic!("this game must reach KD-2"));
+    assert_eq!(
+        (d.kind, d.explained),
+        (DivergenceKind::Decision, Some("KD-2"))
+    );
+    assert!(
+        matches!(r.inputs.last(), Some(Input::ConcedeSeat(_))),
+        "the last input was {:?}",
+        r.inputs.last()
+    );
 }
 
 #[test] // CR 733.1
