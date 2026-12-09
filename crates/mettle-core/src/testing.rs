@@ -44,6 +44,13 @@ pub(crate) fn land(name: &str, type_line: &str, abilities: Vec<Ability>) -> Card
     }
 }
 
+pub(crate) const PLAINS: DefId = DefId(0);
+pub(crate) const ISLAND: DefId = DefId(1);
+pub(crate) const SWAMP: DefId = DefId(2);
+pub(crate) const MOUNTAIN: DefId = DefId(3);
+pub(crate) const FOREST: DefId = DefId(4);
+pub(crate) const WASTES: DefId = DefId(5);
+
 /// Test Plains, Island, Swamp, Mountain, Forest, Wastes (DefId 0 to 5).
 pub(crate) fn lands() -> Arc<CardPool> {
     let mut inputs: Vec<CardInput> = [
@@ -89,6 +96,17 @@ mod tests {
         let pool = lands();
         assert_eq!(pool.len(), 6);
         assert_eq!(pool.by_name("Test Wastes"), Some(DefId(5)));
-        assert_eq!(pool.card_name(DefId(0)), "Test Plains");
+        let names = [PLAINS, ISLAND, SWAMP, MOUNTAIN, FOREST, WASTES].map(|d| pool.card_name(d));
+        assert_eq!(
+            names,
+            [
+                "Test Plains",
+                "Test Island",
+                "Test Swamp",
+                "Test Mountain",
+                "Test Forest",
+                "Test Wastes"
+            ]
+        );
     }
 }

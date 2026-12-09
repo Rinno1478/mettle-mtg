@@ -130,7 +130,7 @@ impl DecisionSnapshot {
                         A::PlayLand(id) => ActionSnapshot::PlayLand(new_name(g, id)),
                         A::ActivateMana { source, ability } => ActionSnapshot::ActivateMana {
                             source: new_name(g, source),
-                            ability,
+                            ability: new_ability_index(g, source, ability),
                         },
                     })
                     .collect(),
@@ -420,4 +420,23 @@ impl EndSnapshot {
                 .collect(),
         }
     }
+}
+
+/// The old engine names a mana ability by its position among the face's mana
+/// abilities; the new core names it by reference (Q50).
+fn new_ability_index(
+    g: &mettle_core::Game,
+    source: mettle_core::ObjectId,
+    r: mettle_core::AbilityRef,
+) -> u8 {
+    g.state()
+        .object(source)
+        .and_then(|o| {
+            g.pool()
+                .get(o.card())
+                .faces()
+                .get(usize::from(o.face().face))
+        })
+        .and_then(|f| f.mana_abilities().iter().position(|m| m.slot == r.slot))
+        .map_or(u8::MAX, |i| u8::try_from(i).unwrap_or(u8::MAX))
 }

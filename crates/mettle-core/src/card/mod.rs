@@ -7,6 +7,7 @@ mod pool;
 use std::collections::BTreeSet;
 
 use mettle_types::{CardType, Colors, ManaCost, PlayerId, Supertype};
+use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 use crate::ids::{DefId, NameId};
@@ -17,7 +18,7 @@ pub use pool::CardPool;
 pub(crate) use pool::Names;
 
 /// The six types of mana (CR 106.1a, 106.1b).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ManaType {
     White,
     Blue,
@@ -57,14 +58,14 @@ impl ManaType {
 pub type ManaBag = [u8; 6];
 
 /// An ability the rules give an object without it being printed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum EngineAbility {
     /// A basic land type's intrinsic "{T}: Add {X}" (CR 305.6).
     BasicLandMana(ManaType),
 }
 
 /// Where an ability comes from on its face.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum AbilitySlot {
     /// The i-th printed ability.
     Printed(u16),
@@ -74,7 +75,7 @@ pub enum AbilitySlot {
 }
 
 /// A reference to one ability of one face of one definition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct AbilityRef {
     pub card: DefId,
     pub face: u8,

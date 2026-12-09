@@ -1,6 +1,5 @@
 //! Priority (CR 117).
 
-use crate::card::FaceDef;
 use crate::cr;
 use crate::decision::{Action, DecisionKind, PendingDecision};
 use crate::engine::Task;
@@ -53,7 +52,7 @@ impl Game {
             && self.state().player(p).is_some_and(|s| s.lands_played() < 1);
         if may_play_land {
             for &id in self.state().zone(ZoneId::Hand(p)) {
-                if self.printed_face(id).is_some_and(FaceDef::is_land) {
+                if self.chars(id).is_some_and(|c| c.is_land()) {
                     actions.push(Action::PlayLand(id));
                 }
             }
@@ -62,11 +61,11 @@ impl Game {
             if self.state().object(id).is_none_or(|o| o.controller() != p) {
                 continue;
             }
-            let count = self
-                .printed_face(id)
-                .map_or(0, |f| f.mana_abilities().len());
-            for i in 0..count {
-                let ability = u8::try_from(i).unwrap_or(u8::MAX);
+            let Some(c) = self.chars(id) else {
+                continue;
+            };
+            for m in c.mana_abilities() {
+                let ability = c.ability(m.slot);
                 if self.can_activate_mana(id, ability) {
                     actions.push(Action::ActivateMana {
                         source: id,
@@ -118,7 +117,7 @@ impl Game {
                 // CR 605.3b: a mana ability uses no stack; CR 117.3c.
                 self.state_mut().turn_mut().reset_passes();
                 self.push_task(Task::Priority { checked: false });
-                self.activate_mana(source, ability);
+                self.activate_mana(source, ability, None);
             }
         }
     }

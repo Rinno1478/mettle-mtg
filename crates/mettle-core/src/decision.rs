@@ -9,6 +9,7 @@ use mettle_types::CrRef;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::card::AbilityRef;
 use crate::ids::{DecisionId, ObjectId, PlayerId};
 
 /// A player's answer: an option of the named decision.
@@ -25,9 +26,11 @@ pub enum Action {
     Pass,
     /// A special action (CR 116.2a, CR 305.1).
     PlayLand(ObjectId),
-    /// Activate a mana ability (CR 605.3a). `ability` indexes the mana
-    /// abilities of the object's face.
-    ActivateMana { source: ObjectId, ability: u8 },
+    /// Activate a mana ability (CR 605.3a) of `source`.
+    ActivateMana {
+        source: ObjectId,
+        ability: AbilityRef,
+    },
 }
 
 /// What is being decided, with the legal options.

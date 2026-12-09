@@ -125,11 +125,11 @@ impl<'g> PlayerView<'g> {
         }
         let game = self.game;
         let o = game.state().object(id)?;
-        let face = game.printed_face(id)?;
+        let chars = game.chars(id)?;
         Some(VisibleObject {
             id,
             card: o.card(),
-            name: game.pool().name(face.name()),
+            name: chars.name(),
             owner: o.owner(),
             controller: o.controller(),
             zone: game.state().zone_of(id)?,

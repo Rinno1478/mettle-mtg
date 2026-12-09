@@ -41,9 +41,7 @@ impl Game {
                 Action::Pass => "Pass".to_owned(),
                 Action::PlayLand(id) => format!("Play {}", self.name_of(id)),
                 Action::ActivateMana { source, ability } => {
-                    let m = self
-                        .printed_face(source)
-                        .and_then(|f| f.mana_abilities().get(usize::from(ability)));
+                    let m = self.chars(source).and_then(|c| c.mana_ability(ability));
                     let verb = if m.is_some_and(|m| m.tap_only) {
                         "Tap"
                     } else {
@@ -62,24 +60,23 @@ impl Game {
 
     /// The name of the face an object shows; the id if the object is gone.
     fn name_of(&self, id: ObjectId) -> String {
-        self.printed_face(id)
-            .map_or_else(|| id.to_string(), |f| self.pool().name(f.name()).to_owned())
+        self.chars(id)
+            .map_or_else(|| id.to_string(), |c| c.name().to_owned())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::card::{AbilityRef, AbilitySlot, EngineAbility};
     use crate::cr;
     use crate::engine::Task;
-    use crate::ids::{DefId, PlayerId};
+    use crate::ids::PlayerId;
     use crate::state::{Place, ZoneId};
-    use crate::testing::{lands, setup};
+    use crate::testing::{FOREST, WASTES, lands, setup};
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
-    const FOREST: DefId = DefId(4);
-    const WASTES: DefId = DefId(5);
 
     fn drawn(g: &mut Game, p: PlayerId) -> ObjectId {
         g.draw(p).unwrap_or_else(|| panic!("no card"))
@@ -152,11 +149,19 @@ mod tests {
             Action::PlayLand(in_hand),
             Action::ActivateMana {
                 source: wastes,
-                ability: 0,
+                ability: AbilityRef {
+                    card: WASTES,
+                    face: 0,
+                    slot: AbilitySlot::Printed(0),
+                },
             },
             Action::ActivateMana {
                 source: forest,
-                ability: 0,
+                ability: AbilityRef {
+                    card: FOREST,
+                    face: 0,
+                    slot: AbilitySlot::Engine(EngineAbility::BasicLandMana(ManaType::Green)),
+                },
             },
         ];
         assert_eq!(
