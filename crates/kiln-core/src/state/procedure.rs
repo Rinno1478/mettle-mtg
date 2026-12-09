@@ -77,6 +77,14 @@ impl Procedure {
         self.tasks.pop()
     }
 
+    /// CR 117.5: the priority on top of the stack gets its state-based
+    /// actions performed again before a player receives it.
+    pub(crate) fn recheck_top_priority(&mut self) {
+        if let Some(Task::Priority { checked }) = self.tasks.last_mut() {
+            *checked = false;
+        }
+    }
+
     pub(crate) fn pending(&self) -> Option<&PendingDecision> {
         self.pending.as_ref()
     }

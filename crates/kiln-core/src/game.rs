@@ -11,7 +11,7 @@ use crate::hash::{STATE_HASH_VERSION, stable_hash};
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::{GameOptions, GameSetup, SetupError};
 use crate::runtime::Runtime;
-use crate::state::{Elimination, GameResult, GameState};
+use crate::state::{AbortReason, Elimination, GameResult, GameState};
 use crate::view::PlayerView;
 
 #[derive(Debug, Clone)]
@@ -94,6 +94,14 @@ impl Game {
         self.answer(&task, decision, choice.option as usize);
         self.run();
         self.rt.count_decision();
+        let limit = self.rt.options().limits.max_decisions;
+        if limit.is_some_and(|m| self.rt.decisions_applied() >= m) && self.pending().is_some() {
+            let turn = self.state.turn().number();
+            self.end_game(GameResult::Aborted {
+                reason: AbortReason::DecisionLimit,
+                turn,
+            });
+        }
         Ok(())
     }
 

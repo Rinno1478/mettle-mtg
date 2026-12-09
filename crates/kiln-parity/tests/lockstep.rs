@@ -10,7 +10,7 @@ use kiln_parity::suite::{run_suite, smoke};
 fn smoke_games_match_old_engine() {
     let cards = land_sets().unwrap_or_else(|e| panic!("{e}"));
     let report = run_suite(&cards, &smoke(), Some(2));
-    assert_eq!(report.games.len(), 20);
+    assert_eq!(report.games.len(), 24);
     assert_eq!(
         report.unexplained(),
         0,
@@ -27,6 +27,11 @@ fn smoke_games_match_old_engine() {
     for t in ["Mulligan", "BottomCard", "Priority", "Discard"] {
         assert!(tags.get(t).copied().unwrap_or(0) > 0, "{t}");
     }
+    assert!(
+        report.eliminations().contains_key("Conceded"),
+        "{:?}",
+        report.eliminations()
+    );
     let results = report.results();
     for r in ["win", "draw", "aborted"] {
         assert!(results.keys().any(|k| k.starts_with(r)), "{r}: {results:?}");
@@ -80,6 +85,7 @@ fn a_scripted_game_reports_its_inputs_and_matches() {
         max_turns: 30,
         pass_permille: 500,
         keep_permille: 500,
+        concede_permille: 0,
         seed: 7,
     };
     let report = run_game(&cards, &spec, &[Input::Choose(1)]);
@@ -106,6 +112,7 @@ fn a_refused_input_stops_the_game_with_what_reproduces_it() {
         max_turns: 10,
         pass_permille: 500,
         keep_permille: 500,
+        concede_permille: 0,
         seed: 11,
     };
     // The first decision is a mulligan (two options): option 5 is refused by both.
@@ -135,6 +142,7 @@ fn the_same_setup_refusal_from_both_engines_is_no_divergence() {
             max_turns: 10,
             pass_permille: 500,
             keep_permille: 500,
+            concede_permille: 0,
             seed: 3,
         };
         let report = run_game(&cards, &spec, &[]);

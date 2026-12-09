@@ -6,6 +6,34 @@ use crate::ids::PlayerId;
 use crate::state::{DrawReason, GameResult, LossReason, PlayerStatus};
 
 impl Game {
+    /// CR 104.3a: `p` concedes; they leave the game at once and lose. The
+    /// pending decision is derived again for the game that remains. Not an
+    /// answer to a decision, so it is not counted in `decisions_applied`.
+    /// Returns `false` if the game is over or `p` is not in the game.
+    pub fn concede(&mut self, p: PlayerId) -> bool {
+        if self.result().is_some() || !self.in_game(p) {
+            return false;
+        }
+        self.state_mut().procedure_mut().take_pending();
+        self.players_lose(&[(p, LossReason::Conceded)]);
+        // The decision's task is on top of the stack and runs again against
+        // the game that remains. A procedure that now needs a player who
+        // left, or has no legal option, ends (CR 800.4a).
+        while self.result().is_none() {
+            self.state_mut().procedure_mut().recheck_top_priority();
+            self.run();
+            match self.pending() {
+                Some(d) if !self.in_game(d.player) || d.option_count() == 0 => {
+                    let procedure = self.state_mut().procedure_mut();
+                    procedure.take_pending();
+                    procedure.pop_task();
+                }
+                _ => break,
+            }
+        }
+        true
+    }
+
     /// Players lose at the same time (CR 104.3): record one group, mark each
     /// lost, then remove each from the game, then see whether the game ended.
     pub(crate) fn players_lose(&mut self, losers: &[(PlayerId, LossReason)]) {

@@ -37,6 +37,20 @@ impl Game {
         else {
             unreachable!("the game ends before fewer than two players remain");
         };
+        // The player's own-turn limit: counted in turns they have started.
+        if self
+            .runtime()
+            .options()
+            .limits
+            .max_turns_per_player
+            .is_some_and(|limit| self.state().turn().own_turns(next) >= limit)
+        {
+            self.end_game(GameResult::Aborted {
+                reason: AbortReason::OwnTurnLimit,
+                turn: number,
+            });
+            return;
+        }
         self.state_mut().turn_mut().begin(next);
         for p in self.state().seats() {
             self.state_mut().player_mut(p).reset_lands();

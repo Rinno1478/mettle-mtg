@@ -21,6 +21,7 @@ pub struct Config {
     pub max_turns: u32,
     pub pass_permille: u64,
     pub keep_permille: u64,
+    pub concede_permille: u64,
     pub games: u64,
     pub seed: u64,
 }
@@ -35,6 +36,7 @@ impl Config {
             max_turns: self.max_turns,
             pass_permille: self.pass_permille,
             keep_permille: self.keep_permille,
+            concede_permille: self.concede_permille,
             seed: game_seed(self.seed, index),
         }
     }
@@ -130,35 +132,46 @@ fn result_kind(end: Option<&EndSnapshot>) -> String {
 /// player draws from an empty library at once: draws). Configuration `i`
 /// gets the seed `splitmix64(0x2026_1209 ^ i)`.
 pub fn smoke() -> Vec<Config> {
-    // (deck label, players, deck size, life, turn limit, pass, keep, games)
+    // (deck label, players, deck size, life, turn limit, pass, keep, concede, games)
     let mut rows = Vec::new();
     for players in [2, 4] {
         for pass in [500, 950] {
-            rows.push(("s60", players, 60, 20, 30, pass, 500, 2));
+            rows.push(("s60", players, 60, 20, 30, pass, 500, 0, 2));
         }
     }
     for players in [2, 4] {
         for pass in [500, 950] {
-            rows.push(("c40", players, 40, 20, 200, pass, 500, 2));
+            rows.push(("c40", players, 40, 20, 200, pass, 500, 0, 2));
         }
     }
     for players in [2, 4] {
-        rows.push(("s60", players, 60, 20, 30, 800, 0, 1));
+        rows.push(("s60", players, 60, 20, 30, 800, 0, 0, 1));
     }
     for players in [2, 3] {
-        rows.push(("t5", players, 5, 20, 10, 500, 850, 1));
+        rows.push(("t5", players, 5, 20, 10, 500, 850, 0, 1));
+    }
+    for players in [2, 4] {
+        rows.push(("s60", players, 60, 20, 30, 500, 700, 5, 2));
     }
     rows.into_iter()
         .enumerate()
         .map(
-            |(i, (deck, players, deck_size, starting_life, max_turns, pass, keep, games))| Config {
-                name: format!("p{players}-{deck}-pass{pass}-keep{keep}"),
+            |(
+                i,
+                (deck, players, deck_size, starting_life, max_turns, pass, keep, concede, games),
+            )| Config {
+                name: if concede == 0 {
+                    format!("p{players}-{deck}-pass{pass}-keep{keep}")
+                } else {
+                    format!("p{players}-{deck}-pass{pass}-keep{keep}-concede{concede}")
+                },
                 players,
                 deck_size,
                 starting_life,
                 max_turns,
                 pass_permille: pass,
                 keep_permille: keep,
+                concede_permille: concede,
                 games,
                 seed: splitmix64(0x2026_1209 ^ i as u64),
             },
@@ -195,7 +208,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn smoke_has_twenty_games_in_table_order() {
+    fn smoke_has_twenty_four_games_in_table_order() {
         let configs = smoke();
         let names: Vec<&str> = configs.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
@@ -213,9 +226,11 @@ mod tests {
                 "p4-s60-pass800-keep0",
                 "p2-t5-pass500-keep850",
                 "p3-t5-pass500-keep850",
+                "p2-s60-pass500-keep700-concede5",
+                "p4-s60-pass500-keep700-concede5",
             ]
         );
-        assert_eq!(configs.iter().map(|c| c.games).sum::<u64>(), 20);
+        assert_eq!(configs.iter().map(|c| c.games).sum::<u64>(), 24);
         assert_eq!(configs[3].seed, splitmix64(0x2026_1209 ^ 3));
         assert_eq!(configs[3].spec(1).seed, game_seed(configs[3].seed, 1));
         let c40 = &configs[4];

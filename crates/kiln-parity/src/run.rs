@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use kiln_engine::rng::{GameRng, splitmix64};
 use kiln_policy::{Policy, RandomPolicy};
 use kiln_types::PlayerId;
 use serde::Serialize;
@@ -31,6 +32,9 @@ pub struct GameSpec {
     pub max_turns: u32,
     pub pass_permille: u64,
     pub keep_permille: u64,
+    /// Chance per mille, before each decision not taken from the script, that
+    /// the deciding player concedes (the old harness's draw, F1).
+    pub concede_permille: u64,
     pub seed: u64,
 }
 
@@ -39,6 +43,8 @@ pub struct GameSpec {
 pub enum Input {
     /// The option with this index of the pending decision.
     Choose(u32),
+    /// The player of the pending decision concedes (CR 104.3a).
+    Concede,
 }
 
 /// What was found to differ.
@@ -91,9 +97,9 @@ pub struct GameReport {
 }
 
 /// Plays one game in both engines. Inputs come from `script` while it lasts
-/// (no AI stream is drawn for them), then from each seat's random AI on the
-/// old engine's view; a decision with one option is answered 0 without
-/// asking (F1). A panic in either engine is a [`DivergenceKind::Panic`].
+/// (no AI or concession stream is drawn for them), then from each seat's
+/// random AI on the old engine's view, after the old harness's concession draw
+/// (F1); a decision with one option is answered 0 without asking (F1). A panic in either engine is a [`DivergenceKind::Panic`].
 pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameReport {
     let decks: Vec<Vec<u32>> = (0..spec.players)
         .map(|seat| land_deck(spec.seed, seat, spec.deck_size))
@@ -232,6 +238,7 @@ fn lockstep(
         })
         .collect();
     let mut script = script.iter().copied();
+    let mut concede_rng = GameRng::new(splitmix64(spec.seed ^ 0x00C0_4CED));
     loop {
         let (o, n) = (DecisionSnapshot::of_old(old), DecisionSnapshot::of_new(new));
         if o != n {
@@ -249,12 +256,36 @@ fn lockstep(
             return Some(d);
         }
 
-        let input = script
-            .next()
-            .unwrap_or_else(|| Input::Choose(ai_choice(old, &mut policies)));
+        let input = script.next().unwrap_or_else(|| {
+            if spec.concede_permille > 0 && concede_rng.below(1000) < spec.concede_permille {
+                Input::Concede
+            } else {
+                Input::Choose(ai_choice(old, &mut policies))
+            }
+        });
         report.inputs.push(input);
         let (ro, rn) = match input {
             Input::Choose(option) => (old.apply_option(option), new.apply_option(option)),
+            Input::Concede => {
+                // Not an answer to a decision: both engines derive the game
+                // again and the next loop compares what they now ask.
+                let p = decision.player;
+                let (a, b) = (
+                    old.concede(PlayerId(p)),
+                    new.concede(kiln_core::PlayerId(p)),
+                );
+                if a != b || !a {
+                    return Some(diverge(
+                        DivergenceKind::Decision,
+                        report.decisions,
+                        Some(&*old),
+                        Some(&*new),
+                        format!("{input:?}: {a}"),
+                        format!("{input:?}: {b}"),
+                    ));
+                }
+                continue;
+            }
         };
         if ro.is_err() || rn.is_err() {
             return Some(diverge(
