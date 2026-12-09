@@ -31,8 +31,12 @@ impl Game {
         };
         self.state_mut().turn_mut().set_priority(Some(holder));
         let actions = self.priority_actions(holder);
-        self.push_task(Task::Priority { checked: true });
-        self.decide(holder, DecisionKind::Priority { actions }, cr::PRIORITY);
+        self.decide(
+            holder,
+            DecisionKind::Priority { actions },
+            cr::PRIORITY,
+            Task::Priority { checked: true },
+        );
     }
 
     /// The legal actions of `p`, in the old engine's order: Pass, lands in

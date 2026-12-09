@@ -46,6 +46,10 @@ pub(crate) enum Task {
     Priority {
         checked: bool,
     },
+    /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
+    /// rule that a procedure changes nothing before it asks.
+    #[cfg(test)]
+    TestBumpThenAsk,
 }
 
 impl Game {
@@ -72,6 +76,8 @@ impl Game {
                 Task::Cleanup => self.cleanup(),
                 Task::Sba => self.sba(),
                 Task::Priority { checked } => self.priority(checked),
+                #[cfg(test)]
+                Task::TestBumpThenAsk => self.test_bump_then_ask(),
             }
         }
     }
@@ -90,6 +96,8 @@ impl Game {
             Task::MulliganBottom { player, remaining } => {
                 self.mulligan_bottom_answer(*player, *remaining, decision, option);
             }
+            #[cfg(test)]
+            Task::TestBumpThenAsk => {}
             Task::OpeningHands
             | Task::MulliganRound
             | Task::BeginTurn
@@ -105,9 +113,14 @@ impl Game {
         self.state_mut().procedure_mut().push_task(task);
     }
 
-    /// Asks `player` a decision; the next decision id goes with it.
-    pub(crate) fn decide(&mut self, player: PlayerId, kind: DecisionKind, cr: CrRef) {
-        self.state_mut().procedure_mut().ask(player, kind, cr);
+    /// Pushes `resume` (the task the answer goes to), then asks `player` a
+    /// decision; the next decision id goes with it. The only way to ask.
+    /// Asking must change nothing: running `resume` again (a concession does
+    /// that) must ask the same decision, which `Game::check_rerun` proves.
+    pub(crate) fn decide(&mut self, player: PlayerId, kind: DecisionKind, cr: CrRef, resume: Task) {
+        let procedure = self.state_mut().procedure_mut();
+        procedure.push_task(resume);
+        procedure.ask(player, kind, cr);
     }
 
     /// Ends the game: the pending decision and every task are dropped.
@@ -185,12 +198,12 @@ mod tests {
                     actions: vec![crate::decision::Action::Pass],
                 },
                 crate::cr::PRIORITY,
+                Task::BeginTurn,
             );
             g.pending().map(|d| d.id.0)
         };
         assert_eq!(ask(&mut g), Some(0));
         assert_eq!(ask(&mut g), Some(1));
-        g.push_task(Task::BeginTurn);
         let result = GameResult::Aborted {
             reason: crate::state::AbortReason::TurnLimit,
             turn: 0,

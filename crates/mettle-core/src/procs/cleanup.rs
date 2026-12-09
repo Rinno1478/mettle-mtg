@@ -16,11 +16,11 @@ impl Game {
         if self.in_game(active) && hand.len() > max {
             let remaining = u32::try_from(hand.len() - max).unwrap_or(u32::MAX);
             let cards = hand.to_vec();
-            self.push_task(Task::Cleanup);
             self.decide(
                 active,
                 DecisionKind::Discard { remaining, cards },
                 cr::CLEANUP_DISCARD,
+                Task::Cleanup,
             );
         } else {
             self.push_task(Task::EndStep);

@@ -109,10 +109,63 @@ impl Game {
         }
         Ok(())
     }
+
+    /// Runs the pending decision's task again on a fork: it must ask the same
+    /// decision (player, kind, options, rule) and leave the same state, apart
+    /// from decision ids. Ok when no decision is pending (Q48).
+    pub fn check_rerun(&self) -> Result<(), String> {
+        let Some(original) = self.pending().cloned() else {
+            return Ok(());
+        };
+        let tag = original.kind.tag();
+        let mut fork = self.fork();
+        let procedure = fork.state_mut().procedure_mut();
+        let next = procedure.next_decision();
+        // The task that asked is on top; running it again asks again.
+        procedure.take_pending();
+        fork.run();
+        let Some(again) = fork.pending().cloned() else {
+            return Err(format!("{tag}: asked again, nothing is pending"));
+        };
+        if (again.player, &again.kind, again.cr) != (original.player, &original.kind, original.cr) {
+            return Err(format!(
+                "{tag}: asked again, a different decision: {again:?} instead of {original:?}"
+            ));
+        }
+        fork.state_mut()
+            .procedure_mut()
+            .restore_decision_ids(original.id, next);
+        let parts = fork.state().differing_parts(self.state());
+        if parts.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{tag}: asking again changed the game: {}",
+                parts.join(", ")
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+impl Game {
+    /// The test task `Task::TestBumpThenAsk`: changes the game, then asks.
+    pub(crate) fn test_bump_then_ask(&mut self) {
+        self.state_mut().player_mut(PlayerId(0)).add_life(1);
+        self.decide(
+            PlayerId(0),
+            crate::decision::DecisionKind::Priority {
+                actions: vec![crate::decision::Action::Pass],
+            },
+            crate::cr::PRIORITY,
+            crate::engine::Task::TestBumpThenAsk,
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::engine::Task;
     use crate::game::Game;
     use crate::ids::{DefId, PlayerId, PlayerSet};
     use crate::state::{Knowledge, LossReason, PlayerStatus, ZoneId};
@@ -213,5 +266,41 @@ mod tests {
         g.state_mut().procedure_mut().take_pending();
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(e.contains("asks nothing"), "{e}");
+    }
+
+    #[test] // Q48: asking again must change nothing
+    fn rerun_holds_for_every_e1_decision_kind() {
+        let mut g = Game::new(lands(), &setup(vec![mixed(9); 2], Some(P1)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let (mut seen, mut mulliganed) = (std::collections::BTreeSet::new(), false);
+        // P1 mulligans once (BottomCard); then everyone passes and never plays a
+        // land, so P2's hand reaches 8 in turn 2 (Discard).
+        while let Some(d) = g.pending().cloned() {
+            let tag = d.kind.tag();
+            seen.insert(tag);
+            g.check_rerun().unwrap_or_else(|e| panic!("{tag}: {e}"));
+            let option = if tag == "Mulligan" && !mulliganed {
+                mulliganed = true;
+                1
+            } else {
+                0
+            };
+            g.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
+            if seen.len() == 4 || g.state().turn().number() > 12 {
+                break;
+            }
+        }
+        for tag in ["Mulligan", "BottomCard", "Priority", "Discard"] {
+            assert!(seen.contains(tag), "{tag} not reached: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn rerun_catches_a_procedure_that_changes_the_game_before_asking() {
+        let mut g = Game::setup(lands(), &setup(vec![mixed(9); 2], Some(P1)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        g.push_task(Task::TestBumpThenAsk);
+        g.run();
+        assert!(g.check_rerun().is_err());
     }
 }

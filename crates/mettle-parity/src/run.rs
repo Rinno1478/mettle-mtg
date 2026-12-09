@@ -337,9 +337,13 @@ fn check_new(
     new: &mettle_core::Game,
     players: usize,
 ) -> Option<Divergence> {
-    let violation = new.check_invariants().err().or_else(|| {
-        (0..players).find_map(|s| new.audit_view(mettle_core::PlayerId(seat(s).0)).err())
-    })?;
+    let violation = new
+        .check_rerun()
+        .err()
+        .or_else(|| new.check_invariants().err())
+        .or_else(|| {
+            (0..players).find_map(|s| new.audit_view(mettle_core::PlayerId(seat(s).0)).err())
+        })?;
     Some(diverge(
         DivergenceKind::Invariant,
         decision,

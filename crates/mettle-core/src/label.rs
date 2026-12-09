@@ -71,6 +71,7 @@ impl Game {
 mod tests {
     use super::*;
     use crate::cr;
+    use crate::engine::Task;
     use crate::ids::{DefId, PlayerId};
     use crate::state::{Place, ZoneId};
     use crate::testing::{lands, setup};
@@ -112,7 +113,7 @@ mod tests {
         assert!(g.option_labels().is_empty() && g.option_label(0).is_none());
 
         let kind = |g: &mut Game, kind, cr| {
-            g.decide(P1, kind, cr);
+            g.decide(P1, kind, cr, Task::BeginTurn);
             g.option_labels()
         };
         assert_eq!(
@@ -184,6 +185,7 @@ mod tests {
                 cards: vec![old],
             },
             cr::CLEANUP_DISCARD,
+            Task::BeginTurn,
         );
         assert_eq!(g.option_labels(), vec![format!("Discard {old}")]);
     }

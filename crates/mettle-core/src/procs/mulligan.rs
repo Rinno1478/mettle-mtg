@@ -63,12 +63,16 @@ impl Game {
                     takers,
                 });
             } else if can {
-                self.push_task(Task::MulliganDeclare {
-                    order,
-                    next,
-                    takers,
-                });
-                self.decide(p, DecisionKind::Mulligan { mulligans_taken }, cr::MULLIGAN);
+                self.decide(
+                    p,
+                    DecisionKind::Mulligan { mulligans_taken },
+                    cr::MULLIGAN,
+                    Task::MulliganDeclare {
+                        order,
+                        next,
+                        takers,
+                    },
+                );
             } else {
                 self.state_mut().player_mut(p).keep();
                 self.push_task(Task::MulliganDeclare {
@@ -117,11 +121,11 @@ impl Game {
         if remaining == 0 || cards.is_empty() {
             return;
         }
-        self.push_task(Task::MulliganBottom { player, remaining });
         self.decide(
             player,
             DecisionKind::BottomCard { remaining, cards },
             cr::MULLIGAN,
+            Task::MulliganBottom { player, remaining },
         );
     }
 

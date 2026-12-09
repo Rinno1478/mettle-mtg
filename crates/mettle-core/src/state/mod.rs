@@ -47,6 +47,26 @@ pub struct GameState {
 }
 
 impl GameState {
+    /// The names of the parts that differ from `other`, in field order.
+    pub(crate) fn differing_parts(&self, other: &GameState) -> Vec<&'static str> {
+        let parts = [
+            ("rules", self.rules == other.rules),
+            ("objects", self.objects == other.objects),
+            ("zones", self.zones == other.zones),
+            ("stack", self.stack == other.stack),
+            ("turn", self.turn == other.turn),
+            ("players", self.players == other.players),
+            ("continuous", self.continuous == other.continuous),
+            ("triggers", self.triggers == other.triggers),
+            ("commander", self.commander == other.commander),
+            ("procedure", self.procedure == other.procedure),
+        ];
+        parts
+            .into_iter()
+            .filter_map(|(name, same)| (!same).then_some(name))
+            .collect()
+    }
+
     /// The only constructor: an empty game for `seats` players.
     pub(crate) fn new(rules: GameRules, seats: usize, rng: GameRng) -> GameState {
         let players = Players::new(seats, rules.starting_life);
