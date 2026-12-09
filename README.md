@@ -1,41 +1,41 @@
-# Kiln
+# Mettle
 
 **A Magic: The Gathering rules engine and simulation lab that your AI can drive.**
 
 > "Evaluate deck X in a cEDH pod against Y, Z and C."
 > → thousands of seeded, rules-exact games → win rates with confidence intervals, game-shape stats, per-card analytics, and replayable logs.
 
-Crate: `kiln-mtg`. CLI binary: `kiln`.
+Crate: `mettle-mtg`. CLI binary: `mettle`.
 
 ## Status
 
-**Milestone M11 (full card pool) is done on its proxy measure.** The N-player Commander engine runs 402 verified real cards (every card in the four test decks and the original Kinnan list, 81% of the Game Changers, 93% of EDHREC's top 100); `kiln data coverage --dashboard` reports the rest. The simulation lab runs declarative experiments (`kiln sim run spec.yaml`) and reports win rates with 95% intervals, game shape, mulligans, per-card statistics, A/B comparisons and validity warnings. Decks can be piloted by AI-written Rhai playbooks, and agents drive everything through the CLI (see the `kiln-sim` skill in `.claude/skills/`). Decks can also be piloted by a search AI (`{ kind: search }`) that looks ahead with sampled games. All scope, research, architecture and decisions live in the Obsidian vault under [`docs/`](docs/00%20Home.md). Start at **[docs/00 Home.md](docs/00%20Home.md)**.
+**Milestone M11 (full card pool) is done on its proxy measure.** The N-player Commander engine runs 402 verified real cards (every card in the four test decks and the original Kinnan list, 81% of the Game Changers, 93% of EDHREC's top 100); `mettle data coverage --dashboard` reports the rest. The simulation lab runs declarative experiments (`mettle sim run spec.yaml`) and reports win rates with 95% intervals, game shape, mulligans, per-card statistics, A/B comparisons and validity warnings. Decks can be piloted by AI-written Rhai playbooks, and agents drive everything through the CLI (see the `mettle-sim` skill in `.claude/skills/`). Decks can also be piloted by a search AI (`{ kind: search }`) that looks ahead with sampled games. All scope, research, architecture and decisions live in the Obsidian vault under [`docs/`](docs/00%20Home.md). Start at **[docs/00 Home.md](docs/00%20Home.md)**.
 
 ## Quick start
 
 ```bash
 cargo build --release
 # Card data is downloaded, never bundled (Scryfall bulk data; cached ≥ 24 h)
-./target/release/kiln data fetch
-./target/release/kiln data build
+./target/release/mettle data fetch
+./target/release/mettle data build
 # Validate a Commander deck: legality and per-card engine coverage
-./target/release/kiln deck check tests/fixtures/decks/kinnan.txt
-./target/release/kiln deck check my-deck.txt --commander "Kinnan, Bonder Prodigy" --json
+./target/release/mettle deck check tests/fixtures/decks/kinnan.txt
+./target/release/mettle deck check my-deck.txt --commander "Kinnan, Bonder Prodigy" --json
 ```
 
 Cards are `verified` (hand-written definitions checked by scenarios), `parsed` (from the Oracle-text parser) or `unsupported`. Experiments refuse unverified cards unless the spec allows them; the engine never pretends a card works.
 
 ```bash
 # Run an experiment: four verified Commander decks, 400 games, greedy pilots
-./target/release/kiln sim run examples/specs/m6-pod.yaml --threads 2
+./target/release/mettle sim run examples/specs/m6-pod.yaml --threads 2
 # Goldfish speed test, opening-hand analysis, and an A/B card swap
-./target/release/kiln sim run examples/specs/najeela-goldfish.yaml --threads 2
-./target/release/kiln sim run examples/specs/kinnan-opening-hands.yaml --threads 2
-./target/release/kiln sim run examples/specs/m6-ab.yaml --threads 2
+./target/release/mettle sim run examples/specs/najeela-goldfish.yaml --threads 2
+./target/release/mettle sim run examples/specs/kinnan-opening-hands.yaml --threads 2
+./target/release/mettle sim run examples/specs/m6-ab.yaml --threads 2
 # Look at one game of a run again, event by event
-./target/release/kiln game inspect runs/m6-pod 247
+./target/release/mettle game inspect runs/m6-pod 247
 # Fuzz the engine: random 4-player games with every invariant checked
-./target/release/kiln dev fuzz --games 10000 --invariants --views --replay-every 100
+./target/release/mettle dev fuzz --games 10000 --invariants --views --replay-every 100
 ```
 
 ## What this is
@@ -49,6 +49,10 @@ Cards are `verified` (hand-written definitions checked by scenarios), `parsed` (
 ## What this is not
 
 It is not a playable game client or UI. Other people can build one on the library.
+
+## Origin
+
+Mettle is a fork of [Kiln](https://github.com/SeanMcKeen/kiln-mtg), which is dual-licensed under MIT or Apache-2.0. The first commit of this repository ("Import Kiln at SeanMcKeen/kiln-mtg@c659902") holds Kiln's source tree at upstream commit `c659902979797d30dc4757e8e590414044f365c1` (2026-10-28). Every later commit is a change by the Mettle contributors. See [NOTICE](NOTICE) for the full attribution.
 
 ## License
 

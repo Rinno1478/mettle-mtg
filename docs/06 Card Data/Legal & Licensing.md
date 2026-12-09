@@ -2,7 +2,7 @@
 type: reference
 status: accepted
 tags: [legal, licensing]
-updated: 2026-10-20
+updated: 2026-12-09
 ---
 
 # Legal & Licensing
@@ -31,6 +31,13 @@ Dual-licensed **MIT OR Apache-2.0** ([[ADR-0002 Licensing and Card Data Distribu
 - **phase.rs:** MIT/Apache, so it's compatible and we may reuse code with attribution.
 - **XMage:** MIT (verified on GitHub, 2026-10-20). That's compatible, so reuse with attribution is allowed, though Java code rarely ports directly.
 - **Forge:** **GPL-3.0**, which is incompatible with our permissive license. **Don't copy code or card scripts** from Forge. Studying it for ideas is fine.
+
+## Fork of Kiln
+Mettle is a fork of Kiln (https://github.com/SeanMcKeen/kiln-mtg), which is dual-licensed MIT OR Apache-2.0 with the copyright line "Copyright (c) 2026 The Kiln contributors". Both licences require the copyright notice to stay with copies of the code, so `LICENSE-MIT` keeps the Kiln line and adds "Copyright (c) 2026 The Mettle contributors".
+- `NOTICE` at the repository root states the fork, the upstream URL, and that Mettle is distributed under the same terms. It also says that Mettle is not affiliated with or endorsed by the Kiln project.
+- The first commit of this repository, "Import Kiln at SeanMcKeen/kiln-mtg@c659902", holds Kiln's tree at upstream commit `c659902979797d30dc4757e8e590414044f365c1` (2026-10-28). Every later commit is a change by the Mettle contributors, so the history shows what differs from upstream.
+- The repository is not a GitHub fork, so GitHub shows no "forked from" link. The README (`## Origin`) and `NOTICE` carry the attribution.
+- The rename and its reasons: [[ADR-0017 Project Name Mettle]].
 
 ## Related
 [[Card Data Sources]] · [[ADR-0002 Licensing and Card Data Distribution]]
