@@ -1,5 +1,5 @@
 # Baseline: the four test decks in a pod, greedy pilots. See tools/baseline/capture.py.
-spec: kiln-spec/1
+spec: mettle-spec/1
 name: baseline-pod-greedy
 games: 400
 seed: 20261209

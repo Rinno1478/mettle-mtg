@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Hinterland Harbor enters untapped with a Forest and taps for either color"
 cr: ["614.1c", "305.6"]
 verifies: ["Hinterland Harbor"]

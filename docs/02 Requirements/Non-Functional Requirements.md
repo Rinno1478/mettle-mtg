@@ -2,7 +2,7 @@
 type: requirements
 status: draft
 tags: [requirements, performance]
-updated: 2026-10-27
+updated: 2026-12-09
 ---
 
 # Non-Functional Requirements
@@ -75,17 +75,17 @@ Targets that fall out of this:
 | 2026-10-21 (M2) | NFR-P2 clone ≤ 10 µs | **377 ns** | 4-player mid-game, 28 permanents (smaller than a cEDH board) |
 | 2026-10-21 (M2) | NFR-P3 priority enumeration ≤ 20 µs | **334 ns** | Same board |
 | 2026-10-21 (M1) | NFR-P6 card DB load ≤ 1 s | **~210 ms** | Full Scryfall `oracle_cards` (38,940 objects) |
-| 2026-10-21 (M2) | NFR-P4 ≥ 85% scaling at 8 cores | 13.2× on 18 cores (73%; mix of performance and efficiency cores) | `kiln dev fuzz`, unchecked |
+| 2026-10-21 (M2) | NFR-P4 ≥ 85% scaling at 8 cores | 13.2× on 18 cores (73%; mix of performance and efficiency cores) | `mettle dev fuzz`, unchecked |
 | 2026-10-21 (M2) | NFR-D1 identical across thread counts | ✅ identical results on 1 and 18 threads | 5,000-game batch |
-| 2026-10-21 (M3) | — (throughput with real cards) | 475 games/s, 4-player, ~2,100 decisions/game | Verified-card decks, random policy, 2 threads, invariants + view audits + replays on (`kiln dev fuzz --verified`) |
+| 2026-10-21 (M3) | — (throughput with real cards) | 475 games/s, 4-player, ~2,100 decisions/game | Verified-card decks, random policy, 2 threads, invariants + view audits + replays on (`mettle dev fuzz --verified`) |
 | 2026-10-23 (M5) | NFR-P1 ≤ 5 ms per 4-player game | **4.19 ms** per complete random game (pre-M5: 4.11 ms) | Same synthetic decks and policy; triggers, replacements and layers on |
 | 2026-10-23 (M5) | NFR-P2 clone ≤ 10 µs | **665 ns** | Same board |
 | 2026-10-23 (M5) | NFR-P3 priority enumeration ≤ 20 µs | **1.46 µs** (pre-M5: 1.04 µs) | Same board |
 | 2026-10-23 (M5) | Characteristic recomputation ≤ 20 µs (M5 exit) | **19.1 µs** | 60 permanents, 10 layer statics, full recompute (`characteristics, recomputed`) |
 | 2026-10-23 (M5) | — (state hash) | 13.8 µs (pre-M5: 11.1 µs) | Same board |
 
-| 2026-10-27 (M6) | NFR-P1 ≤ 5 ms per 4-player game | **22 ms** per random-policy game (104 turns, 4,275 decisions: ~5.2 µs per decision); **17 ms** per greedy game (48 turns, 2,327 decisions) | The four M6 test decks (100 verified cards each, real commanders), one core, Apple Silicon, checks off, policy time included (`kiln dev fuzz --verified --decks … --threads 1`) |
-| 2026-10-27 (M7) | M7 exit: 5,000 greedy games < 1 min on 8 cores | **31.8 s on 2 threads** (≈157 games/s) | US-1 spec: the four M6 decks, balanced rotation, greedy pilots, `kiln sim run --threads 2` |
+| 2026-10-27 (M6) | NFR-P1 ≤ 5 ms per 4-player game | **22 ms** per random-policy game (104 turns, 4,275 decisions: ~5.2 µs per decision); **17 ms** per greedy game (48 turns, 2,327 decisions) | The four M6 test decks (100 verified cards each, real commanders), one core, Apple Silicon, checks off, policy time included (`mettle dev fuzz --verified --decks … --threads 1`) |
+| 2026-10-27 (M7) | M7 exit: 5,000 greedy games < 1 min on 8 cores | **31.8 s on 2 threads** (≈157 games/s) | US-1 spec: the four M6 decks, balanced rotation, greedy pilots, `mettle sim run --threads 2` |
 
 The M2 → M5 rise in per-game time (1.37 → 4.19 ms) leaves little NFR-P1 headroom; profiling is scheduled for M7.
 

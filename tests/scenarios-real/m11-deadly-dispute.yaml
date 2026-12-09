@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Deadly Dispute: sacrifice an artifact or creature as an additional cost; draw two and make a Treasure"
 cr: ["601.2b", "601.2h", "111.10a"]
 verifies: [Deadly Dispute]

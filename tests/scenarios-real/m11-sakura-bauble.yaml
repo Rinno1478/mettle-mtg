@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Sakura-Tribe Elder and Wayfarer's Bauble: sacrifice to put a basic land onto the battlefield tapped"
 cr: ["701.23a", "602.2"]
 verifies: [Sakura-Tribe Elder, "Wayfarer's Bauble"]

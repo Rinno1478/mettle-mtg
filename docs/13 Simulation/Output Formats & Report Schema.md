@@ -2,7 +2,7 @@
 type: design
 status: proposed
 tags: [simulation, report, schema, agents]
-updated: 2026-10-27
+updated: 2026-12-09
 ---
 
 # Output Formats & Report Schema
@@ -11,7 +11,7 @@ updated: 2026-10-27
 ```
 runs/<run-id>/
   spec.resolved.yaml        # with defaults filled in; hash recorded
-  report.json               # kiln-report/1 (full)
+  report.json               # mettle-report/1 (full)
   report.md                 # human summary
   games.parquet             # one row per game (or games.jsonl)
   cards.parquet             # per-card aggregates (if per_card)
@@ -23,7 +23,7 @@ runs/<run-id>/
 ## Concise report (agent-facing, ≈ ≤ 2k tokens)
 ```json
 {
-  "report": "kiln-report/1", "run_id": "kinnan-vs-meta-oct26", "games": 5000, "capped": 31,
+  "report": "mettle-report/1", "run_id": "kinnan-vs-meta-oct26", "games": 5000, "capped": 31,
   "versions": { "engine": "0.7.0", "card_db": "scryfall-2026-10-20#ab12", "cr": "2026-06-19", "spec_hash": "…" },
   "warnings": ["2 cards in 'najeela' are 'parsed' but not 'verified' (run with coverage=warn)"],
   "win_rates": [
@@ -38,7 +38,7 @@ runs/<run-id>/
   "mulligans": { "kinnan": { "keep_at_7": 0.78, "win_rate_by_mulls": [0.30, 0.27, 0.19] } },
   "notable": ["Seat 1 advantage: +9 pp vs seat 4 (expected in cEDH)",
               "Kinnan loses 64% of games where Najeela resolves Silence on Kinnan's turn"],
-  "next": ["kiln_sim_report sections=[per_card] deck=kinnan", "kiln_game_inspect query='kinnan lost before turn 4'"]
+  "next": ["mettle sim report runs/kinnan-vs-meta-oct26 --format detailed", "mettle game inspect runs/kinnan-vs-meta-oct26 412  # the fastest win"]
 }
 ```
 *(Numbers are illustrative only.)*
@@ -46,7 +46,7 @@ runs/<run-id>/
 The `next` hints follow the agent-tool guidance to steer follow-up calls ([[AI-Agent Integration Research]]).
 
 ## Detailed report
-The full `report.json` holds every enabled metric section, paginated when served over MCP (`page`, `page_size`, `filter`), with artifact paths for the bulk tables.
+The full `report.json` holds every enabled metric section, with artifact paths for the bulk tables.
 
 ## Tables
 - **games:** `game_index, seed, seating[], winner, win_type, turns, capped, mulligans[], first_out, …, policy_time_ms[]`
@@ -59,16 +59,16 @@ runs/<run-id>/
   run.json                  # manifest: status, games done/total, versions, warnings, spec directory
   games.jsonl               # one GameRecord per game (the checkpoint; resume skips these)
   progress.jsonl            # {"done", "total"} per checkpoint
-  report.json               # kiln-report/1, detailed
+  report.json               # mettle-report/1, detailed
   report.md                 # human summary
   games.csv                 # with outputs.tables: csv
   replays/<config>-<index>.json   # kiln-replay/1, regenerated after the run
   events/<config>-<index>.jsonl   # with metrics.raw_events
 ```
-Per-card statistics are in `report.json` (there's no separate cards table yet). Parquet is deferred (Q38): DuckDB reads `games.jsonl` directly. `kiln sim report <dir>` rebuilds every report file from `games.jsonl`.
+Per-card statistics are in `report.json` (there's no separate cards table yet). Parquet is deferred (Q38): DuckDB reads `games.jsonl` directly. `mettle sim report <dir>` rebuilds every report file from `games.jsonl`.
 
 ## Schema governance
-JSON Schemas are generated from `kiln-protocol` (`schemars`). Versions bump on breaking changes. Readers accept older minor versions.
+JSON Schemas are generated from `mettle-protocol` (`schemars`). Versions bump on breaking changes. Readers accept older minor versions.
 
 ## Related
 [[Metrics Catalog]] · [[MCP Server Tool Catalog]] · [[ADR-0011 Experiment Spec and Report Schema]]

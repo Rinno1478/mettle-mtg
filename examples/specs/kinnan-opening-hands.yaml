@@ -1,6 +1,6 @@
 # US-4: how often are 7-card hands kept, and what do kept hands contain?
-# Run: kiln sim run examples/specs/kinnan-opening-hands.yaml --threads 2
-spec: kiln-spec/1
+# Run: mettle sim run examples/specs/kinnan-opening-hands.yaml --threads 2
+spec: mettle-spec/1
 name: kinnan-opening-hands
 mode: opening_hands
 games: 2000

@@ -3,8 +3,8 @@
 //! An append-only log; each event names the rule behind it. Proposed events
 //! and replacement effects arrive in M4.
 
-use kiln_cards::ir::CounterKind;
-use kiln_types::{CrRef, ObjectId, PlayerId};
+use mettle_cards::ir::CounterKind;
+use mettle_types::{CrRef, ObjectId, PlayerId};
 use serde::{Deserialize, Serialize};
 
 use crate::card::{DefId, ManaType};

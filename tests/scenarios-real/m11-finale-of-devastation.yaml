@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Finale of Devastation can find a creature in the graveyard"
 cr: ["107.3a", "701.23a"]
 verifies: [Finale of Devastation]

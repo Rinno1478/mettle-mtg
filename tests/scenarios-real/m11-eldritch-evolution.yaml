@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Eldritch Evolution: sacrifice a creature; find a creature with mana value up to 2 more than it; exile Eldritch Evolution"
 cr: ["601.2b", "400.7j", "608.2h", "701.23a"]
 verifies: [Eldritch Evolution]

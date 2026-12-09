@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Consecrated Sphinx: whenever an opponent draws, its controller may draw two"
 cr: ["603.2", "608.2d"]
 verifies: [Consecrated Sphinx]

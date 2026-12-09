@@ -1,7 +1,7 @@
 # Isolating one playbook: only Kinnan uses its playbook; the others stay greedy.
 # Compare with examples/specs/m6-pod.yaml (same decks and seed, all greedy):
-#   kiln sim compare runs/m6-pod runs/m8-kinnan-playbook-only
-spec: kiln-spec/1
+#   mettle sim compare runs/m6-pod runs/m8-kinnan-playbook-only
+spec: mettle-spec/1
 name: m8-kinnan-playbook-only
 games: 400
 seed: 20261027

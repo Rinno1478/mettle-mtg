@@ -5,8 +5,8 @@
 //! counts of hidden zones. Hidden objects' ids are never exposed, because
 //! ids could otherwise correlate with card identities (Design Principle 5).
 
-use kiln_cards::ir::CounterKind;
-use kiln_types::{ObjectId, PlayerId};
+use mettle_cards::ir::CounterKind;
+use mettle_types::{ObjectId, PlayerId};
 use serde::Serialize;
 
 use crate::card::{CardDef, DefId, ManaBag, ManaType};
@@ -503,7 +503,7 @@ impl<'g> PlayerView<'g> {
 
     /// Ability `i` of a visible object as it is now (CR 613): the index an
     /// `Action::Activate` carries.
-    pub fn object_ability(&self, id: ObjectId, i: u8) -> Option<&'g kiln_cards::ir::Ability> {
+    pub fn object_ability(&self, id: ObjectId, i: u8) -> Option<&'g mettle_cards::ir::Ability> {
         if !self.can_see(id) {
             return None;
         }

@@ -2,7 +2,7 @@
 type: design
 status: draft
 tags: [simulation, decks, import]
-updated: 2026-10-20
+updated: 2026-12-09
 ---
 
 # Deck Import
@@ -25,7 +25,7 @@ updated: 2026-10-20
   - **coverage status of every card**, as the gate for experiments
 
 ## Validation as built (M1)
-`kiln deck check <file> [--commander NAME]… [--json]` (in `kiln-sim::deck`) runs these checks, each tagged with its rule:
+`mettle deck check <file> [--commander NAME]… [--json]` (in `mettle-sim::deck`) runs these checks, each tagged with its rule:
 
 | Check | Rule |
 |---|---|

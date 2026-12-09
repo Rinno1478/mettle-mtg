@@ -1,8 +1,8 @@
 # US-1 with guided search (M9 exit criterion): Kinnan searches, guided by its
 # playbook, against the other test decks on greedy. 5,000 games should take
 # under an hour on 8 cores.
-# Run: kiln sim run examples/specs/m9-us1-guided.yaml --threads 2
-spec: kiln-spec/1
+# Run: mettle sim run examples/specs/m9-us1-guided.yaml --threads 2
+spec: mettle-spec/1
 name: m9-us1-guided
 games: 5000
 seed: 20261028

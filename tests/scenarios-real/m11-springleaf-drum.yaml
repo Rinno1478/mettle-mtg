@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Springleaf Drum taps a creature that just arrived (its own {T} isn't being paid) for one mana of any color"
 cr: ["302.6", "701.26a", "605.1a"]
 verifies: [Springleaf Drum]

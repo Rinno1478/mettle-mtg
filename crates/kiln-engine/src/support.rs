@@ -5,12 +5,12 @@
 //! that adds it. Each M3 phase widens it as features land; a card is never
 //! partially supported.
 
-use kiln_cards::ir::{
+use mettle_cards::ir::{
     Ability, ChoiceSpec, Condition, CostPart, DiscardSpec, Effect, ManaSpec, ObjectRef, ObjectSet,
     PlayerRef, Quantity, QuantityExpr, Recipient, RuleMod, SpellAbility, StaticAbility,
     StaticEffect, Timing,
 };
-use kiln_types::CardType;
+use mettle_types::CardType;
 
 use crate::card::{CardDef, Keywords, is_mana_ability};
 use crate::effects::simple_mana;
@@ -56,24 +56,24 @@ pub(crate) fn check(def: &CardDef) -> Check {
         }
         match a {
             // CR 702.124a: partner only modifies deck construction; it does nothing in play.
-            Ability::Keyword(kiln_cards::ir::Keyword::Partner) => {}
+            Ability::Keyword(mettle_cards::ir::Keyword::Partner) => {}
             // CR 702.24a: `CardDef::new` adds it as a triggered ability (checked below).
-            Ability::Keyword(kiln_cards::ir::Keyword::CumulativeUpkeep(_)) => {}
+            Ability::Keyword(mettle_cards::ir::Keyword::CumulativeUpkeep(_)) => {}
             // CR 702.21a: added as a triggered ability (checked below).
-            Ability::Keyword(kiln_cards::ir::Keyword::Ward(_)) => {}
+            Ability::Keyword(mettle_cards::ir::Keyword::Ward(_)) => {}
             // CR 702.40a: added as a triggered ability; 702.61: checked while offering actions.
             Ability::Keyword(
-                kiln_cards::ir::Keyword::Storm | kiln_cards::ir::Keyword::SplitSecond,
+                mettle_cards::ir::Keyword::Storm | mettle_cards::ir::Keyword::SplitSecond,
             ) => {}
             // CR 702.33: an optional additional cost.
-            Ability::Keyword(kiln_cards::ir::Keyword::Kicker(c)) => cast_cost(c)?,
+            Ability::Keyword(mettle_cards::ir::Keyword::Kicker(c)) => cast_cost(c)?,
             // CR 702.11d: checked while choosing targets.
-            Ability::Keyword(kiln_cards::ir::Keyword::HexproofFrom(_)) => {}
+            Ability::Keyword(mettle_cards::ir::Keyword::HexproofFrom(_)) => {}
             // CR 702.109: an alternative cost for a permanent card.
-            Ability::Keyword(kiln_cards::ir::Keyword::Dash(c)) => cast_cost(c)?,
-            Ability::Keyword(kiln_cards::ir::Keyword::Flashback(c)) => cast_cost(c)?,
+            Ability::Keyword(mettle_cards::ir::Keyword::Dash(c)) => cast_cost(c)?,
+            Ability::Keyword(mettle_cards::ir::Keyword::Flashback(c)) => cast_cost(c)?,
             // CR 702.51a: creatures join the spell's mana sources.
-            Ability::Keyword(kiln_cards::ir::Keyword::Convoke) => {}
+            Ability::Keyword(mettle_cards::ir::Keyword::Convoke) => {}
             // Works in exile (CR 113.6f); checked while offering casts.
             Ability::Static(StaticAbility {
                 effect: StaticEffect::Rule(RuleMod::MayCastFromExile),
@@ -81,10 +81,10 @@ pub(crate) fn check(def: &CardDef) -> Check {
             }) => {}
             // CR 702.5, 702.6: attachment (equip is added as an activated ability).
             Ability::Keyword(
-                kiln_cards::ir::Keyword::Enchant(_) | kiln_cards::ir::Keyword::Equip(_),
+                mettle_cards::ir::Keyword::Enchant(_) | mettle_cards::ir::Keyword::Equip(_),
             ) => {}
             // CR 702.16: targeting, blocking and damage (Auras and Equipment in M5).
-            Ability::Keyword(kiln_cards::ir::Keyword::Protection(_)) => {}
+            Ability::Keyword(mettle_cards::ir::Keyword::Protection(_)) => {}
             Ability::Keyword(k) => match Keywords::of_ir(k) {
                 Some(bit) if IMPLEMENTED_KEYWORDS.contains(&bit) => {}
                 _ => return Err(keyword_gap(k)),
@@ -137,12 +137,13 @@ pub(crate) fn check(def: &CardDef) -> Check {
             Ability::Replacement(r) => replacement(r)?,
             Ability::OpeningHand(o) => effect(&o.effect)?,
             Ability::AsEnters { choose, .. } => match choose {
-                kiln_cards::ir::ChoiceSpec::Color | kiln_cards::ir::ChoiceSpec::Number { .. } => {
-                    if def.is(kiln_types::CardType::Land) {
+                mettle_cards::ir::ChoiceSpec::Color
+                | mettle_cards::ir::ChoiceSpec::Number { .. } => {
+                    if def.is(mettle_types::CardType::Land) {
                         return Err("lands with an \"as this enters, choose\" ability".into());
                     }
                 }
-                kiln_cards::ir::ChoiceSpec::CardName | kiln_cards::ir::ChoiceSpec::Opponent => {
+                mettle_cards::ir::ChoiceSpec::CardName | mettle_cards::ir::ChoiceSpec::Opponent => {
                     return Err("choosing a card name or player as a permanent enters".into());
                 }
             },
@@ -163,8 +164,8 @@ pub(crate) fn check(def: &CardDef) -> Check {
 }
 
 /// Why a keyword isn't supported, without the IR's internals.
-fn keyword_gap(k: &kiln_cards::ir::Keyword) -> String {
-    use kiln_cards::ir::Keyword as K;
+fn keyword_gap(k: &mettle_cards::ir::Keyword) -> String {
+    use mettle_cards::ir::Keyword as K;
     match k {
         // CR 702.124j: "partner with" includes a "when this enters" trigger.
         K::PartnerWith(_) => "keyword partner with (M4: triggered abilities)".into(),
@@ -205,7 +206,7 @@ fn cast_cost(parts: &[CostPart]) -> Check {
     for p in parts {
         if let CostPart::Mana(s) = p {
             let ok = s
-                .parse::<kiln_types::ManaCost>()
+                .parse::<mettle_types::ManaCost>()
                 .is_ok_and(|c| c.symbols().iter().all(crate::card::payable_symbol));
             if !ok {
                 return Err(format!("mana cost {s} with snow or non-tournament symbols"));
@@ -411,7 +412,7 @@ fn effect(e: &Effect) -> Check {
         Effect::ReturnAttached => Ok(()),
         Effect::GainKeyword { what, keyword } => match Keywords::of_ir(keyword) {
             Some(bit) if IMPLEMENTED_KEYWORDS.contains(&bit) => set(what),
-            Some(_) if matches!(keyword, kiln_cards::ir::Keyword::HexproofFrom(_)) => set(what),
+            Some(_) if matches!(keyword, mettle_cards::ir::Keyword::HexproofFrom(_)) => set(what),
             _ => Err(format!("granting {}", keyword_gap(keyword))),
         },
         Effect::Cast {
@@ -460,7 +461,7 @@ fn permanent_kind(def: &CardDef) -> Check {
     if def.is(CardType::Battle) {
         return Err("battles: defense and protectors (CR 310.4b, 704.5v-x)".into());
     }
-    if t.has_supertype(kiln_types::Supertype::World) {
+    if t.has_supertype(mettle_types::Supertype::World) {
         return Err("the world rule (CR 704.5k)".into());
     }
     // Equipment and Fortifications stay: without an equip ability (not in
@@ -500,7 +501,7 @@ fn rule_static(s: &StaticAbility) -> Check {
     match &s.effect {
         StaticEffect::DoesntUntap(_) => Ok(()),
         StaticEffect::SkipStep {
-            step: kiln_cards::ir::StepName::Draw,
+            step: mettle_cards::ir::StepName::Draw,
             ..
         } => Ok(()),
         StaticEffect::SkipStep { .. } => Err("skipping a step other than the draw step".into()),
@@ -528,7 +529,7 @@ fn layer_static(e: &StaticEffect) -> Check {
         }
         StaticEffect::Grant { keyword, .. } => match Keywords::of_ir(keyword) {
             Some(bit) if IMPLEMENTED_KEYWORDS.contains(&bit) => Ok(()),
-            Some(_) if matches!(keyword, kiln_cards::ir::Keyword::HexproofFrom(_)) => Ok(()),
+            Some(_) if matches!(keyword, mettle_cards::ir::Keyword::HexproofFrom(_)) => Ok(()),
             _ => Err(format!("granting {}", keyword_gap(keyword))),
         },
         StaticEffect::LandType { .. }
@@ -552,8 +553,8 @@ pub(crate) fn is_exile_instead(e: &Effect) -> bool {
     )
 }
 
-fn replacement(r: &kiln_cards::ir::ReplacementAbility) -> Check {
-    use kiln_cards::ir::ReplaceEvent as R;
+fn replacement(r: &mettle_cards::ir::ReplacementAbility) -> Check {
+    use mettle_cards::ir::ReplaceEvent as R;
     match (&r.event, &r.instead) {
         (R::WouldEnter(_), Effect::EntersTapped) if r.condition.is_none() => Ok(()),
         // Its own "enters tapped unless …" (check lands, battle lands).
@@ -594,8 +595,8 @@ fn replacement(r: &kiln_cards::ir::ReplacementAbility) -> Check {
 }
 
 /// Trigger events the engine detects (CR 603.2).
-fn trigger(t: &kiln_cards::ir::Trigger) -> Check {
-    use kiln_cards::ir::Trigger as T;
+fn trigger(t: &mettle_cards::ir::Trigger) -> Check {
+    use mettle_cards::ir::Trigger as T;
     match t {
         T::AnyOf(v) => v.iter().try_for_each(trigger),
         T::Enters(_)
@@ -685,12 +686,12 @@ fn quantity(q: &Quantity) -> Check {
 }
 
 /// An activated ability's restrictions beyond cost and timing.
-fn activated_extras(x: &kiln_cards::ir::ActivatedAbility) -> Check {
+fn activated_extras(x: &mettle_cards::ir::ActivatedAbility) -> Check {
     if let Some(c) = &x.condition {
         condition(c)?;
     }
     match x.zone {
-        None | Some(kiln_cards::ir::ZoneName::Hand) => {}
+        None | Some(mettle_cards::ir::ZoneName::Hand) => {}
         Some(z) => return Err(format!("abilities that work from the {z:?} zone")),
     }
     if let Some(q) = &x.cost_reduction {

@@ -2,7 +2,7 @@
 type: design
 status: draft
 tags: [policies, playbooks, agents, scripting]
-updated: 2026-10-27
+updated: 2026-12-09
 ---
 
 # B: AI-Authored Playbooks
@@ -29,7 +29,7 @@ What a playbook expresses:
 
 **Decision (M8, 2026-10-27): Rhai.** Reasons:
 - Pure Rust, so the WASM build (M12) stays simple; Lua needs a C library.
-- The sandbox is built in: no I/O, plus limits on operations, call depth and sizes. Kiln builds Rhai without time functions or file modules, so playbooks are deterministic.
+- The sandbox is built in: no I/O, plus limits on operations, call depth and sizes. Mettle builds Rhai without time functions or file modules, so playbooks are deterministic.
 - Rhai's maps are sorted, so iteration order is stable.
 - LLMs write its JS-like syntax readily.
 
@@ -49,7 +49,7 @@ A YAML rule list (conditions → preferred actions) instead of a script. It's sa
 `view.my_hand()`, `view.castable()`, `view.opponents()`, `view.stack()`, `card.name`, `card.tags`, `decision.kind`, `decision.options`, `choose(i)`, `defer()` (to the fallback), `tag("win_attempt")`, plus helpers like `can_assemble(["Thassa's Oracle","Demonic Consultation"])`.
 
 ## Validation workflow (for agents)
-`kiln_playbook_validate` checks syntax, runs 50 games against passive opponents, and reports:
+`mettle playbook check <deck> <playbook>` checks syntax, runs 50 games against passive opponents, and reports:
 - errors with line numbers
 - how often each rule fired
 - decisions deferred to the fallback

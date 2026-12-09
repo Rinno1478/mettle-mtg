@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Chord of Calling: convoke (a summoning-sick creature may convoke); find a creature with mana value X or less"
 cr: ["702.51a", "302.6", "107.3", "701.23a"]
 verifies: [Chord of Calling]

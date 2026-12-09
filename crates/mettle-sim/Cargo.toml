@@ -1,0 +1,32 @@
+[package]
+name = "mettle-sim"
+description = "Simulation lab: experiment specs, seating, batch runner, metrics, reports, deck import. M1 provides deck import."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+mettle-cards.workspace = true
+mettle-types.workspace = true
+mettle-data.workspace = true
+kiln-engine.workspace = true
+mettle-policy.workspace = true
+mettle-playbook.workspace = true
+mettle-search.workspace = true
+mettle-protocol.workspace = true
+rayon.workspace = true
+csv.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+yaml_serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+
+[lints]
+workspace = true

@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Phyrexian Arena: draw a card and lose 1 life at the beginning of its controller's upkeep"
 cr: ["503.1a", "603.2"]
 verifies: [Phyrexian Arena]

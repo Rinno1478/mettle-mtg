@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Snapback cast by exiling a blue card from hand returns a creature to its owner's hand"
 cr: ["118.9"]
 verifies: [Snapback]

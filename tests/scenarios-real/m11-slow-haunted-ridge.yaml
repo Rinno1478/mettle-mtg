@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Haunted Ridge enters tapped with only one other land"
 cr: ["614.1c", "305.6"]
 verifies: ["Haunted Ridge"]

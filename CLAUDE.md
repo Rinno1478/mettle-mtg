@@ -1,18 +1,18 @@
 # CLAUDE.md: orientation for AI sessions
 
 ## Project
-**Kiln** (crate `kiln-mtg`, CLI binary `kiln`) is a Rust MTG rules engine plus a simulation lab. Crates use the `kiln-` prefix (see `docs/10 Decisions/ADR-0013 Project Name.md`). The headline use case: an AI agent runs "deck X vs Y, Z, C in a cEDH pod" for thousands of games and gets statistics. Commander-first, with N players from day one. **Current phase: the engine-core rewrite is in progress (design `docs/superpowers/specs/2026-12-09-engine-core-design.md`, ADR-0016 proposed). Plan E1 is done: the `kiln-core` skeleton and the `kiln-parity` lockstep oracle, whose 3,740-game E1 gate matches the old engine decision by decision. Plan E2 (the casting flow: costs, mana, the stack, resolution, targets) is next. Before it, M11 (full card pool) was done on its proxy measure; the card long tail continues (`kiln data coverage --dashboard --next N`), and tournament decklists for the real M11 measure wait on data access (Q43).** The engine executes card IR v1; the card library (ADR-0007 hybrid, accepted) supports 3,161 Commander-legal cards, 402 of them verified (see `docs/06 Card Data/Coverage Report.md`). Four verified 100-card Commander test decks are in `tests/fixtures/decks/`; example experiment specs are in `examples/specs/`. Check `docs/09 Roadmap/Roadmap.md` for the active milestone.
+**Mettle** (crate `mettle-mtg`, CLI binary `mettle`) is a Rust MTG rules engine plus a simulation lab. It is a fork of Kiln (https://github.com/SeanMcKeen/kiln-mtg); `NOTICE` gives the attribution and the import commit. Crates use the `mettle-` prefix; only the old engine keeps its name, `kiln-engine`, until it is deleted at the engine switch (see `docs/10 Decisions/ADR-0017 Project Name Mettle.md`). The headline use case: an AI agent runs "deck X vs Y, Z, C in a cEDH pod" for thousands of games and gets statistics. Commander-first, with N players from day one. **Current phase: the engine-core rewrite is in progress (design `docs/superpowers/specs/2026-12-09-engine-core-design.md`, ADR-0016 proposed). Plan E1 is done: the `mettle-core` skeleton and the `mettle-parity` lockstep oracle, whose 3,740-game E1 gate matches the old engine decision by decision. Plan E2 (the casting flow: costs, mana, the stack, resolution, targets) is next. Before it, M11 (full card pool) was done on its proxy measure; the card long tail continues (`mettle data coverage --dashboard --next N`), and tournament decklists for the real M11 measure wait on data access (Q43).** The engine executes card IR v1; the card library (ADR-0007 hybrid, accepted) supports 3,161 Commander-legal cards, 402 of them verified (see `docs/06 Card Data/Coverage Report.md`). Four verified 100-card Commander test decks are in `tests/fixtures/decks/`; example experiment specs are in `examples/specs/`. Check `docs/09 Roadmap/Roadmap.md` for the active milestone.
 
 ## Where things are
-- `crates/` is the Cargo workspace (layout in `docs/03 Architecture/Crate Layout.md`). The CLI binary is `kiln` (`crates/kiln-mtg`).
-- The engine (`crates/kiln-engine`) is a decision state machine: `Game::pending()` → `Game::apply(choice)`. Rules procedures are tasks on a stack in the state (`engine.rs`); each rule module (`cast.rs`, `combat.rs`, `sba.rs`, `mana.rs`, `counters.rs`, `targets.rs`) adds `impl Game` methods. Card behaviour comes only from `kiln_cards::ir` abilities on each `CardDef` (`card.rs`), executed by the resumable interpreter in `effects.rs`; `support.rs` rejects IR the engine can't run yet, naming the missing feature.
-- `cards/defs/*.yaml` are card definitions (IR only, never Oracle text). `tests/scenarios-real/*.yaml` verify real cards (`verifies:` lists) and need the local card DB; `kiln dev verify-cards` reports coverage.
-- `tests/scenarios/*.yaml` are CR-cited rules scenarios on synthetic cards (format: `docs/08 Testing/Scenario File Format.md`); `tests/golden/*.json` are golden replays (re-bless with `KILN_BLESS=1 cargo test -p kiln-sim --test golden` and say why).
+- `crates/` is the Cargo workspace (layout in `docs/03 Architecture/Crate Layout.md`). The CLI binary is `mettle` (`crates/mettle-mtg`).
+- The engine (`crates/kiln-engine`) is a decision state machine: `Game::pending()` → `Game::apply(choice)`. Rules procedures are tasks on a stack in the state (`engine.rs`); each rule module (`cast.rs`, `combat.rs`, `sba.rs`, `mana.rs`, `counters.rs`, `targets.rs`) adds `impl Game` methods. Card behaviour comes only from `mettle_cards::ir` abilities on each `CardDef` (`card.rs`), executed by the resumable interpreter in `effects.rs`; `support.rs` rejects IR the engine can't run yet, naming the missing feature.
+- `cards/defs/*.yaml` are card definitions (IR only, never Oracle text). `tests/scenarios-real/*.yaml` verify real cards (`verifies:` lists) and need the local card DB; `mettle dev verify-cards` reports coverage.
+- `tests/scenarios/*.yaml` are CR-cited rules scenarios on synthetic cards (format: `docs/08 Testing/Scenario File Format.md`); `tests/golden/*.json` are golden replays (re-bless with `METTLE_BLESS=1 cargo test -p mettle-sim --test golden` and say why).
 - `tests/fixtures/` holds **synthetic** card fixtures (`cards-mini.jsonl` in Scryfall's shape; `synthetic-ir-cards.yaml`, made-up IR cards for engine tests) and decklists. Real card data stays in `data/cache/` (gitignored).
-- Experiments: `kiln-protocol` holds the wire formats (`kiln-spec/1`, `kiln-report/1`, game records; JSON Schemas in `crates/kiln-protocol/schemas/`, re-bless with `KILN_BLESS=1 cargo test -p kiln-protocol --test schemas`). `kiln-sim::experiment` resolves decks, plays games, checkpoints `runs/<name>/games.jsonl` and builds reports from those records. `runs/` is gitignored.
-- New engine core (in progress): `crates/kiln-core` is the rewrite of the engine's core (design `docs/superpowers/specs/2026-12-09-engine-core-design.md`, ADR-0016 proposed). It sits beside `kiln-engine` until the switch; E1 covers lands-only games. `crates/kiln-parity` runs both engines in lockstep and compares them decision by decision (known differences in `crates/kiln-parity/src/known.rs`); it goes away with `kiln-engine` at the switch.
-- Search AI: `crates/kiln-search` (SO-ISMCTS, ADR-0014), determinization in `crates/kiln-engine/src/determinize.rs`, puzzles in `tests/puzzles/` (`kiln_testkit::puzzle`).
-- Agents: `crates/kiln-playbook` (Rhai playbooks), `.claude/skills/kiln-sim/`. The MCP server, the llm policy, live play and the Python/WASM crates were removed (ADR-0015).
+- Experiments: `mettle-protocol` holds the wire formats (`mettle-spec/1`, `mettle-report/1`, game records; JSON Schemas in `crates/mettle-protocol/schemas/`, re-bless with `METTLE_BLESS=1 cargo test -p mettle-protocol --test schemas`). `mettle-sim::experiment` resolves decks, plays games, checkpoints `runs/<name>/games.jsonl` and builds reports from those records. `runs/` is gitignored.
+- New engine core (in progress): `crates/mettle-core` is the rewrite of the engine's core (design `docs/superpowers/specs/2026-12-09-engine-core-design.md`, ADR-0016 proposed). It sits beside `kiln-engine` until the switch; E1 covers lands-only games. `crates/mettle-parity` runs both engines in lockstep and compares them decision by decision (known differences in `crates/mettle-parity/src/known.rs`); it goes away with `kiln-engine` at the switch.
+- Search AI: `crates/mettle-search` (SO-ISMCTS, ADR-0014), determinization in `crates/kiln-engine/src/determinize.rs`, puzzles in `tests/puzzles/` (`mettle_testkit::puzzle`).
+- Agents: `crates/mettle-playbook` (Rhai playbooks), `.claude/skills/mettle-sim/`. The MCP server, the llm policy, live play and the Python/WASM crates were removed (ADR-0015).
 - `tools/corpus-analysis/` has Python scripts for Oracle-text statistics. Run them with `python3 -I`.
 - `docs/` is an Obsidian vault and the source of truth for scope and design. The hub is `docs/00 Home.md`.
 - Decisions are in `docs/10 Decisions/` (ADRs). **Don't contradict an Accepted ADR. Supersede it with a new ADR instead.**
@@ -25,29 +25,30 @@
 - Vault notes need frontmatter with `type`, `status`, `tags`, and `updated`. Link with `[[wikilinks]]`. New notes start from `docs/_templates/`.
 - Research notes end with a `## Sources` section.
 - Update `docs/12 Open Questions.md` and the relevant milestone checklist whenever you resolve or discover something.
-- Commits only when asked. Branch: `main`, remote `origin` = https://github.com/SeanMcKeen/kiln-mtg (public).
+- Commits only when asked. Branch: `main`, remote `origin` = https://github.com/Rinno1478/mettle-mtg (public).
 - No `HashMap` iteration, wall-clock time or floats in anything that affects output bytes or game logic (ADR-0005). Use `BTreeMap` or sorted `Vec`s.
 
 ## Build, test, check
 ```bash
 cargo build --release
-cargo nextest run --workspace          # real-data tests skip unless data/cache/current or KILN_CARD_DB exists
+cargo nextest run --workspace          # real-data tests skip unless data/cache/current or METTLE_CARD_DB exists
 cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all --check
-./target/release/kiln dev cr-check      # every `CR x.y` citation in docs/ and crates/ must exist in the CR
-./target/release/kiln data build --input docs/_external/oracle-cards.jsonl.gz --source-date 2026-10-20
-./target/release/kiln deck check tests/fixtures/decks/kinnan.txt --json
-./target/release/kiln dev parity --suite e1 --threads 22   # old engine vs kiln-core, decision by decision (E1: lands-only games)
-./target/release/kiln dev fuzz --games 10000 --invariants --views --replay-every 100   # engine fuzzing (--verified / --library for real cards; --commander, --concede N)
-./target/release/kiln dev fuzz --verified --decks tests/fixtures/decks/{kinnan-verified,thrasios-tymna,najeela,rograkh-silas}.txt --policy mixed   # real decks
-./target/release/kiln sim run examples/specs/m6-pod.yaml --threads 2                  # an experiment (kiln-spec/1) → runs/m6-pod/report.md
-./target/release/kiln game inspect runs/m6-pod 247                                    # replay one game of a run with its events
-./target/release/kiln playbook check tests/fixtures/decks/najeela.txt examples/playbooks/najeela.rhai   # check a playbook
-./target/release/kiln data coverage --dashboard --decklists tests/fixtures/decks --next 50   # coverage dashboard and next cards to verify
-./target/release/kiln dev verify-cards --list                                          # real-card verification (needs the card DB)
-./target/release/kiln dev puzzles --policy search                                      # puzzle suite (tests/puzzles/; --policy greedy, --iterations N)
-./target/release/kiln judge examples/judge/us5-oracle-notion-thief.yaml               # rules judge REPL (-c "why-not Cast X" -c 0 …)
-./target/release/kiln sim run examples/specs/m9-ladder-najeela.yaml --threads 2        # search vs greedy mirror (about 4 min)
-cargo bench -p kiln-engine                                                             # clone / enumeration / game benchmarks
+./target/release/mettle dev cr-check      # every `CR x.y` citation in docs/ and crates/ must exist in the CR
+python3 -I tools/vault/check_links.py docs   # vault wikilinks whose target is missing (file<TAB>target; empty when all resolve)
+./target/release/mettle data build --input docs/_external/oracle-cards.jsonl.gz --source-date 2026-10-20
+./target/release/mettle deck check tests/fixtures/decks/kinnan.txt --json
+./target/release/mettle dev parity --suite e1 --threads 22   # old engine vs mettle-core, decision by decision (E1: lands-only games)
+./target/release/mettle dev fuzz --games 10000 --invariants --views --replay-every 100   # engine fuzzing (--verified / --library for real cards; --commander, --concede N)
+./target/release/mettle dev fuzz --verified --decks tests/fixtures/decks/{kinnan-verified,thrasios-tymna,najeela,rograkh-silas}.txt --policy mixed   # real decks
+./target/release/mettle sim run examples/specs/m6-pod.yaml --threads 2                  # an experiment (mettle-spec/1) → runs/m6-pod/report.md
+./target/release/mettle game inspect runs/m6-pod 247                                    # replay one game of a run with its events
+./target/release/mettle playbook check tests/fixtures/decks/najeela.txt examples/playbooks/najeela.rhai   # check a playbook
+./target/release/mettle data coverage --dashboard --decklists tests/fixtures/decks --next 50   # coverage dashboard and next cards to verify
+./target/release/mettle dev verify-cards --list                                          # real-card verification (needs the card DB)
+./target/release/mettle dev puzzles --policy search                                      # puzzle suite (tests/puzzles/; --policy greedy, --iterations N)
+./target/release/mettle judge examples/judge/us5-oracle-notion-thief.yaml               # rules judge REPL (-c "why-not Cast X" -c 0 …)
+./target/release/mettle sim run examples/specs/m9-ladder-najeela.yaml --threads 2        # search vs greedy mirror (about 4 min)
+cargo bench -p kiln-engine                                                               # clone / enumeration / game benchmarks
 ```
 
 ## Refreshing local reference data

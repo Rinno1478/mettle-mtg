@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Gifts Ungiven: up to four cards with different names; target opponent chooses two for your graveyard, the rest to your hand"
 cr: ["701.23a", "701.23d", "701.20a"]
 verifies: [Gifts Ungiven]

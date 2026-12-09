@@ -7,22 +7,23 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/Rinno1478/mettle-mtg"
 publish = false
 
 [workspace.dependencies]
 # Internal crates
-kiln-types = { path = "crates/kiln-types" }
-kiln-cards = { path = "crates/kiln-cards" }
-kiln-data = { path = "crates/kiln-data" }
+mettle-types = { path = "crates/mettle-types" }
+mettle-cards = { path = "crates/mettle-cards" }
+mettle-data = { path = "crates/mettle-data" }
 kiln-engine = { path = "crates/kiln-engine" }
-kiln-core = { path = "crates/kiln-core" }
-kiln-parity = { path = "crates/kiln-parity" }
-kiln-policy = { path = "crates/kiln-policy" }
-kiln-sim = { path = "crates/kiln-sim" }
-kiln-protocol = { path = "crates/kiln-protocol" }
-kiln-testkit = { path = "crates/kiln-testkit" }
-kiln-playbook = { path = "crates/kiln-playbook" }
-kiln-search = { path = "crates/kiln-search" }
+mettle-core = { path = "crates/mettle-core" }
+mettle-parity = { path = "crates/mettle-parity" }
+mettle-policy = { path = "crates/mettle-policy" }
+mettle-sim = { path = "crates/mettle-sim" }
+mettle-protocol = { path = "crates/mettle-protocol" }
+mettle-testkit = { path = "crates/mettle-testkit" }
+mettle-playbook = { path = "crates/mettle-playbook" }
+mettle-search = { path = "crates/mettle-search" }
 
 # External
 anyhow = "1"

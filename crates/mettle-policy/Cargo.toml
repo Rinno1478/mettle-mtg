@@ -1,0 +1,16 @@
+[package]
+name = "mettle-policy"
+description = "The Policy trait, player-view helpers and baseline policies (random, passive, scripted)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+mettle-types.workspace = true
+kiln-engine.workspace = true
+
+[lints]
+workspace = true

@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Delay: the countered spell is exiled with three time counters and gains suspend; at its owner's third upkeep it may be cast free, with haste"
 cr: ["702.62a", "702.62b", "701.6a", "608.2g"]
 verifies: [Delay]

@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Survival of the Fittest: discard a creature card to search for a creature card"
 cr: ["602.2", "701.23a"]
 verifies: [Survival of the Fittest]

@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Priest of Titania adds {G} for each Elf on the battlefield, any controller's"
 cr: ["605.1a"]
 verifies: [Priest of Titania]

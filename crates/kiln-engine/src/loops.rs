@@ -23,8 +23,8 @@
 
 use std::hash::{Hash, Hasher};
 
-use kiln_cards::ir::CounterKind;
-use kiln_types::{ObjectId, PlayerId};
+use mettle_cards::ir::CounterKind;
+use mettle_types::{ObjectId, PlayerId};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -120,7 +120,7 @@ impl Game {
     fn loop_hash(&self) -> u64 {
         // Objects that changed zones and came back to the same arena slot
         // count as the same (Q26: Worldgorger Dragon, Underworld Breach).
-        kiln_types::hash_ids_by_slot(|| self.loop_hash_by_slot())
+        mettle_types::hash_ids_by_slot(|| self.loop_hash_by_slot())
     }
 
     fn loop_hash_by_slot(&self) -> u64 {

@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Temple of the False God adds {C}{C} only with five or more lands"
 cr: ["602.5b", "605.1a"]
 verifies: [Temple of the False God]

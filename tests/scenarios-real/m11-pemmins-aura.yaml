@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Pemmin's Aura: a modal activated ability gives +1/-1 or -1/+1; flying and untap"
 cr: ["303.4", "700.2a"]
 verifies: [Pemmin's Aura]

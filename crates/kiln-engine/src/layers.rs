@@ -19,8 +19,8 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use kiln_cards::ir::{Ability, BasePt, Condition, ObjectFilter, StaticEffect};
-use kiln_types::{CardType, Color, Colors, ObjectId, PlayerId, Subtype, Supertype, TypeLine};
+use mettle_cards::ir::{Ability, BasePt, Condition, ObjectFilter, StaticEffect};
+use mettle_types::{CardType, Color, Colors, ObjectId, PlayerId, Subtype, Supertype, TypeLine};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -40,7 +40,7 @@ pub(crate) enum LayerEffect {
     /// Layer 4: it's this subtype in addition (amass, CR 701.47a).
     AddSubtype(String),
     /// Layer 6: it has this keyword (CR 613.1f).
-    GrantKeyword(Box<kiln_cards::ir::Keyword>),
+    GrantKeyword(Box<mettle_cards::ir::Keyword>),
     /// Layer 7b: base power and toughness become these (CR 613.4b).
     SetBasePt { power: i32, toughness: i32 },
     /// Layer 7c: "+N/+M" (CR 613.4c).
@@ -292,16 +292,16 @@ pub(crate) fn is_rule_static(e: &StaticEffect) -> bool {
             | StaticEffect::SpellsCantBeCountered { .. }
             | StaticEffect::ActivationCostReduction { .. }
             | StaticEffect::Rule(
-                kiln_cards::ir::RuleMod::CreaturesEnteringDontTrigger
-                    | kiln_cards::ir::RuleMod::ControlOpponentsWhileSearching
-                    | kiln_cards::ir::RuleMod::MayPlayExiledWithThis { .. }
-                    | kiln_cards::ir::RuleMod::OneSpellEachTurn
-                    | kiln_cards::ir::RuleMod::OpponentsCastOnlyFromHand
-                    | kiln_cards::ir::RuleMod::GraveyardLibraryLock
-                    | kiln_cards::ir::RuleMod::OpponentsSearchTopFour
-                    | kiln_cards::ir::RuleMod::PlayFromTopPayingLife
-                    | kiln_cards::ir::RuleMod::NoLegendRule
-                    | kiln_cards::ir::RuleMod::AbilitiesAsThoughHaste
+                mettle_cards::ir::RuleMod::CreaturesEnteringDontTrigger
+                    | mettle_cards::ir::RuleMod::ControlOpponentsWhileSearching
+                    | mettle_cards::ir::RuleMod::MayPlayExiledWithThis { .. }
+                    | mettle_cards::ir::RuleMod::OneSpellEachTurn
+                    | mettle_cards::ir::RuleMod::OpponentsCastOnlyFromHand
+                    | mettle_cards::ir::RuleMod::GraveyardLibraryLock
+                    | mettle_cards::ir::RuleMod::OpponentsSearchTopFour
+                    | mettle_cards::ir::RuleMod::PlayFromTopPayingLife
+                    | mettle_cards::ir::RuleMod::NoLegendRule
+                    | mettle_cards::ir::RuleMod::AbilitiesAsThoughHaste
             )
     )
 }

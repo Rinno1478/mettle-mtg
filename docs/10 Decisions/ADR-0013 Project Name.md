@@ -1,13 +1,15 @@
 ---
 type: adr
-status: accepted
+status: superseded
 decided: 2026-10-22
 supersedes:
 tags: [adr, naming]
-updated: 2026-10-22
+updated: 2026-12-09
 ---
 
 # ADR-0013: Project Name
+
+> Superseded 2026-12-09 by [[ADR-0017 Project Name Mettle]]: the fork continues as its own project under the name Mettle.
 
 ## Context
 "mtg-rules-engine" was a working title (formerly Q1 in [[12 Open Questions]]). The project needs a short name that works as a crate, a CLI binary, an MCP server and Python/npm packages. It should avoid WotC trademarks such as "Magic" ([[Legal & Licensing]]). Names built on card puns (Labmaniac, Thoracle, Rhystic) were rejected as gimmicky.

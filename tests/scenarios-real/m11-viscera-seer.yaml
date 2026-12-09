@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Viscera Seer: sacrifice a creature, scry 1"
 cr: ["701.22a"]
 verifies: [Viscera Seer]

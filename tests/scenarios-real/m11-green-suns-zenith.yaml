@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Green Sun's Zenith finds a green creature with mana value X or less, then shuffles itself into the library"
 cr: ["107.3a", "701.23a", "608.2n"]
 verifies: [Green Sun's Zenith]

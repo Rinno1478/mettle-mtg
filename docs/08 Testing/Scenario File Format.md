@@ -2,15 +2,15 @@
 type: design
 status: implemented-v1
 tags: [testing, format, judge]
-updated: 2026-10-22
+updated: 2026-12-09
 ---
 
 # Scenario File Format
 
-The same format serves **tests**, the **judge tool**, and **MCP `kiln_rules_scenario`**. Version 1 is implemented in M2 (`kiln-testkit::scenario`). The scenarios live in `tests/scenarios/*.yaml` and run in CI (`crates/kiln-testkit/tests/scenarios.rs`). YAML is parsed with `yaml_serde`, which is maintained by the YAML organization.
+The same format serves **tests** and the **judge tool** (and served the MCP scenario tool until the MCP server was removed: [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]]). Version 1 is implemented in M2 (`mettle-testkit::scenario`). The scenarios live in `tests/scenarios/*.yaml` and run in CI (`crates/mettle-testkit/tests/scenarios.rs`). YAML is parsed with `yaml_serde`, which is maintained by the YAML organization. Files are headed `scenario: mettle-scenario/1`; a file headed `kiln-scenario/1`, as upstream Kiln writes them, is read as the same format, so upstream scenarios can be imported unchanged ([[ADR-0017 Project Name Mettle]]).
 
 ```yaml
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: Trample assigns lethal to the blocker, the rest to the player
 cr: ["702.19b", "510.1c", "510.2"]       # must exist in the CR (checked by the test)
 players:

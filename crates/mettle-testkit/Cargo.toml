@@ -1,0 +1,28 @@
+[package]
+name = "mettle-testkit"
+description = "Test tooling: CR rule tree and citation checker; later scenario loader, golden replays and fuzz harness."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+mettle-types.workspace = true
+mettle-cards.workspace = true
+mettle-data = { workspace = true, default-features = false }
+kiln-engine.workspace = true
+mettle-policy.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+yaml_serde.workspace = true
+
+[dev-dependencies]
+mettle-sim.workspace = true
+mettle-protocol.workspace = true
+
+[lints]
+workspace = true

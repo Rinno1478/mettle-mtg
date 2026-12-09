@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Enlightened Tutor finds a card"
 cr: ["701.23b", "701.24b"]
 verifies: [Enlightened Tutor]

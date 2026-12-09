@@ -4,7 +4,7 @@
 //! constraint-aware for menace (M2 plan, D8). Damage is assigned one point at
 //! a time when the controller has a real choice (CR 510.1c, 702.19b).
 
-use kiln_types::{ObjectId, PlayerId};
+use mettle_types::{ObjectId, PlayerId};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -71,8 +71,10 @@ impl Game {
         let active = self.turn.active;
         let has_opponent = self.players.iter().any(|p| p.in_game() && p.id != active);
         // "Creatures can't attack this turn" (Orim's Chant, kicked).
-        let barred =
-            self.has_player_rule(active, kiln_cards::ir::PlayerRuleKind::CreaturesCantAttack);
+        let barred = self.has_player_rule(
+            active,
+            mettle_cards::ir::PlayerRuleKind::CreaturesCantAttack,
+        );
         let candidates = if self.in_game(active) && has_opponent && !barred {
             self.battlefield
                 .iter()
@@ -118,7 +120,7 @@ impl Game {
                     self.obj(*id).is_some_and(|o| o.controller != active)
                         && self
                             .chars(*id)
-                            .is_some_and(|c| c.is(kiln_types::CardType::Planeswalker))
+                            .is_some_and(|c| c.is(mettle_types::CardType::Planeswalker))
                 })
                 .collect();
             self.tasks.push(Task::DeclareAttackers(t));

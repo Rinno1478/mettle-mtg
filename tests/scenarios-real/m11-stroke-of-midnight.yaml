@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Stroke of Midnight: destroy target nonland permanent; its controller makes a 1/1 Human"
 cr: ["701.8a", "608.2h"]
 verifies: [Stroke of Midnight]

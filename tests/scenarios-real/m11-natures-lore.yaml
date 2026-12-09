@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Nature's Lore puts a land from the library onto the battlefield"
 cr: ["701.23a"]
 verifies: ["Nature's Lore"]

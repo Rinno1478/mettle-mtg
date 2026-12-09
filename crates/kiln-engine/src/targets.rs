@@ -1,8 +1,8 @@
 //! Object filters and target legality (CR 115,
 //! `docs/03 Architecture/Subsystems/Targeting & Legality.md`).
 
-use kiln_cards::ir::{ObjectFilter, PlayerRel, TargetKind};
-use kiln_types::{CardType, Color, ObjectId, PlayerId, Supertype};
+use mettle_cards::ir::{ObjectFilter, PlayerRel, TargetKind};
+use mettle_types::{CardType, Color, ObjectId, PlayerId, Supertype};
 
 use crate::card::{CardDef, Keywords};
 use crate::engine::Game;
@@ -145,7 +145,7 @@ impl Game {
             let xs = def.mana_cost.as_ref().map_or(0, |c| {
                 c.symbols()
                     .iter()
-                    .filter(|s| matches!(s, kiln_types::ManaSymbol::Variable(_)))
+                    .filter(|s| matches!(s, mettle_types::ManaSymbol::Variable(_)))
                     .count()
             });
             mv += item.x * u32::try_from(xs).unwrap_or(0);
@@ -194,7 +194,7 @@ impl Game {
             }
             TargetKind::Player(rel) => players(*rel, &mut out),
             // Cards in graveyards (an Aura's "enchant creature card in a graveyard").
-            TargetKind::Object(f) if f.zone == Some(kiln_cards::ir::ZoneName::Graveyard) => out
+            TargetKind::Object(f) if f.zone == Some(mettle_cards::ir::ZoneName::Graveyard) => out
                 .extend(
                     self.players
                         .iter()
@@ -324,7 +324,7 @@ impl Game {
             return false;
         };
         self.abilities_of(id).iter().any(|(_, a)| {
-            matches!(a, kiln_cards::ir::Ability::Keyword(kiln_cards::ir::Keyword::Protection(f))
+            matches!(a, mettle_cards::ir::Ability::Keyword(mettle_cards::ir::Keyword::Protection(f))
                 if crate::triggers::card_matches(self, src, src_controller, f, o.controller))
         })
     }
@@ -364,7 +364,7 @@ impl Game {
                     && self.targetable_by(id, you, src)
             }
             (TargetKind::Object(f), Target::Object(id))
-                if f.zone == Some(kiln_cards::ir::ZoneName::Graveyard) =>
+                if f.zone == Some(mettle_cards::ir::ZoneName::Graveyard) =>
             {
                 self.obj(id)
                     .is_some_and(|o| matches!(o.zone, ZoneId::Graveyard(_)))
@@ -395,7 +395,10 @@ impl Game {
     /// CR 702.16b, 702.16j: a player with protection from everything can't
     /// be targeted.
     fn player_protected(&self, p: PlayerId) -> bool {
-        self.has_player_rule(p, kiln_cards::ir::PlayerRuleKind::ProtectionFromEverything)
+        self.has_player_rule(
+            p,
+            mettle_cards::ir::PlayerRuleKind::ProtectionFromEverything,
+        )
     }
 
     /// CR 702.11d: player `p` has hexproof from a color of an opponent's source.
@@ -404,7 +407,7 @@ impl Game {
             && src.is_some_and(|s| {
                 self.player_rules_eot.iter().any(|(q, r)| {
                     *q == p
-                        && matches!(r, kiln_cards::ir::PlayerRuleKind::HexproofFrom(cs)
+                        && matches!(r, mettle_cards::ir::PlayerRuleKind::HexproofFrom(cs)
                             if Color::ALL.iter().any(|c| cs.contains(*c) && s.colors.contains(*c)))
                 })
             })
@@ -418,8 +421,8 @@ impl Game {
     }
 }
 
-fn zone_is(z: kiln_cards::ir::ZoneName, actual: ZoneId) -> bool {
-    use kiln_cards::ir::ZoneName as Z;
+fn zone_is(z: mettle_cards::ir::ZoneName, actual: ZoneId) -> bool {
+    use mettle_cards::ir::ZoneName as Z;
     matches!(
         (z, actual),
         (Z::Hand, ZoneId::Hand(_))

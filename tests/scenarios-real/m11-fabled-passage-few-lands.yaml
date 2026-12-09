@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Fabled Passage: with fewer than four lands, the land stays tapped"
 cr: ["701.23a", "608.2c"]
 verifies: [Fabled Passage]

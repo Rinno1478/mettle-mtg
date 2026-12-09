@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Growth Spiral: draw a card, then you may put a land card from your hand onto the battlefield"
 cr: ["305.9", "608.2d"]
 verifies: [Growth Spiral]

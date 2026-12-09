@@ -5,7 +5,7 @@ use std::sync::Arc;
 use kiln_engine::decks::test_deck;
 use kiln_engine::rng::GameRng;
 use kiln_engine::{CardPool, DecisionKind, DefId, Game, GameRules, GameSetup};
-use kiln_types::PlayerId;
+use mettle_types::PlayerId;
 
 fn game(seed: u64, steps: usize) -> Game {
     let pool = Arc::new(CardPool::test_set());
@@ -34,7 +34,7 @@ fn game(seed: u64, steps: usize) -> Game {
 
 /// The definitions in `p`'s hand and library, sorted.
 fn hidden_defs(g: &Game, p: PlayerId) -> (Vec<DefId>, Vec<DefId>) {
-    let defs = |ids: &[kiln_types::ObjectId]| {
+    let defs = |ids: &[mettle_types::ObjectId]| {
         let mut v: Vec<DefId> = ids
             .iter()
             .filter_map(|id| g.object(*id).map(|o| o.def))

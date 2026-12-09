@@ -1,5 +1,5 @@
 # Baseline: A/B, najeela's Abrupt Decay swapped for Sol Ring (as examples/specs/m6-ab.yaml).
-spec: kiln-spec/1
+spec: mettle-spec/1
 name: baseline-ab-greedy
 mode: ab
 games: 400

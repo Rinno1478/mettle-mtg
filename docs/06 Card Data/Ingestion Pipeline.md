@@ -2,7 +2,7 @@
 type: design
 status: draft
 tags: [card-data, pipeline]
-updated: 2026-10-22
+updated: 2026-12-09
 ---
 
 # Ingestion Pipeline
@@ -33,8 +33,8 @@ fetch (Scryfall bulk index → oracle_cards.jsonl.gz, rulings, oracle_tags)
 - **Fast load:** the binary DB loads in under 1 s (NFR-P6). Candidates are `rkyv` (zero-copy) or `bincode`.
 
 ## As built (M1)
-- `kiln data fetch [--rulings] [--force]` downloads Scryfall bulk files into `data/cache/`, with a `.meta.json` sidecar holding `updated_at`, size and `fetched_at`. A copy younger than 24 h is reused unless `--force` is given.
-- `kiln data build [--input FILE] [--source-date D]` writes `carddb-<date>-<hash8>.bin`, a `current` pointer, and a JSON and markdown build report. The DB id is `scryfall-<date>#<hash8>`, where the hash is the SHA-256 of the payload.
+- `mettle data fetch [--rulings] [--force]` downloads Scryfall bulk files into `data/cache/`, with a `.meta.json` sidecar holding `updated_at`, size and `fetched_at`. A copy younger than 24 h is reused unless `--force` is given.
+- `mettle data build [--input FILE] [--source-date D]` writes `carddb-<date>-<hash8>.bin`, a `current` pointer, and a JSON and markdown build report. The DB id is `scryfall-<date>#<hash8>`, where the hash is the SHA-256 of the payload.
 - **Name index (two tiers).** Full names and the `A/B` spelling of `A // B` always win over face names. Face names are indexed for split, flip, transform and MDFC cards. For adventure and prepare cards only the front face is indexed, because Secrets of Strixhaven prepare cards have spell faces named "Brainstorm", "Ancestral Recall" and "Channel". The report lists **shadowed face names**: 11 in the 2026-10-20 data.
 - **Duplicate full names:** 16 among deck-eligible objects in the 2026-10-20 data. The earlier count of 40 used a different normalization. All 16 either resolve through the legality → paper → non-joke tie-break or are never legal (Un-card variants). Banned cards count as "has a legality", so they still resolve and can be reported as banned.
 - **Color identity cross-check:** 134 differences between the source and the CR 903.4 recomputation. Most are lands with basic land types, which Scryfall colors and strict CR 903.4/903.4c leave colorless; CR 903.5d covers them in deckbuilding. The rest are preview cards with incomplete data, meld results and Un-cards. See [[Deck Import]] for how validation combines the two.
@@ -42,10 +42,10 @@ fetch (Scryfall bulk index → oracle_cards.jsonl.gz, rulings, oracle_tags)
 
 ## CLI (planned)
 ```
-kiln data fetch [--source scryfall|mtgjson] [--date latest]
-kiln data build [--overrides cards/overrides/]
-kiln data coverage [--format commander] [--deck path]
-kiln data diff <old-db> <new-db>
+mettle data fetch [--source scryfall|mtgjson] [--date latest]
+mettle data build [--overrides cards/overrides/]
+mettle data coverage [--format commander] [--deck path]
+mettle data diff <old-db> <new-db>
 ```
 
 ## Related

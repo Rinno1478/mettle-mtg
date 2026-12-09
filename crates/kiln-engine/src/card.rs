@@ -1,7 +1,7 @@
 //! Card definitions: characteristics plus card IR v1 abilities (M3 plan, B-D1).
 //!
 //! The engine never looks at card names; behaviour comes only from the
-//! abilities in [`CardDef::abilities`], which are `kiln_cards::ir` values
+//! abilities in [`CardDef::abilities`], which are `mettle_cards::ir` values
 //! produced by any front-end. A definition is built only if the engine can
 //! execute every ability on it ([`crate::support`], B-D2); anything else is
 //! a loud [`Unsupported`] error, never a blank card.
@@ -9,12 +9,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use kiln_cards::ir::{
+use mettle_cards::ir::{
     self, Ability, ActivatedAbility, CostPart, FaceIr, ManaSpec, Quantity, SpellAbility,
     TargetKind, TargetSpec,
 };
-use kiln_data::CardRecord;
-use kiln_types::{
+use mettle_data::CardRecord;
+use mettle_types::{
     CardType, Color, Colors, ManaCost, ManaSymbol, OracleId, PrintedStat, Supertype, TypeLine,
 };
 use serde::{Deserialize, Serialize};
@@ -1653,7 +1653,7 @@ impl CardPool {
     pub fn m3_test_set() -> CardPool {
         let mut pool = CardPool::test_set();
         let text = include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml");
-        let cards = kiln_cards::defs::parse_synthetic(text, "synthetic-ir-cards.yaml")
+        let cards = mettle_cards::defs::parse_synthetic(text, "synthetic-ir-cards.yaml")
             .unwrap_or_else(|e| panic!("{e}"));
         for c in cards {
             let ch = synthetic(

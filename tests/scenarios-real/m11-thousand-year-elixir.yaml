@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Thousand-Year Elixir: a creature that entered this turn can use {T} abilities; the Elixir untaps a creature"
 cr: ["302.6"]
 verifies: [Thousand-Year Elixir]

@@ -43,7 +43,7 @@ policies:
 - The report states each seat's policy recipe, and how often each component actually answered.
 
 ## As implemented (M8)
-- `kiln-policy::Compose` is `Fallback` over a chain: each policy may defer (`Policy::try_decide`), and the last must always answer. Spec: `{ kind: compose, chain: [ … ] }`.
+- `mettle-policy::Compose` is `Fallback` over a chain: each policy may defer (`Policy::try_decide`), and the last must always answer. Spec: `{ kind: compose, chain: [ … ] }`.
 - `{ kind: playbook, playbook: <file>, fallback: <policy> }` (greedy by default) wraps a Rhai playbook ([[B - Playbooks]]).
 - Reports list each deck's recipe and counters: `playbook:answered`, `fallback:answered`, `answered:<component>`, `playbook:errors`, `tag:<name>`.
 - Not yet: `ByDecisionKind`, `ByCondition`, `Budgeted`, `AutoPass`, `Guided` and `Escalate` (they need search, M9, or LLM policies, M10). A playbook already routes by decision kind through its function names.

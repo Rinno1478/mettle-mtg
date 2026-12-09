@@ -24,7 +24,7 @@ pub struct Replay {
     pub choices: Vec<(u64, u32)>,
     /// Concessions (CR 104.3a): `(k, player)` means `player` conceded before choice `k`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub concessions: Vec<(usize, kiln_types::PlayerId)>,
+    pub concessions: Vec<(usize, mettle_types::PlayerId)>,
     pub final_hash: u64,
     pub result: Option<GameResult>,
     /// Why a player made a choice (M10 plan L5): `(k, text)` annotates
@@ -66,7 +66,7 @@ pub fn pool_hash(pool: &CardPool) -> u64 {
 #[derive(Debug, Clone)]
 pub struct Recorder {
     choices: Vec<(u64, u32)>,
-    concessions: Vec<(usize, kiln_types::PlayerId)>,
+    concessions: Vec<(usize, mettle_types::PlayerId)>,
     annotations: Vec<(usize, String)>,
 }
 
@@ -93,7 +93,7 @@ impl Recorder {
     }
 
     /// `p` concedes now (CR 104.3a); recorded so the replay does the same.
-    pub fn concede(&mut self, game: &mut Game, p: kiln_types::PlayerId) -> bool {
+    pub fn concede(&mut self, game: &mut Game, p: mettle_types::PlayerId) -> bool {
         let done = game.concede(p);
         if done {
             self.concessions.push((self.choices.len(), p));

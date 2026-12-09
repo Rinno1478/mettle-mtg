@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use kiln_types::PlayerId;
+use mettle_types::PlayerId;
 
 use crate::card::{CardPool, DefId};
 use crate::engine::{Game, GameRules, Task};
@@ -22,7 +22,7 @@ pub struct PermanentOpts {
     /// Came under its controller's control this turn (CR 302.6).
     pub summoning_sick: bool,
     /// Counters already on it (CR 122.1).
-    pub counters: Vec<(kiln_cards::ir::CounterKind, u32)>,
+    pub counters: Vec<(mettle_cards::ir::CounterKind, u32)>,
 }
 
 /// Where a commander starts in a built game.

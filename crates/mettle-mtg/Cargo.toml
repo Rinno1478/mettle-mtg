@@ -1,0 +1,36 @@
+[package]
+name = "mettle-mtg"
+description = "The `mettle` command-line interface."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mettle"
+path = "src/main.rs"
+
+[features]
+default = ["fetch"]
+fetch = ["mettle-data/fetch"]
+
+[dependencies]
+mettle-cards.workspace = true
+mettle-types.workspace = true
+mettle-data = { workspace = true, default-features = false }
+kiln-engine.workspace = true
+mettle-parity.workspace = true
+mettle-policy.workspace = true
+mettle-sim.workspace = true
+mettle-protocol.workspace = true
+mettle-search.workspace = true
+mettle-testkit.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

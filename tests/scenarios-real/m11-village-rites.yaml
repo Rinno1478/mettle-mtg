@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Village Rites: sacrifice a creature as an additional cost, draw two"
 cr: ["601.2b", "701.21a"]
 verifies: [Village Rites]

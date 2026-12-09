@@ -23,7 +23,8 @@ A live table is in `Decisions.base`. New ADRs use the [[ADR Template]]. Accepted
 | [[ADR-0010 Commander-First N-Player Core]] | Commander-first | ✅ accepted |
 | [[ADR-0011 Experiment Spec and Report Schema]] | Spec, report, replay schemas | ✅ accepted (M7) |
 | [[ADR-0012 Relationship to phase.rs]] | E3: borrow selectively (clean-room core) | ✅ accepted |
-| [[ADR-0013 Project Name]] | Kiln; crate `kiln-mtg`, `kiln-*` workspace | ✅ accepted |
+| [[ADR-0013 Project Name]] | Kiln; crate `kiln-mtg`, `kiln-*` workspace | superseded by [[ADR-0017 Project Name Mettle]] |
 | [[ADR-0014 Search AI Design]] | Own-decision SO-ISMCTS, greedy playouts, integer PUCT | ✅ accepted 2026-10-28 (M9) |
-| [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]] | Delete MCP, the llm policy, live play, kiln-py, kiln-wasm | accepted 2026-12-09 |
-| [[ADR-0016 New Engine Core (kiln-core)]] | New core beside the old engine, verified by lockstep parity; derived versioned state hash; compiled card definitions | proposed 2026-12-09 |
+| [[ADR-0015 Remove MCP Server, LLM Policy and Bindings]] | Delete MCP, the llm policy, live play, the Python and WASM crates | accepted 2026-12-09 |
+| [[ADR-0016 New Engine Core (mettle-core)]] | New core beside the old engine, verified by lockstep parity; derived versioned state hash; compiled card definitions | proposed 2026-12-09 |
+| [[ADR-0017 Project Name Mettle]] | Mettle; crate `mettle-mtg`, `mettle-*` workspace (`kiln-engine` keeps its name until the switch); fork of Kiln | ✅ accepted 2026-12-09 |

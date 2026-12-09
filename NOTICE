@@ -1,0 +1,18 @@
+Mettle
+Copyright (c) 2026 The Mettle contributors
+
+Mettle is a fork of Kiln (https://github.com/SeanMcKeen/kiln-mtg).
+Kiln is Copyright (c) 2026 The Kiln contributors and is licensed under the
+MIT License or the Apache License, Version 2.0, at your option.
+
+The first commit of this repository ("Import Kiln at
+SeanMcKeen/kiln-mtg@c659902") holds Kiln's source tree as of commit
+c659902979797d30dc4757e8e590414044f365c1 (2026-10-28). Every later commit is
+a change by the Mettle contributors; the git history records which files
+changed and how.
+
+Mettle is distributed under the same terms: the MIT License (LICENSE-MIT) or
+the Apache License, Version 2.0 (LICENSE-APACHE), at your option.
+
+Mettle is not affiliated with or endorsed by the Kiln project. The name
+"Kiln" appears only to identify the original work.

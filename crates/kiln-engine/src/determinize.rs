@@ -14,7 +14,7 @@
 //! object ids, zones and everything that refers to them stay intact.
 //! Opponents' hidden cards come from their real decks (open decklists).
 
-use kiln_types::PlayerId;
+use mettle_types::PlayerId;
 
 use crate::engine::Game;
 use crate::rng::{GameRng, splitmix64};
