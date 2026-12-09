@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Exsanguinate: each opponent loses X; you gain the life lost this way"
 cr: ["107.3", "119.3"]
 verifies: [Exsanguinate]

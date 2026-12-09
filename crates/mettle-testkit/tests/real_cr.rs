@@ -11,7 +11,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn load() -> Option<RuleTree> {
-    let path = std::env::var_os("KILN_CR_PATH").map_or_else(
+    let path = std::env::var_os("METTLE_CR_PATH").map_or_else(
         || repo_root().join("docs/_external/cr-lf.txt"),
         PathBuf::from,
     );

@@ -1,5 +1,5 @@
 //! Finds `CR x.y` citations in source and docs and checks them against the
-//! rule tree (`kiln dev cr-check`).
+//! rule tree (`mettle dev cr-check`).
 //!
 //! Recognized forms, all prefixed by `CR `:
 //! - single references: `CR 603.3b`, `CR 117`

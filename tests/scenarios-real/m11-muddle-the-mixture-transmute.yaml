@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Muddle the Mixture: transmute finds a card with mana value 2, as a sorcery from the hand"
 cr: ["702.53a"]
 verifies: [Muddle the Mixture]

@@ -27,7 +27,7 @@ fn why(game: &Game, p: u8, what: &str) -> Vec<String> {
 #[test]
 fn a_sorcery_on_an_opponents_turn() {
     let g = board(
-        "scenario: kiln-scenario/1
+        "scenario: mettle-scenario/1
 name: sorcery timing
 players:
   - battlefield: [Test Mountain, Test Mountain, Test Mountain]
@@ -53,7 +53,7 @@ script:
 #[test]
 fn no_target_no_mana_and_a_second_land() {
     let g = board(
-        "scenario: kiln-scenario/1
+        "scenario: mettle-scenario/1
 name: targets, costs, lands
 players:
   - battlefield: [Test Swamp]
@@ -67,7 +67,7 @@ script:
     let r = why(&g, 0, "Cast Test Murder");
     assert!(r.iter().any(|e| e.starts_with("601.2c")), "{r:?}");
     let g2 = board(
-        "scenario: kiln-scenario/1
+        "scenario: mettle-scenario/1
 name: costs
 players:
   - battlefield: [Test Swamp, Test Bear]
@@ -81,7 +81,7 @@ script: []
     assert_eq!(r.len(), 1, "{r:?}");
     assert!(r[0].starts_with("601.2h"), "{r:?}");
     let g3 = board(
-        "scenario: kiln-scenario/1
+        "scenario: mettle-scenario/1
 name: lands
 players:
   - hand: [Test Forest, Test Swamp]
@@ -99,7 +99,7 @@ script:
 #[test]
 fn a_cant_cast_static_is_named() {
     let g = board(
-        "scenario: kiln-scenario/1
+        "scenario: mettle-scenario/1
 name: abolisher
 players:
   - battlefield: [Test Abolisher]
@@ -121,7 +121,7 @@ script:
 #[test]
 fn without_priority() {
     let g = board(
-        "scenario: kiln-scenario/1
+        "scenario: mettle-scenario/1
 name: no priority
 players:
   - battlefield: [Test Mountain]

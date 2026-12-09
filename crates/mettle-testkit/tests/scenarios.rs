@@ -130,7 +130,7 @@ fn wrong_expectations_fail() {
 fn bad_labels_are_actionable() {
     let pool = Arc::new(CardPool::m3_test_set());
     let s = scenario::parse(
-        "scenario: kiln-scenario/1\nname: bad\ncr: [\"117.1\"]\nplayers: [{hand: [Test Bolt]}, {}]\nscript:\n  - choose: Cast Lightning Bolt\n",
+        "scenario: mettle-scenario/1\nname: bad\ncr: [\"117.1\"]\nplayers: [{hand: [Test Bolt]}, {}]\nscript:\n  - choose: Cast Lightning Bolt\n",
         "inline",
     )
     .unwrap_or_else(|e| panic!("{e}"));
@@ -143,7 +143,7 @@ fn bad_labels_are_actionable() {
         "{err}"
     );
     let unknown = scenario::parse(
-        "scenario: kiln-scenario/1\nname: x\nplayers: [{hand: [Nope]}, {}]\n",
+        "scenario: mettle-scenario/1\nname: x\nplayers: [{hand: [Nope]}, {}]\n",
         "inline",
     )
     .unwrap_or_else(|e| panic!("{e}"));
@@ -160,7 +160,7 @@ fn face_down_exile_is_hidden_from_every_view() {
     let pool = Arc::new(CardPool::m3_test_set());
     let s = scenario::parse(
         r#"
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: face-down exile
 cr: ["406.3"]
 players:
@@ -227,4 +227,36 @@ fn scepter_reversal_shortcut_is_fast() {
         "shortcut took {elapsed:?} (bound {bound} ms)"
     );
     eprintln!("10^9-iteration shortcut applied in {elapsed:?}");
+}
+
+fn first_scenario_with_header(header: &str) -> String {
+    let f = files().into_iter().next().expect("a scenario file");
+    let text = std::fs::read_to_string(f).expect("readable");
+    text.lines()
+        .map(|l| {
+            if l.starts_with("scenario: ") {
+                format!("scenario: {header}")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn an_upstream_kiln_scenario_header_still_runs() {
+    let pool = Arc::new(CardPool::m3_test_set());
+    let text = first_scenario_with_header("kiln-scenario/1");
+    let s = scenario::parse(&text, "alias").expect("parses");
+    assert!(scenario::run(&s, &pool).is_ok());
+}
+
+#[test]
+fn an_unknown_scenario_format_is_refused_naming_mettle() {
+    let pool = Arc::new(CardPool::m3_test_set());
+    let text = first_scenario_with_header("other/1");
+    let s = scenario::parse(&text, "x").expect("parses");
+    let err = scenario::run(&s, &pool).expect_err("an unknown format must be refused");
+    assert!(err.to_string().contains("mettle-scenario/1"));
 }

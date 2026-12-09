@@ -1,4 +1,4 @@
-//! The experiment spec, `kiln-spec/1` (`docs/13 Simulation/Experiment Spec.md`,
+//! The experiment spec, `mettle-spec/1` (`docs/13 Simulation/Experiment Spec.md`,
 //! ADR-0011). Every block has defaults, so a spec names only what it changes.
 //! Unknown keys are errors ([`crate::parse_spec`] suggests the closest name).
 
@@ -8,12 +8,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The spec format version this crate reads.
-pub const SPEC_VERSION: &str = "kiln-spec/1";
+pub const SPEC_VERSION: &str = "mettle-spec/1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
-    /// Always `kiln-spec/1`.
+    /// Always `mettle-spec/1`.
     pub spec: String,
     /// The run's name; also the default run directory.
     pub name: String,

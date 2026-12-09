@@ -1,4 +1,4 @@
-//! Bulk-index decisions of `kiln data fetch` (no network).
+//! Bulk-index decisions of `mettle data fetch` (no network).
 
 use std::path::PathBuf;
 
@@ -7,7 +7,7 @@ use mettle_data::fetch::{FetchError, choose_download, find_cached};
 const FIXTURE: &str = include_str!("../../../tests/fixtures/scryfall-bulk-index.json");
 
 fn scratch_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("kiln-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mettle-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
     dir

@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Grand Arbiter Augustin IV: your blue spells cost {1} less; opponents' spells cost {1} more"
 cr: ["601.2f"]
 verifies: [Grand Arbiter Augustin IV]

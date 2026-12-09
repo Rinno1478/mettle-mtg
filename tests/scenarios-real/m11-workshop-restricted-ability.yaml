@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Mishra's Workshop mana can't pay an artifact's activated ability: only the Monolith's own mana pays its untap"
 cr: ["106.6", "605.3a"]
 verifies: ["Mishra's Workshop"]

@@ -1,4 +1,4 @@
-//! `kiln game …`: replaying and inspecting single games
+//! `mettle game …`: replaying and inspecting single games
 //! (`docs/07 Interfaces/CLI & REPL.md`).
 
 use std::path::{Path, PathBuf};

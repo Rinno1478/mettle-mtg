@@ -1,8 +1,8 @@
 //! Deck checks against the real card DB (M1 exit criterion).
 //!
 //! Card data is never committed, so these tests run only when a built DB is
-//! available: `KILN_CARD_DB=<path>` or `data/cache/current` (from
-//! `kiln data build`). Otherwise they skip with a note.
+//! available: `METTLE_CARD_DB=<path>` or `data/cache/current` (from
+//! `mettle data build`). Otherwise they skip with a note.
 
 use std::path::{Path, PathBuf};
 
@@ -14,9 +14,9 @@ fn root() -> PathBuf {
 }
 
 fn db() -> Option<CardDb> {
-    let explicit = std::env::var_os("KILN_CARD_DB").map(PathBuf::from);
+    let explicit = std::env::var_os("METTLE_CARD_DB").map(PathBuf::from);
     let Ok(path) = CardDb::locate(explicit.as_deref(), &root().join("data/cache")) else {
-        eprintln!("skipping: no card DB (set KILN_CARD_DB or run `kiln data build`)");
+        eprintln!("skipping: no card DB (set METTLE_CARD_DB or run `mettle data build`)");
         return None;
     };
     Some(CardDb::load(&path).unwrap_or_else(|e| panic!("{e}")))

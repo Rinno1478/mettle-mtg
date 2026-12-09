@@ -121,7 +121,7 @@ pub fn render_text(report: &SuiteReport, suite: &str, show: usize) -> String {
         let _ = writeln!(s, "  new events: {}", d.new_events.join(" | "));
         let _ = writeln!(
             s,
-            "  reproduce: kiln dev parity --suite {suite} --only {} --game {}",
+            "  reproduce: mettle dev parity --suite {suite} --only {} --game {}",
             g.config, g.index
         );
     }

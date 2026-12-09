@@ -1,5 +1,5 @@
 # Baseline: najeela goldfish with three passive opponents (as examples/specs/najeela-goldfish.yaml).
-spec: kiln-spec/1
+spec: mettle-spec/1
 name: baseline-goldfish-greedy
 mode: goldfish
 games: 400

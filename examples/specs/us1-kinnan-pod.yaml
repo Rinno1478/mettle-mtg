@@ -1,8 +1,8 @@
 # US-1 (headline): "Evaluate my Kinnan list against three other decks over
 # 5,000 games." The M6 test decks stand in for real lists (M11 brings
 # competitive lists), and greedy pilots stand in for search AI (M9).
-# Run: kiln sim run examples/specs/us1-kinnan-pod.yaml --threads 2
-spec: kiln-spec/1
+# Run: mettle sim run examples/specs/us1-kinnan-pod.yaml --threads 2
+spec: mettle-spec/1
 name: us1-kinnan-pod
 games: 5000
 seed: 20261020

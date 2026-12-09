@@ -22,7 +22,7 @@ fn greedy_names(board: &str) -> String {
 #[test]
 fn names_a_card_in_its_library() {
     let label = greedy_names(
-        "scenario: kiln-scenario/1
+        "scenario: mettle-scenario/1
 name: consult for a card that's there
 players:
   - battlefield: [Test Swamp]
@@ -45,7 +45,7 @@ script:
 #[test]
 fn names_a_missing_card_when_an_empty_library_wins() {
     let label = greedy_names(
-        "scenario: kiln-scenario/1
+        "scenario: mettle-scenario/1
 name: consult with a maniac out
 players:
   - battlefield: [Test Swamp, Test Maniac]

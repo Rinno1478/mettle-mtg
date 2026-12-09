@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Spectator Seating enters untapped with two opponents"
 cr: ["614.1c", "102.2"]
 verifies: ["Spectator Seating"]

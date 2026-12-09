@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "\"Spells your opponents cast cost {1} more\" applies to an opponent casting your exiled card (Ragavan): judged by the caster"
 cr: ["601.2f", "108.4"]
 verifies: [Grand Arbiter Augustin IV]

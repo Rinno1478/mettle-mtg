@@ -1,4 +1,4 @@
-//! `kiln`: command-line interface (`docs/07 Interfaces/CLI & REPL.md`).
+//! `mettle`: command-line interface (`docs/07 Interfaces/CLI & REPL.md`).
 //!
 //! Human-readable output by default; `--json` prints machine-readable JSON on
 //! stdout. Exit codes: 0 = ok/legal, 1 = check failed (illegal deck, invalid
@@ -16,11 +16,12 @@ use serde::Serialize;
 
 mod game;
 mod judge;
+mod legacy_env;
 mod playbook;
 mod sim;
 
 #[derive(Debug, Parser)]
-#[command(name = "kiln", version, about = "MTG rules engine and simulation lab", long_about = None)]
+#[command(name = "mettle", version, about = "MTG rules engine and simulation lab", long_about = None)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -56,7 +57,7 @@ struct DbArgs {
     #[arg(long)]
     db: Option<PathBuf>,
     /// Cache directory holding downloads and built DBs.
-    #[arg(long, env = "KILN_CACHE_DIR", default_value = DEFAULT_CACHE_DIR)]
+    #[arg(long, env = "METTLE_CACHE_DIR", default_value = DEFAULT_CACHE_DIR)]
     cache: PathBuf,
 }
 
@@ -74,7 +75,7 @@ enum DataCmd {
     /// Download Scryfall bulk data (oracle_cards, and rulings with --rulings). Cached ≥ 24 h.
     #[cfg(feature = "fetch")]
     Fetch {
-        #[arg(long, env = "KILN_CACHE_DIR", default_value = DEFAULT_CACHE_DIR)]
+        #[arg(long, env = "METTLE_CACHE_DIR", default_value = DEFAULT_CACHE_DIR)]
         cache: PathBuf,
         /// Download even if the cached copy is younger than 24 hours.
         #[arg(long)]
@@ -96,7 +97,7 @@ enum DataCmd {
         /// Source date (YYYY-MM-DD). Default: from the download's metadata, else `unknown`.
         #[arg(long)]
         source_date: Option<String>,
-        #[arg(long, env = "KILN_CACHE_DIR", default_value = DEFAULT_CACHE_DIR)]
+        #[arg(long, env = "METTLE_CACHE_DIR", default_value = DEFAULT_CACHE_DIR)]
         cache: PathBuf,
         #[arg(long)]
         json: bool,
@@ -192,7 +193,11 @@ enum DevCmd {
     /// Check every `CR x.y` citation in code and docs against the Comprehensive Rules.
     CrCheck {
         /// Normalized CR text (see CLAUDE.md for how to download it).
-        #[arg(long, env = "KILN_CR_PATH", default_value = "docs/_external/cr-lf.txt")]
+        #[arg(
+            long,
+            env = "METTLE_CR_PATH",
+            default_value = "docs/_external/cr-lf.txt"
+        )]
         cr: PathBuf,
         /// Files or directories to scan.
         #[arg(default_values = ["docs", "crates"])]
@@ -321,6 +326,9 @@ struct FuzzArgs {
 }
 
 fn main() -> ExitCode {
+    for w in legacy_env::warnings(std::env::vars_os()) {
+        eprintln!("warning: {w}");
+    }
     let cli = Cli::parse();
     match run(cli) {
         Ok(code) => code,
@@ -852,7 +860,7 @@ fn data_fetch(cache: &Path, force: bool, rulings: bool, json: bool) -> Result<Ex
     if json {
         print_json(&out)?;
     } else {
-        println!("next: kiln data build");
+        println!("next: mettle data build");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -870,7 +878,7 @@ fn data_build(
 ) -> Result<ExitCode> {
     let Some(input) = input.or_else(|| first_existing(cache, "oracle_cards")) else {
         bail!(
-            "no oracle_cards file in {}; run `kiln data fetch` or pass --input PATH",
+            "no oracle_cards file in {}; run `mettle data fetch` or pass --input PATH",
             cache.display()
         );
     };

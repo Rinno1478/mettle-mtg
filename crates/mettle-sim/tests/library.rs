@@ -13,7 +13,7 @@ fn root() -> PathBuf {
 }
 
 fn db() -> Option<CardDb> {
-    let explicit = std::env::var_os("KILN_CARD_DB").map(PathBuf::from);
+    let explicit = std::env::var_os("METTLE_CARD_DB").map(PathBuf::from);
     let path = CardDb::locate(explicit.as_deref(), &root().join("data/cache")).ok()?;
     CardDb::load(&path).ok()
 }

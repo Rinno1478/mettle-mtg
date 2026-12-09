@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "A mandatory life-drain loop against a player who can't lose never ends: the game is a draw"
 cr: ["104.4b", "732.4", "119.3"]
 verifies: [Sanguine Bond, Exquisite Blood, Platinum Angel]

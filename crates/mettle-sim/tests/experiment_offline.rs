@@ -40,7 +40,7 @@ fn fixture() -> &'static (CardDb, Library) {
         text += ISLAND;
         text.push('\n');
         let path =
-            std::env::temp_dir().join(format!("kiln-offline-{}-cards.jsonl", std::process::id()));
+            std::env::temp_dir().join(format!("mettle-offline-{}-cards.jsonl", std::process::id()));
         std::fs::write(&path, text).unwrap_or_else(|e| panic!("{e}"));
         let input = BuildInput {
             oracle_cards: &path,
@@ -66,7 +66,8 @@ fn indented(text: &str) -> String {
 }
 
 fn pod_spec() -> String {
-    let mut s = String::from("spec: kiln-spec/1\nname: offline-pod\ngames: 12\nseed: 11\ndecks:\n");
+    let mut s =
+        String::from("spec: mettle-spec/1\nname: offline-pod\ngames: 12\nseed: 11\ndecks:\n");
     for (id, commander, basic) in DECKS {
         s += &format!(
             "  - id: {id}\n    source:\n      text: |\n{}",
@@ -82,7 +83,7 @@ fn pod_spec() -> String {
 fn goldfish_spec() -> String {
     let (id, commander, basic) = DECKS[0];
     format!(
-        "spec: kiln-spec/1\nname: offline-goldfish\nmode: goldfish\ngames: 4\nseed: 11\n\
+        "spec: mettle-spec/1\nname: offline-goldfish\nmode: goldfish\ngames: 4\nseed: 11\n\
          decks:\n  - id: {id}\n    source:\n      text: |\n{}\
          policies: {{ default: {{ kind: greedy }} }}\n\
          goldfish: {{ opponents: 3 }}\n\
@@ -92,7 +93,7 @@ fn goldfish_spec() -> String {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("kiln-offline-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mettle-offline-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }

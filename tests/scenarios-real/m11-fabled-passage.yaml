@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Fabled Passage: the basic land enters tapped, then untaps if you control four or more lands"
 cr: ["701.23a", "400.7j", "608.2c"]
 verifies: [Fabled Passage]

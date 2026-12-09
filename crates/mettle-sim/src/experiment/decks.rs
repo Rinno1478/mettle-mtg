@@ -128,7 +128,7 @@ fn check(
             cards: unsupported,
             gate: "unsupported cards can't be played (no setting allows them: replace them \
                    with supported cards, checking candidates' engine_support with \
-                   kiln_card_lookup or `kiln data coverage`)"
+                   mettle_card_lookup or `mettle data coverage`)"
                 .into(),
         });
     }

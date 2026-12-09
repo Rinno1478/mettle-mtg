@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Spire Garden enters tapped with one opponent"
 cr: ["614.1c", "102.2"]
 verifies: ["Spire Garden"]

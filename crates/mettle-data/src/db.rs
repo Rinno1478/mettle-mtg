@@ -64,7 +64,7 @@ pub struct CardDb {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
-    #[error("can't read card DB {path}: {source}. Build one with `kiln data build`")]
+    #[error("can't read card DB {path}: {source}. Build one with `mettle data build`")]
     Read {
         path: String,
         source: std::io::Error,
@@ -74,10 +74,10 @@ pub enum DbError {
         path: String,
         source: std::io::Error,
     },
-    #[error("{path} isn't a card DB (bad magic bytes); build one with `kiln data build`")]
+    #[error("{path} isn't a card DB (bad magic bytes); build one with `mettle data build`")]
     BadMagic { path: String },
     #[error(
-        "{path} uses card DB format v{found}, this build reads v{FORMAT_VERSION}; rebuild it with `kiln data build`"
+        "{path} uses card DB format v{found}, this build reads v{FORMAT_VERSION}; rebuild it with `mettle data build`"
     )]
     FormatVersion { path: String, found: u32 },
     #[error("card DB {path} is corrupt: {source}")]
@@ -87,7 +87,7 @@ pub enum DbError {
     },
     #[error("can't encode card DB: {0}")]
     Encode(postcard::Error),
-    #[error("no card DB found under {dir}; run `kiln data build` (or pass --db PATH)")]
+    #[error("no card DB found under {dir}; run `mettle data build` (or pass --db PATH)")]
     NotFound { dir: String },
 }
 

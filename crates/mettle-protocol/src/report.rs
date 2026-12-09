@@ -1,4 +1,4 @@
-//! The report, `kiln-report/1` (`docs/13 Simulation/Output Formats & Report
+//! The report, `mettle-report/1` (`docs/13 Simulation/Output Formats & Report
 //! Schema.md`). [`Report`] is the detailed form; [`ConciseReport`] is the
 //! agent-facing summary (≈ ≤ 2k tokens). Every rate has a 95% interval.
 
@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub const REPORT_VERSION: &str = "kiln-report/1";
+pub const REPORT_VERSION: &str = "mettle-report/1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

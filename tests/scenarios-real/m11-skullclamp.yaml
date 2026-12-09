@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Skullclamp: +1/-1 kills a one-toughness creature, and its controller draws two"
 cr: ["702.6a", "704.5f", "603.10a"]
 verifies: [Skullclamp]

@@ -1,4 +1,4 @@
-//! `kiln judge`: the rules-judge REPL (`docs/07 Interfaces/Judge Tool UX.md`, M10 plan L3).
+//! `mettle judge`: the rules-judge REPL (`docs/07 Interfaces/Judge Tool UX.md`, M10 plan L3).
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use mettle_testkit::judge::Judge;
 
 #[derive(Debug, Args)]
 pub struct JudgeArgs {
-    /// A kiln-scenario/1 file: its script sets the position up.
+    /// A mettle-scenario/1 file: its script sets the position up.
     pub scenario: PathBuf,
     /// Run these commands instead of reading them from stdin (for agents
     /// and scripts), e.g. `--command "why-not Cast Thassa's Oracle" --command 0`.
@@ -21,7 +21,7 @@ pub struct JudgeArgs {
     /// Card DB file (default: the `current` DB in the cache directory).
     #[arg(long)]
     pub db: Option<PathBuf>,
-    #[arg(long, env = "KILN_CACHE_DIR", default_value = mettle_data::DEFAULT_CACHE_DIR)]
+    #[arg(long, env = "METTLE_CACHE_DIR", default_value = mettle_data::DEFAULT_CACHE_DIR)]
     pub cache: PathBuf,
 }
 

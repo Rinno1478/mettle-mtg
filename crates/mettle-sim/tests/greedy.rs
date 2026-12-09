@@ -21,8 +21,8 @@ fn greedy_beats_random() {
         concede_per_mille: 0,
         decision_limit: None,
     };
-    // KILN_GREEDY_GAMES overrides the count (the M3 record used 1,000).
-    let games: u64 = std::env::var("KILN_GREEDY_GAMES")
+    // METTLE_GREEDY_GAMES overrides the count (the M3 record used 1,000).
+    let games: u64 = std::env::var("METTLE_GREEDY_GAMES")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(200);

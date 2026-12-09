@@ -5,7 +5,7 @@
 //! tool.
 //!
 //! ```yaml
-//! scenario: kiln-scenario/1
+//! scenario: mettle-scenario/1
 //! name: First strike kills the blocker first
 //! cr: ["510.4", "702.7b"]
 //! players:
@@ -32,7 +32,9 @@ use kiln_engine::{
 use mettle_types::PlayerId;
 use serde::Deserialize;
 
-pub const SCENARIO_FORMAT: &str = "kiln-scenario/1";
+pub const SCENARIO_FORMAT: &str = "mettle-scenario/1";
+/// The id upstream Kiln wrote; still read.
+pub const LEGACY_SCENARIO_FORMAT: &str = "kiln-scenario/1";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -347,7 +349,7 @@ pub fn labels(game: &Game) -> Vec<String> {
 
 /// Builds the scenario's starting game.
 pub fn build(s: &Scenario, pool: &Arc<CardPool>) -> Result<Game, ScenarioError> {
-    if s.scenario != SCENARIO_FORMAT {
+    if s.scenario != SCENARIO_FORMAT && s.scenario != LEGACY_SCENARIO_FORMAT {
         return Err(ScenarioError::Setup(format!(
             "unsupported format {:?}; expected {SCENARIO_FORMAT}",
             s.scenario

@@ -1,4 +1,4 @@
-//! `kiln playbook …`: checking AI-written playbooks (M8 plan P5).
+//! `mettle playbook …`: checking AI-written playbooks (M8 plan P5).
 
 use std::path::PathBuf;
 use std::process::ExitCode;

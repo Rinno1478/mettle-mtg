@@ -131,48 +131,48 @@ class CaptureTests(unittest.TestCase):
             out = Path(tmp) / "out"
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
-                code = capture.main(["--kiln", "does-not-exist", "--out", str(out), "--repo", str(repo)])
+                code = capture.main(["--mettle", "does-not-exist", "--out", str(out), "--repo", str(repo)])
             self.assertEqual(code, 2)
             self.assertIn("uncommitted", err.getvalue())
             self.assertFalse(out.exists())
 
     def _setup(self, tmp):
-        """A clean repo, a fake kiln that records the runs it is asked for, and an output dir."""
+        """A clean repo, a fake mettle that records the runs it is asked for, and an output dir."""
         tmp = Path(tmp)
         repo = tmp / "repo"
         repo.mkdir()
         for cmd in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]):
             subprocess.run(["git", "-C", str(repo), *cmd], check=True)
-        fake = tmp / "fake_kiln.py"
+        fake = tmp / "fake_mettle.py"
         fake.write_text(
             "import sys\n"
             "from pathlib import Path\n"
-            "if sys.argv[1] == '--version':\n    print('kiln 9.9'); sys.exit(0)\n"
+            "if sys.argv[1] == '--version':\n    print('mettle 9.9'); sys.exit(0)\n"
             "d = Path(sys.argv[sys.argv.index('--dir') + 1]); d.mkdir(parents=True, exist_ok=True)\n"
             "(d / 'played').write_text('new')\n",
             encoding="utf-8",
         )
         if sys.platform == "win32":
-            wrapper = tmp / "kiln.cmd"
+            wrapper = tmp / "mettle.cmd"
             wrapper.write_text(f'@"{sys.executable}" "{fake}" %*\r\n')
         else:
-            wrapper = tmp / "kiln"
+            wrapper = tmp / "mettle"
             wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
             wrapper.chmod(0o755)
         return repo, str(wrapper), tmp / "out"
 
-    def _capture(self, repo, kiln, out, *extra):
+    def _capture(self, repo, mettle, out, *extra):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            code = capture.main(["--kiln", kiln, "--out", str(out), "--repo", str(repo), "--only", "pod-greedy", *extra])
+            code = capture.main(["--mettle", mettle, "--out", str(out), "--repo", str(repo), "--only", "pod-greedy", *extra])
         return code, err.getvalue()
 
     def test_existing_run_is_refused_without_fresh(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo, kiln, out = self._setup(tmp)
+            repo, mettle, out = self._setup(tmp)
             (out / "pod-greedy").mkdir(parents=True)
             (out / "pod-greedy" / "played").write_text("old")
-            code, err = self._capture(repo, kiln, out)
+            code, err = self._capture(repo, mettle, out)
             self.assertEqual(code, 2)
             self.assertIn("already exist", err)
             self.assertEqual((out / "pod-greedy" / "played").read_text(), "old")
@@ -180,20 +180,20 @@ class CaptureTests(unittest.TestCase):
 
     def test_fresh_replaces_an_existing_run(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo, kiln, out = self._setup(tmp)
+            repo, mettle, out = self._setup(tmp)
             (out / "pod-greedy").mkdir(parents=True)
             (out / "pod-greedy" / "played").write_text("old")
             (out / "pod-greedy" / "stale").write_text("x")
-            code, err = self._capture(repo, kiln, out, "--fresh")
+            code, err = self._capture(repo, mettle, out, "--fresh")
             self.assertEqual(code, 0, err)
             self.assertEqual((out / "pod-greedy" / "played").read_text(), "new")
             self.assertFalse((out / "pod-greedy" / "stale").exists())
-            self.assertIn("kiln 9.9", (out / "build.json").read_text())
+            self.assertIn("mettle 9.9", (out / "build.json").read_text())
 
     def test_new_out_captures(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo, kiln, out = self._setup(tmp)
-            code, err = self._capture(repo, kiln, out)
+            repo, mettle, out = self._setup(tmp)
+            code, err = self._capture(repo, mettle, out)
             self.assertEqual(code, 0, err)
             self.assertTrue((out / "build.json").exists())
 

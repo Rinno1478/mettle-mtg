@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Gray Merchant of Asphodel: each opponent loses X (devotion to black); you gain the life lost this way"
 cr: ["700.5", "603.2"]
 verifies: [Gray Merchant of Asphodel]

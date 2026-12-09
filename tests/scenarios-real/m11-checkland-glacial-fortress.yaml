@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Glacial Fortress enters untapped with a Island and taps for either color"
 cr: ["614.1c", "305.6"]
 verifies: ["Glacial Fortress"]

@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Rogue's Passage: target creature can't be blocked this turn"
 cr: ["509.1b", "611.2a"]
 verifies: ["Rogue's Passage"]

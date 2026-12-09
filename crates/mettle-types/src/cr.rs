@@ -171,7 +171,7 @@ impl<'de> Deserialize<'de> for CrRef {
 /// Convenience macro for a compile-time-looking CR reference: `cr!("704.5k")`.
 ///
 /// Panics at runtime on a malformed literal, so only use it with literals that
-/// are covered by the citation check (`kiln dev cr-check`).
+/// are covered by the citation check (`mettle dev cr-check`).
 #[macro_export]
 macro_rules! cr {
     ($s:literal) => {

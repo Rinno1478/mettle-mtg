@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Bloom Tender adds one mana of each color among permanents its controller controls"
 cr: ["605.1a"]
 verifies: [Bloom Tender]

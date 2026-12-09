@@ -1,5 +1,5 @@
 # Baseline: the four test decks in a pod, search pilots (few games, 32 iterations).
-spec: kiln-spec/1
+spec: mettle-spec/1
 name: baseline-pod-search
 games: 8
 seed: 20261209

@@ -5,7 +5,7 @@
 //! behaviour fails here and must be re-blessed deliberately:
 //!
 //! ```sh
-//! KILN_BLESS=1 cargo test -p mettle-sim --test golden   # then explain why in the commit
+//! METTLE_BLESS=1 cargo test -p mettle-sim --test golden   # then explain why in the commit
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -51,7 +51,7 @@ fn record(players: usize, seed: u64) -> Replay {
 
 #[test]
 fn golden_replays_reproduce() {
-    let bless = std::env::var_os("KILN_BLESS").is_some();
+    let bless = std::env::var_os("METTLE_BLESS").is_some();
     let pool = Arc::new(CardPool::test_set());
     for (stem, players, seed) in GAMES {
         let path = golden_dir().join(format!("{stem}.json"));
@@ -68,10 +68,10 @@ fn golden_replays_reproduce() {
             continue;
         }
         let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("{}: {e}; bless with KILN_BLESS=1", path.display()));
+            .unwrap_or_else(|e| panic!("{}: {e}; bless with METTLE_BLESS=1", path.display()));
         let replay: Replay =
             serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let game = replay.run(Arc::clone(&pool)).unwrap_or_else(|e| panic!("{stem}: {e}. If this change is intentional, re-bless with KILN_BLESS=1 and say why in the commit."));
+        let game = replay.run(Arc::clone(&pool)).unwrap_or_else(|e| panic!("{stem}: {e}. If this change is intentional, re-bless with METTLE_BLESS=1 and say why in the commit."));
         assert_eq!(game.result().copied(), replay.result, "{stem}");
     }
 }

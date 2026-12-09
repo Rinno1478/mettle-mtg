@@ -1,6 +1,6 @@
 //! Looking at runs after the fact: comparing two runs, and playing one game
-//! of a run again with its event log (shared by `kiln sim compare`
-//! and `kiln game inspect`).
+//! of a run again with its event log (shared by `mettle sim compare`
+//! and `mettle game inspect`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

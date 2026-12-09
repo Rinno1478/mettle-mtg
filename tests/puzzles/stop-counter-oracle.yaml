@@ -1,11 +1,11 @@
-puzzle: kiln-puzzle/1
+puzzle: mettle-puzzle/1
 name: "Counter Thassa's Oracle cast with an empty library"
 kind: stop_the_win
 solver: P2
 within_turns: 0
 opponents: greedy
 board:
-  scenario: kiln-scenario/1
+  scenario: mettle-scenario/1
   name: "Counter Thassa's Oracle cast with an empty library"
   players:
     - battlefield: [Island, Island]

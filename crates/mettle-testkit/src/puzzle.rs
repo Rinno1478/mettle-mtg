@@ -2,7 +2,7 @@
 //! method 2; M9 plan S9): positions with a known answer, to measure whether
 //! a policy finds it.
 //!
-//! A puzzle (`kiln-puzzle/1`) is a scenario board (`kiln-scenario/1`, whose
+//! A puzzle (`mettle-puzzle/1`) is a scenario board (`mettle-scenario/1`, whose
 //! script sets the position up) plus who solves it and how:
 //! - `win_now`: the solver wins before turn `start + within_turns` ends;
 //! - `stop_the_win`: no opponent wins in that time and the solver survives.
@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::scenario::{self, Scenario};
 
-pub const PUZZLE_FORMAT: &str = "kiln-puzzle/1";
+pub const PUZZLE_FORMAT: &str = "mettle-puzzle/1";
+/// The id upstream Kiln wrote; still read.
+pub const LEGACY_PUZZLE_FORMAT: &str = "kiln-puzzle/1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,12 +70,15 @@ pub struct Solved {
 
 pub fn load(path: &Path) -> Result<Puzzle, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let p: Puzzle = yaml_serde::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    if p.puzzle != PUZZLE_FORMAT {
-        return Err(format!(
-            "{}: expected `puzzle: {PUZZLE_FORMAT}`",
-            path.display()
-        ));
+    parse(&text, &path.display().to_string())
+}
+
+/// Parses a puzzle document; `label` names it in errors. Reads the current
+/// format id and the upstream `mettle-puzzle/1`.
+pub fn parse(text: &str, label: &str) -> Result<Puzzle, String> {
+    let p: Puzzle = yaml_serde::from_str(text).map_err(|e| format!("{label}: {e}"))?;
+    if p.puzzle != PUZZLE_FORMAT && p.puzzle != LEGACY_PUZZLE_FORMAT {
+        return Err(format!("{label}: expected `puzzle: {PUZZLE_FORMAT}`"));
     }
     Ok(p)
 }
@@ -201,4 +206,49 @@ pub fn run_suite(
         }
     }
     Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn first_puzzle_text() -> String {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/puzzles");
+        let f = files(&dir)
+            .expect("puzzle dir")
+            .into_iter()
+            .next()
+            .expect("a puzzle");
+        std::fs::read_to_string(f).expect("readable")
+    }
+
+    fn with_headers(puzzle: &str, scenario: &str) -> String {
+        first_puzzle_text()
+            .lines()
+            .map(|l| {
+                if l.starts_with("puzzle: ") {
+                    format!("puzzle: {puzzle}")
+                } else if l.trim_start().starts_with("scenario: ") {
+                    let indent = &l[..l.len() - l.trim_start().len()];
+                    format!("{indent}scenario: {scenario}")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn an_upstream_kiln_puzzle_still_parses() {
+        let text = with_headers("kiln-puzzle/1", "kiln-scenario/1");
+        assert!(parse(&text, "alias").is_ok());
+    }
+
+    #[test]
+    fn an_unknown_puzzle_format_is_refused_naming_mettle() {
+        let text = with_headers("kiln-puzzle/2", "kiln-scenario/1");
+        let err = parse(&text, "x").expect_err("must be refused");
+        assert!(err.contains("mettle-puzzle/1"), "{err}");
+    }
 }

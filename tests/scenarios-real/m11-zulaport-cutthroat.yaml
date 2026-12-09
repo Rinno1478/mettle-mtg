@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Zulaport Cutthroat: whenever it or another creature you control dies, each opponent loses 1 and you gain 1"
 cr: ["603.6c", "603.10a"]
 verifies: [Zulaport Cutthroat, Viscera Seer]

@@ -23,7 +23,7 @@ fn library() -> Option<&'static (CardDb, Library)> {
 }
 
 const POD: &str = r#"
-spec: kiln-spec/1
+spec: mettle-spec/1
 name: test-pod
 games: 8
 seed: 7
@@ -38,7 +38,7 @@ limits: { max_turns: 40 }
 "#;
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("kiln-exp-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mettle-exp-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
@@ -122,7 +122,7 @@ fn goldfish_plays_against_passive_opponents() {
     }
     let dir = scratch("goldfish");
     let spec = r#"
-spec: kiln-spec/1
+spec: mettle-spec/1
 name: goldfish
 mode: goldfish
 games: 4
@@ -159,7 +159,7 @@ fn opening_hands_ab_and_event_metrics() {
         return;
     }
     let hands = r#"
-spec: kiln-spec/1
+spec: mettle-spec/1
 name: hands
 mode: opening_hands
 games: 20
@@ -248,7 +248,7 @@ fn playbook_policies_answer_and_report() {
     let _ = std::fs::remove_dir_all(dir);
 
     // A compile error stops the run before any game, with its line.
-    let bad = std::env::temp_dir().join(format!("kiln-bad-{}.rhai", std::process::id()));
+    let bad = std::env::temp_dir().join(format!("mettle-bad-{}.rhai", std::process::id()));
     std::fs::write(&bad, "fn priority(view, d) {\n  let = 3;\n}\n")
         .unwrap_or_else(|e| panic!("{e}"));
     let spec = POD.replace(
@@ -290,7 +290,7 @@ fn playbook_check_reports_rules_and_compile_errors() {
     assert!(check.counters.contains_key("tag:land drop"));
     assert!(check.errors.is_empty(), "{:?}", check.errors);
 
-    let bad = std::env::temp_dir().join(format!("kiln-check-{}.rhai", std::process::id()));
+    let bad = std::env::temp_dir().join(format!("mettle-check-{}.rhai", std::process::id()));
     std::fs::write(&bad, "fn mulligan(view, d) {\n  return Keep\"\n}\n")
         .unwrap_or_else(|e| panic!("{e}"));
     let check =

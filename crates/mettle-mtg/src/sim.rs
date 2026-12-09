@@ -1,4 +1,4 @@
-//! `kiln sim …`: running experiments and reading their reports
+//! `mettle sim …`: running experiments and reading their reports
 //! (`docs/07 Interfaces/CLI & REPL.md`, M7 plan S14).
 
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use crate::{DbArgs, card_library, print_json};
 
 #[derive(Debug, Subcommand)]
 pub enum SimCmd {
-    /// Run an experiment spec (kiln-spec/1). Running it again resumes.
+    /// Run an experiment spec (mettle-spec/1). Running it again resumes.
     Run {
         spec: PathBuf,
         /// Worker threads (default: all cores).

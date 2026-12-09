@@ -1,4 +1,4 @@
-//! `kiln dev card-spike`: measurements for the M3 card-definition spike
+//! `mettle dev card-spike`: measurements for the M3 card-definition spike
 //! (`docs/05 Card Definitions/Card Definition Spike Plan.md`, steps A3–A5).
 //! Single-threaded on purpose: it is cheap and runs on a laptop.
 

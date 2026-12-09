@@ -69,7 +69,7 @@ pub fn check_playbook(
         }
     };
     let spec = format!(
-        "spec: kiln-spec/1\nname: playbook-check\nmode: goldfish\ngames: {games}\nseed: 1\n\
+        "spec: mettle-spec/1\nname: playbook-check\nmode: goldfish\ngames: {games}\nseed: 1\n\
          decks: [{{ id: deck, source: {{ file: {deck:?} }} }}]\n\
          policies: {{ deck: {{ kind: playbook, playbook: {book:?}, fallback: {{ kind: greedy }} }} }}\n\
          goldfish: {{ opponents: 3 }}\nlimits: {{ max_turns: 60 }}\n\

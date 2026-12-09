@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Cabal Coffers: {2}, {T}: add {B} for each Swamp you control"
 cr: ["106.1", "605.1a"]
 verifies: [Cabal Coffers]

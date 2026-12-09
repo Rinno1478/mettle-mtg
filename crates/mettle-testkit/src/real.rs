@@ -22,9 +22,9 @@ pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The local card DB: `KILN_CARD_DB`, else `data/cache/current`. `None` if there's none.
+/// The local card DB: `METTLE_CARD_DB`, else `data/cache/current`. `None` if there's none.
 pub fn locate_db() -> Option<CardDb> {
-    let explicit = std::env::var_os("KILN_CARD_DB").map(PathBuf::from);
+    let explicit = std::env::var_os("METTLE_CARD_DB").map(PathBuf::from);
     let path = CardDb::locate(explicit.as_deref(), &repo_root().join("data/cache")).ok()?;
     CardDb::load(&path).ok()
 }

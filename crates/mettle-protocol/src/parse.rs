@@ -1,4 +1,4 @@
-//! Reading and validating a `kiln-spec/1` document (Experiment Spec,
+//! Reading and validating a `mettle-spec/1` document (Experiment Spec,
 //! "Validation rules"). Card-level checks (legality, coverage) need the card
 //! DB and live in `mettle-sim`.
 
@@ -33,7 +33,17 @@ pub fn parse_spec(text: &str) -> Result<Spec, SpecError> {
     // tagged enums (`source: { file: … }`) read naturally.
     let value: serde_json::Value =
         yaml_serde::from_str(text).map_err(|e| SpecError::Parse(e.to_string()))?;
-    serde_json::from_value(value).map_err(|e| SpecError::Parse(with_suggestion(&e.to_string())))
+    let spec: Spec = serde_json::from_value(value)
+        .map_err(|e| SpecError::Parse(with_suggestion(&e.to_string())))?;
+    // An upstream `kiln-spec/1` is refused here, naming the id this build reads
+    // (it is never read silently).
+    if spec.spec != SPEC_VERSION {
+        return Err(SpecError::Invalid(vec![format!(
+            "`spec` is {:?}; this version reads {SPEC_VERSION:?}",
+            spec.spec
+        )]));
+    }
+    Ok(spec)
 }
 
 /// "unknown field `gmaes`, expected one of `games`, …" gains "(did you mean `games`?)".
@@ -315,7 +325,7 @@ mod tests {
     use super::*;
 
     const POD: &str = r#"
-spec: kiln-spec/1
+spec: mettle-spec/1
 name: test-pod
 games: 10
 decks:
@@ -348,11 +358,18 @@ policies:
     }
 
     #[test]
+    fn a_kiln_spec_is_refused_naming_mettle_spec() {
+        let e = parse_spec("spec: kiln-spec/1\nname: x\n")
+            .expect_err("an upstream kiln spec must be refused");
+        assert!(e.to_string().contains("mettle-spec/1"), "{e}");
+    }
+
+    #[test]
     fn unknown_keys_get_suggestions() {
-        let e = parse_spec("spec: kiln-spec/1\nname: x\ngmaes: 5\n")
+        let e = parse_spec("spec: mettle-spec/1\nname: x\ngmaes: 5\n")
             .expect_err("an unknown key is an error");
         assert!(e.to_string().contains("did you mean `games`?"), "{e}");
-        let e = parse_spec("spec: kiln-spec/1\nname: x\nseating: balanced_rotaton\n")
+        let e = parse_spec("spec: mettle-spec/1\nname: x\nseating: balanced_rotaton\n")
             .expect_err("an unknown key is an error");
         assert!(
             e.to_string().contains("did you mean `balanced_rotation`?"),
@@ -362,11 +379,11 @@ policies:
 
     #[test]
     fn per_card_accepts_a_flag_or_a_map() {
-        let s = parse_spec("spec: kiln-spec/1\nname: x\nmetrics: { per_card: true }\n")
+        let s = parse_spec("spec: mettle-spec/1\nname: x\nmetrics: { per_card: true }\n")
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(s.metrics.per_card.enabled);
         let s = parse_spec(
-            "spec: kiln-spec/1\nname: x\nmetrics: { per_card: { decks: [a], min_samples: 5 } }\n",
+            "spec: mettle-spec/1\nname: x\nmetrics: { per_card: { decks: [a], min_samples: 5 } }\n",
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert!(s.metrics.per_card.enabled);
@@ -454,7 +471,7 @@ policies:
     #[test]
     fn goldfish_needs_one_deck() {
         let r = load_spec(
-            "spec: kiln-spec/1\nname: g\nmode: goldfish\ngames: 8\ndecks: [{ id: k, source: { file: k.txt } }]\ngoldfish: { opponents: 3 }\n",
+            "spec: mettle-spec/1\nname: g\nmode: goldfish\ngames: 8\ndecks: [{ id: k, source: { file: k.txt } }]\ngoldfish: { opponents: 3 }\n",
         )
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(players(&r.spec), 4);

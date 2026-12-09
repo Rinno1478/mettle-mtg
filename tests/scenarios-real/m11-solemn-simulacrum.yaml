@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Solemn Simulacrum fetches a basic land tapped as it enters"
 cr: ["603.2", "608.2d"]
 verifies: [Solemn Simulacrum]

@@ -1,5 +1,5 @@
-//! Experiments (M7): a `kiln-spec/1` spec resolved into decks, played by the
-//! batch runner, and summarised into a `kiln-report/1` report.
+//! Experiments (M7): a `mettle-spec/1` spec resolved into decks, played by the
+//! batch runner, and summarised into a `mettle-report/1` report.
 //! Design: `docs/09 Roadmap/Milestones/M7 Simulation Lab v1.md` (plan S1–S14).
 
 pub mod check;

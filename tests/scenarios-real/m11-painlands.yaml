@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Painlands: {C} painlessly, or one of two colors with 1 damage"
 cr: ["605.1a", "106.1"]
 verifies: [Shivan Reef, Battlefield Forge, Caves of Koilos, Yavimaya Coast]

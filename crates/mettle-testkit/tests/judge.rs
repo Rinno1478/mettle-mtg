@@ -10,7 +10,7 @@ use mettle_testkit::scenario;
 fn a_judge_session() {
     let pool = Arc::new(CardPool::m3_test_set());
     let s = scenario::parse(
-        "scenario: kiln-scenario/1
+        "scenario: mettle-scenario/1
 name: judge
 players:
   - battlefield: [Test Mountain]

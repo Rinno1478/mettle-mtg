@@ -9,7 +9,7 @@ publish.workspace = true
 
 [features]
 default = ["fetch"]
-# Network access for `kiln data fetch`. Building from a local file needs no network.
+# Network access for `mettle data fetch`. Building from a local file needs no network.
 fetch = ["dep:ureq"]
 
 [dependencies]

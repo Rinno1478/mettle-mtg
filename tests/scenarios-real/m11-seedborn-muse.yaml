@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Seedborn Muse: untap all permanents you control during each other player's untap step"
 cr: ["502.3"]
 verifies: [Seedborn Muse]

@@ -21,7 +21,7 @@ fn pick(policy: &mut dyn Policy, game: &Game) -> String {
     game.option_label(i as usize).expect("a label")
 }
 
-const BOLT: &str = "scenario: kiln-scenario/1
+const BOLT: &str = "scenario: mettle-scenario/1
 name: bolt for lethal
 players:
   - battlefield: [Test Mountain]
@@ -63,10 +63,10 @@ fn search_is_deterministic() {
 #[test]
 #[ignore = "diagnostic"]
 fn trace_puzzle() {
-    // KILN_TRACE=tests/puzzles/<file>.yaml: print every decision of a search attempt.
+    // METTLE_TRACE=tests/puzzles/<file>.yaml: print every decision of a search attempt.
     let (Some(db), Ok(file)) = (
         mettle_testkit::real::locate_db(),
-        std::env::var("KILN_TRACE"),
+        std::env::var("METTLE_TRACE"),
     ) else {
         return;
     };

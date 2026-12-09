@@ -1,4 +1,4 @@
-scenario: kiln-scenario/1
+scenario: mettle-scenario/1
 name: "Faithless Looting: draw two, discard two; flashback from the graveyard, then it's exiled"
 cr: ["702.34a"]
 verifies: [Faithless Looting]

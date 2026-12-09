@@ -53,8 +53,8 @@ jobs:
       - run: cargo build --release -p mettle-mtg
       # Synthetic cards (no card DB in CI). Every seat's view is audited for
       # leaks after every decision; any violation fails the job.
-      - run: ./target/release/kiln dev fuzz --games 500 --invariants --views --replay-every 25
-      - run: ./target/release/kiln dev fuzz --commander --concede 1 --games 500 --invariants --views --replay-every 25
+      - run: ./target/release/mettle dev fuzz --games 500 --invariants --views --replay-every 25
+      - run: ./target/release/mettle dev fuzz --commander --concede 1 --games 500 --invariants --views --replay-every 25
 
   cr-citations:
     name: CR citation check

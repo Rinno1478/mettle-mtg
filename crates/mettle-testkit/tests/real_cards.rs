@@ -1,12 +1,12 @@
 //! Real-card verification (M3 plan, B8). Runs only with a local card DB
-//! (`KILN_CARD_DB` or `data/cache/current`); otherwise it skips with a note.
+//! (`METTLE_CARD_DB` or `data/cache/current`); otherwise it skips with a note.
 
 use mettle_testkit::real::{locate_db, verify};
 
 #[test]
 fn real_card_scenarios_verify_every_supported_definition() {
     let Some(db) = locate_db() else {
-        eprintln!("skipping: no card DB (set KILN_CARD_DB or run `kiln data build`)");
+        eprintln!("skipping: no card DB (set METTLE_CARD_DB or run `mettle data build`)");
         return;
     };
     let report = verify(&db).unwrap_or_else(|e| panic!("{e}"));

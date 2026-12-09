@@ -1,4 +1,4 @@
-//! Building `kiln-report/1` from game records (M7 plan S7, S9–S11). A pure
+//! Building `mettle-report/1` from game records (M7 plan S7, S9–S11). A pure
 //! function of the resolved spec, the manifest and the records (sorted by
 //! configuration and index), so the same run always gives the same bytes.
 
@@ -600,7 +600,7 @@ fn notable(configs: &[ConfigReport], mode: Mode) -> Vec<String> {
 }
 
 fn next_hints(spec: &Spec, dir: &str, records: &[GameRecord]) -> Vec<String> {
-    let mut out = vec![format!("kiln sim report {dir} --format detailed")];
+    let mut out = vec![format!("mettle sim report {dir} --format detailed")];
     if !spec.metrics.per_card.enabled && spec.mode != Mode::OpeningHands {
         out.push(format!(
             "add `metrics: {{ per_card: {{ decks: [{}] }} }}` for card-level statistics",
@@ -620,7 +620,7 @@ fn next_hints(spec: &Spec, dir: &str, records: &[GameRecord]) -> Vec<String> {
         })
     {
         out.push(format!(
-            "kiln game inspect {dir} {}  # the fastest win",
+            "mettle game inspect {dir} {}  # the fastest win",
             fast.index
         ));
     }
@@ -993,7 +993,7 @@ pub fn markdown(r: &Report) -> String {
     }
     let _ = writeln!(s, "## Next");
     for n in &r.next {
-        if n.starts_with("kiln ") {
+        if n.starts_with("mettle ") {
             let _ = writeln!(s, "- `{n}`");
         } else {
             let _ = writeln!(s, "- {n}");
