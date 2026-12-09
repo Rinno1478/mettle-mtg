@@ -43,6 +43,11 @@ impl Game {
         Game { state, rt }
     }
 
+    /// A game from a state and a runtime that already belong together.
+    pub(crate) fn from_state_and_runtime(state: GameState, rt: Runtime) -> Game {
+        Game { state, rt }
+    }
+
     pub fn state(&self) -> &GameState {
         &self.state
     }

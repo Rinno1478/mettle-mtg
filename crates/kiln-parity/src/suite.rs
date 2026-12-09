@@ -22,6 +22,8 @@ pub struct Config {
     pub pass_permille: u64,
     pub keep_permille: u64,
     pub concede_permille: u64,
+    /// Run kiln-core's invariants and view audits in every game.
+    pub checks: bool,
     pub games: u64,
     pub seed: u64,
 }
@@ -37,6 +39,7 @@ impl Config {
             pass_permille: self.pass_permille,
             keep_permille: self.keep_permille,
             concede_permille: self.concede_permille,
+            checks: self.checks,
             seed: game_seed(self.seed, index),
         }
     }
@@ -172,6 +175,7 @@ pub fn smoke() -> Vec<Config> {
                 pass_permille: pass,
                 keep_permille: keep,
                 concede_permille: concede,
+                checks: true,
                 games,
                 seed: splitmix64(0x2026_1209 ^ i as u64),
             },

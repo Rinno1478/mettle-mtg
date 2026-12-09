@@ -35,6 +35,9 @@ pub struct GameSpec {
     /// Chance per mille, before each decision not taken from the script, that
     /// the deciding player concedes (the old harness's draw, F1).
     pub concede_permille: u64,
+    /// Whether kiln-core's invariants and every seat's view audit run after
+    /// each input.
+    pub checks: bool,
     pub seed: u64,
 }
 
@@ -251,6 +254,11 @@ fn lockstep(
                 describe(n.as_ref()),
             ));
         }
+        if spec.checks
+            && let Some(d) = check_new(report.decisions, old, new, spec.players)
+        {
+            return Some(d);
+        }
         let Some(decision) = o else { break };
         if let Some(d) = compare_summaries(report.decisions, old, new) {
             return Some(d);
@@ -318,6 +326,27 @@ fn lockstep(
             b,
         )
     })
+}
+
+/// An [`DivergenceKind::Invariant`] divergence if kiln-core's state breaks an
+/// invariant or a seat's view shows what that seat may not know.
+fn check_new(
+    decision: u64,
+    old: &kiln_engine::Game,
+    new: &kiln_core::Game,
+    players: usize,
+) -> Option<Divergence> {
+    let violation = new.check_invariants().err().or_else(|| {
+        (0..players).find_map(|s| new.audit_view(kiln_core::PlayerId(seat(s).0)).err())
+    })?;
+    Some(diverge(
+        DivergenceKind::Invariant,
+        decision,
+        Some(old),
+        Some(new),
+        "no check run on the old engine".to_owned(),
+        violation,
+    ))
 }
 
 /// The seat's AI answers the old engine's pending decision on the decider's

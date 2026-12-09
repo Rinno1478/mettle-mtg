@@ -14,6 +14,7 @@ fn spec() -> GameSpec {
         pass_permille: 500,
         keep_permille: 850,
         concede_permille: 0,
+        checks: true,
         seed: 11,
     }
 }

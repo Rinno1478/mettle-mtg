@@ -94,6 +94,11 @@ impl GameState {
         self.objects.get(id)
     }
 
+    /// Every live object, in arena order.
+    pub(crate) fn objects(&self) -> impl Iterator<Item = (ObjectId, &GameObject)> {
+        self.objects.iter()
+    }
+
     pub(crate) fn stack_is_empty(&self) -> bool {
         self.stack.is_empty()
     }

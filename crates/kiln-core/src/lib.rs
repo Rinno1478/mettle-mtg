@@ -9,6 +9,7 @@ pub mod events;
 pub mod game;
 pub mod hash;
 pub mod ids;
+mod invariants;
 mod label;
 pub mod options;
 pub(crate) mod procs;
@@ -32,4 +33,4 @@ pub use state::{
     AbortReason, DrawReason, Elimination, FaceState, GameObject, GameResult, GameState, Knowledge,
     LossReason, ManaPool, PlayerState, PlayerStatus, Step, TurnState, ZoneId,
 };
-pub use view::PlayerView;
+pub use view::{PlayerView, PublicPlayer, SharedView, VisibleObject};

@@ -86,6 +86,7 @@ fn a_scripted_game_reports_its_inputs_and_matches() {
         pass_permille: 500,
         keep_permille: 500,
         concede_permille: 0,
+        checks: true,
         seed: 7,
     };
     let report = run_game(&cards, &spec, &[Input::Choose(1)]);
@@ -113,6 +114,7 @@ fn a_refused_input_stops_the_game_with_what_reproduces_it() {
         pass_permille: 500,
         keep_permille: 500,
         concede_permille: 0,
+        checks: true,
         seed: 11,
     };
     // The first decision is a mulligan (two options): option 5 is refused by both.
@@ -143,6 +145,7 @@ fn the_same_setup_refusal_from_both_engines_is_no_divergence() {
             pass_permille: 500,
             keep_permille: 500,
             concede_permille: 0,
+            checks: true,
             seed: 3,
         };
         let report = run_game(&cards, &spec, &[]);
