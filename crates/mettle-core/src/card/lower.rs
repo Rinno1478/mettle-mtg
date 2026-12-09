@@ -96,7 +96,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     }
     if is_spell && spell.is_none() {
         return Err(unsupported(
-            "an instant or a sorcery needs one spell ability".into(),
+            "an instant or sorcery needs one spell ability".into(),
         ));
     }
     // CR 305.6: each basic land type carries its own mana ability.
@@ -362,7 +362,7 @@ mod tests {
             ),
             (
                 card("Test Dud", "{1}", "Instant", None, vec![]),
-                "an instant or a sorcery needs one spell ability",
+                "an instant or sorcery needs one spell ability",
             ),
             (
                 card(
