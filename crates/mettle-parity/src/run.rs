@@ -404,8 +404,9 @@ fn lockstep(
                 // Not an answer to a decision: both engines derive the game
                 // again and the next loop compares what they now ask.
                 let p = match input {
+                    Input::Concede => decision.player,
                     Input::ConcedeSeat(p) => p,
-                    _ => decision.player,
+                    Input::Choose(_) => unreachable!("an answer is not a concession"),
                 };
                 let a = calling(owner, KilnEngine, || old.concede(PlayerId(p)));
                 let b = calling(owner, MettleCore, || new.concede(mettle_core::PlayerId(p)));

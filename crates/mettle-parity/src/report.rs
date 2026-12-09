@@ -78,6 +78,9 @@ fn stack_text(summary: Option<&PublicSummary>) -> String {
                     TargetRef::Object(o) => format!("{} [{} {}]", o.name, o.zone, o.index),
                 })
                 .collect();
+            if let Some(i) = item.ability {
+                let _ = write!(s, " [ability {i}]");
+            }
             if !targets.is_empty() {
                 let _ = write!(s, " -> {}", targets.join(", "));
             }
@@ -231,21 +234,24 @@ mod tests {
                     zone: "Battlefield".to_owned(),
                     index: 2,
                 })],
+                ability: None,
             },
             StackSummary {
                 name: "Test Bolt".to_owned(),
                 controller: 0,
                 targets: vec![TargetRef::Player(1)],
+                ability: None,
             },
             StackSummary {
                 name: "Test Insight".to_owned(),
                 controller: 0,
                 targets: Vec::new(),
+                ability: Some(0),
             },
         ];
         assert_eq!(
             stack_text(Some(&summary)),
-            "Test Murder (P2) -> Test Wall [Battlefield 2] | Test Bolt (P1) -> P2 | Test Insight (P1)"
+            "Test Murder (P2) -> Test Wall [Battlefield 2] | Test Bolt (P1) -> P2 | Test Insight (P1) [ability 0]"
         );
     }
 }

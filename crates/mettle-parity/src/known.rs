@@ -57,7 +57,8 @@ fn kd_1(d: &Divergence) -> bool {
 /// spell was put on the stack. The old engine leaves the spell on the stack;
 /// mettle-core returns the card to the end of its owner's hand. Recognised
 /// only as that: the spell on top of the old stack is not on the new stack,
-/// it is the last card of its controller's hand there, and nothing else
+/// it is the last card of its controller's hand there, it is a spell (not an
+/// ability), and nothing else
 /// differs.
 const KD_2: KnownDifference = KnownDifference {
     id: "KD-2",
@@ -76,7 +77,8 @@ fn kd_2(d: &Divergence) -> bool {
     // Take the old top item off the stack and put the card last in its
     // controller's hand: that must be the new state exactly.
     let mut rewound = old.clone();
-    let Some(top) = rewound.stack.pop() else {
+    // Only a spell is cast (CR 601.2); an ability is not rewound by 733.1.
+    let Some(top) = rewound.stack.pop().filter(|t| t.ability.is_none()) else {
         return false;
     };
     let Some(player) = rewound.players.get_mut(usize::from(top.controller)) else {

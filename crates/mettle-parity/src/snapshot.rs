@@ -460,6 +460,8 @@ pub struct StackSummary {
     pub name: String,
     pub controller: u8,
     pub targets: Vec<TargetRef>,
+    /// `Some(i)`: activated ability `i` of the source; `None`: a spell.
+    pub ability: Option<u8>,
 }
 
 /// What both engines show of a game: the public zones (CR 400.2) and, since
@@ -522,6 +524,7 @@ impl PublicSummary {
                 name: name(item.object),
                 controller: item.controller.0,
                 targets: item.targets.iter().map(|t| old_target(g, *t)).collect(),
+                ability: item.ability,
             })
             .collect();
         let turn = g.turn();
@@ -583,6 +586,8 @@ impl PublicSummary {
                     .iter()
                     .map(|t| new_target(g, *t))
                     .collect(),
+                // mettle-core's stack holds only spells in E2.
+                ability: None,
             })
             .collect();
         let turn = s.turn();

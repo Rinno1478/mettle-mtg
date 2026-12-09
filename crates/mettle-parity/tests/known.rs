@@ -140,6 +140,7 @@ fn kd1_does_not_explain_other_divergences() {
         name: "Test Renewal".to_owned(),
         controller: 1,
         targets: Vec::new(),
+        ability: None,
     });
     assert_eq!(
         explain(&divergence(Summary, summary(1, 0, gone), other)),
@@ -155,6 +156,7 @@ fn a_rewound_cast_is_explained() {
         name: "Test Murder".into(),
         controller: 0,
         targets: vec![],
+        ability: None,
     }];
     let mut new = summary(4, 0, [true, true, false]);
     new.players[0].hand.push("Test Murder".into());
@@ -172,4 +174,64 @@ fn a_rewound_cast_is_explained() {
         explain(&divergence(DivergenceKind::Decision, old, new)),
         None
     );
+}
+
+/// The rewound shape of `a_rewound_cast_is_explained`, with one thing changed.
+fn rewound_pair() -> (PublicSummary, PublicSummary) {
+    let mut old = summary(4, 0, [true, true, false]);
+    old.stack = vec![StackSummary {
+        name: "Test Murder".into(),
+        controller: 0,
+        targets: vec![],
+        ability: None,
+    }];
+    let mut new = summary(4, 0, [true, true, false]);
+    new.players[0].hand.push("Test Murder".into());
+    (old, new)
+}
+
+#[test] // CR 733.1
+fn kd2_refuses_what_is_not_the_exact_rewind() {
+    use DivergenceKind::Decision;
+    let refused = |old: PublicSummary, new: PublicSummary| {
+        assert_eq!(explain(&divergence(Decision, old, new)), None);
+    };
+    // (a) A different card went to the hand.
+    let (old, mut new) = rewound_pair();
+    new.players[0].hand = vec!["Test Bolt".into()];
+    refused(old, new);
+    // (b) The card went to another player's hand.
+    let (old, mut new) = rewound_pair();
+    new.players[0].hand.clear();
+    new.players[1].hand.push("Test Murder".into());
+    refused(old, new);
+    // (c) The card is in the hand but not last.
+    let (old, mut new) = rewound_pair();
+    new.players[0].hand.push("Test Island".into());
+    refused(old, new);
+    // (d) The old top is an ability, not a spell.
+    let (mut old, new) = rewound_pair();
+    old.stack[0].ability = Some(0);
+    refused(old, new);
+    // The new engine still has the spell on its stack.
+    let (old, mut new) = rewound_pair();
+    new.players[0].hand.clear();
+    new.stack = old.stack.clone();
+    refused(old, new);
+}
+
+#[test] // CR 733.1
+fn kd2_explains_only_decision_and_summary_divergences() {
+    use DivergenceKind::{Decision, Ending, Setup, Summary};
+    let (old, new) = rewound_pair();
+    for kind in [Decision, Summary] {
+        assert_eq!(
+            explain(&divergence(kind, old.clone(), new.clone())),
+            Some("KD-2")
+        );
+    }
+    // (e) Any other kind, same shape.
+    for kind in [Setup, Ending] {
+        assert_eq!(explain(&divergence(kind, old.clone(), new.clone())), None);
+    }
 }
