@@ -5,7 +5,7 @@
 //! decision is "pick one of N" (M2 plan, D1): a [`Choice`] names the decision
 //! and an option index. Where a "decline" option exists, it is index 0 (D2).
 
-use kiln_types::{Color, CrRef, ManaSymbol, ObjectId, PlayerId};
+use mettle_types::{Color, CrRef, ManaSymbol, ObjectId, PlayerId};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 

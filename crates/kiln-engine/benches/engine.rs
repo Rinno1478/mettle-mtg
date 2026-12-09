@@ -15,7 +15,7 @@ use kiln_engine::rng::GameRng;
 use kiln_engine::{
     CardPool, DecisionKind, Game, GameBuilder, GameRules, GameSetup, PermanentOpts, ZoneId,
 };
-use kiln_types::PlayerId;
+use mettle_types::PlayerId;
 
 /// 4 players × 15 permanents: anthems, a land-type setter and adder, a
 /// 613.6 pair, rule statics, creatures (some with counters) and lands.

@@ -7,8 +7,8 @@
 //! complete legal cast still exists, so the CR 601.2e legality check can't
 //! fail and no rewind (CR 733) is needed.
 
-use kiln_cards::ir::{Ability, ActivatedAbility, CostPart, Effect, Quantity, TargetSpec, Timing};
-use kiln_types::{CardType, ManaCost, ManaSymbol, ObjectId, PlayerId};
+use mettle_cards::ir::{Ability, ActivatedAbility, CostPart, Effect, Quantity, TargetSpec, Timing};
+use mettle_types::{CardType, ManaCost, ManaSymbol, ObjectId, PlayerId};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -125,7 +125,7 @@ fn is_loyalty(x: &ActivatedAbility) -> bool {
 /// A spell's kicker cost (CR 702.33a), if it has one.
 fn kicker_cost(def: &CardDef) -> Option<&[CostPart]> {
     def.abilities.iter().find_map(|a| match a {
-        Ability::Keyword(kiln_cards::ir::Keyword::Kicker(c)) => Some(c.as_slice()),
+        Ability::Keyword(mettle_cards::ir::Keyword::Kicker(c)) => Some(c.as_slice()),
         _ => None,
     })
 }
@@ -149,7 +149,7 @@ fn add_parts(shape: &mut CostShape, parts: &[CostPart]) {
 pub(crate) fn ability_works_in(x: &ActivatedAbility, zone: ZoneId) -> bool {
     match x.zone {
         None => zone == ZoneId::Battlefield,
-        Some(kiln_cards::ir::ZoneName::Hand) => matches!(zone, ZoneId::Hand(_)),
+        Some(mettle_cards::ir::ZoneName::Hand) => matches!(zone, ZoneId::Hand(_)),
         Some(_) => false,
     }
 }
@@ -294,7 +294,7 @@ fn cost_uses_x(parts: &[CostPart]) -> bool {
     parts.iter().any(|p| {
         matches!(
             p,
-            CostPart::PayLife(Quantity::Expr(kiln_cards::ir::QuantityExpr::X))
+            CostPart::PayLife(Quantity::Expr(mettle_cards::ir::QuantityExpr::X))
         )
     })
 }
@@ -1498,7 +1498,7 @@ impl Game {
 /// reason, naming the card responsible.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Explanation {
-    pub cr: kiln_types::CrRef,
+    pub cr: mettle_types::CrRef,
     pub reason: String,
 }
 

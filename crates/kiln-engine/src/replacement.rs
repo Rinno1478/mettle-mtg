@@ -10,8 +10,8 @@
 //!   of the move.
 //! - "Skip your [step]" (CR 614.10) and "doesn't untap" (CR 502.3) are checks.
 
-use kiln_cards::ir::{self, Ability, Effect, ReplaceEvent, StaticEffect};
-use kiln_types::{ObjectId, PlayerId};
+use mettle_cards::ir::{self, Ability, Effect, ReplaceEvent, StaticEffect};
+use mettle_types::{ObjectId, PlayerId};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -544,7 +544,7 @@ impl Game {
             })
             && self
                 .chars(id)
-                .is_some_and(|c| c.is(kiln_types::CardType::Creature))
+                .is_some_and(|c| c.is(mettle_types::CardType::Creature))
             && self
                 .active_rule_statics()
                 .iter()

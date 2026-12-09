@@ -5,8 +5,8 @@
 //! new object (CR 400.7), so counters never follow it (CR 122.2): the old
 //! id's entries are dropped when the object leaves.
 
-use kiln_cards::ir::CounterKind;
-use kiln_types::{ObjectId, PlayerId};
+use mettle_cards::ir::CounterKind;
+use mettle_types::{ObjectId, PlayerId};
 
 use crate::card::DefId;
 use crate::engine::Game;

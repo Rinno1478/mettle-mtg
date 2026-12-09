@@ -1,0 +1,20 @@
+[package]
+name = "mettle-search"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "ISMCTS search player."
+
+[dependencies]
+kiln-engine.workspace = true
+mettle-policy.workspace = true
+mettle-types.workspace = true
+
+[dev-dependencies]
+mettle-cards.workspace = true
+mettle-testkit.workspace = true
+
+[lints]
+workspace = true

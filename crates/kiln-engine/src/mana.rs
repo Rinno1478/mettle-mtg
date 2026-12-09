@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use kiln_types::{ManaCost, ManaSymbol, ObjectId, PlayerId};
+use mettle_types::{ManaCost, ManaSymbol, ObjectId, PlayerId};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -468,7 +468,7 @@ impl Game {
             self.def(o.def).abilities.iter().any(|a| {
                 matches!(
                     a,
-                    kiln_cards::ir::Ability::Keyword(kiln_cards::ir::Keyword::Convoke)
+                    mettle_cards::ir::Ability::Keyword(mettle_cards::ir::Keyword::Convoke)
                 )
             })
         });
@@ -481,14 +481,14 @@ impl Game {
             }
             let Some(o) = self.obj(id) else { continue };
             let Some(c) = self.chars(id) else { continue };
-            if o.controller != p || o.tapped || !c.is(kiln_types::CardType::Creature) {
+            if o.controller != p || o.tapped || !c.is(mettle_types::CardType::Creature) {
                 continue;
             }
             let mut bags: Bags = SmallVec::new();
             let mut generic = [0u8; 6];
             generic[ManaType::Colorless.index()] = 1;
             bags.push(generic);
-            for (i, color) in kiln_types::Color::ALL.iter().enumerate() {
+            for (i, color) in mettle_types::Color::ALL.iter().enumerate() {
                 if c.colors().contains(*color) {
                     let mut b = [0u8; 6];
                     b[i] = 1;
@@ -515,7 +515,7 @@ impl Game {
         p: PlayerId,
     ) -> bool {
         match self.ability_at(r) {
-            Some(kiln_cards::ir::Ability::Activated(x)) => x
+            Some(mettle_cards::ir::Ability::Activated(x)) => x
                 .condition
                 .as_ref()
                 .is_none_or(|c| self.condition(&EffectCtx::new(r, source, p), c)),
@@ -536,7 +536,7 @@ impl Game {
             return m.bags.clone();
         }
         let mut out: SmallVec<[crate::card::ManaBag; 1]> = SmallVec::new();
-        if let Some(kiln_cards::ir::Ability::Activated(x)) =
+        if let Some(mettle_cards::ir::Ability::Activated(x)) =
             self.def(r.def).abilities.get(usize::from(r.ability))
         {
             let ctx = EffectCtx::new(r, source, p);
@@ -626,7 +626,7 @@ impl Game {
         let Some((r, _)) = self.mana_ability_at(source, ability) else {
             return false;
         };
-        let Some(kiln_cards::ir::Ability::Activated(x)) = self.ability_at(r) else {
+        let Some(mettle_cards::ir::Ability::Activated(x)) = self.ability_at(r) else {
             return false;
         };
         // CR 113.6b: it works only from its zone (the battlefield unless stated).
@@ -636,7 +636,7 @@ impl Game {
         let taps = x.cost.iter().any(|c| {
             matches!(
                 c,
-                kiln_cards::ir::CostPart::Tap | kiln_cards::ir::CostPart::Untap
+                mettle_cards::ir::CostPart::Tap | mettle_cards::ir::CostPart::Untap
             )
         });
         if taps && self.tap_sick(source) {
@@ -678,7 +678,7 @@ impl Game {
             return;
         };
         let pool = std::sync::Arc::clone(&self.pool);
-        let Some(kiln_cards::ir::Ability::Activated(x)) =
+        let Some(mettle_cards::ir::Ability::Activated(x)) =
             pool.get(r.def).abilities.get(usize::from(r.ability))
         else {
             return;
@@ -688,7 +688,7 @@ impl Game {
         ctx.tapped_for_mana = x
             .cost
             .iter()
-            .any(|c| matches!(c, kiln_cards::ir::CostPart::Tap));
+            .any(|c| matches!(c, mettle_cards::ir::CostPart::Tap));
         let mut task = EffectTask::new(ctx);
         // Costs first (they go on top of the effect).
         let cost = x.cost.clone();
@@ -729,11 +729,11 @@ impl Game {
     // ---- restricted mana (CR 106.6) ---------------------------------------
 
     /// The spending restriction of mana made by `ability`, if any.
-    fn restriction_of(&self, ability: AbilityRef) -> Option<kiln_cards::ir::ObjectFilter> {
+    fn restriction_of(&self, ability: AbilityRef) -> Option<mettle_cards::ir::ObjectFilter> {
         let mut found = None;
         if let Some(e) = crate::effects::root(&self.pool, ability) {
             e.walk(&mut |x| {
-                if let kiln_cards::ir::Effect::AddMana {
+                if let mettle_cards::ir::Effect::AddMana {
                     spend_only_on: Some(f),
                     ..
                 } = x

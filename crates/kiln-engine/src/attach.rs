@@ -8,8 +8,8 @@
 //! creature" still means something to a leaves-the-battlefield trigger
 //! (last known information, CR 603.10).
 
-use kiln_cards::ir::{TargetKind, ZoneName};
-use kiln_types::{ObjectId, PlayerId};
+use mettle_cards::ir::{TargetKind, ZoneName};
+use mettle_types::{ObjectId, PlayerId};
 
 use crate::engine::Game;
 use crate::events::Event;
@@ -268,12 +268,12 @@ impl Game {
     pub(crate) fn player_has_rule(
         &self,
         p: PlayerId,
-        rule: kiln_cards::ir::PlayerRuleKind,
+        rule: mettle_cards::ir::PlayerRuleKind,
     ) -> bool {
         self.has_player_rule(p, rule)
             || (self.pool.has_rule_statics()
                 && self.active_rule_statics().iter().any(|(_, controller, e)| {
-                    matches!(e, kiln_cards::ir::StaticEffect::PlayerRule { who, rule: r }
+                    matches!(e, mettle_cards::ir::StaticEffect::PlayerRule { who, rule: r }
                         if *r == rule && self.player_rel(*who, *controller, p))
                 }))
     }
@@ -281,7 +281,7 @@ impl Game {
     pub(crate) fn has_player_rule(
         &self,
         p: PlayerId,
-        rule: kiln_cards::ir::PlayerRuleKind,
+        rule: mettle_cards::ir::PlayerRuleKind,
     ) -> bool {
         (!self.player_rules.is_empty()
             && self

@@ -47,7 +47,7 @@ pub use decision::{
 pub use describe::DescribedEvent;
 pub use engine::{AbortReason, Game, GameResult, GameRules, GameSetup, SetupError};
 pub use events::Event;
-pub use kiln_cards::ir;
+pub use mettle_cards::ir;
 pub use replay::{Divergence, Recorder, Replay};
 pub use state::{GameObject, LossReason, Player, PlayerStatus, StackItem, Step, Target, ZoneId};
 pub use view::{PlayerView, PublicPlayer, StackEntry, ViewSnapshot, VisibleObject};

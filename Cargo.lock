@@ -723,56 +723,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "kiln-cards"
-version = "0.1.0"
-dependencies = [
- "kiln-types",
- "serde",
- "serde_json",
- "thiserror",
- "yaml_serde",
-]
-
-[[package]]
-name = "kiln-core"
-version = "0.1.0"
-dependencies = [
- "kiln-cards",
- "kiln-types",
- "rand_chacha",
- "rand_core",
- "serde",
- "smallvec",
- "thiserror",
-]
-
-[[package]]
-name = "kiln-data"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "insta",
- "kiln-cards",
- "kiln-types",
- "postcard",
- "serde",
- "serde_json",
- "sha2",
- "smallvec",
- "strsim",
- "thiserror",
- "unicode-normalization",
- "ureq",
-]
-
-[[package]]
 name = "kiln-engine"
 version = "0.1.0"
 dependencies = [
  "criterion",
- "kiln-cards",
- "kiln-data",
- "kiln-types",
+ "mettle-cards",
+ "mettle-data",
+ "mettle-types",
  "proptest",
  "rand_chacha",
  "rand_core",
@@ -780,138 +737,6 @@ dependencies = [
  "serde_json",
  "smallvec",
  "thiserror",
-]
-
-[[package]]
-name = "kiln-mtg"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "kiln-cards",
- "kiln-data",
- "kiln-engine",
- "kiln-parity",
- "kiln-policy",
- "kiln-protocol",
- "kiln-search",
- "kiln-sim",
- "kiln-testkit",
- "kiln-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "kiln-parity"
-version = "0.1.0"
-dependencies = [
- "kiln-cards",
- "kiln-core",
- "kiln-engine",
- "kiln-policy",
- "kiln-types",
- "rayon",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "kiln-playbook"
-version = "0.1.0"
-dependencies = [
- "kiln-engine",
- "kiln-policy",
- "kiln-types",
- "rhai",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "kiln-policy"
-version = "0.1.0"
-dependencies = [
- "kiln-engine",
- "kiln-types",
-]
-
-[[package]]
-name = "kiln-protocol"
-version = "0.1.0"
-dependencies = [
- "schemars",
- "serde",
- "serde_json",
- "sha2",
- "strsim",
- "thiserror",
- "yaml_serde",
-]
-
-[[package]]
-name = "kiln-search"
-version = "0.1.0"
-dependencies = [
- "kiln-cards",
- "kiln-engine",
- "kiln-policy",
- "kiln-testkit",
- "kiln-types",
-]
-
-[[package]]
-name = "kiln-sim"
-version = "0.1.0"
-dependencies = [
- "csv",
- "insta",
- "kiln-cards",
- "kiln-data",
- "kiln-engine",
- "kiln-playbook",
- "kiln-policy",
- "kiln-protocol",
- "kiln-search",
- "kiln-types",
- "rayon",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "yaml_serde",
-]
-
-[[package]]
-name = "kiln-testkit"
-version = "0.1.0"
-dependencies = [
- "kiln-cards",
- "kiln-data",
- "kiln-engine",
- "kiln-policy",
- "kiln-protocol",
- "kiln-sim",
- "kiln-types",
- "regex",
- "serde",
- "serde_json",
- "thiserror",
- "yaml_serde",
-]
-
-[[package]]
-name = "kiln-types"
-version = "0.1.0"
-dependencies = [
- "postcard",
- "proptest",
- "serde",
- "serde_json",
- "smallvec",
- "thiserror",
- "uuid",
 ]
 
 [[package]]
@@ -943,6 +768,181 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "mettle-cards"
+version = "0.1.0"
+dependencies = [
+ "mettle-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "yaml_serde",
+]
+
+[[package]]
+name = "mettle-core"
+version = "0.1.0"
+dependencies = [
+ "mettle-cards",
+ "mettle-types",
+ "rand_chacha",
+ "rand_core",
+ "serde",
+ "smallvec",
+ "thiserror",
+]
+
+[[package]]
+name = "mettle-data"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "insta",
+ "mettle-cards",
+ "mettle-types",
+ "postcard",
+ "serde",
+ "serde_json",
+ "sha2",
+ "smallvec",
+ "strsim",
+ "thiserror",
+ "unicode-normalization",
+ "ureq",
+]
+
+[[package]]
+name = "mettle-mtg"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "kiln-engine",
+ "mettle-cards",
+ "mettle-data",
+ "mettle-parity",
+ "mettle-policy",
+ "mettle-protocol",
+ "mettle-search",
+ "mettle-sim",
+ "mettle-testkit",
+ "mettle-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mettle-parity"
+version = "0.1.0"
+dependencies = [
+ "kiln-engine",
+ "mettle-cards",
+ "mettle-core",
+ "mettle-policy",
+ "mettle-types",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mettle-playbook"
+version = "0.1.0"
+dependencies = [
+ "kiln-engine",
+ "mettle-policy",
+ "mettle-types",
+ "rhai",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "mettle-policy"
+version = "0.1.0"
+dependencies = [
+ "kiln-engine",
+ "mettle-types",
+]
+
+[[package]]
+name = "mettle-protocol"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "strsim",
+ "thiserror",
+ "yaml_serde",
+]
+
+[[package]]
+name = "mettle-search"
+version = "0.1.0"
+dependencies = [
+ "kiln-engine",
+ "mettle-cards",
+ "mettle-policy",
+ "mettle-testkit",
+ "mettle-types",
+]
+
+[[package]]
+name = "mettle-sim"
+version = "0.1.0"
+dependencies = [
+ "csv",
+ "insta",
+ "kiln-engine",
+ "mettle-cards",
+ "mettle-data",
+ "mettle-playbook",
+ "mettle-policy",
+ "mettle-protocol",
+ "mettle-search",
+ "mettle-types",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "yaml_serde",
+]
+
+[[package]]
+name = "mettle-testkit"
+version = "0.1.0"
+dependencies = [
+ "kiln-engine",
+ "mettle-cards",
+ "mettle-data",
+ "mettle-policy",
+ "mettle-protocol",
+ "mettle-sim",
+ "mettle-types",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "yaml_serde",
+]
+
+[[package]]
+name = "mettle-types"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "proptest",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror",
+ "uuid",
+]
 
 [[package]]
 name = "miniz_oxide"

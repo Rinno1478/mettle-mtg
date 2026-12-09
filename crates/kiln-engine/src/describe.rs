@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use kiln_types::{CrRef, ObjectId};
+use mettle_types::{CrRef, ObjectId};
 
 use crate::engine::Game;
 use crate::events::Event;
@@ -39,7 +39,10 @@ impl Game {
     /// [`Game::describe_events`] as `viewer` may know them (CR 400.2): a
     /// card moving between zones the viewer can't see (another player's
     /// library and hand) is "a card". `None` sees everything (the judge).
-    pub fn describe_events_for(&self, viewer: Option<kiln_types::PlayerId>) -> Vec<DescribedEvent> {
+    pub fn describe_events_for(
+        &self,
+        viewer: Option<mettle_types::PlayerId>,
+    ) -> Vec<DescribedEvent> {
         // Libraries are hidden from everyone (CR 401.2), hands from all but
         // their owner (CR 402.3).
         let hidden = |z: &ZoneId| match (viewer, z) {

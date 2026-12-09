@@ -3,7 +3,7 @@
 //! Checked after every `apply` in fuzzing and tests. A violation is an engine
 //! bug; the message says which invariant broke.
 
-use kiln_types::ObjectId;
+use mettle_types::ObjectId;
 
 use crate::decision::DecisionKind;
 use crate::engine::Game;

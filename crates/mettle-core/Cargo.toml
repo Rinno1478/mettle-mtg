@@ -1,0 +1,20 @@
+[package]
+name = "mettle-core"
+description = "The new engine core: ids, stable hash, RNG (E1 skeleton)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mettle-types.workspace = true
+mettle-cards.workspace = true
+rand_chacha.workspace = true
+rand_core.workspace = true
+serde.workspace = true
+smallvec.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

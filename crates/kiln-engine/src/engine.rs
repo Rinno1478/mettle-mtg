@@ -9,8 +9,8 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use kiln_cards::ir;
-use kiln_types::{CardType, CrRef, ObjectId, PlayerId};
+use mettle_cards::ir;
+use mettle_types::{CardType, CrRef, ObjectId, PlayerId};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -232,7 +232,7 @@ pub struct Game {
     pub(crate) phased_out: Vec<(ObjectId, PlayerId)>,
     /// Player rules until a player's next turn: (affected, rule, ends as this
     /// player's next turn begins).
-    pub(crate) player_rules: Vec<(PlayerId, kiln_cards::ir::PlayerRuleKind, PlayerId)>,
+    pub(crate) player_rules: Vec<(PlayerId, mettle_cards::ir::PlayerRuleKind, PlayerId)>,
     /// Attachments (CR 303.4, 301.5): (attached object, host, bound to the
     /// object its own effect put onto the battlefield).
     pub(crate) attachments: Vec<(ObjectId, Target, bool)>,
@@ -270,7 +270,7 @@ pub struct Game {
     /// Spells on the stack whose kicker was paid (CR 702.33).
     pub(crate) kicked: Vec<ObjectId>,
     /// Player rules until end of turn (Veil of Summer, Angel's Grace).
-    pub(crate) player_rules_eot: Vec<(PlayerId, kiln_cards::ir::PlayerRuleKind)>,
+    pub(crate) player_rules_eot: Vec<(PlayerId, mettle_cards::ir::PlayerRuleKind)>,
     /// "You may cast that card this turn": (card, player).
     pub(crate) cast_permissions: Vec<(ObjectId, PlayerId)>,
     /// Spells being cast from a graveyard with escape and the extra cost
@@ -1081,7 +1081,8 @@ impl Game {
 
     /// Returns the life actually lost.
     pub(crate) fn lose_life(&mut self, p: PlayerId, amount: u32) -> u32 {
-        if amount == 0 || self.has_player_rule(p, kiln_cards::ir::PlayerRuleKind::LifeCantChange) {
+        if amount == 0 || self.has_player_rule(p, mettle_cards::ir::PlayerRuleKind::LifeCantChange)
+        {
             return 0;
         }
         self.player_mut(p).life -= i64::from(amount);
@@ -1092,7 +1093,7 @@ impl Game {
     pub(crate) fn gain_life(&mut self, p: PlayerId, amount: u32) {
         if amount == 0
             || !self.in_game(p)
-            || self.has_player_rule(p, kiln_cards::ir::PlayerRuleKind::LifeCantChange)
+            || self.has_player_rule(p, mettle_cards::ir::PlayerRuleKind::LifeCantChange)
         {
             return;
         }
@@ -1163,7 +1164,7 @@ impl Game {
 
     /// Whether `p` can lose the game now (not under "can't lose").
     pub(crate) fn can_lose(&self, p: PlayerId) -> bool {
-        !self.player_has_rule(p, kiln_cards::ir::PlayerRuleKind::CantLose)
+        !self.player_has_rule(p, mettle_cards::ir::PlayerRuleKind::CantLose)
     }
 
     /// Whether `p` can win by an effect: no opponent still in the game has
@@ -1172,7 +1173,7 @@ impl Game {
         !self.players.iter().any(|q| {
             q.id != p
                 && q.in_game()
-                && self.player_has_rule(q.id, kiln_cards::ir::PlayerRuleKind::OpponentsCantWin)
+                && self.player_has_rule(q.id, mettle_cards::ir::PlayerRuleKind::OpponentsCantWin)
         })
     }
 
@@ -1486,7 +1487,7 @@ impl Game {
         let kind = match spec {
             ir::ChoiceSpec::Color => DecisionKind::ChooseColor {
                 source: id,
-                colors: kiln_types::Color::ALL.to_vec(),
+                colors: mettle_types::Color::ALL.to_vec(),
             },
             ir::ChoiceSpec::Number { min, max } => DecisionKind::ChooseNumber {
                 source: id,
@@ -1503,7 +1504,7 @@ impl Game {
         let (id, value) = match kind {
             DecisionKind::ChooseColor { source, colors } => (
                 *source,
-                kiln_types::Color::ALL
+                mettle_types::Color::ALL
                     .iter()
                     .position(|c| *c == colors[option])
                     .map_or(0, |i| i as i64),
@@ -1758,7 +1759,7 @@ impl Game {
                             *p != active
                                 && self.player_has_rule(
                                     *p,
-                                    kiln_cards::ir::PlayerRuleKind::UntapDuringOthersUntapSteps,
+                                    mettle_cards::ir::PlayerRuleKind::UntapDuringOthersUntapSteps,
                                 )
                         })
                         .collect();
@@ -1926,7 +1927,7 @@ impl Game {
     fn cleanup(&mut self, discarded: bool) {
         let active = self.turn.active;
         let no_maximum =
-            self.player_has_rule(active, kiln_cards::ir::PlayerRuleKind::NoMaximumHandSize);
+            self.player_has_rule(active, mettle_cards::ir::PlayerRuleKind::NoMaximumHandSize);
         if !discarded && !no_maximum && self.active_in_game() {
             // CR 514.1: discard down to maximum hand size, one card at a time (D1).
             let hand = self.player(active).hand.clone();
@@ -2580,8 +2581,10 @@ impl Game {
                     return;
                 }
                 // CR 702.16e, 702.16j: protection from everything prevents it.
-                if self.has_player_rule(p, kiln_cards::ir::PlayerRuleKind::ProtectionFromEverything)
-                {
+                if self.has_player_rule(
+                    p,
+                    mettle_cards::ir::PlayerRuleKind::ProtectionFromEverything,
+                ) {
                     self.log(Event::DamagePrevented {
                         source,
                         target,
@@ -2593,9 +2596,10 @@ impl Game {
                     self.combat_damaged |= 1 << p.0;
                 }
                 // Angel's Grace: damage can't take this player below 1 life.
-                let amount = if self
-                    .has_player_rule(p, kiln_cards::ir::PlayerRuleKind::DamageCantReduceBelowOne)
-                {
+                let amount = if self.has_player_rule(
+                    p,
+                    mettle_cards::ir::PlayerRuleKind::DamageCantReduceBelowOne,
+                ) {
                     let life = self.player(p).life;
                     u32::try_from((life - 1).max(0)).unwrap_or(0).min(amount)
                 } else {

@@ -9,7 +9,7 @@
 //!   `CommanderZone` decisions. A 903.9b answer is asked before the move and
 //!   recorded; the move consumes it.
 
-use kiln_types::{Colors, ObjectId, PlayerId};
+use mettle_types::{Colors, ObjectId, PlayerId};
 use serde::{Deserialize, Serialize};
 
 use crate::card::DefId;

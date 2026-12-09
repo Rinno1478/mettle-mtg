@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use kiln_engine::decks::test_deck;
 use kiln_engine::{CardPool, DecisionKind, Game, GameRules, GameSetup, Step};
-use kiln_types::PlayerId;
+use mettle_types::PlayerId;
 
 fn new_game(players: usize) -> Game {
     let pool = Arc::new(CardPool::test_set());

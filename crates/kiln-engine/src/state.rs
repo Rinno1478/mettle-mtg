@@ -5,7 +5,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use kiln_types::{ObjectId, PlayerId};
+use mettle_types::{ObjectId, PlayerId};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -186,7 +186,7 @@ pub(crate) struct CastRecord {
     pub player: PlayerId,
     pub def: crate::card::DefId,
     pub object: ObjectId,
-    pub colors: kiln_types::Colors,
+    pub colors: mettle_types::Colors,
 }
 
 /// Why a player lost (CR 104.3, 704.5).

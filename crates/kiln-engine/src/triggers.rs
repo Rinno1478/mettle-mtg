@@ -9,8 +9,8 @@
 //! ordering their own (CR 603.3b). The rest of putting a trigger on the stack
 //! (targets, CR 603.3d) reuses the cast procedure.
 
-use kiln_cards::ir::{Ability, ObjectFilter, StepName, Trigger, TriggeredAbility};
-use kiln_types::{CardType, Color, ObjectId, PlayerId, Supertype};
+use mettle_cards::ir::{Ability, ObjectFilter, StepName, Trigger, TriggeredAbility};
+use mettle_types::{CardType, Color, ObjectId, PlayerId, Supertype};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -696,7 +696,7 @@ impl Game {
         let src = self.def(pt.source_def);
         // CR 603.3c: a modal one needs enough modes with legal targets.
         let modal = match &ta.effect {
-            kiln_cards::ir::Effect::Modal { min, .. } => Some((*min).max(1) as usize),
+            mettle_cards::ir::Effect::Modal { min, .. } => Some((*min).max(1) as usize),
             _ => None,
         };
         let satisfiable = match modal {

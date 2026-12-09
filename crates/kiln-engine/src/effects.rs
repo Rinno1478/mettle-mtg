@@ -1,4 +1,4 @@
-//! The effect interpreter (M3 plan, B-D3): executes `kiln_cards::ir::Effect`
+//! The effect interpreter (M3 plan, B-D3): executes `mettle_cards::ir::Effect`
 //! trees as a resumable procedure.
 //!
 //! A [`EffectTask`] holds the resolution context and a stack of [`Frame`]s.
@@ -10,12 +10,12 @@
 
 use std::sync::Arc;
 
-use kiln_cards::ir::{
+use mettle_cards::ir::{
     Ability, ChoiceSpec, Condition, CostPart, Destination, DiscardSpec, Effect, ManaSpec,
     ObjectFilter, ObjectRef, ObjectSet, PlayerRef, Quantity, QuantityExpr, Recipient, RestOrder,
     ZoneName,
 };
-use kiln_types::{Color, ManaCost, ManaSymbol, ObjectId, PlayerId};
+use mettle_types::{Color, ManaCost, ManaSymbol, ObjectId, PlayerId};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -359,7 +359,7 @@ static DASH_RETURN_EFFECT: Effect = Effect::Move {
 pub(crate) const SUSPEND_UPKEEP: u8 = 254;
 pub(crate) const SUSPEND_CAST: u8 = 253;
 static SUSPEND_UPKEEP_EFFECT: std::sync::LazyLock<Effect> = std::sync::LazyLock::new(|| {
-    Effect::Escape(kiln_cards::ir::Escape {
+    Effect::Escape(mettle_cards::ir::Escape {
         function: "suspend_upkeep".into(),
         text: "remove a time counter from this suspended card".into(),
     })
@@ -372,7 +372,7 @@ static SUSPEND_CAST_EFFECT: std::sync::LazyLock<Effect> = std::sync::LazyLock::n
             what: ObjectSet::One(ObjectRef::This),
             without_paying: true,
         },
-        Effect::Escape(kiln_cards::ir::Escape {
+        Effect::Escape(mettle_cards::ir::Escape {
             function: "suspend_haste".into(),
             text: "a creature spell cast this way gains haste".into(),
         }),
@@ -862,7 +862,7 @@ impl Game {
                         self.obj(*id).is_some_and(|x| x.controller != active)
                             && self
                                 .chars(*id)
-                                .is_some_and(|c| c.is(kiln_types::CardType::Planeswalker))
+                                .is_some_and(|c| c.is(mettle_types::CardType::Planeswalker))
                     })
                     .collect();
                 match (players.as_slice(), planeswalkers.is_empty()) {
@@ -1386,7 +1386,7 @@ impl Game {
             Effect::CounterAndSuspend { what, counters } => {
                 for id in self.set_now(&t.ctx, what) {
                     if let Some(new) = self.counter_to(&mut t.ctx, id, true) {
-                        self.add_counters(new, kiln_cards::ir::CounterKind::Time, *counters);
+                        self.add_counters(new, mettle_cards::ir::CounterKind::Time, *counters);
                         self.suspend(new);
                     }
                 }
@@ -1503,8 +1503,8 @@ impl Game {
                     *controller != p
                         && matches!(
                             e,
-                            kiln_cards::ir::StaticEffect::Rule(
-                                kiln_cards::ir::RuleMod::OpponentsSearchTopFour
+                            mettle_cards::ir::StaticEffect::Rule(
+                                mettle_cards::ir::RuleMod::OpponentsSearchTopFour
                             )
                         )
                 });
@@ -2268,7 +2268,7 @@ impl Game {
                         return 0;
                     };
                     let mut f = filter.clone();
-                    f.controller = kiln_cards::ir::PlayerRel::Any;
+                    f.controller = mettle_cards::ir::PlayerRel::Any;
                     i64::try_from(
                         self.battlefield
                             .iter()
@@ -2356,7 +2356,7 @@ impl Game {
     /// Outcomes of a mana spec the game computes now (M6 plan C10), for the
     /// ability in `ctx`. Distinct bags, in WUBRG order; none if it makes no mana.
     pub(crate) fn dynamic_mana_bags(&self, spec: &ManaSpec, ctx: &EffectCtx) -> Vec<ManaBag> {
-        let one_each = |cs: kiln_types::Colors| -> Vec<ManaBag> {
+        let one_each = |cs: mettle_types::Colors| -> Vec<ManaBag> {
             cs.iter()
                 .map(|c| {
                     let mut b = [0; 6];
@@ -2376,14 +2376,14 @@ impl Game {
                 self.object_refs(ctx, r)
                     .iter()
                     .filter_map(|id| self.chars(*id).map(|c| c.colors()))
-                    .fold(kiln_types::Colors::COLORLESS, kiln_types::Colors::union),
+                    .fold(mettle_types::Colors::COLORLESS, mettle_types::Colors::union),
             ),
             ManaSpec::ColorsAmong(f) => one_each(
                 self.battlefield
                     .iter()
                     .filter(|id| self.matches_filter(**id, f, ctx.controller, Some(ctx.source)))
                     .filter_map(|id| self.chars(*id).map(|c| c.colors()))
-                    .fold(kiln_types::Colors::COLORLESS, kiln_types::Colors::union),
+                    .fold(mettle_types::Colors::COLORLESS, mettle_types::Colors::union),
             ),
             ManaSpec::OpponentLandColors => one_each(self.opponent_land_colors(ctx.controller)),
             // Vivid: one of each color at once, a single outcome.
@@ -2393,7 +2393,7 @@ impl Game {
                     .iter()
                     .filter(|id| self.matches_filter(**id, f, ctx.controller, Some(ctx.source)))
                     .filter_map(|id| self.chars(*id).map(|c| c.colors()))
-                    .fold(kiln_types::Colors::COLORLESS, kiln_types::Colors::union);
+                    .fold(mettle_types::Colors::COLORLESS, mettle_types::Colors::union);
                 let mut bag = [0u8; 6];
                 for c in colors.iter() {
                     bag[ManaType::of_color(c).index()] = 1;
@@ -2407,7 +2407,7 @@ impl Game {
             ManaSpec::ChosenColor(name) => self
                 .object_var(ctx.source, name)
                 .and_then(|i| Color::ALL.get(usize::try_from(i).ok()?).copied())
-                .map(|c| one_each(kiln_types::Colors::single(c)))
+                .map(|c| one_each(mettle_types::Colors::single(c)))
                 .unwrap_or_default(),
             ManaSpec::Times { mana, times } => {
                 let times = n(times);
@@ -2433,7 +2433,7 @@ impl Game {
                 if k == 0 {
                     return Vec::new();
                 }
-                one_each(kiln_types::Colors::ALL)
+                one_each(mettle_types::Colors::ALL)
                     .into_iter()
                     .map(|mut b| {
                         for x in &mut b {
@@ -2509,13 +2509,13 @@ impl Game {
     /// CR 106.7: the colors lands `p`'s opponents control could produce.
     /// Abilities of the same kind ("a land an opponent controls could
     /// produce") are ignored: they define no type of mana for each other.
-    fn opponent_land_colors(&self, p: PlayerId) -> kiln_types::Colors {
-        let mut out = kiln_types::Colors::COLORLESS;
+    fn opponent_land_colors(&self, p: PlayerId) -> mettle_types::Colors {
+        let mut out = mettle_types::Colors::COLORLESS;
         for &id in &self.battlefield {
             let Some(o) = self.obj(id) else { continue };
             let is_land = self
                 .chars(id)
-                .is_some_and(|c| c.type_line().has_type(kiln_types::CardType::Land));
+                .is_some_and(|c| c.type_line().has_type(mettle_types::CardType::Land));
             if o.controller == p || !self.in_game(o.controller) || !is_land {
                 continue;
             }
@@ -2908,7 +2908,7 @@ impl Game {
             || self.static_uncounterable(id)
             || self.has_player_rule(
                 o.controller,
-                kiln_cards::ir::PlayerRuleKind::SpellsCantBeCountered,
+                mettle_cards::ir::PlayerRuleKind::SpellsCantBeCountered,
             )
         {
             return None;
@@ -2932,9 +2932,9 @@ impl Game {
             self.suspended.push(id);
         }
         self.delayed.push(crate::triggers::DelayedTrigger {
-            trigger: kiln_cards::ir::Trigger::BeginningOf {
-                step: kiln_cards::ir::StepName::Upkeep,
-                whose: kiln_cards::ir::PlayerRel::You,
+            trigger: mettle_cards::ir::Trigger::BeginningOf {
+                step: mettle_cards::ir::StepName::Upkeep,
+                whose: mettle_cards::ir::PlayerRel::You,
             },
             path: SmallVec::new(),
             ctx: EffectCtx::new(
@@ -2956,7 +2956,7 @@ impl Game {
         let Some(o) = self.obj(id).copied() else {
             return;
         };
-        let time = kiln_cards::ir::CounterKind::Time;
+        let time = mettle_cards::ir::CounterKind::Time;
         // CR 702.62b: suspended = exiled, has suspend, has a time counter.
         if o.zone != ZoneId::Exile
             || !self.suspended.contains(&id)
@@ -2997,9 +2997,9 @@ impl Game {
                 amount: None,
             },
             delayed: Some(Box::new(crate::triggers::DelayedTrigger {
-                trigger: kiln_cards::ir::Trigger::BeginningOf {
-                    step: kiln_cards::ir::StepName::Upkeep,
-                    whose: kiln_cards::ir::PlayerRel::You,
+                trigger: mettle_cards::ir::Trigger::BeginningOf {
+                    step: mettle_cards::ir::StepName::Upkeep,
+                    whose: mettle_cards::ir::PlayerRel::You,
                 },
                 path: SmallVec::new(),
                 ctx,
@@ -3015,7 +3015,7 @@ impl Game {
             && item.cost == crate::decision::CastCost::WithoutPaying
             && self
                 .chars(item.object)
-                .is_some_and(|c| c.is(kiln_types::CardType::Creature))
+                .is_some_and(|c| c.is(mettle_types::CardType::Creature))
         {
             let id = item.object;
             self.suspend_haste.push(id);
@@ -3255,7 +3255,7 @@ impl Game {
     /// granted abilities come from the granting definition.
     /// Whether copiable values `cv` include the card type named `word`.
     fn copy_has_type(&self, cv: &crate::layers::CopyValues, word: &str) -> bool {
-        kiln_types::CardType::ALL
+        mettle_types::CardType::ALL
             .iter()
             .find(|t| t.word().eq_ignore_ascii_case(word))
             .is_some_and(|t| cv.types.contains(t) || self.def(cv.def).is(*t))
@@ -3264,12 +3264,12 @@ impl Game {
     fn copy_values_with(
         &self,
         id: ObjectId,
-        except: &kiln_cards::ir::CopyExcept,
+        except: &mettle_cards::ir::CopyExcept,
         granter: DefId,
     ) -> Option<crate::layers::CopyValues> {
         let mut cv = self.copiable_values(id)?;
         for w in &except.types {
-            if let Some(t) = kiln_types::CardType::ALL
+            if let Some(t) = mettle_types::CardType::ALL
                 .iter()
                 .find(|t| t.word().eq_ignore_ascii_case(w))
                 && !cv.types.contains(t)
@@ -3278,7 +3278,7 @@ impl Game {
             }
         }
         for w in &except.subtypes {
-            let st = kiln_types::Subtype(w.clone());
+            let st = mettle_types::Subtype(w.clone());
             if !cv.subtypes.contains(&st) {
                 cv.subtypes.push(st);
             }
@@ -3536,7 +3536,7 @@ impl Game {
     /// CR 701.47a: N +1/+1 counters on the Army; if it isn't the subtype, it
     /// becomes that subtype in addition (layer 4, for as long as it exists).
     fn amass_onto(&mut self, army: ObjectId, n: u32, subtype: &str) {
-        self.add_counters(army, kiln_cards::ir::CounterKind::PlusOne, n);
+        self.add_counters(army, mettle_cards::ir::CounterKind::PlusOne, n);
         let has = self
             .chars(army)
             .is_some_and(|c| c.type_line().has_subtype(subtype));
@@ -3781,21 +3781,21 @@ impl Game {
             }
             AfterPick::PutCounters(n) => {
                 for id in picked {
-                    self.add_counters(id, kiln_cards::ir::CounterKind::PlusOne, n);
+                    self.add_counters(id, mettle_cards::ir::CounterKind::PlusOne, n);
                 }
             }
             AfterPick::EnterAsCopy { node: at } => {
                 let pool = Arc::clone(&self.pool);
                 let except = match node(&pool, t.ctx.ability, &at) {
                     Some(Effect::EnterAsCopy { except, .. }) => except.clone(),
-                    _ => kiln_cards::ir::CopyExcept::default(),
+                    _ => mettle_cards::ir::CopyExcept::default(),
                 };
                 let granter = t.ctx.ability.def;
                 let cv = picked
                     .first()
                     .and_then(|id| self.copy_values_with(*id, &except, granter));
                 // Spark Double: counters by the copy's card type (CR 707.9, 614.1c).
-                let extra: Vec<kiln_cards::ir::CounterKind> = cv
+                let extra: Vec<mettle_cards::ir::CounterKind> = cv
                     .as_ref()
                     .map(|cv| {
                         except
@@ -4023,14 +4023,15 @@ impl Game {
                 n <= 0
                     || (self.player(who).life >= n
                         && !self
-                            .has_player_rule(who, kiln_cards::ir::PlayerRuleKind::LifeCantChange))
+                            .has_player_rule(who, mettle_cards::ir::PlayerRuleKind::LifeCantChange))
             }
             CostPart::Tap => self.obj(ctx.source).is_some_and(|o| !o.tapped),
             CostPart::Untap => self.obj(ctx.source).is_some_and(|o| o.tapped),
             CostPart::Loyalty(n) => {
                 *n >= 0
-                    || i64::from(self.counters_on(ctx.source, kiln_cards::ir::CounterKind::Loyalty))
-                        >= i64::from(n.unsigned_abs())
+                    || i64::from(
+                        self.counters_on(ctx.source, mettle_cards::ir::CounterKind::Loyalty),
+                    ) >= i64::from(n.unsigned_abs())
             }
             CostPart::Sacrifice(set) => match set {
                 ObjectSet::ChosenFrom { filter, count, .. } => {
@@ -4135,9 +4136,9 @@ impl Game {
             CostPart::Loyalty(n) => {
                 let k = n.unsigned_abs();
                 if n >= 0 {
-                    self.add_counters(t.ctx.source, kiln_cards::ir::CounterKind::Loyalty, k);
+                    self.add_counters(t.ctx.source, mettle_cards::ir::CounterKind::Loyalty, k);
                 } else {
-                    self.remove_counters(t.ctx.source, kiln_cards::ir::CounterKind::Loyalty, k);
+                    self.remove_counters(t.ctx.source, mettle_cards::ir::CounterKind::Loyalty, k);
                 }
                 Flow::Continue
             }

@@ -7,10 +7,10 @@
 
 use std::collections::BTreeMap;
 
-use kiln_types::{ObjectId, PlayerId};
+use mettle_types::{ObjectId, PlayerId};
 use serde::{Deserialize, Serialize};
 
-use kiln_cards::ir::CounterKind;
+use mettle_cards::ir::CounterKind;
 
 use crate::card::Keywords;
 use crate::decision::DecisionKind;
@@ -67,7 +67,7 @@ impl Game {
                 let Some(c) = self.chars(id) else { continue };
                 if !c
                     .type_line()
-                    .has_supertype(kiln_types::Supertype::Legendary)
+                    .has_supertype(mettle_types::Supertype::Legendary)
                 {
                     continue;
                 }
@@ -135,7 +135,7 @@ impl Game {
         for &id in &self.battlefield {
             if self
                 .chars(id)
-                .is_some_and(|c| c.is(kiln_types::CardType::Planeswalker))
+                .is_some_and(|c| c.is(mettle_types::CardType::Planeswalker))
                 && self.counters_on(id, CounterKind::Loyalty) == 0
             {
                 dying.push((id, false));
