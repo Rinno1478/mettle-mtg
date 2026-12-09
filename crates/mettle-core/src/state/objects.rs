@@ -77,6 +77,10 @@ impl GameObject {
         }
     }
 
+    pub(crate) fn set_card(&mut self, card: DefId) {
+        self.card = card;
+    }
+
     pub(crate) fn set_tapped(&mut self, tapped: bool) {
         self.tapped = tapped;
     }

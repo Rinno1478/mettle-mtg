@@ -38,4 +38,7 @@ pub use state::{
     Knowledge, LossReason, ManaPool, PlayerState, PlayerStatus, StackItem, Step, Target, TurnState,
     ZoneId,
 };
-pub use view::{PlayerView, PublicPlayer, SharedView, VisibleObject};
+pub use view::{
+    DecisionSnapshot, ObjectSnapshot, PlayerView, PublicPlayer, SharedView, StackItemSnapshot,
+    ViewSnapshot, VisibleObject,
+};

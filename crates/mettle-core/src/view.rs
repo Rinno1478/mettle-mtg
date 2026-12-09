@@ -5,13 +5,15 @@
 use std::fmt;
 use std::sync::Arc;
 
+use serde::Serialize;
+
 use crate::decision::PendingDecision;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
-use crate::state::{GameResult, TurnState, ZoneId};
+use crate::state::{GameResult, StackItem, Step, Target, TurnState, ZoneId};
 
 /// What anyone may know of a player.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct PublicPlayer {
     pub id: PlayerId,
     pub in_game: bool,
@@ -32,6 +34,8 @@ pub struct VisibleObject<'g> {
     pub controller: PlayerId,
     pub zone: ZoneId,
     pub tapped: bool,
+    /// CR 120.3e: damage marked on it.
+    pub damage: u32,
 }
 
 /// A player's borrowed window on a game.
@@ -134,12 +138,124 @@ impl<'g> PlayerView<'g> {
             controller: o.controller(),
             zone: game.state().zone_of(id)?,
             tapped: o.tapped(),
+            damage: o.damage(),
         })
     }
 
     pub fn result(&self) -> Option<&'g GameResult> {
         self.game.state().result()
     }
+
+    /// The stack (CR 405), bottom first; it is public.
+    pub fn stack(&self) -> &'g [StackItem] {
+        self.game.state().stack()
+    }
+
+    /// Everything this player may know, owned and comparable (Q52). Hidden
+    /// cards appear only as counts, or as known objects where knowledge says so.
+    pub fn snapshot(&self) -> ViewSnapshot {
+        let game = self.game;
+        let state = game.state();
+        let turn = state.turn();
+        let players = state.seats().filter_map(|p| self.player(p)).collect();
+        let mut zones = Vec::new();
+        for z in game.all_zones() {
+            let objects: Vec<ObjectSnapshot> = state
+                .zone(z)
+                .iter()
+                .filter_map(|id| self.object(*id))
+                .map(|o| ObjectSnapshot {
+                    id: o.id,
+                    name: o.name.to_owned(),
+                    owner: o.owner,
+                    controller: o.controller,
+                    tapped: o.tapped,
+                    damage: o.damage,
+                })
+                .collect();
+            if !objects.is_empty() {
+                zones.push((z, objects));
+            }
+        }
+        let stack = self
+            .stack()
+            .iter()
+            .map(|item| StackItemSnapshot {
+                object: item.object(),
+                name: self
+                    .object(item.object())
+                    .map(|o| o.name.to_owned())
+                    .unwrap_or_default(),
+                controller: item.controller(),
+                targets: item.cast().targets().to_vec(),
+            })
+            .collect();
+        let decision = self.pending().map(|d| DecisionSnapshot {
+            tag: d.kind.tag(),
+            labels: (0..d.option_count())
+                .filter_map(|i| self.option_label(i))
+                .collect(),
+        });
+        ViewSnapshot {
+            me: self.me,
+            turn: turn.number(),
+            step: turn.step(),
+            active: turn.active(),
+            priority: turn.priority(),
+            players,
+            zones,
+            stack,
+            decision,
+        }
+    }
+}
+
+/// An object a snapshot shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ObjectSnapshot {
+    pub id: ObjectId,
+    pub name: String,
+    pub owner: PlayerId,
+    pub controller: PlayerId,
+    pub tapped: bool,
+    pub damage: u32,
+}
+
+/// A spell on the stack as a snapshot shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StackItemSnapshot {
+    pub object: ObjectId,
+    pub name: String,
+    pub controller: PlayerId,
+    pub targets: Vec<Target>,
+}
+
+/// The pending decision's tag and option labels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DecisionSnapshot {
+    pub tag: &'static str,
+    pub labels: Vec<String>,
+}
+
+/// Everything one player may know, owned, comparable and serializable (Q52):
+/// whose view, the turn, step and priority, each player's public counts,
+/// the objects of every zone the player can see (hidden ones only where
+/// their knowledge says so) with their ids, names, controllers, tapped and
+/// damage, the stack items with their targets, and the pending decision's
+/// tag and labels when this player decides it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ViewSnapshot {
+    pub me: PlayerId,
+    pub turn: u32,
+    pub step: Step,
+    pub active: PlayerId,
+    pub priority: Option<PlayerId>,
+    pub players: Vec<PublicPlayer>,
+    /// Each non-empty zone with the objects the viewer can see in it, in
+    /// zone order.
+    pub zones: Vec<(ZoneId, Vec<ObjectSnapshot>)>,
+    pub stack: Vec<StackItemSnapshot>,
+    pub decision: Option<DecisionSnapshot>,
 }
 
 /// An owned, read-only window for one player that can go to another thread:
@@ -227,7 +343,38 @@ impl Game {
         if v.pending().is_some() && self.decider() != Some(me) {
             return Err(format!("{me} sees a decision that is not theirs"));
         }
-        Ok(())
+        self.audit_differential(me, |g| g.view(me).snapshot())
+    }
+
+    /// Q52 (3): `snapshot` must not change when two cards `me` does not know
+    /// swap. Takes the first object `me` does not know (arena order) and the
+    /// first later one with another card, swaps their cards in a fork and
+    /// compares; does nothing if there are no two such objects.
+    pub(crate) fn audit_differential<S: PartialEq + fmt::Debug>(
+        &self,
+        me: PlayerId,
+        snapshot: impl Fn(&Game) -> S,
+    ) -> Result<(), String> {
+        let mut unknown = self
+            .state()
+            .objects()
+            .filter(|(_, o)| !o.knowledge().identity.contains(me));
+        let Some((a, first)) = unknown.next() else {
+            return Ok(());
+        };
+        let Some((b, _)) = unknown.find(|(_, o)| o.card() != first.card()) else {
+            return Ok(());
+        };
+        let mut swapped = self.fork();
+        swapped.state_mut().swap_cards(a, b);
+        let (before, after) = (snapshot(self), snapshot(&swapped));
+        if before == after {
+            Ok(())
+        } else {
+            Err(format!(
+                "{me}'s snapshot depends on the cards of {a} and {b}, which they do not know: {before:?} became {after:?}"
+            ))
+        }
     }
 }
 
@@ -235,7 +382,50 @@ impl Game {
 mod tests {
     use crate::game::Game;
     use crate::ids::PlayerId;
-    use crate::testing::{lands, mixed, setup};
+    use crate::state::{Target, ZoneId};
+    use crate::testing::{
+        BOLT, MOUNTAIN, MURDER, WALL, cast, lands, main_phase, mixed, pass_until_resolved, put,
+        setup, zone_names,
+    };
+
+    const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
+
+    #[test] // CR 400.2, CR 405.1
+    fn everyone_sees_the_stack_and_damage() {
+        let mut g = main_phase(3, vec![MURDER; 20]);
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        cast(&mut g, "Test Bolt", &["Target Test Wall (P2)"]);
+        let stack = g.view(P3).stack();
+        assert_eq!(
+            (
+                stack.len(),
+                stack[0].controller(),
+                stack[0].cast().targets()
+            ),
+            (1, P1, &[Target::Object(wall)][..])
+        );
+        pass_until_resolved(&mut g);
+        assert_eq!(g.view(P3).object(wall).map(|o| o.damage), Some(3));
+        for p in [P1, P2, P3] {
+            g.audit_view(p).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+
+    #[test] // Q52 (3)
+    fn the_differential_audit_catches_a_view_that_depends_on_a_hidden_card() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        // The Bolt is the only hidden card unlike the others, so the audit swaps it.
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        g.audit_differential(P2, |g| g.view(P2).snapshot())
+            .unwrap_or_else(|e| panic!("{e}"));
+        // A snapshot that also names P1's hand depends on cards P2 does not know.
+        let leaky = |g: &Game| (g.view(P2).snapshot(), zone_names(g, ZoneId::Hand(P1)));
+        assert!(g.audit_differential(P2, leaky).is_err());
+    }
 
     #[test]
     fn only_the_decider_sees_the_decision() {

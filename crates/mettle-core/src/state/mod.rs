@@ -236,6 +236,23 @@ impl GameState {
         self.stack.push(item);
     }
 
+    /// Swaps the cards of two objects, nothing else: not their knowledge or
+    /// zones (the differential audit only).
+    pub(crate) fn swap_cards(&mut self, a: ObjectId, b: ObjectId) {
+        let (Some(ca), Some(cb)) = (
+            self.objects.get(a).map(GameObject::card),
+            self.objects.get(b).map(GameObject::card),
+        ) else {
+            return;
+        };
+        if let Some(o) = self.objects.get_mut(a) {
+            o.set_card(cb);
+        }
+        if let Some(o) = self.objects.get_mut(b) {
+            o.set_card(ca);
+        }
+    }
+
     /// Taps or untaps an object.
     pub(crate) fn set_tapped(&mut self, id: ObjectId, tapped: bool) {
         if let Some(o) = self.objects.get_mut(id) {
