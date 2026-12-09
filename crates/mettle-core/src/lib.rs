@@ -26,7 +26,9 @@ pub use card::{
     AbilityRef, AbilitySlot, CardDef, CardInput, CardPool, EngineAbility, FaceDef, FaceInput,
     Layout, ManaAbilityDef, ManaBag, ManaType, Unsupported,
 };
-pub use decision::{Action, Choice, ChoiceError, DecisionKind, PendingDecision};
+pub use decision::{
+    Action, Choice, ChoiceError, DecisionKind, ManaStep, PaymentPlan, PendingDecision,
+};
 pub use events::Event;
 pub use game::Game;
 pub use ids::{DecisionId, DefId, NameId, ObjectId, PlayerId, PlayerSet, TurnId};

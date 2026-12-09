@@ -7,9 +7,10 @@
 
 use mettle_types::CrRef;
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 use thiserror::Error;
 
-use crate::card::AbilityRef;
+use crate::card::{AbilityRef, ManaBag, ManaType};
 use crate::ids::{DecisionId, ObjectId, PlayerId};
 
 /// A player's answer: an option of the named decision.
@@ -31,6 +32,27 @@ pub enum Action {
         source: ObjectId,
         ability: AbilityRef,
     },
+}
+
+/// One way to pay a mana cost (CR 601.2g–h): sources to activate, in order,
+/// then the mana spent from the pool by ManaType index.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PaymentPlan {
+    pub activations: SmallVec<[(ObjectId, AbilityRef, ManaBag); 8]>,
+    pub spend: [u32; 6],
+}
+
+/// One step of paying by hand (CR 601.2g).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ManaStep {
+    /// Activate `source`'s mana ability `ability` for the outcome `bag`.
+    Activate {
+        source: ObjectId,
+        ability: AbilityRef,
+        bag: ManaBag,
+    },
+    /// Spend one mana of this type from the pool.
+    Spend(ManaType),
 }
 
 /// What is being decided, with the legal options.

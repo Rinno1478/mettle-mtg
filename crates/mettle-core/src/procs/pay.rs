@@ -1,0 +1,229 @@
+//! Paying a mana cost (CR 601.2g, CR 601.2h): the sources a player may tap,
+//! paying with a plan, and the steps of paying by hand. The meaning of each
+//! function is the old engine's (`mana.rs:410-454`, `mana.rs:699-727`,
+//! `cast.rs:1409-1453`).
+
+use smallvec::SmallVec;
+
+use crate::card::ManaType;
+use crate::cost::{CostReq, Source, payable};
+use crate::decision::{ManaStep, PaymentPlan};
+use crate::game::Game;
+use crate::ids::PlayerId;
+use crate::state::{PlayerState, ZoneId};
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by plan E2: paying for a spell (CR 601.2g, CR 601.2h)"
+    )
+)]
+impl Game {
+    /// G4: `p`'s untapped permanents with {T}-only mana abilities, battlefield order.
+    /// Each ability is named by its [`crate::AbilityRef`], in definition
+    /// order; the key is (card definition, damage) (decision 11).
+    pub(crate) fn mana_sources(&self, p: PlayerId) -> Vec<Source> {
+        let mut out = Vec::new();
+        for &id in self.state().zone(ZoneId::Battlefield) {
+            let Some(o) = self.state().object(id) else {
+                continue;
+            };
+            if o.controller() != p || o.tapped() {
+                continue;
+            }
+            let Some(c) = self.chars(id) else {
+                continue;
+            };
+            let abilities: SmallVec<[_; 2]> = c
+                .mana_abilities()
+                .iter()
+                .filter(|m| m.tap_only && !m.bags.is_empty())
+                .map(|m| (c.ability(m.slot), m.bags.clone()))
+                .collect();
+            if abilities.is_empty() {
+                continue;
+            }
+            out.push(Source {
+                object: id,
+                abilities,
+                key: (o.card(), o.damage()),
+            });
+        }
+        out
+    }
+
+    /// Activates the plan's sources in order, then spends from the pool.
+    pub(crate) fn pay_with_plan(&mut self, p: PlayerId, plan: &PaymentPlan) {
+        for &(source, ability, bag) in &plan.activations {
+            self.activate_mana(source, ability, Some(bag));
+        }
+        self.state_mut().player_mut(p).spend_mana(plan.spend);
+    }
+
+    /// Manual steps that keep `remaining` payable (cast.rs:1410-1453): Spend for
+    /// each type in the pool, W U B R G C order, then Activate for each source,
+    /// ability and outcome.
+    pub(crate) fn manual_steps(&self, p: PlayerId, remaining: &CostReq) -> Vec<ManaStep> {
+        let pool = self
+            .state()
+            .player(p)
+            .map(PlayerState::mana_pool)
+            .unwrap_or_default();
+        let sources = self.mana_sources(p);
+        let mut steps = Vec::new();
+        for m in ManaType::ALL {
+            if pool.get(m) == 0 {
+                continue;
+            }
+            let mut rem = *remaining;
+            if !rem.pay_one(m) {
+                continue;
+            }
+            let mut p2 = pool;
+            p2.0[m.index()] -= 1;
+            if payable(&rem, &p2, &sources) {
+                steps.push(ManaStep::Spend(m));
+            }
+        }
+        for (i, s) in sources.iter().enumerate() {
+            let rest: Vec<Source> = sources
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, x)| x.clone())
+                .collect();
+            for (ability, bags) in &s.abilities {
+                for bag in bags {
+                    let mut p2 = pool;
+                    for m in ManaType::ALL {
+                        p2.0[m.index()] += u32::from(bag[m.index()]);
+                    }
+                    if payable(remaining, &p2, &rest) {
+                        steps.push(ManaStep::Activate {
+                            source: s.object,
+                            ability: *ability,
+                            bag: *bag,
+                        });
+                    }
+                }
+            }
+        }
+        steps
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::card::ManaType;
+    use crate::cost::{CostReq, enumerate_plans};
+    use crate::decision::ManaStep;
+    use crate::events::Event;
+    use crate::game::Game;
+    use crate::ids::{ObjectId, PlayerId};
+    use crate::state::{GameObject, ManaPool, PlayerState, ZoneId};
+    use crate::testing::{FOREST, MOUNTAIN, MURDER, SWAMP, WALL, WASTES, main_phase, put};
+
+    const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+
+    /// The step's label as Task 7 shows it (G10).
+    fn names(g: &Game, steps: &[ManaStep]) -> Vec<String> {
+        steps
+            .iter()
+            .map(|s| match *s {
+                ManaStep::Spend(m) => format!("Spend {}", m.symbol()),
+                ManaStep::Activate { source, bag, .. } => {
+                    let name = g.chars(source).map_or("?", |c| c.name());
+                    let mana: String = ManaType::ALL
+                        .iter()
+                        .flat_map(|t| std::iter::repeat_n(t.symbol(), usize::from(bag[t.index()])))
+                        .collect();
+                    format!("Tap {name} for {mana}")
+                }
+            })
+            .collect()
+    }
+
+    #[test] // CR 605.3a
+    fn sources_are_untapped_lands_of_the_player_in_battlefield_order() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let m = put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        put(&mut g, FOREST, P2, ZoneId::Battlefield);
+        put(&mut g, WALL, P1, ZoneId::Battlefield);
+        let s = put(&mut g, SWAMP, P1, ZoneId::Battlefield);
+        let tapped = put(&mut g, WASTES, P1, ZoneId::Battlefield);
+        g.state_mut().set_tapped(tapped, true);
+        let objects: Vec<ObjectId> = g.mana_sources(P1).iter().map(|s| s.object).collect();
+        assert_eq!(objects, vec![m, s]);
+    }
+
+    #[test] // CR 601.2g, CR 601.2h: the sources in order, then the pool
+    fn paying_with_a_plan_taps_its_sources_then_spends_from_the_pool() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let [a, b, c] =
+            [SWAMP, SWAMP, MOUNTAIN].map(|card| put(&mut g, card, P1, ZoneId::Battlefield));
+        g.state_mut().player_mut(P1).add_mana([0, 0, 0, 0, 1, 0]);
+        let pool = |g: &Game| g.state().player(P1).map(PlayerState::mana_pool);
+        let left = CostReq::from_cost(&"{1}{B}{B}".parse().unwrap_or_default())
+            .unwrap_or_else(|| panic!("plain cost"));
+        let plans = enumerate_plans(&left, &pool(&g).unwrap_or_default(), &g.mana_sources(P1));
+        // The old engine's order: tap all three and keep {G}; or two Swamps and {G}.
+        let tapped: Vec<Vec<ObjectId>> = plans
+            .iter()
+            .map(|p| p.activations.iter().map(|x| x.0).collect())
+            .collect();
+        assert_eq!(tapped, vec![vec![a, b, c], vec![a, b]]);
+        assert_eq!(plans[0].spend, [0, 0, 2, 1, 0, 0]);
+        assert_eq!(plans[1].spend, [0, 0, 2, 0, 1, 0]);
+        let before = g.events().len();
+        g.pay_with_plan(P1, &plans[1]);
+        assert_eq!(pool(&g), Some(ManaPool::default()));
+        let is_tapped = |id| g.state().object(id).is_some_and(GameObject::tapped);
+        assert!(is_tapped(a) && is_tapped(b) && !is_tapped(c));
+        let black = Event::ManaAdded {
+            player: P1,
+            mana: [0, 0, 1, 0, 0, 0],
+        };
+        assert_eq!(
+            g.events()[before..],
+            [
+                Event::Tapped { object: a },
+                black.clone(),
+                Event::Tapped { object: b },
+                black,
+            ]
+        );
+    }
+
+    #[test] // CR 601.2g: only steps that keep the payment completable
+    fn manual_steps_keep_the_payment_possible() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        for card in [SWAMP, SWAMP, MOUNTAIN] {
+            put(&mut g, card, P1, ZoneId::Battlefield);
+        }
+        g.state_mut().player_mut(P1).add_mana([0, 0, 0, 0, 1, 0]);
+        let mut left = CostReq::from_cost(&"{1}{B}{B}".parse().unwrap_or_default())
+            .unwrap_or_else(|| panic!("plain cost"));
+        let steps = g.manual_steps(P1, &left);
+        assert_eq!(
+            names(&g, &steps),
+            [
+                "Spend {G}",
+                "Tap Test Swamp for {B}",
+                "Tap Test Swamp for {B}",
+                "Tap Test Mountain for {R}"
+            ]
+        );
+        left.pay_one(ManaType::Green);
+        g.state_mut().player_mut(P1).spend_mana([0, 0, 0, 0, 1, 0]);
+        assert_eq!(names(&g, &g.manual_steps(P1, &left)).len(), 3);
+        let mountain = g.mana_sources(P1)[2].clone();
+        g.activate_mana(mountain.object, mountain.abilities[0].0, None);
+        // {R} can pay neither {B}: no Spend step; the two Swamps remain.
+        assert_eq!(
+            names(&g, &g.manual_steps(P1, &left)),
+            ["Tap Test Swamp for {B}", "Tap Test Swamp for {B}"]
+        );
+    }
+}

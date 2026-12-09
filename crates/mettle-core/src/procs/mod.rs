@@ -6,6 +6,7 @@ mod cleanup;
 mod ending;
 mod mana;
 mod mulligan;
+mod pay;
 mod priority;
 mod sba;
 mod setup;
