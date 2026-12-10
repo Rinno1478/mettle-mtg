@@ -111,6 +111,12 @@ pub enum DecisionKind {
         remaining: u32,
         cards: Vec<ObjectId>,
     },
+    /// CR 700.2a, CR 601.2b: the next mode of modal `spell`; `None`
+    /// (option 0, "No more modes") only once enough modes are chosen (H13).
+    ChooseMode {
+        spell: ObjectId,
+        modes: Vec<Option<u8>>,
+    },
     /// CR 601.2c: a target for slot `slot` of `spell`; `None` (option 0) only
     /// once the slot needs no more.
     ChooseTarget {
@@ -163,6 +169,7 @@ impl DecisionKind {
             DecisionKind::BottomCard { .. } => "BottomCard",
             DecisionKind::Priority { .. } => "Priority",
             DecisionKind::Discard { .. } => "Discard",
+            DecisionKind::ChooseMode { .. } => "ChooseMode",
             DecisionKind::ChooseTarget { .. } => "ChooseTarget",
             DecisionKind::PayMana { .. } => "PayMana",
             DecisionKind::ManaStep { .. } => "ManaStep",
@@ -192,6 +199,7 @@ impl PendingDecision {
                 cards.len()
             }
             DecisionKind::Priority { actions } => actions.len(),
+            DecisionKind::ChooseMode { modes, .. } => modes.len(),
             DecisionKind::ChooseTarget { targets, .. } => targets.len(),
             // The last option pays by hand.
             DecisionKind::PayMana { plans, .. } => plans.len() + 1,
@@ -204,12 +212,13 @@ impl PendingDecision {
     }
 
     /// Whether option 0 declines: keeping a hand, passing priority, choosing
-    /// no more targets or cards, or saying no.
+    /// no more modes, targets or cards, or saying no.
     pub fn has_decline(&self) -> bool {
         match &self.kind {
             DecisionKind::Mulligan { .. }
             | DecisionKind::Priority { .. }
             | DecisionKind::Optional { .. } => true,
+            DecisionKind::ChooseMode { modes, .. } => modes.first() == Some(&None),
             DecisionKind::ChooseTarget { targets, .. } => targets.first() == Some(&None),
             DecisionKind::ChooseCard { cards, .. } => cards.first() == Some(&None),
             DecisionKind::BottomCard { .. }
@@ -292,6 +301,24 @@ mod tests {
                 "Discard",
                 9,
                 false,
+            ),
+            (
+                DecisionKind::ChooseMode {
+                    spell: id,
+                    modes: vec![Some(0), Some(2)],
+                },
+                "ChooseMode",
+                2,
+                false,
+            ),
+            (
+                DecisionKind::ChooseMode {
+                    spell: id,
+                    modes: vec![None, Some(1)],
+                },
+                "ChooseMode",
+                2,
+                true,
             ),
             (
                 DecisionKind::ChooseTarget {

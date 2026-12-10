@@ -3,8 +3,10 @@
 mod common;
 
 use common::*;
+use mettle_cards::ir::{self, Ability};
 use mettle_core::{
-    DecisionKind, Game, GameLimits, GameObject, ManaPool, PlayerState, Step, ZoneId,
+    CardInput, DecisionKind, DefId, Game, GameLimits, GameObject, ManaPool, OptionalKind,
+    PlayerState, Step, ZoneId,
 };
 
 #[test]
@@ -194,9 +196,66 @@ fn state_hash_in_the_middle_of_a_manual_payment_is_pinned() {
     assert_eq!(g.state_hash(), PINNED_MID_PAYMENT);
 }
 
+#[test]
+fn state_hash_with_an_effect_question_pending_is_pinned() {
+    // P1 opens with exactly Test Island and Test Maybe ("You may draw a
+    // card."), plays the land in turn 1's main phase and casts Maybe
+    // (CR 601.2); both players pass, and as it resolves P1 is asked whether
+    // to draw (CR 608.2d): the effect task, its frames and its context are
+    // hashed, with the spell still on the stack.
+    let mut s = setup(
+        vec![vec![ISLAND, MAYBE], vec![PLAINS; 4]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    s.rules.starting_hand_size = 2;
+    let mut g = Game::new(spells_with(vec![maybe()]), &s).unwrap_or_else(|e| panic!("{e}"));
+    until(&mut g, priority_in(Step::PrecombatMain, 1));
+    choose_label(&mut g, "Play Test Island");
+    choose_label(&mut g, "Cast Test Maybe");
+    choose_label(&mut g, "Pay with Test Island");
+    choose_label(&mut g, "Pass");
+    choose_label(&mut g, "Pass");
+    let d = g.pending().unwrap_or_else(|| panic!("over"));
+    assert_eq!(d.player, P1);
+    assert!(
+        matches!(
+            d.kind,
+            DecisionKind::Optional {
+                kind: OptionalKind::May,
+                ..
+            }
+        ),
+        "{d:?}"
+    );
+    assert_eq!(g.state().stack().len(), 1);
+    assert_eq!(g.state_hash(), PINNED_AT_MAY);
+}
+
+/// Test Maybe (`{U}` instant, "You may draw a card."), after the nine cards
+/// of `spells`.
+const MAYBE: DefId = DefId(9);
+
+fn maybe() -> CardInput {
+    let effect = ir::Effect::May(Box::new(ir::Effect::Draw {
+        who: ir::PlayerRef::You,
+        amount: ir::Quantity::Fixed(1),
+    }));
+    let spell = Ability::Spell(ir::SpellAbility {
+        targets: Vec::new(),
+        effect,
+        alternative_costs: Vec::new(),
+        additional_costs: Vec::new(),
+        per_extra_target: Vec::new(),
+        cost_reduction: None,
+    });
+    spell_card("Test Maybe", "{U}", "Instant", None, vec![spell])
+}
+
+const PINNED_AT_MAY: u64 = 14_186_607_559_629_149_450;
 const PINNED_WITH_ACTIONS: u64 = 4_327_565_109_375_815_584;
-const PINNED_WITH_STACK: u64 = 5_017_500_548_896_255_261;
-const PINNED_MID_PAYMENT: u64 = 1_185_302_458_434_952_228;
+const PINNED_WITH_STACK: u64 = 1_417_593_289_766_028_733;
+const PINNED_MID_PAYMENT: u64 = 2_483_467_048_936_466_476;
 const PINNED_AFTER_CONCESSION: u64 = 14_653_169_849_966_707_925;
 const PINNED_AT_DISCARD: u64 = 5_537_173_547_440_318_067;
 const PINNED_WITH_MANA: u64 = 5_780_668_186_273_530_907;

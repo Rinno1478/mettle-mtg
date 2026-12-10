@@ -57,6 +57,11 @@ impl Game {
                     format!("{verb} {} for {what}", self.name_of(source))
                 }
             },
+            // H16: modes count from 1.
+            DecisionKind::ChooseMode { modes, .. } => match modes[i] {
+                None => "No more modes".to_owned(),
+                Some(m) => format!("Mode {}", u16::from(m) + 1),
+            },
             DecisionKind::ChooseTarget { targets, .. } => match targets[i] {
                 None => "No more targets".to_owned(),
                 Some(Target::Player(p)) => format!("Target {p}"),
@@ -277,6 +282,22 @@ mod tests {
             );
             assert_eq!(g.option_labels(), labels, "{kind:?}");
         }
+    }
+
+    #[test] // H16, CR 700.2a
+    fn mode_labels_count_from_one_and_decline_first() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Stack);
+        g.decide(
+            P1,
+            DecisionKind::ChooseMode {
+                spell: bolt,
+                modes: vec![None, Some(0), Some(2)],
+            },
+            cr::MODES,
+            Task::BeginTurn,
+        );
+        assert_eq!(g.option_labels(), ["No more modes", "Mode 1", "Mode 3"]);
     }
 
     #[test] // H16, CR 106.4

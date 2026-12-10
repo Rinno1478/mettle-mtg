@@ -2,14 +2,53 @@
 //! target is still legal (CR 608.2b). One judge for both.
 
 use mettle_types::CardType;
+use smallvec::SmallVec;
 
 use crate::card::filter::{TargetKind, TargetSpec};
-use crate::card::type_bit;
+use crate::card::{SpellDef, type_bit};
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::state::{StackItem, Target, ZoneId};
 
+/// Whether a mode with target mask `mask` (`SpellDef::mode_masks`) uses
+/// target slot `slot`.
+pub(crate) fn uses_slot(mask: u32, slot: usize) -> bool {
+    u32::try_from(slot)
+        .ok()
+        .and_then(|s| 1u32.checked_shl(s))
+        .is_some_and(|bit| mask & bit != 0)
+}
+
 impl Game {
+    /// H13, CR 700.2a: the modes of `spell` that can be chosen, ascending.
+    /// A mode is usable when each target slot it uses has a legal target
+    /// for `you` (`casting` as in [`Game::legal_targets`]). Empty unless the
+    /// spell is modal.
+    pub(crate) fn usable_modes(
+        &self,
+        spell: &SpellDef,
+        you: PlayerId,
+        casting: Option<ObjectId>,
+    ) -> Vec<u8> {
+        let has_target: SmallVec<[bool; 2]> = spell
+            .targets
+            .iter()
+            .map(|spec| !self.legal_targets(spec, you, casting).is_empty())
+            .collect();
+        spell
+            .mode_masks
+            .iter()
+            .enumerate()
+            .filter(|&(_, &mask)| {
+                has_target
+                    .iter()
+                    .enumerate()
+                    .all(|(slot, &ok)| ok || !uses_slot(mask, slot))
+            })
+            .filter_map(|(m, _)| u8::try_from(m).ok())
+            .collect()
+    }
+
     /// The candidates for one target slot (CR 601.2c). G11: players in the
     /// game in seat order, then permanents in battlefield order. A spell
     /// slot takes the spells on the stack from the top (H14), but not

@@ -18,6 +18,8 @@ pub(crate) const PAY_MANA: CrRef = CrRef::from_parts(601, Some(2), Some('h'));
 pub(crate) const MANA_STEP: CrRef = CrRef::from_parts(601, Some(2), Some('g'));
 /// CR 608.2d: a choice an effect offers while it resolves.
 pub(crate) const RESOLUTION_CHOICE: CrRef = CrRef::from_parts(608, Some(2), Some('d'));
+/// CR 700.2a: choosing the modes of a modal spell as it is cast.
+pub(crate) const MODES: CrRef = CrRef::from_parts(700, Some(2), Some('a'));
 /// CR 701.23a: finding a card while searching.
 pub(crate) const SEARCH: CrRef = CrRef::from_parts(701, Some(23), Some('a'));
 /// CR 701.9a: choosing a card to discard.
@@ -42,6 +44,7 @@ mod tests {
             (PAY_MANA, "601.2h"),
             (MANA_STEP, "601.2g"),
             (RESOLUTION_CHOICE, "608.2d"),
+            (MODES, "700.2a"),
             (SEARCH, "701.23a"),
             (DISCARD, "701.9a"),
             (SACRIFICE, "701.21a"),

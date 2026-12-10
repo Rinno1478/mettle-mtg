@@ -263,8 +263,9 @@ impl DecisionSnapshot {
                     .collect(),
             },
             // The tag, labels and rule tell it apart; plan E3a Task 11
-            // snapshots the effect decisions' details.
-            K::Optional { .. }
+            // snapshots the effect and mode decisions' details.
+            K::ChooseMode { .. }
+            | K::Optional { .. }
             | K::ChooseCard { .. }
             | K::ChooseName { .. }
             | K::ChooseMana { .. } => DecisionDetail::Other,

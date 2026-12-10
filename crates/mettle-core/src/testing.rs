@@ -369,6 +369,35 @@ const TEST_ONLY_YAML: &str = r#"
             payer: { target: 0 }
             cost: [{ mana: "{1}" }]
             effect: { draw: { who: you, amount: 2 } }
+
+- name: Test Duo
+  cost: "{B}"
+  types: Instant
+  abilities:
+    - spell:
+        targets: [{ what: { object: { types: [creature] } } }, { what: { object: { types: [creature] } } }]
+        effect:
+          modal:
+            min: 2
+            max: 2
+            modes:
+              - destroy: { one: { target: 0 } }
+              - deal_damage: { to: { target: 1 }, amount: 2 }
+              - gain_life: { who: you, amount: 3 }
+
+- name: Test Split
+  cost: "{R}"
+  types: Instant
+  abilities:
+    - spell:
+        targets: [{ what: { object: { types: [creature] } } }, { what: { player: any } }]
+        effect:
+          modal:
+            min: 2
+            max: 2
+            modes:
+              - destroy: { one: { target: 0 } }
+              - deal_damage: { to: { target: 1 }, amount: 1 }
 "#;
 
 fn test_only_cards() -> Vec<CardInput> {

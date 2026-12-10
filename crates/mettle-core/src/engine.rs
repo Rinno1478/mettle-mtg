@@ -82,9 +82,12 @@ pub(crate) struct CastTask {
     pub(crate) stage: CastStage,
 }
 
-/// The stages of casting a spell, in order (CR 601.2c–i).
+/// The stages of casting a spell, in order (CR 601.2b–i).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum CastStage {
+    /// CR 601.2b, CR 700.2a: a modal spell's modes, one per decision until
+    /// no more are chosen (H13, decided 12); other spells skip it.
+    Modes,
     /// CR 601.2c: target slot `slot` and the slots after it.
     Targets { slot: u8 },
     /// CR 601.2f–h: the total cost is the mana cost; pay it.

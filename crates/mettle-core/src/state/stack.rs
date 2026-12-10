@@ -16,13 +16,14 @@ pub enum Target {
     Object(ObjectId),
 }
 
-/// What was chosen as a spell was cast (design §5.2); plan E3 adds costs, X, modes.
+/// What was chosen as a spell was cast (design §5.2); plan E3b adds costs and X.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CastInfo {
     from: ZoneId,
     face: u8,
     targets: SmallVec<[Target; 1]>,
     slots: SmallVec<[u8; 1]>,
+    modes: SmallVec<[u8; 2]>,
 }
 
 impl CastInfo {
@@ -33,6 +34,7 @@ impl CastInfo {
             face,
             targets: SmallVec::new(),
             slots: SmallVec::new(),
+            modes: SmallVec::new(),
         }
     }
 
@@ -57,6 +59,18 @@ impl CastInfo {
     pub(crate) fn add_target(&mut self, target: Target, slot: u8) {
         self.targets.push(target);
         self.slots.push(slot);
+    }
+
+    /// The chosen modes, ascending (CR 700.2a).
+    pub fn modes(&self) -> &[u8] {
+        &self.modes
+    }
+
+    /// Adds mode `m`, keeping the modes ascending: they run in printed order
+    /// whatever order they were chosen in (CR 700.2a, H13).
+    pub(crate) fn add_mode(&mut self, m: u8) {
+        let at = self.modes.partition_point(|&x| x < m);
+        self.modes.insert(at, m);
     }
 }
 
@@ -155,6 +169,16 @@ mod tests {
             (ZoneId::Hand(P2), 0, &[Target::Player(P3)][..], &[0][..])
         );
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 700.2a
+    fn modes_are_kept_ascending_whatever_order_they_are_chosen_in() {
+        let mut cast = CastInfo::new(ZoneId::Hand(P2), 0);
+        assert!(cast.modes().is_empty());
+        for m in [2, 0, 1] {
+            cast.add_mode(m);
+        }
+        assert_eq!(cast.modes(), [0, 1, 2]);
     }
 
     #[test] // CR 800.4a

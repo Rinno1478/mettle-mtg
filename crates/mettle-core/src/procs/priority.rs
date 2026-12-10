@@ -35,6 +35,10 @@ pub(crate) enum Refusal {
     Face,
     /// CR 601.2c: target slot `slot` has no legal target.
     NoLegalTarget { slot: u8 },
+    /// CR 700.2a: fewer usable modes than the minimum. A mode is usable when
+    /// each of its target slots has a legal target (H13); a modal spell's
+    /// slots are judged only through its modes.
+    NotEnoughModes,
     /// CR 202.1b, CR 118.6: a card with no mana cost has an unpayable cost.
     NoManaCost,
     /// CR 601.2h, CR 118.3: the mana pool and the mana sources can't pay the cost.

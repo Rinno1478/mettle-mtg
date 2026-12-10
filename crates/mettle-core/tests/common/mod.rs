@@ -154,7 +154,7 @@ pub fn priority_in(step: Step, turn: u32) -> impl Fn(&Game) -> bool {
 }
 
 /// A spell or creature face with a mana cost (colors from the cost, CR 202.2).
-fn spell_card(
+pub fn spell_card(
     name: &str,
     cost: &str,
     type_line: &str,
@@ -200,6 +200,11 @@ fn damage_any(n: i64) -> Ability {
 /// instant, 3 damage to any target) and Test Blast (`{2}{R}` sorcery, 5
 /// damage to any target): DefId 0 to 8, the old engine's `test_set` prefix.
 pub fn spells() -> Arc<CardPool> {
+    spells_with(Vec::new())
+}
+
+/// [`spells`], then `extra` (DefId 9 on).
+pub fn spells_with(extra: Vec<CardInput>) -> Arc<CardPool> {
     let mut inputs: Vec<CardInput> = ["Plains", "Island", "Swamp", "Mountain", "Forest"]
         .iter()
         .map(|s| {
@@ -232,6 +237,7 @@ pub fn spells() -> Arc<CardPool> {
         None,
         vec![damage_any(5)],
     ));
+    inputs.extend(extra);
     Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
 }
 

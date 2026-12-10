@@ -1,10 +1,12 @@
 //! Casting a spell (CR 601.2): whether a card can be cast (G2), the casting
-//! procedure, a task of stages (targets, payment, cast; G3), paying by hand,
-//! and reversing a cast that can't be completed (KD-2, CR 733.1). The order
-//! of the decisions and of their options is the old engine's (`cast.rs`).
+//! procedure, a task of stages (modes, targets, payment, cast; G3, H13),
+//! paying by hand, and reversing a cast that can't be completed (KD-2,
+//! decided 12, CR 733.1). The order of the decisions and of their options is
+//! the old engine's (`cast.rs`).
 
 use mettle_types::CardType;
 
+use crate::card::effect::Eff;
 use crate::cost::{CostReq, enumerate_plans, payable};
 use crate::cr;
 use crate::decision::{DecisionKind, ManaStep, PendingDecision};
@@ -13,6 +15,7 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::priority::Refusal;
+use crate::procs::targets::uses_slot;
 use crate::procs::{MoveCause, MoveRequest};
 use crate::state::{GameObject, ZoneId};
 
@@ -47,17 +50,22 @@ impl Game {
         if !c.has_type(CardType::Instant) && !self.sorcery_timing(p) {
             refusals.push(Refusal::SorceryTiming);
         }
-        for (slot, spec) in c
-            .spell()
-            .map_or(&[][..], |s| &s.targets[..])
-            .iter()
-            .enumerate()
-        {
-            // The card is in hand, so it isn't a spell that could target
-            // itself (CR 115.5).
-            if self.legal_targets(spec, p, None).is_empty() {
-                let slot = u8::try_from(slot).unwrap_or(u8::MAX);
-                refusals.push(Refusal::NoLegalTarget { slot });
+        // The card is in hand, so it isn't a spell that could target itself
+        // (CR 115.5).
+        if let Some(spell) = c.spell() {
+            if let Eff::Modal { min, .. } = spell.effect {
+                // H13, CR 700.2a: enough usable modes; the slots count only
+                // through the modes that use them (CR 601.2c).
+                if self.usable_modes(spell, p, None).len() < usize::from(min) {
+                    refusals.push(Refusal::NotEnoughModes);
+                }
+            } else {
+                for (slot, spec) in spell.targets.iter().enumerate() {
+                    if self.legal_targets(spec, p, None).is_empty() {
+                        let slot = u8::try_from(slot).unwrap_or(u8::MAX);
+                        refusals.push(Refusal::NoLegalTarget { slot });
+                    }
+                }
             }
         }
         // The costly check last, and only if nothing else refused the cast.
@@ -84,7 +92,7 @@ impl Game {
         self.push_task(Task::Cast(CastTask {
             spell,
             caster: p,
-            stage: CastStage::Targets { slot: 0 },
+            stage: CastStage::Modes,
         }));
     }
 
@@ -96,19 +104,79 @@ impl Game {
             return;
         };
         match t.stage {
+            // H13, CR 601.2b, CR 700.2a: one mode per decision, asked again
+            // after each.
+            CastStage::Modes => {
+                let spell = self.chars(t.spell).and_then(|c| c.spell());
+                let modal = spell.and_then(|s| match s.effect {
+                    Eff::Modal { min, max, .. } => Some((min, max, s)),
+                    _ => None,
+                });
+                let Some((min, max, spell)) = modal else {
+                    return self.push_task(Task::Cast(CastTask {
+                        stage: CastStage::Targets { slot: 0 },
+                        ..t
+                    }));
+                };
+                // "No more modes" first once enough are chosen; then, below
+                // the most, the usable modes not chosen yet (CR 700.2d).
+                let chosen = item.cast().modes();
+                let mut modes: Vec<Option<u8>> = Vec::new();
+                if chosen.len() >= usize::from(min) {
+                    modes.push(None);
+                }
+                if chosen.len() < usize::from(max) {
+                    let usable = self.usable_modes(spell, t.caster, Some(t.spell));
+                    modes.extend(usable.into_iter().filter(|m| !chosen.contains(m)).map(Some));
+                }
+                if modes.is_empty() {
+                    // Decided 12: too few modes can be chosen. Castability
+                    // guaranteed enough, so only a concession (a mode's
+                    // targets left with the player) gets here; the old
+                    // engine goes on with too few, mettle-core reverses the
+                    // cast (CR 733.1).
+                    return self.rewind_cast(t.spell, t.caster);
+                }
+                if modes.iter().all(Option::is_none) {
+                    // Nothing to choose but "No more modes": not asked.
+                    return self.push_task(Task::Cast(CastTask {
+                        stage: CastStage::Targets { slot: 0 },
+                        ..t
+                    }));
+                }
+                self.decide(
+                    t.caster,
+                    DecisionKind::ChooseMode {
+                        spell: t.spell,
+                        modes,
+                    },
+                    cr::MODES,
+                    Task::Cast(t),
+                );
+            }
             CastStage::Targets { slot } => {
-                let spec = self
-                    .chars(t.spell)
-                    .and_then(|c| c.spell())
-                    .and_then(|s| s.targets.get(usize::from(slot)).cloned());
-                let Some(spec) = spec else {
+                let modes = item.cast().modes();
+                let spec = self.chars(t.spell).and_then(|c| c.spell()).and_then(|s| {
+                    let spec = s.targets.get(usize::from(slot))?;
+                    // CR 601.2c: a modal spell requires only the targets of
+                    // its chosen modes (H13).
+                    let required = s.mode_masks.is_empty()
+                        || modes.iter().any(|&m| {
+                            s.mode_masks
+                                .get(usize::from(m))
+                                .is_some_and(|&mask| uses_slot(mask, usize::from(slot)))
+                        });
+                    Some((spec.clone(), required))
+                });
+                let Some((spec, required)) = spec else {
                     return self.push_task(Task::Cast(CastTask {
                         stage: CastStage::Pay,
                         ..t
                     }));
                 };
-                // Each slot takes exactly one target in E2 ("up to" is plan E3).
-                if item.cast().slots().contains(&slot) {
+                // Each slot takes exactly one target in E3a ("up to" is plan
+                // E3b).
+                if !required || item.cast().slots().contains(&slot) {
                     return self.push_task(Task::Cast(CastTask {
                         stage: CastStage::Targets { slot: slot + 1 },
                         ..t
@@ -174,9 +242,22 @@ impl Game {
         }
     }
 
-    /// The caster's answer to a target or payment decision.
+    /// The caster's answer to a mode, target or payment decision.
     pub(crate) fn cast_answer(&mut self, t: CastTask, decision: PendingDecision, option: usize) {
         match decision.kind {
+            DecisionKind::ChooseMode { modes, .. } => match modes[option] {
+                None => self.push_task(Task::Cast(CastTask {
+                    stage: CastStage::Targets { slot: 0 },
+                    ..t
+                })),
+                Some(m) => {
+                    if let Some(item) = self.state_mut().stack_item_mut(t.spell) {
+                        item.cast_mut().add_mode(m);
+                    }
+                    // The same stage again: another mode, or no more.
+                    self.push_task(Task::Cast(t));
+                }
+            },
             DecisionKind::ChooseTarget { slot, targets, .. } => match targets[option] {
                 None => self.push_task(Task::Cast(CastTask {
                     stage: CastStage::Targets { slot: slot + 1 },
@@ -267,10 +348,10 @@ impl Game {
         }
     }
 
-    /// KD-2, CR 733.1: a cast that can't be completed is reversed: the spell
-    /// returns to the top of the zone it was cast from, and the procedure
-    /// ends. Mana already spent stays spent (it is paid in the last stage, so
-    /// only a manual payment under way has spent any).
+    /// KD-2, decided 12, CR 733.1: a cast that can't be completed is
+    /// reversed: the spell returns to the top of the zone it was cast from,
+    /// and the procedure ends. Mana already spent stays spent (it is paid in
+    /// the last stage, so only a manual payment under way has spent any).
     fn rewind_cast(&mut self, spell: ObjectId, caster: PlayerId) {
         // The spell left the stack: its caster left the game (CR 800.4a).
         let Some(from) = self
@@ -308,8 +389,8 @@ mod tests {
     use crate::state::{GameObject, Target, ZoneId};
     use crate::testing::{
         BLAST, BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, SWAMP, WALL, card,
-        choose, destroy_creature, draw, land, main_phase, main_phase_in, pass_until, put,
-        spells_with, zone_names,
+        cast, choose, def, destroy_creature, draw, e3, extra, extra_def, land, main_phase,
+        main_phase_in, pass_until, pass_until_resolved, put, spells_with, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -682,6 +763,192 @@ mod tests {
                 }
             ),
             [Refusal::SorceryTiming, Refusal::NoLegalTarget { slot: 0 }]
+        );
+    }
+
+    fn hand_size(g: &Game, p: PlayerId) -> usize {
+        g.state().zone(ZoneId::Hand(p)).len()
+    }
+
+    /// Two players with 20 Murders each; P1 has `card` (of the E3a pool) in
+    /// hand, `lands` in play, and P2 has `walls` Test Walls in play.
+    fn modal_game(card: &str, lands: &[DefId], walls: usize) -> Game {
+        let mut g = main_phase_in(e3(), 2, vec![MURDER; 20]);
+        put(&mut g, def(card), P1, ZoneId::Hand(P1));
+        for &land in lands {
+            put(&mut g, land, P1, ZoneId::Battlefield);
+        }
+        for _ in 0..walls {
+            put(&mut g, WALL, P2, ZoneId::Battlefield);
+        }
+        g
+    }
+
+    #[test] // H13, CR 700.2a, CR 601.2b, CR 601.2c
+    fn charm_asks_one_mode_and_skips_the_unused_target() {
+        let mut g = modal_game("Test Charm", &[MOUNTAIN], 0);
+        choose(&mut g, "Cast Test Charm");
+        let d = g.pending().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (d.kind.tag(), d.player, d.cr.to_string()),
+            ("ChooseMode", P1, "700.2a".to_owned())
+        );
+        assert_eq!(g.option_labels(), ["Mode 1", "Mode 2"]);
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        // One mode is the most; Mode 2 (draw a card) has no target.
+        choose(&mut g, "Mode 2");
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("PayMana"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        let before = hand_size(&g, P1);
+        pass_until_resolved(&mut g);
+        assert_eq!(hand_size(&g, P1), before + 1);
+        // Mode 1 (2 damage to any target) asks its target.
+        let mut g = modal_game("Test Charm", &[MOUNTAIN], 0);
+        choose(&mut g, "Cast Test Charm");
+        choose(&mut g, "Mode 1");
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("ChooseTarget"));
+        assert_eq!(g.option_labels(), ["Target P1", "Target P2"]);
+    }
+
+    #[test] // H13, CR 700.2a, CR 601.2c
+    fn command_chooses_two_modes_in_any_order() {
+        let mut g = modal_game("Test Command", &[SWAMP; 3], 1);
+        choose(&mut g, "Cast Test Command");
+        assert_eq!(g.option_labels(), ["Mode 1", "Mode 2", "Mode 3"]);
+        choose(&mut g, "Mode 3");
+        // One chosen of at least two: no "No more modes" yet.
+        assert_eq!(g.option_labels(), ["Mode 1", "Mode 2"]);
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        choose(&mut g, "Mode 1");
+        // Two is the most, so nothing more is asked; Mode 1's target is next.
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("ChooseTarget"));
+        assert_eq!(g.option_labels(), ["Target Test Wall (P2)"]);
+        assert_eq!(g.state().stack()[0].cast().modes(), [0, 2]);
+        choose(&mut g, "Target Test Wall (P2)");
+        // Mode 2's player slot is not asked.
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("PayMana"));
+    }
+
+    #[test] // H13, CR 700.2a
+    fn a_mode_without_a_legal_target_is_not_offered() {
+        let mut g = modal_game("Test Command", &[SWAMP; 3], 0);
+        choose(&mut g, "Cast Test Command");
+        assert_eq!(g.option_labels(), ["Mode 2", "Mode 3"]);
+    }
+
+    #[test] // H13, CR 700.2a, design §5.4
+    fn command_is_not_castable_with_too_few_usable_modes() {
+        // Min 2; two of its three modes target a creature (test-only input).
+        let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+        let duo = put(&mut g, extra_def("Test Duo"), P1, ZoneId::Hand(P1));
+        put(&mut g, SWAMP, P1, ZoneId::Battlefield);
+        let cast = Action::Cast { card: duo, face: 0 };
+        assert_eq!(g.check_action(P1, &cast), [Refusal::NotEnoughModes]);
+        assert!(!g.option_labels().iter().any(|l| l == "Cast Test Duo"));
+        put(&mut g, WALL, P2, ZoneId::Battlefield);
+        assert!(g.check_action(P1, &cast).is_empty());
+        assert!(g.option_labels().iter().any(|l| l == "Cast Test Duo"));
+    }
+
+    #[test] // CR 608.2b, CR 700.2a
+    fn command_still_draws_when_its_creature_is_gone() {
+        let command = def("Test Command");
+        let mut g = modal_game("Test Command", &[SWAMP; 6], 1);
+        // The Wall came into play after the Swamps.
+        let wall = *g
+            .state()
+            .zone(ZoneId::Battlefield)
+            .last()
+            .unwrap_or_else(|| panic!("no Wall"));
+        choose(&mut g, "Cast Test Command");
+        choose(&mut g, "Mode 1");
+        choose(&mut g, "Mode 2");
+        choose(&mut g, "Target Test Wall (P2)");
+        choose(&mut g, "Target P2");
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        // P1 keeps priority (CR 117.3c) and murders the Wall first.
+        cast(&mut g, "Test Murder", &["Target Test Wall (P2)"]);
+        let before = hand_size(&g, P2);
+        pass_until_resolved(&mut g);
+        assert_eq!(hand_size(&g, P2), before + 2);
+        let destroyed = |e: &Event| matches!(e, Event::Destroyed { object } if *object == wall);
+        assert_eq!(g.events().iter().filter(|e| destroyed(e)).count(), 1);
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::Resolved { card, .. } if *card == command))
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // decided 12, CR 733.1, CR 800.4a
+    fn a_modal_cast_that_can_no_longer_be_completed_is_rewound() {
+        // Min 2 of two modes: destroy target creature, 1 damage to target
+        // player (test-only input). The only creature is P3's Wall.
+        let start = || {
+            let mut g = main_phase_in(extra(), 3, vec![MURDER; 20]);
+            put(&mut g, extra_def("Test Split"), P1, ZoneId::Hand(P1));
+            put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+            put(&mut g, WALL, P3, ZoneId::Battlefield);
+            choose(&mut g, "Cast Test Split");
+            g
+        };
+        let rewound_to_hand = |g: &Game| {
+            assert!(rewound(g));
+            assert!(g.state().stack().is_empty());
+            assert_eq!(
+                zone_names(g, ZoneId::Hand(P1)).last().map(String::as_str),
+                Some("Test Split")
+            );
+            assert_eq!(
+                g.pending().map(|d| (d.kind.tag(), d.player)),
+                Some(("Priority", P1))
+            );
+            g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        };
+        // Mode 2 chosen, then the Wall leaves with P3: the mode decision
+        // has no option left.
+        let mut g = start();
+        choose(&mut g, "Mode 2");
+        assert_eq!(g.option_labels(), ["Mode 1"]);
+        assert!(g.concede(P3));
+        rewound_to_hand(&g);
+        // Mode 1 chosen first: Mode 2 is still offered, and Mode 1's target
+        // slot finds no candidate (KD-2).
+        let mut g = start();
+        choose(&mut g, "Mode 1");
+        assert!(g.concede(P3));
+        assert_eq!(g.option_labels(), ["Mode 2"]);
+        choose(&mut g, "Mode 2");
+        rewound_to_hand(&g);
+    }
+
+    #[test] // CR 700.2a, CR 608.2c
+    fn modes_run_in_printed_order() {
+        let command = def("Test Command");
+        let mut g = modal_game("Test Command", &[SWAMP; 3], 1);
+        choose(&mut g, "Cast Test Command");
+        choose(&mut g, "Mode 3");
+        choose(&mut g, "Mode 1");
+        choose(&mut g, "Target Test Wall (P2)");
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        let events = g.events();
+        let at = |f: &dyn Fn(&Event) -> bool| events.iter().position(f);
+        let resolved = at(&|e| matches!(e, Event::Resolved { card, .. } if *card == command));
+        let destroyed = at(&|e| matches!(e, Event::Destroyed { .. }));
+        let gained = at(&|e| {
+            matches!(
+                e,
+                Event::LifeGained {
+                    player: P1,
+                    amount: 3
+                }
+            )
+        });
+        assert!(
+            resolved.is_some() && resolved < destroyed && destroyed < gained,
+            "{events:?}"
         );
     }
 }
