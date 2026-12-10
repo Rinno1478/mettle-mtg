@@ -1,21 +1,21 @@
-//! Effects on cards a player chooses from their own hand or battlefield:
-//! discarding (CR 701.9), moving cards from hand, and sacrificing
-//! (CR 701.21), as the old engine does (H9, H10, H11), and whether an "if
-//! they do" action can be taken (H7). The chosen cards come from the
-//! player's own zone, which the effect reads itself (R6).
+//! Effects on cards a player chooses from their own hand: discarding
+//! (CR 701.9) and moving cards from hand, as the old engine does (H10,
+//! H11), and whether an "if they do" action can be taken (H7). The chosen
+//! cards come from the player's own zone, which the effect reads itself
+//! (R6). Sacrificing is in `objects.rs`.
 
 use smallvec::SmallVec;
 
 use super::pick::{AfterPick, Pick, purpose_for};
 use super::{EffectCtx, EffectTask, Frame};
-use crate::card::effect::{Dest, DiscardSel, Eff, ObjSet, PlayerSel, Qty};
-use crate::card::filter::{Filter, FilterZone};
+use crate::card::effect::{Dest, DiscardSel, Eff, PlayerSel, Qty};
+use crate::card::filter::FilterZone;
 use crate::decision::Purpose;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
-use crate::state::{GameObject, ZoneId};
+use crate::state::ZoneId;
 
 impl Game {
     /// H10: `who` discards their whole hand, in hand order; or cards they
@@ -109,55 +109,6 @@ impl Game {
         )));
     }
 
-    /// H9: `who` sacrifices (CR 701.21a). Chosen permanents come from those
-    /// they control matching the filter, in battlefield order, as many as
-    /// asked or all there are (H5); as in the old engine, the effect's
-    /// `who` chooses. Any other set: its permanents that `who` controls.
-    pub(super) fn sacrifice(&mut self, t: &mut EffectTask, who: &PlayerSel, what: &ObjSet) {
-        let Some(p) = self.player_ref(&t.ctx, who) else {
-            return;
-        };
-        if let ObjSet::ChosenFrom { filter, count, .. } = what {
-            let candidates = self.own_permanents(&t.ctx, p, filter);
-            t.frames.push(Frame::Pick(Pick::exact(
-                p,
-                Purpose::Sacrifice,
-                candidates,
-                u32::from(*count),
-                AfterPick::Sacrifice,
-            )));
-            return;
-        }
-        let ids: Vec<ObjectId> = self
-            .set_now(&t.ctx, what)
-            .into_iter()
-            .filter(|id| {
-                self.state().zone_of(*id) == Some(ZoneId::Battlefield)
-                    && self
-                        .state()
-                        .object(*id)
-                        .is_some_and(|o| o.controller() == p)
-            })
-            .collect();
-        self.sacrifice_all(&mut t.ctx, &ids);
-    }
-
-    /// CR 701.21a: each permanent still on the battlefield goes to its
-    /// owner's graveyard, in this order, with `Sacrificed` before its move (H9).
-    pub(super) fn sacrifice_all(&mut self, ctx: &mut EffectCtx, ids: &[ObjectId]) {
-        for &id in ids {
-            if self.state().zone_of(id) != Some(ZoneId::Battlefield) {
-                continue;
-            }
-            let Some(owner) = self.state().object(id).map(GameObject::owner) else {
-                continue;
-            };
-            self.log(Event::Sacrificed { object: id });
-            self.record_known(ctx, id);
-            self.move_object(MoveRequest::new(id, ZoneId::Graveyard(owner)));
-        }
-    }
-
     /// H7: whether `who` can take an "if they do" action now (CR 118.12):
     /// discarding chosen cards needs that many matching cards in hand,
     /// discarding the hand or at random a card in hand, and sacrificing
@@ -174,42 +125,9 @@ impl Game {
                 self.matching(ctx, hand, filter).count() >= n
             }
             Eff::Discard { .. } => !hand.is_empty(),
-            Eff::Sacrifice {
-                what: ObjSet::ChosenFrom { filter, count, .. },
-                ..
-            } => self.own_permanents(ctx, who, filter).len() >= usize::from(*count),
-            Eff::Sacrifice { what, .. } => !self.set_now(ctx, what).is_empty(),
+            Eff::Sacrifice { what, .. } => self.can_sacrifice(ctx, who, what),
             _ => true,
         }
-    }
-
-    /// The objects of `ids` matching `f`, in order.
-    fn matching<'a>(
-        &'a self,
-        ctx: &'a EffectCtx,
-        ids: &'a [ObjectId],
-        f: &'a Filter,
-    ) -> impl Iterator<Item = ObjectId> + 'a {
-        ids.iter()
-            .copied()
-            .filter(move |id| self.matches(f, *id, ctx.controller, Some(ctx)))
-    }
-
-    /// The permanents `who` controls matching `f`, in battlefield order.
-    fn own_permanents(
-        &self,
-        ctx: &EffectCtx,
-        who: PlayerId,
-        f: &Filter,
-    ) -> SmallVec<[ObjectId; 8]> {
-        let mine = |id: &ObjectId| {
-            self.state()
-                .object(*id)
-                .is_some_and(|o| o.controller() == who)
-        };
-        self.matching(ctx, self.state().zone(ZoneId::Battlefield), f)
-            .filter(mine)
-            .collect()
     }
 }
 

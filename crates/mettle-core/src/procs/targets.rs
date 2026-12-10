@@ -7,21 +7,30 @@ use crate::card::filter::{TargetKind, TargetSpec};
 use crate::card::type_bit;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
-use crate::state::{Target, ZoneId};
+use crate::state::{StackItem, Target, ZoneId};
 
 impl Game {
     /// The candidates for one target slot (CR 601.2c). G11: players in the
-    /// game in seat order, then permanents in battlefield order. `casting`
-    /// is the spell being cast, which can't target itself (CR 115.5); a
-    /// spell slot has no candidates until Task 6 puts the stack in.
+    /// game in seat order, then permanents in battlefield order. A spell
+    /// slot takes the spells on the stack from the top (H14), but not
+    /// `casting`, the spell being cast: it can't target itself (CR 115.5).
     pub(crate) fn legal_targets(
         &self,
         spec: &TargetSpec,
         you: PlayerId,
-        _casting: Option<ObjectId>,
+        casting: Option<ObjectId>,
     ) -> Vec<Target> {
         if matches!(spec.kind, TargetKind::Spell(_)) {
-            return Vec::new();
+            return self
+                .state()
+                .stack()
+                .iter()
+                .rev()
+                .map(StackItem::object)
+                .filter(|id| Some(*id) != casting)
+                .map(Target::Object)
+                .filter(|t| self.target_ok(spec, *t, you))
+                .collect();
         }
         let players = self.state().seats().map(Target::Player);
         let permanents = self
@@ -39,9 +48,9 @@ impl Game {
     /// The one judge of a target, used when choosing and when resolving
     /// (CR 608.2b). A player must be in the game and stand in the slot's
     /// relation to `you`, the spell's controller (CR 109.5); an object must
-    /// be the same object (CR 400.7), on the battlefield, and match the
-    /// slot's filter by the one filter judge (decided 19). Hexproof (CR
-    /// 702.11b) is plan E4.
+    /// be the same object (CR 400.7), on the battlefield (a spell: on the
+    /// stack, H14), and match the slot's filter by the one filter judge
+    /// (decided 19). Hexproof (CR 702.11b) is plan E4.
     pub(crate) fn target_ok(&self, spec: &TargetSpec, target: Target, you: PlayerId) -> bool {
         match (&spec.kind, target) {
             (TargetKind::Any, Target::Player(p)) => self.in_game(p),
@@ -57,8 +66,11 @@ impl Game {
                 self.state().zone_of(id) == Some(ZoneId::Battlefield)
                     && self.matches(f, id, you, None)
             }
-            // A spell (CR 115.1) is judged from Task 6 on.
-            (TargetKind::Spell(_), _)
+            // CR 115.1: a spell; its filter names no zone (lowering drops it).
+            (TargetKind::Spell(f), Target::Object(id)) => {
+                self.state().zone_of(id) == Some(ZoneId::Stack) && self.matches(f, id, you, None)
+            }
+            (TargetKind::Spell(_), Target::Player(_))
             | (TargetKind::Player(_), Target::Object(_))
             | (TargetKind::Object(_), Target::Player(_)) => false,
         }
@@ -84,7 +96,7 @@ mod tests {
     use crate::ids::PlayerId;
     use crate::procs::MoveRequest;
     use crate::state::{Target, ZoneId};
-    use crate::testing::{BOLT, MOUNTAIN, MURDER, WALL, main_phase, put};
+    use crate::testing::{BOLT, INSIGHT, MOUNTAIN, MURDER, WALL, main_phase, put};
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
@@ -155,12 +167,36 @@ mod tests {
         assert!(g.legal_targets(&lands, P1, None).is_empty());
     }
 
-    #[test] // H14: Task 6 gives a spell slot its candidates
-    fn a_spell_slot_has_no_candidates_yet() {
+    #[test] // H14, CR 115.1, CR 115.5, CR 608.2b
+    fn a_spell_slot_takes_spells_top_first_but_not_the_one_being_cast() {
         let mut g = main_phase(2, vec![MURDER; 20]);
         let bolt = put(&mut g, BOLT, P2, ZoneId::Stack);
-        let spell = spec(TargetKind::Spell(Filter::default()));
-        assert!(g.legal_targets(&spell, P1, None).is_empty());
-        assert!(!g.target_ok(&spell, Target::Object(bolt), P1));
+        let wall = put(&mut g, WALL, P1, ZoneId::Stack);
+        let insight = put(&mut g, INSIGHT, P1, ZoneId::Stack);
+        let mountain = put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        use Target::{Object, Player};
+        let any_spell = spec(TargetKind::Spell(Filter::default()));
+        assert_eq!(
+            g.legal_targets(&any_spell, P1, None),
+            vec![Object(insight), Object(wall), Object(bolt)]
+        );
+        assert_eq!(
+            g.legal_targets(&any_spell, P1, Some(insight)),
+            vec![Object(wall), Object(bolt)]
+        );
+        // The filter is judged on the spell, by the one judge.
+        let noncreature = spec(TargetKind::Spell(Filter {
+            not_types: type_bit(CardType::Creature),
+            ..Filter::default()
+        }));
+        assert_eq!(
+            g.legal_targets(&noncreature, P1, Some(insight)),
+            vec![Object(bolt)]
+        );
+        // Only a spell on the stack, never a player or a permanent.
+        assert!(!g.target_ok(&any_spell, Player(P1), P1));
+        assert!(!g.target_ok(&any_spell, Object(mountain), P1));
+        let gone = g.move_object(MoveRequest::new(bolt, ZoneId::Graveyard(P2)));
+        assert!(gone.is_some() && !g.target_ok(&any_spell, Object(bolt), P1));
     }
 }

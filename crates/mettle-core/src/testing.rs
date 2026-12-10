@@ -342,6 +342,21 @@ const TEST_ONLY_YAML: &str = r#"
   abilities:
     - spell:
         effect: { discard: { who: you, what: { random: 2 } } }
+
+- name: Test Ogre
+  cost: "{2}{R}"
+  types: Creature — Ogre
+  pt: [3, 3]
+
+- name: Test Sift
+  cost: "{B}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          seq:
+            - exile: { what: { chosen_from: { who: you, zone: graveyard, filter: { types: [creature] }, count: 1 } } }
+            - move: { what: { chosen_from: { who: you, zone: graveyard, filter: {}, count: 1 } }, to: hand }
 "#;
 
 fn test_only_cards() -> Vec<CardInput> {

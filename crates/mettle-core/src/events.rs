@@ -111,6 +111,16 @@ pub enum Event {
     Sacrificed {
         object: ObjectId,
     },
+    /// CR 701.6a: the spell `object` was countered (logged before it moves
+    /// to its owner's graveyard, H9).
+    Countered {
+        object: ObjectId,
+    },
+    /// CR 104.2b: an effect said that `player` wins the game (logged before
+    /// the game ends, H9).
+    WonByEffect {
+        player: PlayerId,
+    },
     /// CR 701.23a: `player` searched their library and found `found` cards
     /// (logged even for 0, before the cards found move, H11).
     Searched {

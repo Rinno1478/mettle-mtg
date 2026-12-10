@@ -9,6 +9,7 @@
 
 mod hands;
 mod library;
+mod objects;
 mod pick;
 mod refs;
 
@@ -24,8 +25,7 @@ use crate::decision::{DecisionKind, OptionalKind, PendingDecision};
 use crate::engine::Task;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
-use crate::procs::MoveRequest;
-use crate::state::{Target, ZoneId};
+use crate::state::Target;
 
 /// A resumable effect: its context and its frames, the last on top.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -299,22 +299,13 @@ impl Game {
                     outer: t.ctx.each,
                 });
             }
-            // G6: the source is the spell (CR 120.2).
-            Eff::DealDamage { to, amount } => {
-                let amount = self.amount(&t.ctx, amount);
-                let source = t.ctx.source;
-                for target in self.recipients(&t.ctx, to) {
-                    self.deal_damage(source, target, amount);
-                }
-            }
-            Eff::Destroy(set) => {
-                for id in self.set_now(&t.ctx, set) {
-                    if self.state().zone_of(id) == Some(ZoneId::Battlefield) {
-                        self.record_known(&mut t.ctx, id);
-                        self.destroy(id);
-                    }
-                }
-            }
+            Eff::DealDamage { to, amount } => self.damage_effect(&t.ctx, to, amount),
+            Eff::Destroy(set) => self.destroy_set(&mut t.ctx, set),
+            Eff::Exile(set) => self.exile(t, set),
+            Eff::Move { what, to } => self.move_set(t, what, *to),
+            Eff::Counter(set) => self.counter(&mut t.ctx, set),
+            Eff::Untap(set) => self.untap_set(&t.ctx, set),
+            Eff::WinGame(who) => self.win_game(&t.ctx, who),
             Eff::Draw { who, amount } => {
                 let n = self.amount(&t.ctx, amount);
                 if let Some(p) = self.player_ref(&t.ctx, who) {
@@ -344,16 +335,6 @@ impl Game {
                 count,
                 to,
             } => self.move_cards(t, who, *from, count, *to),
-            // CR 701.13a: each object not in exile yet, in order; the top of
-            // a library is exiled top first (H11).
-            Eff::Exile(set) => {
-                for id in self.set_now(&t.ctx, set) {
-                    if self.state().zone_of(id).is_some_and(|z| z != ZoneId::Exile) {
-                        self.record_known(&mut t.ctx, id);
-                        self.move_object(MoveRequest::new(id, ZoneId::Exile));
-                    }
-                }
-            }
             Eff::Search {
                 who,
                 filter,
@@ -385,14 +366,8 @@ impl Game {
                 who: t.ctx.each.unwrap_or(t.ctx.controller),
                 store: *store,
             }),
-            // Tasks 6 to 9 run these; until then they do nothing.
-            Eff::Unless { .. }
-            | Eff::Untap(_)
-            | Eff::Counter(_)
-            | Eff::Move { .. }
-            | Eff::AddMana { .. }
-            | Eff::WinGame(_)
-            | Eff::Escape(_) => {}
+            // Tasks 7 to 9 run these; until then they do nothing.
+            Eff::Unless { .. } | Eff::AddMana { .. } | Eff::Escape(_) => {}
         }
         Flow::Continue
     }
@@ -504,7 +479,7 @@ mod tests {
         g.state().zone(ZoneId::Library(p)).to_vec()
     }
 
-    fn life(g: &Game, p: PlayerId) -> i64 {
+    pub(super) fn life(g: &Game, p: PlayerId) -> i64 {
         g.state().player(p).map_or(0, PlayerState::life)
     }
 

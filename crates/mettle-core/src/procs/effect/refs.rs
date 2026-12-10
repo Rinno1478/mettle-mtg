@@ -208,6 +208,18 @@ impl Game {
         true
     }
 
+    /// The objects of `ids` matching `f` for the effect's controller, in order.
+    pub(super) fn matching<'a>(
+        &'a self,
+        ctx: &'a EffectCtx,
+        ids: &'a [ObjectId],
+        f: &'a Filter,
+    ) -> impl Iterator<Item = ObjectId> + 'a {
+        ids.iter()
+            .copied()
+            .filter(move |id| self.matches(f, *id, ctx.controller, Some(ctx)))
+    }
+
     /// The objects a filter looks among (R6): those of its zone, every
     /// player's in seat order, or the battlefield's when it names none.
     fn filter_zone_objects(&self, zone: Option<FilterZone>) -> Vec<ObjectId> {

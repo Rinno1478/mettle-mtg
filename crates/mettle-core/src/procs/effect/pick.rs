@@ -43,7 +43,6 @@ pub(crate) enum AfterPick {
     ScryBottom,
     Discard,
     Sacrifice,
-    #[expect(dead_code, reason = "constructed by Task 6: exiling chosen cards")]
     Exile,
     /// Searching (CR 701.23): the cards found go to `to`, revealed if `reveal`.
     Search {
@@ -200,10 +199,11 @@ impl Game {
             AfterPick::ScryBottom => self.scry_rest_on_top(t, who, candidates),
             AfterPick::Discard => self.discard_all(&mut t.ctx, who, &picked),
             AfterPick::Sacrifice => self.sacrifice_all(&mut t.ctx, &picked),
+            AfterPick::Exile => self.exile_all(&mut t.ctx, &picked),
             AfterPick::Search { to, reveal } => self.found(t, who, &picked, to, reveal),
             AfterPick::Take { to, rest, looked } => self.took(t, who, &picked, to, rest, looked),
-            // Tasks 6 and 9 finish these; no effect makes them yet.
-            AfterPick::Exile | AfterPick::Escape(_) => {}
+            // Task 9 finishes this; no effect makes it yet.
+            AfterPick::Escape(_) => {}
         }
     }
 
