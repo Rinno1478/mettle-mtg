@@ -159,7 +159,7 @@ impl Game {
             }
             Task::Cast(t) => self.cast_answer(*t, decision, option),
             Task::ManualPay(t) => self.manual_pay_answer(*t, decision, option),
-            Task::Effect(t) => self.effect_answer(t.clone(), decision, option),
+            Task::Effect(t) => self.effect_answer(t.clone(), &decision, option),
             #[cfg(test)]
             Task::TestBumpThenAsk | Task::TestLogThenAsk => {}
             Task::OpeningHands

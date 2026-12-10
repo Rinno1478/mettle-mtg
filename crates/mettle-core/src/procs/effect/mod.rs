@@ -17,7 +17,7 @@ mod refs;
 use mettle_types::CrRef;
 use smallvec::{SmallVec, smallvec};
 
-pub(crate) use pick::Pick;
+pub(crate) use pick::{AfterPick, Pick};
 
 use crate::card::effect::{Eff, Path};
 use crate::card::{AbilityRef, CardPool, ManaBag};
@@ -27,6 +27,7 @@ use crate::decision::{DecisionKind, OptionalKind, PendingDecision};
 use crate::engine::Task;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
+use crate::procs::escapes::{self, EscapeFrame};
 use crate::state::Target;
 
 /// A resumable effect: its context and its frames, the last on top.
@@ -142,7 +143,8 @@ pub(crate) enum Frame {
     /// After paying: if `payer` left before paying in full, the cost was
     /// not paid (CR 800.4f) and child 0 runs.
     UnlessPaid { path: Path, payer: PlayerId },
-    // Task 9 adds: Escape(EscapeFrame)
+    /// A step of a card-specific procedure (decided 13).
+    Escape(EscapeFrame),
 }
 
 /// What running one frame did. `Asked`: the frame pushed itself back and
@@ -239,6 +241,7 @@ impl Game {
                 self.unless_paid(t, &path, payer);
                 Flow::Continue
             }
+            Frame::Escape(f) => (escapes::procedure(f.id).step)(self, t, f),
         }
     }
 
@@ -390,8 +393,7 @@ impl Game {
                 who: t.ctx.each.unwrap_or(t.ctx.controller),
                 store: *store,
             }),
-            // Task 9 runs this; until then it does nothing.
-            Eff::Escape(_) => {}
+            Eff::Escape(id) => (escapes::procedure(*id).start)(self, t),
         }
         Flow::Continue
     }
@@ -402,10 +404,10 @@ impl Game {
     pub(crate) fn effect_answer(
         &mut self,
         mut t: Box<EffectTask>,
-        decision: PendingDecision,
+        decision: &PendingDecision,
         option: usize,
     ) {
-        match (t.frames.pop(), decision.kind) {
+        match (t.frames.pop(), &decision.kind) {
             (Some(Frame::Ask { path, who, kind }), DecisionKind::Optional { .. }) => {
                 let yes = option == 1;
                 let effect = child(&path, 0);
@@ -448,7 +450,11 @@ impl Game {
                 if !t.frames.is_empty() {
                     self.push_task(Task::Effect(t));
                 }
-                return self.pay_mana_answer(who, spell, &plans, option, cost);
+                return self.pay_mana_answer(who, *spell, plans, option, cost);
+            }
+            // A card-specific procedure answers its own questions (decided 13).
+            (Some(Frame::Escape(f)), _) => {
+                (escapes::procedure(f.id).answer)(self, &mut t, f, decision, option);
             }
             (frame, kind) => unreachable!("effect frame {frame:?} answered with {kind:?}"),
         }

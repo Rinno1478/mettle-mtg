@@ -335,10 +335,14 @@ impl Lowering<'_> {
                 return self.refuse(&format!("choosing a {}", words(what)), Plan::E4);
             }
             Effect::WinGame(p) => Eff::WinGame(self.player(p)?),
+            // Decided 13: the name is looked up once, here.
             Effect::Escape(x) => match escapes::lookup(&x.function) {
                 Some(id) => Eff::Escape(id),
+                None if escapes::PLAN_E4.contains(&x.function.as_str()) => {
+                    return self.refuse(&format!("escape {}", x.function), Plan::E4);
+                }
                 None => {
-                    return self.invalid(&format!("escape {:?} is not registered", x.function));
+                    return self.invalid(&format!("escape {} (not registered)", x.function));
                 }
             },
             Effect::Pay { .. } => return self.refuse("paying a cost in an effect", Plan::E3b),

@@ -116,6 +116,6 @@ mod tests {
     #[test] // decided 11
     fn nameable_lists_every_definition_in_order() {
         let ids: Vec<DefId> = e3().nameable().collect();
-        assert_eq!(ids, (0..42).map(DefId).collect::<Vec<_>>());
+        assert_eq!(ids, (0..44).map(DefId).collect::<Vec<_>>());
     }
 }

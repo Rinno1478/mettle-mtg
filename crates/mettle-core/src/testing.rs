@@ -285,11 +285,41 @@ pub(crate) fn synthetic(name: &str) -> CardInput {
     synthetic_input(card.unwrap_or_else(|| panic!("no {name:?} in the synthetic YAML")))
 }
 
-/// The inputs of the E3a pool (decided 2): the E2 cards, then the synthetic
-/// ones. Task 9 adds Parity Doomsday and Parity Pact (DefId 42 and 43).
+/// Decided 2: the two cards only parity uses (DefId 42 and 43), which run
+/// the card-specific procedures (decided 13). The `text` of an escape is
+/// our own summary; nothing reads it.
+const PARITY_ESCAPES_YAML: &str = r#"
+- name: Parity Doomsday
+  cost: "{B}{B}{B}"
+  types: Instant
+  abilities:
+    - spell:
+        effect:
+          seq:
+            - escape:
+                function: doomsday
+                text: keep five cards from library and graveyard on top in any order, exile the rest
+            - lose_life: { who: you, amount: { half_rounded_up: { life_of: you } } }
+
+- name: Parity Pact
+  cost: "{1}{B}"
+  types: Instant
+  abilities:
+    - spell:
+        effect:
+          escape:
+            function: tainted_pact
+            text: exile the top card repeatedly; take one, or stop at a repeated name
+"#;
+
+/// The inputs of the E3a pool (decided 2): the E2 cards, the synthetic
+/// ones, then Parity Doomsday and Parity Pact.
 fn e3_inputs() -> Vec<CardInput> {
     let mut inputs = e2_inputs();
     inputs.extend(E3_SYNTHETIC.iter().map(|name| synthetic(name)));
+    let parity = parse_synthetic(PARITY_ESCAPES_YAML, "testing.rs (parity escapes)")
+        .unwrap_or_else(|e| panic!("{e}"));
+    inputs.extend(parity.iter().map(synthetic_input));
     inputs
 }
 

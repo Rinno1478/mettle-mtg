@@ -15,7 +15,7 @@ use crate::decision::{DecisionKind, Purpose};
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
-use crate::procs::escapes::EscapeId;
+use crate::procs::escapes::{self, EscapeId};
 use crate::state::{GameObject, Place, ZoneId};
 
 /// A pick in progress (H5): `who` chooses at most `max` and at least `min`
@@ -56,8 +56,8 @@ pub(crate) enum AfterPick {
         rest: RestOrder,
         looked: SmallVec<[ObjectId; 8]>,
     },
-    /// A card-specific procedure's pick (decided 13).
-    #[expect(dead_code, reason = "constructed by Task 9: Doomsday")]
+    /// A card-specific procedure's pick (decided 13): the procedure's
+    /// `after_pick` gets the whole pick at the end.
     Escape(EscapeId),
 }
 
@@ -130,7 +130,9 @@ impl Game {
         if usize::from(p.min) == left && (!p.ordered() || left == 1) {
             for id in std::mem::take(&mut p.candidates) {
                 match p.then {
-                    AfterPick::Place(to) => self.place(&mut t.ctx, id, to, p.who),
+                    AfterPick::Place(to) => {
+                        self.place(&mut t.ctx, id, to, p.who);
+                    }
                     _ => p.picked.push(id),
                 }
             }
@@ -185,25 +187,21 @@ impl Game {
 
     /// The end of a pick (H5): what was chosen is acted on, in the order chosen.
     fn finish_pick(&mut self, t: &mut EffectTask, p: Pick) {
-        let Pick {
-            who,
-            candidates,
-            picked,
-            then,
-            ..
-        } = p;
-        match then {
+        let who = p.who;
+        match p.then {
             // Placed as chosen.
             AfterPick::Place(_) => {}
             // The cards not put on the bottom.
-            AfterPick::ScryBottom => self.scry_rest_on_top(t, who, candidates),
-            AfterPick::Discard => self.discard_all(&mut t.ctx, who, &picked),
-            AfterPick::Sacrifice => self.sacrifice_all(&mut t.ctx, &picked),
-            AfterPick::Exile => self.exile_all(&mut t.ctx, &picked),
-            AfterPick::Search { to, reveal } => self.found(t, who, &picked, to, reveal),
-            AfterPick::Take { to, rest, looked } => self.took(t, who, &picked, to, rest, looked),
-            // Task 9 finishes this; no effect makes it yet.
-            AfterPick::Escape(_) => {}
+            AfterPick::ScryBottom => self.scry_rest_on_top(t, who, p.candidates),
+            AfterPick::Discard => self.discard_all(&mut t.ctx, who, &p.picked),
+            AfterPick::Sacrifice => self.sacrifice_all(&mut t.ctx, &p.picked),
+            AfterPick::Exile => self.exile_all(&mut t.ctx, &p.picked),
+            AfterPick::Search { to, reveal } => self.found(t, who, &p.picked, to, reveal),
+            AfterPick::Take { to, rest, looked } => {
+                self.took(t, who, &p.picked, to, rest, looked);
+            }
+            // The candidates left are the ones not picked.
+            AfterPick::Escape(id) => (escapes::procedure(id).after_pick)(self, t, p),
         }
     }
 
@@ -211,10 +209,16 @@ impl Game {
     /// (top or bottom), into exile, or onto the battlefield under `who`'s
     /// control (CR 110.2). A card already in that library only takes its
     /// new place there; any other move is recorded first (CR 608.2h).
-    pub(super) fn place(&mut self, ctx: &mut EffectCtx, id: ObjectId, to: Dest, who: PlayerId) {
-        let Some(owner) = self.state().object(id).map(GameObject::owner) else {
-            return;
-        };
+    /// Returns the object's id afterwards (a new one if it changed zones,
+    /// CR 400.7), or `None` if it is gone.
+    pub(crate) fn place(
+        &mut self,
+        ctx: &mut EffectCtx,
+        id: ObjectId,
+        to: Dest,
+        who: PlayerId,
+    ) -> Option<ObjectId> {
+        let owner = self.state().object(id).map(GameObject::owner)?;
         let (zone, place) = match to {
             Dest::Hand => (ZoneId::Hand(owner), Place::Top),
             Dest::Graveyard => (ZoneId::Graveyard(owner), Place::Top),
@@ -227,7 +231,7 @@ impl Game {
         if !reorder {
             self.record_known(ctx, id);
         }
-        self.move_object(MoveRequest::new(id, zone).place(place).controller(who));
+        self.move_object(MoveRequest::new(id, zone).place(place).controller(who))
     }
 }
 

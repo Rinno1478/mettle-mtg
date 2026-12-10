@@ -295,6 +295,7 @@ mod tests {
     use crate::card::{CardInput, CardPool, Keywords, SpellDef, supertype_bit, type_bit};
     use crate::cost::CostReq;
     use crate::ids::DefId;
+    use crate::procs::escapes::{DOOMSDAY, TAINTED_PACT};
     use crate::testing::{
         BLAST, BOLT, INSIGHT, MURDER, RENEWAL, STUDY, WALL, card, damage_any, def, e3, gain_life,
         keyword, land, spells, synthetic, tap_for,
@@ -381,10 +382,18 @@ mod tests {
     #[test] // decided 2
     fn every_e3_card_lowers() {
         let pool = e3();
-        assert_eq!(pool.len(), 42);
+        assert_eq!(pool.len(), 44);
         assert_eq!(pool.card_name(DefId(12)), "Test Renewal");
         assert_eq!(pool.card_name(DefId(13)), "Test Tutor");
         assert_eq!(pool.card_name(DefId(41)), "Test Tuck");
+        assert_eq!(pool.card_name(DefId(42)), "Parity Doomsday");
+        assert_eq!(pool.card_name(DefId(43)), "Parity Pact");
+        // Decided 13: the procedure's name is looked up as the card lowers.
+        assert_eq!(spell_of("Parity Pact").effect, Eff::Escape(TAINTED_PACT));
+        assert!(matches!(
+            &spell_of("Parity Doomsday").effect,
+            Eff::Seq(s) if s.first() == Some(&Eff::Escape(DOOMSDAY))
+        ));
         // CR 110.4: permanents without a spell ability (CR 113.3a).
         for (name, t) in [
             ("Test Enchantment", CardType::Enchantment),
@@ -623,6 +632,35 @@ mod tests {
             ),
         ]);
         assert!(lowered.is_ok(), "{lowered:?}");
+    }
+
+    #[test] // decided 13
+    fn an_unknown_escape_is_unsupported() {
+        let procedure = |function: &str| {
+            let escape = Ability::Spell(ir::SpellAbility {
+                targets: Vec::new(),
+                effect: ir::Effect::Escape(ir::Escape {
+                    function: function.to_owned(),
+                    text: "a card-specific procedure".to_owned(),
+                }),
+                alternative_costs: Vec::new(),
+                additional_costs: Vec::new(),
+                per_extra_target: Vec::new(),
+                cost_reduction: None,
+            });
+            card("Test Procedure", "{B}", "Sorcery", None, vec![escape])
+        };
+        // The old engine's other escapes need triggers (plan E4).
+        for name in ["suspend_haste", "suspend_upkeep", "sylvan_library"] {
+            assert_eq!(
+                reason(procedure(name)),
+                format!("ability 0: escape {name} (plan E4)")
+            );
+        }
+        assert_eq!(
+            reason(procedure("nope")),
+            "ability 0: escape nope (not registered)"
+        );
     }
 
     #[test] // CR 115.1: a target the spell doesn't declare
