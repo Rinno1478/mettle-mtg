@@ -530,6 +530,35 @@ mod tests {
         assert_eq!(reason("Test Decay"), "ability 0: static ability (plan E4)");
     }
 
+    #[test] // decided 3, H11
+    fn taking_cards_to_the_top_of_the_library_waits_for_plan_e4() {
+        let look = |to| {
+            Ability::Spell(ir::SpellAbility {
+                targets: Vec::new(),
+                effect: ir::Effect::LookAtTop {
+                    who: ir::PlayerRef::You,
+                    count: ir::Quantity::Fixed(3),
+                    take: Some(ir::TakeSpec {
+                        filter: ir::ObjectFilter::default(),
+                        up_to: 1,
+                        to,
+                    }),
+                    rest: ir::RestOrder::BottomRandom,
+                },
+                alternative_costs: Vec::new(),
+                additional_costs: Vec::new(),
+                per_extra_target: Vec::new(),
+                cost_reduction: None,
+            })
+        };
+        let looking = |to| card("Test Look", "{U}", "Sorcery", None, vec![look(to)]);
+        assert_eq!(
+            reason(looking(ir::Destination::TopOfLibrary)),
+            "ability 0: taking cards to the top of the library (plan E4)"
+        );
+        assert!(CardPool::from_inputs(&[looking(ir::Destination::Hand)]).is_ok());
+    }
+
     #[test] // Q55
     fn card_level_rejections_are_named() {
         let mut two_faces = card(

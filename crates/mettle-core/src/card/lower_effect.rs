@@ -465,6 +465,11 @@ impl Lowering<'_> {
     }
 
     fn take(&mut self, t: &TakeSpec) -> Lowered<Take> {
+        // The old engine puts cards taken for the top of the library there
+        // after the rest (H11 places them first); no E3a card does it.
+        if t.to == Destination::TopOfLibrary {
+            return self.refuse("taking cards to the top of the library", Plan::E4);
+        }
         Ok(Take {
             filter: self.filter(&t.filter)?,
             up_to: u8::try_from(t.up_to)

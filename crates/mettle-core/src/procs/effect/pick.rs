@@ -40,24 +40,18 @@ pub(crate) enum AfterPick {
     Place(Dest),
     /// Scrying (CR 701.22a): each card goes to the bottom of the library as
     /// it is chosen, then the rest go on top.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "constructed by Task 5: scrying")
-    )]
     ScryBottom,
     Discard,
     Sacrifice,
     #[expect(dead_code, reason = "constructed by Task 6: exiling chosen cards")]
     Exile,
     /// Searching (CR 701.23): the cards found go to `to`, revealed if `reveal`.
-    #[expect(dead_code, reason = "constructed by Task 5: searching")]
     Search {
         to: Dest,
         reveal: bool,
     },
     /// Taking from the cards `looked` at: the cards taken go to `to`, the
     /// rest as `rest` says.
-    #[expect(dead_code, reason = "constructed by Task 5: looking at the top")]
     Take {
         to: Dest,
         rest: RestOrder,
@@ -193,19 +187,23 @@ impl Game {
     /// The end of a pick (H5): what was chosen is acted on, in the order chosen.
     fn finish_pick(&mut self, t: &mut EffectTask, p: Pick) {
         let Pick {
-            who, picked, then, ..
+            who,
+            candidates,
+            picked,
+            then,
+            ..
         } = p;
         match then {
             // Placed as chosen.
             AfterPick::Place(_) => {}
+            // The cards not put on the bottom.
+            AfterPick::ScryBottom => self.scry_rest_on_top(t, who, candidates),
             AfterPick::Discard => self.discard_all(&mut t.ctx, who, &picked),
             AfterPick::Sacrifice => self.sacrifice_all(&mut t.ctx, &picked),
-            // Tasks 5, 6 and 9 finish these; no effect makes them yet.
-            AfterPick::ScryBottom
-            | AfterPick::Exile
-            | AfterPick::Search { .. }
-            | AfterPick::Take { .. }
-            | AfterPick::Escape(_) => {}
+            AfterPick::Search { to, reveal } => self.found(t, who, &picked, to, reveal),
+            AfterPick::Take { to, rest, looked } => self.took(t, who, &picked, to, rest, looked),
+            // Tasks 6 and 9 finish these; no effect makes them yet.
+            AfterPick::Exile | AfterPick::Escape(_) => {}
         }
     }
 

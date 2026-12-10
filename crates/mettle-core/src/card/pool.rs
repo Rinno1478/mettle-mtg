@@ -103,10 +103,6 @@ impl CardPool {
     }
 
     /// Definitions a player may name (decided 11): all of them, in DefId order.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by Task 5: choosing a card name")
-    )]
     pub(crate) fn nameable(&self) -> impl Iterator<Item = DefId> + '_ {
         (0..self.defs.len()).map(|i| DefId(u32::try_from(i).unwrap_or(u32::MAX)))
     }

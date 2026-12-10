@@ -1,8 +1,8 @@
 //! Test fixtures: the six synthetic lands and the E2 spells (the old engine's
 //! `test_set`), the E3a pool (`e3`, decided 2) and the same with test-only
-//! cards after it (`extra`), ways to reach a game position
-//! (`main_phase`, `put`), and ways to play by option label (`choose`, `cast`,
-//! `pass_until_resolved`, `pass_until`, `zone_names`).
+//! cards after it (`extra`), ways to reach a game position (`main_phase`,
+//! `put`, `stack_library`), and ways to play by option label (`choose`,
+//! `cast`, `pass_until_resolved`, `pass_until`, `zone_names`).
 
 use std::sync::{Arc, OnceLock};
 
@@ -438,6 +438,17 @@ pub(crate) fn put(g: &mut Game, card: DefId, owner: PlayerId, zone: ZoneId) -> O
     };
     g.ask_again();
     id
+}
+
+/// Puts cards of these names on top of `p`'s library, the first one on top.
+pub(crate) fn stack_library(g: &mut Game, p: PlayerId, top_first: &[&str]) {
+    for name in top_first.iter().rev() {
+        let card = g
+            .pool()
+            .by_name(name)
+            .unwrap_or_else(|| panic!("no {name:?} in the game's pool"));
+        put(g, card, p, ZoneId::Library(p));
+    }
 }
 
 /// Applies the first option with this label; panics if there is none.

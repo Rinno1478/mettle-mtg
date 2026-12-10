@@ -264,7 +264,9 @@ impl DecisionSnapshot {
             },
             // The tag, labels and rule tell it apart; plan E3a Task 11
             // snapshots the effect decisions' details.
-            K::Optional { .. } | K::ChooseCard { .. } => DecisionDetail::Other,
+            K::Optional { .. } | K::ChooseCard { .. } | K::ChooseName { .. } => {
+                DecisionDetail::Other
+            }
         };
         Some(DecisionSnapshot {
             id: d.id.0,

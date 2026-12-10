@@ -8,6 +8,7 @@
 //! (Q55), and `Game::check_rerun` proves it at every decision.
 
 mod hands;
+mod library;
 mod pick;
 mod refs;
 
@@ -23,6 +24,7 @@ use crate::decision::{DecisionKind, OptionalKind, PendingDecision};
 use crate::engine::Task;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
+use crate::procs::MoveRequest;
 use crate::state::{Target, ZoneId};
 
 /// A resumable effect: its context and its frames, the last on top.
@@ -122,7 +124,9 @@ pub(crate) enum Frame {
     IfDoesThen { path: Path, did: bool },
     /// A pick in progress (H5).
     Pick(Pick),
-    // Tasks 5-9 add: Mana {..}, ChooseName {..}, PayUnless {..}, UnlessPaid {..}, Escape(EscapeFrame)
+    /// Asks `who` to name a card for name store `store` (H11).
+    ChooseName { who: PlayerId, store: u8 },
+    // Tasks 7-9 add: Mana {..}, PayUnless {..}, UnlessPaid {..}, Escape(EscapeFrame)
 }
 
 /// What running one frame did. `Asked`: the frame pushed itself back and
@@ -212,6 +216,7 @@ impl Game {
                 Flow::Continue
             }
             Frame::Pick(p) => self.pick_step(t, p),
+            Frame::ChooseName { who, store } => self.ask_name(t, who, store),
         }
     }
 
@@ -339,19 +344,53 @@ impl Game {
                 count,
                 to,
             } => self.move_cards(t, who, *from, count, *to),
-            // Tasks 5 to 9 run these; until then they do nothing.
+            // CR 701.13a: each object not in exile yet, in order; the top of
+            // a library is exiled top first (H11).
+            Eff::Exile(set) => {
+                for id in self.set_now(&t.ctx, set) {
+                    if self.state().zone_of(id).is_some_and(|z| z != ZoneId::Exile) {
+                        self.record_known(&mut t.ctx, id);
+                        self.move_object(MoveRequest::new(id, ZoneId::Exile));
+                    }
+                }
+            }
+            Eff::Search {
+                who,
+                filter,
+                count,
+                to,
+                reveal,
+            } => self.search(t, who, filter, *count, *to, *reveal),
+            // CR 701.24a
+            Eff::Shuffle(who) => {
+                if let Some(p) = self.player_ref(&t.ctx, who) {
+                    self.shuffle_library(p);
+                }
+            }
+            Eff::Scry { who, amount } => self.scry(t, who, amount),
+            Eff::LookAtTop {
+                who,
+                count,
+                take,
+                rest,
+            } => self.look_at_top(t, who, count, take.as_ref(), *rest),
+            Eff::RevealUntil {
+                who,
+                filter,
+                found_to,
+                rest_to,
+            } => self.reveal_until(t, who, filter, *found_to, *rest_to),
+            // H11: the player "each player" is at, else the controller.
+            Eff::ChooseName { store } => t.frames.push(Frame::ChooseName {
+                who: t.ctx.each.unwrap_or(t.ctx.controller),
+                store: *store,
+            }),
+            // Tasks 6 to 9 run these; until then they do nothing.
             Eff::Unless { .. }
-            | Eff::Exile(_)
             | Eff::Untap(_)
             | Eff::Counter(_)
             | Eff::Move { .. }
             | Eff::AddMana { .. }
-            | Eff::Search { .. }
-            | Eff::Shuffle(_)
-            | Eff::Scry { .. }
-            | Eff::LookAtTop { .. }
-            | Eff::RevealUntil { .. }
-            | Eff::ChooseName { .. }
             | Eff::WinGame(_)
             | Eff::Escape(_) => {}
         }
@@ -394,6 +433,9 @@ impl Game {
             }
             (Some(Frame::Pick(p)), DecisionKind::ChooseCard { cards, .. }) => {
                 self.pick_answer(&mut t, p, cards[option]);
+            }
+            (Some(Frame::ChooseName { who, store }), DecisionKind::ChooseName { names }) => {
+                self.name_chosen(&mut t, who, store, names[option]);
             }
             (frame, kind) => unreachable!("effect frame {frame:?} answered with {kind:?}"),
         }

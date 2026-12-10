@@ -283,8 +283,23 @@ impl GameState {
     pub(crate) fn shuffle_library(&mut self, p: PlayerId) {
         self.zones.shuffle_library(p, self.procedure.rng_mut());
         let ids: Vec<ObjectId> = self.zones.list(ZoneId::Library(p)).to_vec();
+        self.forget(&ids);
+    }
+
+    /// CR 701.24b: shuffles `p`'s library except the cards of `top`, which
+    /// then go on top in this order (the last on top), the same objects
+    /// with the same knowledge; nobody knows the shuffled ones.
+    pub(crate) fn shuffle_library_under(&mut self, p: PlayerId, top: &[ObjectId]) {
+        let shuffled = self
+            .zones
+            .shuffle_library_under(p, top, self.procedure.rng_mut());
+        self.forget(&shuffled);
+    }
+
+    /// Nobody knows what these objects are any more.
+    fn forget(&mut self, ids: &[ObjectId]) {
         for id in ids {
-            if let Some(o) = self.objects.get_mut(id) {
+            if let Some(o) = self.objects.get_mut(*id) {
                 o.set_knowledge(Knowledge::default());
             }
         }

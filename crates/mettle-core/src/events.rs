@@ -111,6 +111,28 @@ pub enum Event {
     Sacrificed {
         object: ObjectId,
     },
+    /// CR 701.23a: `player` searched their library and found `found` cards
+    /// (logged even for 0, before the cards found move, H11).
+    Searched {
+        player: PlayerId,
+        found: u32,
+    },
+    /// CR 701.20a: `player` revealed these cards (their ids before they move).
+    Revealed {
+        player: PlayerId,
+        objects: Vec<ObjectId>,
+    },
+    /// CR 701.22a: `player` scried `count` cards; never 0 (CR 701.22b, decided 10).
+    Scried {
+        player: PlayerId,
+        count: u32,
+    },
+    /// CR 201.4: `player` chose the name of `name`; `None` is a card that is
+    /// not in this game (decided 11).
+    Chose {
+        player: PlayerId,
+        name: Option<DefId>,
+    },
     PlayerLost {
         player: PlayerId,
         reason: LossReason,

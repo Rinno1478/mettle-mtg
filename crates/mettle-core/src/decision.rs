@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 use thiserror::Error;
 
 use crate::card::{AbilityRef, ManaBag, ManaType};
-use crate::ids::{DecisionId, ObjectId, PlayerId};
+use crate::ids::{DecisionId, DefId, ObjectId, PlayerId};
 use crate::state::Target;
 
 /// A player's answer: an option of the named decision.
@@ -142,6 +142,10 @@ pub enum DecisionKind {
         purpose: Purpose,
         cards: Vec<Option<ObjectId>>,
     },
+    /// CR 201.4, CR 608.2d: a card name while an effect resolves. Every
+    /// definition of the pool in DefId order, then `None`, a card that is
+    /// not in this game (decided 11).
+    ChooseName { names: Vec<Option<DefId>> },
 }
 
 impl DecisionKind {
@@ -157,6 +161,7 @@ impl DecisionKind {
             DecisionKind::ManaStep { .. } => "ManaStep",
             DecisionKind::Optional { .. } => "Optional",
             DecisionKind::ChooseCard { .. } => "ChooseCard",
+            DecisionKind::ChooseName { .. } => "ChooseName",
         }
     }
 }
@@ -185,6 +190,7 @@ impl PendingDecision {
             DecisionKind::ManaStep { steps, .. } => steps.len(),
             DecisionKind::Optional { .. } => 2,
             DecisionKind::ChooseCard { cards, .. } => cards.len(),
+            DecisionKind::ChooseName { names } => names.len(),
         }
     }
 
@@ -200,7 +206,8 @@ impl PendingDecision {
             DecisionKind::BottomCard { .. }
             | DecisionKind::Discard { .. }
             | DecisionKind::PayMana { .. }
-            | DecisionKind::ManaStep { .. } => false,
+            | DecisionKind::ManaStep { .. }
+            | DecisionKind::ChooseName { .. } => false,
         }
     }
 }
@@ -347,6 +354,14 @@ mod tests {
                 },
                 "ChooseCard",
                 2,
+                false,
+            ),
+            (
+                DecisionKind::ChooseName {
+                    names: vec![Some(DefId(0)), Some(DefId(1)), None],
+                },
+                "ChooseName",
+                3,
                 false,
             ),
         ];
