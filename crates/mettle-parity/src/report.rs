@@ -6,6 +6,7 @@ use std::fmt::Write;
 use mettle_types::PlayerId;
 use serde_json::{Value, json};
 
+use crate::known::KNOWN;
 use crate::run::{Divergence, Input};
 use crate::snapshot::{PublicSummary, TargetRef};
 use crate::suite::{GameEntry, SuiteReport};
@@ -90,6 +91,25 @@ fn stack_text(summary: Option<&PublicSummary>) -> String {
         .join(" | ")
 }
 
+/// Every known difference, in [`KNOWN`]'s order, with its rule, what it is
+/// and how many games it explains (`  KD-1 (CR 800.4k): …: 3`).
+fn known_text(report: &SuiteReport) -> String {
+    KNOWN.iter().fold(String::new(), |mut s, k| {
+        let games = report
+            .games
+            .iter()
+            .filter(|g| {
+                g.report
+                    .divergence
+                    .as_ref()
+                    .is_some_and(|d| d.explained == Some(k.id))
+            })
+            .count();
+        let _ = writeln!(s, "  {} (CR {}): {}: {games}", k.id, k.cr, k.summary);
+        s
+    })
+}
+
 fn counts(map: &std::collections::BTreeMap<String, u64>) -> String {
     if map.is_empty() {
         return "  (none)\n".to_owned();
@@ -124,6 +144,7 @@ pub fn render_text(report: &SuiteReport, suite: &str, show: usize) -> String {
         report.explained(),
         report.unexplained()
     );
+    let _ = write!(s, "explained by known difference:\n{}", known_text(report));
     let _ = write!(s, "decisions by kind:\n{}", counts(&report.tags()));
     let _ = write!(s, "results:\n{}", counts(&report.results()));
     let _ = write!(
@@ -255,6 +276,72 @@ mod tests {
         assert_eq!(
             stack_text(Some(&summary)),
             "Test Murder (P2) -> Test Wall [Battlefield 2] | Test Bolt (P1) -> P2 | Test Insight (P1) [ability 0]"
+        );
+    }
+
+    #[test]
+    fn the_text_lists_every_known_difference_with_the_games_it_explains() {
+        use crate::run::{DivergenceKind, GameReport};
+        let game = |index: u64, explained: Option<Option<&'static str>>| GameEntry {
+            config: "c".to_owned(),
+            index,
+            report: GameReport {
+                seed: index,
+                decks: Vec::new(),
+                inputs: Vec::new(),
+                decisions: 1,
+                turns: 1,
+                tags: std::collections::BTreeMap::new(),
+                end: None,
+                divergence: explained.map(|explained| Divergence {
+                    kind: DivergenceKind::Decision,
+                    decision: 1,
+                    turn: 1,
+                    step: "Upkeep".to_owned(),
+                    old: String::new(),
+                    new: String::new(),
+                    old_summary: None,
+                    new_summary: None,
+                    old_events: Vec::new(),
+                    new_events: Vec::new(),
+                    explained,
+                    last_input: None,
+                    previous: None,
+                    old_decision: None,
+                    new_decision: None,
+                }),
+            },
+        };
+        let report = SuiteReport {
+            games: vec![
+                game(0, Some(Some("KD-1"))),
+                game(1, None),
+                game(2, Some(Some("KD-4"))),
+                game(3, Some(None)),
+                game(4, Some(Some("KD-1"))),
+            ],
+        };
+        let text = render_text(&report, "t", 0);
+        let lines: Vec<&str> = text.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| *l == "explained by known difference:")
+            .unwrap_or_else(|| panic!("no list of known differences in\n{text}"));
+        let listed: Vec<(&str, &str)> = lines[at + 1..at + 5]
+            .iter()
+            .map(|l| {
+                let (what, count) = l.rsplit_once(": ").unwrap_or((l, ""));
+                (what.split(':').next().unwrap_or(what), count)
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                ("  KD-1 (CR 800.4k)", "2"),
+                ("  KD-2 (CR 733.1)", "0"),
+                ("  KD-3 (CR 601.2h, 118.12a)", "0"),
+                ("  KD-4 (CR 608.2c)", "1"),
+            ]
         );
     }
 }
