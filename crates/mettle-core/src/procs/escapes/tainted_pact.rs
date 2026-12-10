@@ -8,7 +8,10 @@
 //! one it only asks about that card. So asking again after a concession
 //! asks about the same card and exiles nothing more. KD-4: the old engine
 //! runs its one step again there, which exiles the next card (a debug build
-//! of it stops at the `debug_assert` in `tainted_pact_step`).
+//! of it stops at the `debug_assert` in `tainted_pact_step`). When the asker
+//! is the one who leaves, neither engine asks again: their library left with
+//! them, so the old step ends unasked, and the step here does not ask a
+//! player who left (ruling R24, so the decision ids stay the same).
 
 use smallvec::SmallVec;
 
@@ -36,6 +39,11 @@ pub(super) fn step(g: &mut Game, t: &mut EffectTask, f: EscapeFrame) -> Flow {
             exile_top(g, t, f);
             Flow::Continue
         }
+        // A controller who left is not asked: their library and the card
+        // left with them (CR 800.4a), and the process ends. The old engine
+        // runs its step again here, finds no library and asks nothing, so
+        // asking once would spend a decision id it does not (design B1).
+        Some(_) if !g.in_game(t.ctx.controller) => Flow::Continue,
         // CR 608.2d: the controller chooses whether to take the card.
         Some(card) => {
             let who = t.ctx.controller;
@@ -206,6 +214,26 @@ mod tests {
         answer(&mut g, "No");
         assert_eq!(asked_about(&g).as_deref(), Some("Test Wall"));
         assert_eq!(zone_names(&g, ZoneId::Exile), ["Test Bolt", "Test Wall"]);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// The asker concedes at their own question: their library and the card
+    /// asked about leave with them (CR 800.4a), and the process ends without
+    /// another decision. The old engine's re-run finds no library and asks
+    /// nothing, so the next decision has the next id (design B1).
+    #[test] // CR 800.4a, CR 104.3a
+    fn the_askers_concession_ends_the_pact_without_another_decision() {
+        let mut g = pact(3, &["Test Bolt", "Test Wall", "Test Bolt"]);
+        let first = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!(asked_about(&g).as_deref(), Some("Test Bolt"));
+        assert!(g.concede(P1));
+        let next = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!(next.id.0, first.id.0 + 1);
+        assert_eq!(next.kind.tag(), "Priority");
+        assert_ne!(next.player, P1);
+        // Nothing more is exiled, and the Pact is gone with its owner.
+        assert!(zone_names(&g, ZoneId::Exile).is_empty());
+        assert!(g.state().stack().is_empty());
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }
