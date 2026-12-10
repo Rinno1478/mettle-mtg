@@ -307,6 +307,7 @@ mod tests {
                     explained,
                     last_input: None,
                     previous: None,
+                    previous_summary: None,
                     old_decision: None,
                     new_decision: None,
                 }),

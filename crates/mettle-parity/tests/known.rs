@@ -85,6 +85,7 @@ fn divergence(kind: DivergenceKind, old: PublicSummary, new: PublicSummary) -> D
         explained: None,
         last_input: None,
         previous: None,
+        previous_summary: None,
         old_decision: None,
         new_decision: None,
     }
@@ -456,6 +457,31 @@ fn kd_3_an_effect_payment_is_asked_again() {
     assert_eq!(tag(d.new_decision), Some("PayMana".to_owned()));
 }
 
+#[test] // CR 601.2h, 118.12a, 800.4a, 608.2c
+fn kd_3_a_payment_for_a_spell_whose_owner_left_is_asked_again() {
+    // Seed 117: P1's Test Tax resolves, its target P3 chose to pay and is
+    // asked how (decision 1022), and P1 concedes. The Tax leaves the game
+    // with its owner (CR 800.4a) but its instructions go on (CR 608.2c):
+    // mettle-core asks P3 the same payment for a spell that is gone; the
+    // old engine skips it.
+    let cards = card_sets_e3().unwrap_or_else(|e| panic!("{e}"));
+    let r = conceding_at(&cards, &e3_spec(117), 1022, 0);
+    let d = r
+        .divergence
+        .unwrap_or_else(|| panic!("this game must reach KD-3"));
+    assert_eq!(
+        (d.kind, d.explained),
+        (DivergenceKind::Decision, Some("KD-3"))
+    );
+    assert_eq!(d.last_input, Some(Input::ConcedeSeat(0)));
+    let new = d.new_decision.unwrap_or_else(|| panic!("the payment"));
+    assert!(
+        matches!(&new.detail, DecisionDetail::PayMana { spell, .. } if spell.zone == "gone"),
+        "{new:?}"
+    );
+    assert_eq!(Some(new.labels), d.previous.map(|p| p.labels));
+}
+
 #[test] // CR 608.2c, spec §5.9: a test that reproduces it
 fn kd_4_tainted_pact_exiles_nothing_more() {
     // Seed 91: P3's Parity Pact exiled a card and asks whether to take it
@@ -518,19 +544,63 @@ fn priority(id: u64, player: u8) -> DecisionSnapshot {
     decision(id, "Priority", player, detail)
 }
 
-/// KD-3's shape: P2 is asked to pay for Test Tax and P3 concedes; the old
-/// engine gives P1 priority, mettle-core asks P2 again. The states differ
-/// (the old Tax is in the graveyard) but are not what KD-3 reads.
+fn spell(name: &str, controller: u8) -> StackSummary {
+    StackSummary {
+        name: name.into(),
+        controller,
+        targets: Vec::new(),
+        ability: None,
+        modes: Vec::new(),
+    }
+}
+
+/// KD-3's shape: P3's Test Bolt is under P1's Test Tax; P2 is asked to pay
+/// for the Tax and P3 concedes; the old engine gives P1 priority, mettle-core
+/// asks P2 again. The states differ (the old Tax is in the graveyard) but
+/// are not what KD-3 reads.
 fn payment_asked_again() -> Divergence {
     let mut d = divergence(
         DivergenceKind::Decision,
         summary(4, 0, [true, true, false]),
         summary(4, 0, [true, true, false]),
     );
+    let mut before = summary(4, 0, [true; 3]);
+    before.stack = vec![spell("Test Bolt", 2), spell("Test Tax", 0)];
+    d.previous_summary = Some(before);
     d.last_input = Some(Input::ConcedeSeat(2));
     d.previous = Some(pay(30, 1, "Test Tax"));
     d.old_decision = Some(priority(31, 0));
     d.new_decision = Some(pay(31, 1, "Test Tax"));
+    d
+}
+
+/// KD-3 when the Tax's controller P1 concedes: the Tax left with them, and
+/// mettle-core asks P2 the same payment (same labels) for a spell gone.
+fn payment_for_a_spell_gone() -> Divergence {
+    let labels = vec![
+        "Pay with Test Swamp, Test Swamp".to_owned(),
+        "Pay manually".to_owned(),
+    ];
+    let mut d = payment_asked_again();
+    d.last_input = Some(Input::ConcedeSeat(0));
+    d.previous = Some(pay(30, 1, "Test Tax")).map(|mut x| {
+        x.labels.clone_from(&labels);
+        x
+    });
+    d.old_decision = Some(priority(31, 1));
+    d.new_decision = Some(decision(
+        31,
+        "PayMana",
+        1,
+        DecisionDetail::PayMana {
+            spell: obj("?", "gone", 0),
+            plans: Vec::new(),
+        },
+    ))
+    .map(|mut x| {
+        x.labels = labels;
+        x
+    });
     d
 }
 
@@ -582,6 +652,46 @@ fn kd_3_is_only_a_payment_the_old_engine_skips() {
     refused(&|d| d.kind = DivergenceKind::Summary);
 }
 
+#[test] // CR 601.2h, 118.12a, 800.4a, 608.2c
+fn kd_3_takes_a_spell_gone_only_with_the_seat_that_controlled_it() {
+    assert_eq!(explain(&payment_for_a_spell_gone()), Some("KD-3"));
+    let refused = |change: &dyn Fn(&mut Divergence)| {
+        let mut d = payment_for_a_spell_gone();
+        change(&mut d);
+        assert_eq!(explain(&d), None, "{d:?}");
+    };
+    // The seat that conceded controlled another spell, not the Tax.
+    refused(&|d| d.last_input = Some(Input::ConcedeSeat(2)));
+    // The state at `previous` is missing, or its item there is another
+    // spell, or the Tax was the conceding seat's but somewhere else.
+    refused(&|d| d.previous_summary = None);
+    refused(&|d| {
+        if let Some(s) = &mut d.previous_summary {
+            s.stack[1].name = "Test Pierce".into();
+        }
+    });
+    refused(&|d| {
+        if let Some(s) = &mut d.previous_summary {
+            s.stack.swap(0, 1);
+            s.stack[0].controller = 0;
+            s.stack[1].controller = 2;
+        }
+    });
+    // Other options, or another player asked.
+    refused(&|d| {
+        if let Some(x) = &mut d.new_decision {
+            x.labels.pop();
+        }
+    });
+    refused(&|d| {
+        if let Some(x) = &mut d.new_decision {
+            x.player = 2;
+        }
+    });
+    // The old engine asks that payment too.
+    refused(&|d| d.old_decision = d.new_decision.clone());
+}
+
 /// P3 is asked whether to take the card Parity Pact exiled (Test Bolt).
 fn pact_question(id: u64) -> DecisionSnapshot {
     let detail = DecisionDetail::Optional {
@@ -623,14 +733,74 @@ fn pact_asked_again() -> Divergence {
     d
 }
 
+/// KD-4 when the card the old engine exiled repeats a name (or its library
+/// is empty, then with no card exiled): the old Pact ends and goes to P3's
+/// graveyard, and the old engine gives P3 priority.
+fn pact_finished(exiled: bool) -> Divergence {
+    let mut d = pact_asked_again();
+    if let (Some(old), Some(new)) = (&mut d.old_summary, &d.new_summary) {
+        if !exiled {
+            old.clone_from(new);
+        }
+        old.stack.clear();
+        old.players[2].graveyard.push("Parity Pact".into());
+    }
+    d.old_decision = Some(priority(41, 2));
+    d
+}
+
 #[test] // CR 608.2c
 fn kd_4_is_only_tainted_pact_exiling_again() {
     assert_eq!(explain(&pact_asked_again()), Some("KD-4"));
+    // The old engine's step ended the Pact: a repeated name, or no library.
+    assert_eq!(explain(&pact_finished(true)), Some("KD-4"));
+    assert_eq!(explain(&pact_finished(false)), Some("KD-4"));
+    let refused_finished = |change: &dyn Fn(&mut Divergence)| {
+        let mut d = pact_finished(true);
+        change(&mut d);
+        assert_eq!(explain(&d), None, "{d:?}");
+    };
+    // A Pact in the old graveyard while the new stack lacks it too.
+    refused_finished(&|d| {
+        if let Some(new) = &mut d.new_summary {
+            new.stack.clear();
+        }
+    });
+    // Another card in the old graveyard, or the Pact in another's.
+    refused_finished(&|d| {
+        if let Some(old) = &mut d.old_summary {
+            old.players[2].graveyard = vec!["Test Bolt".into()];
+        }
+    });
+    refused_finished(&|d| {
+        if let Some(old) = &mut d.old_summary {
+            let pact = old.players[2].graveyard.pop();
+            old.players[1].graveyard.extend(pact);
+        }
+    });
+    // The same summaries: neither engine moved anything the other did not.
+    refused_finished(&|d| d.old_summary.clone_from(&d.new_summary));
     let refused = |change: &dyn Fn(&mut Divergence)| {
         let mut d = pact_asked_again();
         change(&mut d);
         assert_eq!(explain(&d), None, "{d:?}");
     };
+    // mettle-core asks something else: about another card, another
+    // player, or no question.
+    refused(&|d| {
+        if let Some(x) = &mut d.new_decision {
+            x.detail = DecisionDetail::Optional {
+                source: obj("Test Murder", "Exile", 0),
+                kind: "May".to_owned(),
+            };
+        }
+    });
+    refused(&|d| {
+        if let Some(x) = &mut d.new_decision {
+            x.player = 1;
+        }
+    });
+    refused(&|d| d.new_decision = Some(priority(41, 2)));
     // The card went back to another library, or a different card is on top.
     refused(&|d| {
         if let Some(new) = &mut d.new_summary {
@@ -692,11 +862,13 @@ fn kd_4_explains_the_old_engines_assertion_in_debug_builds() {
         panic(assertion, "no panic", Input::ConcedeSeat(0)),
         Some("KD-4")
     );
-    // The asker's own concession panics the old engine too, but it is not
-    // KD-4: in release nothing more is exiled, and the engines differ only
-    // in a decision id (task 12's report). Unexplained in both builds.
-    assert_eq!(panic(assertion, "no panic", Input::Concede), None);
-    assert_eq!(panic(assertion, "no panic", Input::ConcedeSeat(2)), None);
+    // The asker's own concession runs the asked step again too: a debug
+    // build panics the same way (in release nothing shows, R24).
+    assert_eq!(panic(assertion, "no panic", Input::Concede), Some("KD-4"));
+    assert_eq!(
+        panic(assertion, "no panic", Input::ConcedeSeat(2)),
+        Some("KD-4")
+    );
     // Another panic, or mettle-core's, or one after an answer.
     let other = "panic in kiln-engine: index out of bounds";
     assert_eq!(panic(other, "no panic", Input::ConcedeSeat(0)), None);
