@@ -849,6 +849,8 @@ dependencies = [
  "kiln-engine",
  "mettle-cards",
  "mettle-core",
+ "mettle-data",
+ "mettle-library",
  "mettle-policy",
  "mettle-types",
  "rayon",

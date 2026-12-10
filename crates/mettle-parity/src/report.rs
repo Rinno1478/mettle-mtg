@@ -235,18 +235,21 @@ mod tests {
                     index: 2,
                 })],
                 ability: None,
+                modes: Vec::new(),
             },
             StackSummary {
                 name: "Test Bolt".to_owned(),
                 controller: 0,
                 targets: vec![TargetRef::Player(1)],
                 ability: None,
+                modes: Vec::new(),
             },
             StackSummary {
                 name: "Test Insight".to_owned(),
                 controller: 0,
                 targets: Vec::new(),
                 ability: Some(0),
+                modes: Vec::new(),
             },
         ];
         assert_eq!(

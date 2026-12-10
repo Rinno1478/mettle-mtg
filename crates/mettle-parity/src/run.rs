@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::cards::CardSets;
-use crate::decks::{land_deck, policy_seed, spell_deck};
+use crate::decks::{e3_deck, land_deck, policy_seed, spell_deck};
 use crate::known::explain;
 use crate::snapshot::{DecisionSnapshot, EndSnapshot, PublicSummary};
 
@@ -30,6 +30,9 @@ pub enum DeckKind {
     Lands,
     /// Lands and the seven other E2 cards ([`spell_deck`]).
     Spells { land_permille: u64 },
+    /// Lands and the 38 other E3a cards ([`e3_deck`]); needs
+    /// [`crate::cards::card_sets_e3`].
+    E3 { land_permille: u64 },
 }
 
 /// Who decides for the seats on the old engine's view.
@@ -179,6 +182,9 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             DeckKind::Lands => land_deck(spec.seed, seat, spec.deck_size),
             DeckKind::Spells { land_permille } => {
                 spell_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
+            DeckKind::E3 { land_permille } => {
+                e3_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
         })
         .collect();

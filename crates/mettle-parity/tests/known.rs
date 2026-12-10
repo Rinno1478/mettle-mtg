@@ -142,6 +142,7 @@ fn kd1_does_not_explain_other_divergences() {
         controller: 1,
         targets: Vec::new(),
         ability: None,
+        modes: Vec::new(),
     });
     assert_eq!(
         explain(&divergence(Summary, summary(1, 0, gone), other)),
@@ -158,6 +159,7 @@ fn a_rewound_cast_is_explained() {
         controller: 0,
         targets: vec![],
         ability: None,
+        modes: Vec::new(),
     }];
     let mut new = summary(4, 0, [true, true, false]);
     new.players[0].hand.push("Test Murder".into());
@@ -185,6 +187,7 @@ fn rewound_pair() -> (PublicSummary, PublicSummary) {
         controller: 0,
         targets: vec![],
         ability: None,
+        modes: Vec::new(),
     }];
     let mut new = summary(4, 0, [true, true, false]);
     new.players[0].hand.push("Test Murder".into());

@@ -287,7 +287,10 @@ pub(crate) fn synthetic(name: &str) -> CardInput {
 
 /// Decided 2: the two cards only parity uses (DefId 42 and 43), which run
 /// the card-specific procedures (decided 13). The `text` of an escape is
-/// our own summary; nothing reads it.
+/// our own summary; nothing reads it. A copy of
+/// `crates/mettle-parity/cards/escapes.yaml`, which both engines read in
+/// parity (mettle-core may not read another crate's file); the two must
+/// stay equal.
 const PARITY_ESCAPES_YAML: &str = r#"
 - name: Parity Doomsday
   cost: "{B}{B}{B}"
