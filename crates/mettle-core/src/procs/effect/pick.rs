@@ -399,7 +399,7 @@ mod tests {
         );
     }
 
-    #[test] // Review Focus, decided 6 (KD-3), CR 800.4a, CR 608.2c
+    #[test] // Review Focus, decided 6, CR 800.4a, CR 608.2c
     fn purge_goes_on_for_the_others_when_a_chooser_concedes() {
         let mut g = purge([0, 2, 2]);
         assert_eq!(pending_tag(&g), Some(("ChooseCard", P2)));

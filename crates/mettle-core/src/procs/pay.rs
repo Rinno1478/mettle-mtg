@@ -1,16 +1,18 @@
 //! Paying a mana cost (CR 601.2g, CR 601.2h): the sources a player may tap,
-//! paying with a plan, and the steps of paying by hand. The meaning of each
-//! function is the old engine's (`mana.rs:410-454`, `mana.rs:699-727`,
-//! `cast.rs:1409-1453`).
+//! paying with a plan, the answer to a payment decision, and the steps of
+//! paying by hand. A spell's cost and a cost an effect asks for ("unless",
+//! H12) are paid the same way. The meaning of each function is the old
+//! engine's (`mana.rs:410-454`, `mana.rs:699-727`, `cast.rs:1409-1453`).
 
 use smallvec::SmallVec;
 
 use crate::card::ManaType;
 use crate::cost::{CostReq, Source, payable};
 use crate::decision::{ManaStep, PaymentPlan};
+use crate::engine::{ManualPayTask, Task};
 use crate::game::Game;
-use crate::ids::PlayerId;
-use crate::state::{PlayerState, ZoneId};
+use crate::ids::{ObjectId, PlayerId};
+use crate::state::{ManaPool, PlayerState, ZoneId};
 
 impl Game {
     /// G4: `p`'s untapped permanents with {T}-only mana abilities, battlefield order.
@@ -46,6 +48,14 @@ impl Game {
         out
     }
 
+    /// `p`'s mana pool; empty for a seat that isn't there.
+    pub(crate) fn pool_of(&self, p: PlayerId) -> ManaPool {
+        self.state()
+            .player(p)
+            .map(PlayerState::mana_pool)
+            .unwrap_or_default()
+    }
+
     /// Activates the plan's sources in order, then spends from the pool.
     pub(crate) fn pay_with_plan(&mut self, p: PlayerId, plan: &PaymentPlan) {
         for &(source, ability, bag) in &plan.activations {
@@ -54,15 +64,34 @@ impl Game {
         self.state_mut().player_mut(p).spend_mana(plan.spend);
     }
 
+    /// The answer `option` to a PayMana that asked `payer` to pay
+    /// `remaining` for `spell` with `plans` (CR 601.2h): a plan pays now;
+    /// the last option, "Pay manually", pushes the payment by hand (CR
+    /// 601.2g). Casting and effects both answer through here; the caller has
+    /// already pushed what comes after the payment.
+    pub(crate) fn pay_mana_answer(
+        &mut self,
+        payer: PlayerId,
+        spell: ObjectId,
+        plans: &[PaymentPlan],
+        option: usize,
+        remaining: CostReq,
+    ) {
+        match plans.get(option) {
+            Some(plan) => self.pay_with_plan(payer, plan),
+            None => self.push_task(Task::ManualPay(ManualPayTask {
+                spell,
+                payer,
+                remaining,
+            })),
+        }
+    }
+
     /// Manual steps that keep `remaining` payable (cast.rs:1410-1453): Spend for
     /// each type in the pool, W U B R G C order, then Activate for each source,
     /// ability and outcome.
     pub(crate) fn manual_steps(&self, p: PlayerId, remaining: &CostReq) -> Vec<ManaStep> {
-        let pool = self
-            .state()
-            .player(p)
-            .map(PlayerState::mana_pool)
-            .unwrap_or_default();
+        let pool = self.pool_of(p);
         let sources = self.mana_sources(p);
         let mut steps = Vec::new();
         for m in ManaType::ALL {

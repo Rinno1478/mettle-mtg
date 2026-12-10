@@ -121,6 +121,8 @@ impl Game {
                 Some(card) => format!("Name {}", self.pool().card_name(card)),
                 None => "Name a card not in this game".to_owned(),
             },
+            // H16: `Add {G}`, `Add {B}{B}{B}`.
+            DecisionKind::ChooseMana { options, .. } => format!("Add {}", bag_text(&options[i])),
         }
     }
 
@@ -275,6 +277,26 @@ mod tests {
             );
             assert_eq!(g.option_labels(), labels, "{kind:?}");
         }
+    }
+
+    #[test] // H16, CR 106.4
+    fn choose_mana_labels_say_the_mana_in_wubrgc_order() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        let options = vec![[0, 0, 3, 0, 0, 0], [1, 1, 0, 0, 0, 0], [0, 0, 0, 0, 1, 1]];
+        g.decide(
+            P1,
+            DecisionKind::ChooseMana {
+                source: bolt,
+                options,
+            },
+            cr::ADD_MANA,
+            Task::BeginTurn,
+        );
+        assert_eq!(
+            g.option_labels(),
+            ["Add {B}{B}{B}", "Add {W}{U}", "Add {G}{C}"]
+        );
     }
 
     #[test] // H16

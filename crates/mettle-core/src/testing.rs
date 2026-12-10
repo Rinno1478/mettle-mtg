@@ -357,6 +357,18 @@ const TEST_ONLY_YAML: &str = r#"
           seq:
             - exile: { what: { chosen_from: { who: you, zone: graveyard, filter: { types: [creature] }, count: 1 } } }
             - move: { what: { chosen_from: { who: you, zone: graveyard, filter: {}, count: 1 } }, to: hand }
+
+- name: Test Toll
+  cost: "{1}{U}"
+  types: Instant
+  abilities:
+    - spell:
+        targets: [{ what: { player: any } }]
+        effect:
+          unless:
+            payer: { target: 0 }
+            cost: [{ mana: "{1}" }]
+            effect: { draw: { who: you, amount: 2 } }
 "#;
 
 fn test_only_cards() -> Vec<CardInput> {

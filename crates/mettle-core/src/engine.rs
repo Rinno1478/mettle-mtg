@@ -50,7 +50,8 @@ pub(crate) enum Task {
     },
     /// CR 601.2: casting a spell, from its targets to becoming cast.
     Cast(CastTask),
-    /// CR 601.2g: paying a spell's mana cost by hand.
+    /// CR 601.2g: paying a mana cost by hand, a spell's or one its effect
+    /// asks for (H12).
     ManualPay(ManualPayTask),
     /// CR 608.1: the top item of the stack resolves.
     Resolve,
@@ -92,7 +93,9 @@ pub(crate) enum CastStage {
     Done,
 }
 
-/// `payer` pays `remaining` of `spell`'s mana cost one step at a time (CR 601.2g).
+/// `payer` pays `remaining` one step at a time (CR 601.2g): what is left of
+/// `spell`'s mana cost, or of a cost `spell`'s effect asks for ("unless",
+/// H12), whose effect goes on under this task once it is paid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ManualPayTask {
     pub(crate) spell: ObjectId,

@@ -4,6 +4,8 @@ use mettle_types::cr::CrRef;
 
 /// CR 103.5: mulligans.
 pub(crate) const MULLIGAN: CrRef = CrRef::from_parts(103, Some(5), None);
+/// CR 106.4: an effect instructs a player to add mana.
+pub(crate) const ADD_MANA: CrRef = CrRef::from_parts(106, Some(4), None);
 /// CR 117.1: priority.
 pub(crate) const PRIORITY: CrRef = CrRef::from_parts(117, Some(1), None);
 /// CR 514.1: cleanup-step discard to maximum hand size.
@@ -33,6 +35,7 @@ mod tests {
     fn cr_constants_are_real_references() {
         for (c, text) in [
             (MULLIGAN, "103.5"),
+            (ADD_MANA, "106.4"),
             (PRIORITY, "117.1"),
             (CLEANUP_DISCARD, "514.1"),
             (TARGETS, "601.2c"),

@@ -400,7 +400,8 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
     match kind {
         DecisionKind::Mulligan { .. }
         | DecisionKind::Optional { .. }
-        | DecisionKind::ChooseName { .. } => Vec::new(),
+        | DecisionKind::ChooseName { .. }
+        | DecisionKind::ChooseMana { .. } => Vec::new(),
         DecisionKind::BottomCard { cards, .. } | DecisionKind::Discard { cards, .. } => {
             cards.clone()
         }

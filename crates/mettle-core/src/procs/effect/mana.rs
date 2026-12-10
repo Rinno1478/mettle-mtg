@@ -1,0 +1,416 @@
+//! Mana from spells and "unless" payments in effects, as the old engine does
+//! them (H7, H12): adding mana (CR 106.3, CR 106.4), with a choice when the
+//! effect can add more than one outcome, and a cost the payer chooses
+//! whether to pay (CR 118.12a), paid with a plan or by hand as a spell's
+//! cost is (CR 601.2g, CR 601.2h).
+
+use smallvec::SmallVec;
+
+use super::{EffectTask, Flow, Frame, child, node};
+use crate::card::effect::{Eff, Path, PlayerSel};
+use crate::card::{ManaBag, ManaType};
+use crate::cost::{CostReq, enumerate_plans, payable};
+use crate::cr;
+use crate::decision::{DecisionKind, OptionalKind};
+use crate::events::Event;
+use crate::game::Game;
+use crate::ids::PlayerId;
+
+impl Game {
+    /// H12, CR 106.3: the mana goes to `to`, else to the player "each
+    /// player" is at, else to the controller. No outcome adds nothing, one
+    /// is added, and from more the player chooses one (CR 106.4).
+    pub(super) fn add_mana(
+        &mut self,
+        t: &mut EffectTask,
+        to: Option<&PlayerSel>,
+        bags: &[ManaBag],
+    ) {
+        let who = match to {
+            Some(p) => match self.player_ref(&t.ctx, p) {
+                Some(p) => p,
+                None => return,
+            },
+            None => t.ctx.each.unwrap_or(t.ctx.controller),
+        };
+        match bags {
+            [] => {}
+            [only] => self.mana_added(who, only),
+            _ => t.frames.push(Frame::Mana {
+                who,
+                options: bags.iter().copied().collect(),
+            }),
+        }
+    }
+
+    /// Asks `who` which outcome to add (H12, CR 106.4).
+    pub(super) fn ask_mana(
+        &mut self,
+        t: &mut EffectTask,
+        who: PlayerId,
+        options: SmallVec<[ManaBag; 5]>,
+    ) -> Flow {
+        let kind = DecisionKind::ChooseMana {
+            source: t.ctx.source,
+            options: options.to_vec(),
+        };
+        self.effect_ask(t, Frame::Mana { who, options }, who, kind, cr::ADD_MANA)
+    }
+
+    /// CR 106.4: `bag` goes into `p`'s mana pool one mana at a time, in
+    /// W U B R G C order, with one `ManaAdded` each (H12).
+    pub(super) fn mana_added(&mut self, p: PlayerId, bag: &ManaBag) {
+        for m in ManaType::ALL {
+            for _ in 0..bag[m.index()] {
+                let mut one = [0; 6];
+                one[m.index()] = 1;
+                self.state_mut().player_mut(p).add_mana(one);
+                self.log(Event::ManaAdded {
+                    player: p,
+                    mana: one,
+                });
+            }
+        }
+    }
+
+    /// H7, CR 118.12a: the payer chooses whether to pay, if they can (CR
+    /// 118.3). With no payer (an illegal target) or a cost they can't pay,
+    /// the effect (child 0) happens unasked.
+    pub(super) fn unless(
+        &mut self,
+        t: &mut EffectTask,
+        path: &Path,
+        payer: &PlayerSel,
+        cost: &CostReq,
+    ) {
+        let frame = match self.player_ref(&t.ctx, payer) {
+            Some(who) if payable(cost, &self.pool_of(who), &self.mana_sources(who)) => Frame::Ask {
+                path: path.clone(),
+                who,
+                kind: OptionalKind::PayUnless,
+            },
+            _ => Frame::Run(child(path, 0)),
+        };
+        t.frames.push(frame);
+    }
+
+    /// `who` chose to pay the cost of the "unless" node at `path`: the
+    /// payment, then the frame that sees whether it was paid.
+    pub(super) fn will_pay(&self, t: &mut EffectTask, path: Path, who: PlayerId) {
+        let pool = self.runtime().shared_pool();
+        let Some(Eff::Unless { cost, .. }) = node(&pool, t.ctx.ability, &path) else {
+            unreachable!("PayUnless asked at {path:?}, which is no Unless node");
+        };
+        let cost = *cost;
+        t.frames.push(Frame::UnlessPaid {
+            path: path.clone(),
+            payer: who,
+        });
+        t.frames.push(Frame::PayUnless { path, who, cost });
+    }
+
+    /// Asks `who` how to pay `cost` (H12, CR 601.2h): a plan from their pool
+    /// and sources, or "Pay manually". The frame goes back before asking, so
+    /// another player's concession asks the same payment again (decided 7,
+    /// KD-3). A payer who left is not asked: they pay nothing (CR 800.4f),
+    /// so the effect happens when the `UnlessPaid` frame below runs
+    /// (decided 6). The old engine asks nothing there either, so the
+    /// decision ids stay the same. A cost of nothing is paid at once, as in
+    /// the old engine (E:4112).
+    pub(super) fn ask_payment(
+        &mut self,
+        t: &mut EffectTask,
+        path: Path,
+        who: PlayerId,
+        cost: CostReq,
+    ) -> Flow {
+        if !self.in_game(who) || cost.is_paid() {
+            return Flow::Continue;
+        }
+        let plans = enumerate_plans(&cost, &self.pool_of(who), &self.mana_sources(who));
+        let kind = DecisionKind::PayMana {
+            spell: t.ctx.source,
+            plans,
+        };
+        let frame = Frame::PayUnless { path, who, cost };
+        self.effect_ask(t, frame, who, kind, cr::PAY_MANA)
+    }
+
+    /// CR 800.4f: a payer who left the game before paying in full didn't
+    /// pay, so the effect (child 0) happens (CR 118.12a). A payer still in
+    /// the game paid.
+    pub(super) fn unless_paid(&self, t: &mut EffectTask, path: &Path, payer: PlayerId) {
+        if !self.in_game(payer) {
+            t.frames.push(Frame::Run(child(path, 0)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{answer, from_resolved, hand, life, pending_tag};
+    use crate::decision::{DecisionKind, OptionalKind};
+    use crate::events::Event;
+    use crate::game::Game;
+    use crate::ids::{DefId, ObjectId, PlayerId};
+    use crate::state::{GameObject, ZoneId};
+    use crate::testing::{
+        INSIGHT, ISLAND, MURDER, SWAMP, cast, def, extra, extra_def, main_phase_in,
+        pass_until_resolved, put, zone_names,
+    };
+
+    const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
+
+    /// `p`'s mana pool by ManaType index.
+    fn pool(g: &Game, p: PlayerId) -> [u32; 6] {
+        g.state().player(p).map_or([0; 6], |s| s.mana_pool().0)
+    }
+
+    /// The card of object `id`, if it exists.
+    fn card_of(g: &Game, id: ObjectId) -> Option<DefId> {
+        g.state().object(id).map(GameObject::card)
+    }
+
+    /// `p`'s permanents in battlefield order, each with whether it is tapped.
+    fn permanents(g: &Game, p: PlayerId) -> Vec<(ObjectId, bool)> {
+        g.state()
+            .zone(ZoneId::Battlefield)
+            .iter()
+            .filter_map(|id| g.state().object(*id).map(|o| (*id, o)))
+            .filter(|(_, o)| o.controller() == p)
+            .map(|(id, o)| (id, o.tapped()))
+            .collect()
+    }
+
+    /// Two players with 20 Murders each; P1 casts `card` with `land` in
+    /// play, and everyone passes until it resolves.
+    fn cast_resolve(card: &str, land: DefId) -> Game {
+        let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+        put(&mut g, extra_def(card), P1, ZoneId::Hand(P1));
+        put(&mut g, land, P1, ZoneId::Battlefield);
+        cast(&mut g, card, &[]);
+        pass_until_resolved(&mut g);
+        g
+    }
+
+    /// `players` players with 20 Murders each; P2 has `p2_lands` in play,
+    /// P1 casts `card` at P2 with two Islands, and everyone passes until it
+    /// resolves or asks.
+    fn cast_at_p2(players: usize, card: &str, p2_lands: &[DefId]) -> Game {
+        let mut g = main_phase_in(extra(), players, vec![MURDER; 20]);
+        for land in p2_lands {
+            put(&mut g, *land, P2, ZoneId::Battlefield);
+        }
+        put(&mut g, extra_def(card), P1, ZoneId::Hand(P1));
+        for _ in 0..2 {
+            put(&mut g, ISLAND, P1, ZoneId::Battlefield);
+        }
+        cast(&mut g, card, &["Target P2"]);
+        pass_until_resolved(&mut g);
+        g
+    }
+
+    #[test] // H12, CR 106.3, CR 106.4
+    fn ritual_adds_three_black() {
+        let ritual = def("Test Ritual");
+        let g = cast_resolve("Test Ritual", SWAMP);
+        assert_eq!(pool(&g, P1), [0, 0, 3, 0, 0, 0]);
+        let one_black = Event::ManaAdded {
+            player: P1,
+            mana: [0, 0, 1, 0, 0, 0],
+        };
+        let added: Vec<&Event> = from_resolved(&g, ritual)
+            .iter()
+            .filter(|e| matches!(e, Event::ManaAdded { .. }))
+            .collect();
+        assert_eq!(added, [&one_black; 3]);
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Ritual"]);
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+    }
+
+    #[test] // H12, H16, CR 106.4
+    fn prism_asks_a_color_in_wubrg_order() {
+        let prism = def("Test Prism");
+        let mut g = cast_resolve("Test Prism", ISLAND);
+        let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (d.kind.tag(), d.player, d.cr.to_string()),
+            ("ChooseMana", P1, "106.4".to_owned())
+        );
+        let DecisionKind::ChooseMana { source, .. } = &d.kind else {
+            panic!("{d:?}");
+        };
+        assert_eq!(card_of(&g, *source), Some(prism));
+        assert_eq!(
+            g.option_labels(),
+            ["Add {W}", "Add {U}", "Add {B}", "Add {R}", "Add {G}"]
+        );
+        answer(&mut g, "Add {G}");
+        assert_eq!(pool(&g, P1), [0, 0, 0, 0, 1, 0]);
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Prism"]);
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+    }
+
+    #[test] // H7, H12, H16, CR 118.12a, CR 608.2d, CR 601.2h
+    fn tax_asks_the_target_whether_to_pay_then_how() {
+        let tax = def("Test Tax");
+        let mut g = cast_at_p2(2, "Test Tax", &[SWAMP, SWAMP]);
+        let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!((d.player, d.cr.to_string()), (P2, "608.2d".to_owned()));
+        let DecisionKind::Optional { source, kind } = d.kind else {
+            panic!("{d:?}");
+        };
+        assert_eq!(
+            (card_of(&g, source), kind),
+            (Some(tax), OptionalKind::PayUnless)
+        );
+        assert_eq!(g.option_labels(), ["Don't pay", "Pay"]);
+        answer(&mut g, "Pay");
+        let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!((d.player, d.cr.to_string()), (P2, "601.2h".to_owned()));
+        let DecisionKind::PayMana { spell, .. } = d.kind else {
+            panic!("{d:?}");
+        };
+        assert_eq!(card_of(&g, spell), Some(tax));
+        assert_eq!(
+            g.option_labels(),
+            ["Pay with Test Swamp, Test Swamp", "Pay manually"]
+        );
+        answer(&mut g, "Pay with Test Swamp, Test Swamp");
+        assert_eq!(life(&g, P2), 20);
+        assert!(permanents(&g, P2).iter().all(|(_, tapped)| *tapped));
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Tax"]);
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+
+        let mut g = cast_at_p2(2, "Test Tax", &[SWAMP, SWAMP]);
+        answer(&mut g, "Don't pay");
+        assert_eq!(life(&g, P2), 17);
+        assert!(permanents(&g, P2).iter().all(|(_, tapped)| !*tapped));
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+    }
+
+    #[test] // H7, CR 118.3, CR 118.12a
+    fn tax_against_a_player_who_cannot_pay_does_not_ask() {
+        // No mana at all, then one land for a cost of {2}.
+        for lands in [&[][..], &[SWAMP][..]] {
+            let g = cast_at_p2(2, "Test Tax", lands);
+            assert_eq!(life(&g, P2), 17, "{lands:?}");
+            assert!(g.state().stack().is_empty());
+            assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+        }
+    }
+
+    #[test] // H7, CR 118.12a, CR 701.6a
+    fn pierce_asks_the_controller_of_the_target_spell() {
+        for pays in [false, true] {
+            let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+            for _ in 0..2 {
+                put(&mut g, ISLAND, P2, ZoneId::Battlefield);
+            }
+            let insight = put(&mut g, INSIGHT, P2, ZoneId::Stack);
+            put(&mut g, def("Test Pierce"), P1, ZoneId::Hand(P1));
+            put(&mut g, ISLAND, P1, ZoneId::Battlefield);
+            cast(&mut g, "Test Pierce", &["Target Test Insight"]);
+            pass_until_resolved(&mut g);
+            assert_eq!(pending_tag(&g), Some(("Optional", P2)));
+            assert_eq!(g.option_labels(), ["Don't pay", "Pay"]);
+            let countered = |g: &Game| {
+                g.events()
+                    .iter()
+                    .any(|e| matches!(e, Event::Countered { object } if *object == insight))
+            };
+            if pays {
+                answer(&mut g, "Pay");
+                answer(&mut g, "Pay with Test Island, Test Island");
+                assert!(!countered(&g));
+                assert_eq!(zone_names(&g, ZoneId::Stack), ["Test Insight"]);
+            } else {
+                answer(&mut g, "Don't pay");
+                assert!(countered(&g));
+                assert_eq!(zone_names(&g, ZoneId::Graveyard(P2)), ["Test Insight"]);
+                assert!(g.state().stack().is_empty());
+            }
+            assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Pierce"]);
+        }
+    }
+
+    #[test] // CR 601.2g, CR 608.2n
+    fn paying_by_hand_in_an_effect_finishes_the_effect() {
+        let tax = def("Test Tax");
+        let mut g = cast_at_p2(2, "Test Tax", &[SWAMP, SWAMP]);
+        answer(&mut g, "Pay");
+        answer(&mut g, "Pay manually");
+        for step in [
+            "Tap Test Swamp for {B}",
+            "Spend {B}",
+            "Tap Test Swamp for {B}",
+            "Spend {B}",
+        ] {
+            let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+            assert_eq!((d.kind.tag(), d.player), ("ManaStep", P2), "{step}");
+            let DecisionKind::ManaStep { spell, .. } = d.kind else {
+                panic!("{d:?}");
+            };
+            assert_eq!(card_of(&g, spell), Some(tax));
+            answer(&mut g, step);
+        }
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Tax"]);
+        assert_eq!((life(&g, P2), pool(&g, P2)), (20, [0; 6]));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // decided 6, CR 800.4f, CR 118.12a
+    fn a_payer_who_leaves_does_not_pay_so_the_effect_happens() {
+        // `then` takes P2 to the decision they concede at.
+        let leaves_at = |then: &[&str], tag: &str, ids_after: u64| {
+            let mut g = cast_at_p2(3, "Test Toll", &[SWAMP]);
+            for label in then {
+                answer(&mut g, label);
+            }
+            let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+            assert_eq!((d.kind.tag(), d.player), (tag, P2));
+            let cards = hand(&g, P1);
+            assert!(g.concede(P2));
+            assert_eq!(hand(&g, P1), cards + 2, "{tag}");
+            assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Toll"]);
+            let next = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+            assert_eq!((next.kind.tag(), next.player), ("Priority", P1));
+            // As in the old engine: a departed player's question or manual
+            // step is asked once and dropped; their payment isn't asked.
+            assert_eq!(next.id.0, d.id.0 + ids_after, "{tag}");
+            g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        };
+        leaves_at(&[], "Optional", 2);
+        leaves_at(&["Pay"], "PayMana", 1);
+        leaves_at(&["Pay", "Pay manually"], "ManaStep", 2);
+    }
+
+    #[test] // Review Focus, decided 7 (KD-3), CR 601.2h, CR 118.12a
+    fn another_players_concession_asks_the_effect_payment_again() {
+        let tax = def("Test Tax");
+        let mut g = cast_at_p2(3, "Test Tax", &[SWAMP, SWAMP]);
+        answer(&mut g, "Pay");
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let asked = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert!(matches!(
+            asked.kind,
+            DecisionKind::PayMana { spell, .. } if card_of(&g, spell) == Some(tax)
+        ));
+        let (mana, lands) = (pool(&g, P2), permanents(&g, P2));
+        assert!(g.concede(P3));
+        let again = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (again.player, &again.kind, again.cr),
+            (asked.player, &asked.kind, asked.cr)
+        );
+        assert_eq!(again.id.0, asked.id.0 + 1);
+        assert_eq!((pool(&g, P2), permanents(&g, P2)), (mana, lands));
+        answer(&mut g, "Pay with Test Swamp, Test Swamp");
+        assert_eq!(life(&g, P2), 20);
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+}

@@ -146,6 +146,13 @@ pub enum DecisionKind {
     /// definition of the pool in DefId order, then `None`, a card that is
     /// not in this game (decided 11).
     ChooseName { names: Vec<Option<DefId>> },
+    /// CR 106.4: the mana `source`'s effect adds, one outcome per option
+    /// (H12): every outcome in descending [W, U, B, R, G, C] order, so one
+    /// mana of any color comes out W, U, B, R, G.
+    ChooseMana {
+        source: ObjectId,
+        options: Vec<ManaBag>,
+    },
 }
 
 impl DecisionKind {
@@ -162,6 +169,7 @@ impl DecisionKind {
             DecisionKind::Optional { .. } => "Optional",
             DecisionKind::ChooseCard { .. } => "ChooseCard",
             DecisionKind::ChooseName { .. } => "ChooseName",
+            DecisionKind::ChooseMana { .. } => "ChooseMana",
         }
     }
 }
@@ -191,6 +199,7 @@ impl PendingDecision {
             DecisionKind::Optional { .. } => 2,
             DecisionKind::ChooseCard { cards, .. } => cards.len(),
             DecisionKind::ChooseName { names } => names.len(),
+            DecisionKind::ChooseMana { options, .. } => options.len(),
         }
     }
 
@@ -207,7 +216,8 @@ impl PendingDecision {
             | DecisionKind::Discard { .. }
             | DecisionKind::PayMana { .. }
             | DecisionKind::ManaStep { .. }
-            | DecisionKind::ChooseName { .. } => false,
+            | DecisionKind::ChooseName { .. }
+            | DecisionKind::ChooseMana { .. } => false,
         }
     }
 }
@@ -362,6 +372,15 @@ mod tests {
                 },
                 "ChooseName",
                 3,
+                false,
+            ),
+            (
+                DecisionKind::ChooseMana {
+                    source: id,
+                    options: vec![[1, 0, 0, 0, 0, 0], [0, 0, 0, 0, 1, 0]],
+                },
+                "ChooseMana",
+                2,
                 false,
             ),
         ];

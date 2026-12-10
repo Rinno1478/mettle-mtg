@@ -112,8 +112,8 @@ impl Game {
     /// H7: whether `who` can take an "if they do" action now (CR 118.12):
     /// discarding chosen cards needs that many matching cards in hand,
     /// discarding the hand or at random a card in hand, and sacrificing
-    /// chosen permanents that many of theirs. Task 7 adds paying; every
-    /// other action can be taken.
+    /// chosen permanents that many of theirs. Paying a cost as the action
+    /// is plan E3b (`lower` refuses it); every other action can be taken.
     pub(super) fn can_do(&self, ctx: &EffectCtx, who: PlayerId, action: &Eff) -> bool {
         let hand = self.state().zone(ZoneId::Hand(who));
         match action {

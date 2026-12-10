@@ -14,7 +14,7 @@ use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::priority::Refusal;
 use crate::procs::{MoveCause, MoveRequest};
-use crate::state::{GameObject, ManaPool, PlayerState, ZoneId};
+use crate::state::{GameObject, ZoneId};
 
 impl Game {
     /// G2: why `p` may not cast `card` with face `face` up now.
@@ -196,21 +196,12 @@ impl Game {
                     stage: CastStage::Done,
                     ..t
                 }));
-                match plans.get(option) {
-                    Some(plan) => self.pay_with_plan(t.caster, plan),
-                    // The last option: pay by hand (CR 601.2g).
-                    None => {
-                        // The plans were made from this spell's mana cost.
-                        let Some(remaining) = self.mana_cost(t.spell) else {
-                            return self.rewind_cast(t.spell, t.caster);
-                        };
-                        self.push_task(Task::ManualPay(ManualPayTask {
-                            spell: t.spell,
-                            payer: t.caster,
-                            remaining,
-                        }));
-                    }
-                }
+                // The plans were made from this spell's mana cost, which
+                // "Pay manually" pays by hand.
+                let Some(remaining) = self.mana_cost(t.spell) else {
+                    return self.rewind_cast(t.spell, t.caster);
+                };
+                self.pay_mana_answer(t.caster, t.spell, &plans, option, remaining);
             }
             other => unreachable!("the cast procedure asked {other:?}"),
         }
@@ -220,8 +211,9 @@ impl Game {
     ///
     /// A player in the game who has no step left can't pay what remains: the
     /// cast is reversed (KD-2, CR 733.1). The mana already spent does not come
-    /// back. Out of reach: "Pay manually" is offered only when the cost is
-    /// payable, and every step taken keeps it so.
+    /// back. Out of reach, for a spell's cost and for one its effect asks for
+    /// alike (H12): "Pay manually" is offered only when the cost is payable,
+    /// and every step taken keeps it so.
     pub(crate) fn manual_pay_step(&mut self, t: ManualPayTask) {
         if t.remaining.is_paid() {
             return;
@@ -301,13 +293,6 @@ impl Game {
     /// CR 202.1a); `None` when it has none (CR 118.6).
     fn mana_cost(&self, spell: ObjectId) -> Option<CostReq> {
         self.chars(spell).and_then(|c| c.cost())
-    }
-
-    fn pool_of(&self, p: PlayerId) -> ManaPool {
-        self.state()
-            .player(p)
-            .map(PlayerState::mana_pool)
-            .unwrap_or_default()
     }
 }
 

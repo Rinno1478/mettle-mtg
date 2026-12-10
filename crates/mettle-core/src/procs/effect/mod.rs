@@ -9,6 +9,7 @@
 
 mod hands;
 mod library;
+mod mana;
 mod objects;
 mod pick;
 mod refs;
@@ -19,7 +20,8 @@ use smallvec::{SmallVec, smallvec};
 pub(crate) use pick::Pick;
 
 use crate::card::effect::{Eff, Path};
-use crate::card::{AbilityRef, CardPool};
+use crate::card::{AbilityRef, CardPool, ManaBag};
+use crate::cost::CostReq;
 use crate::cr;
 use crate::decision::{DecisionKind, OptionalKind, PendingDecision};
 use crate::engine::Task;
@@ -126,7 +128,21 @@ pub(crate) enum Frame {
     Pick(Pick),
     /// Asks `who` to name a card for name store `store` (H11).
     ChooseName { who: PlayerId, store: u8 },
-    // Tasks 7-9 add: Mana {..}, PayUnless {..}, UnlessPaid {..}, Escape(EscapeFrame)
+    /// Asks `who` which of `options` to add (H12, CR 106.4).
+    Mana {
+        who: PlayerId,
+        options: SmallVec<[ManaBag; 5]>,
+    },
+    /// Asks PayMana for an Unless cost; asked again after a concession (decided 7).
+    PayUnless {
+        path: Path,
+        who: PlayerId,
+        cost: CostReq,
+    },
+    /// After paying: if `payer` left before paying in full, the cost was
+    /// not paid (CR 800.4f) and child 0 runs.
+    UnlessPaid { path: Path, payer: PlayerId },
+    // Task 9 adds: Escape(EscapeFrame)
 }
 
 /// What running one frame did. `Asked`: the frame pushed itself back and
@@ -217,6 +233,12 @@ impl Game {
             }
             Frame::Pick(p) => self.pick_step(t, p),
             Frame::ChooseName { who, store } => self.ask_name(t, who, store),
+            Frame::Mana { who, options } => self.ask_mana(t, who, options),
+            Frame::PayUnless { path, who, cost } => self.ask_payment(t, path, who, cost),
+            Frame::UnlessPaid { path, payer } => {
+                self.unless_paid(t, &path, payer);
+                Flow::Continue
+            }
         }
     }
 
@@ -306,6 +328,8 @@ impl Game {
             Eff::Counter(set) => self.counter(&mut t.ctx, set),
             Eff::Untap(set) => self.untap_set(&t.ctx, set),
             Eff::WinGame(who) => self.win_game(&t.ctx, who),
+            Eff::Unless { payer, cost, .. } => self.unless(t, path, payer, cost),
+            Eff::AddMana { to, bags } => self.add_mana(t, to.as_ref(), bags),
             Eff::Draw { who, amount } => {
                 let n = self.amount(&t.ctx, amount);
                 if let Some(p) = self.player_ref(&t.ctx, who) {
@@ -366,14 +390,15 @@ impl Game {
                 who: t.ctx.each.unwrap_or(t.ctx.controller),
                 store: *store,
             }),
-            // Tasks 7 to 9 run these; until then they do nothing.
-            Eff::Unless { .. } | Eff::AddMana { .. } | Eff::Escape(_) => {}
+            // Task 9 runs this; until then it does nothing.
+            Eff::Escape(_) => {}
         }
         Flow::Continue
     }
 
-    /// The answer to the question the top frame asked (H5, H7). The frames
-    /// that come next go on with the change the answer makes (decided 4).
+    /// The answer to the question the top frame asked (H5, H7, H12). The
+    /// frames that come next go on with the change the answer makes
+    /// (decided 4).
     pub(crate) fn effect_answer(
         &mut self,
         mut t: Box<EffectTask>,
@@ -381,7 +406,7 @@ impl Game {
         option: usize,
     ) {
         match (t.frames.pop(), decision.kind) {
-            (Some(Frame::Ask { path, kind, .. }), DecisionKind::Optional { .. }) => {
+            (Some(Frame::Ask { path, who, kind }), DecisionKind::Optional { .. }) => {
                 let yes = option == 1;
                 let effect = child(&path, 0);
                 match kind {
@@ -397,10 +422,11 @@ impl Game {
                             t.frames.push(Frame::Run(effect));
                         }
                     }
-                    // CR 118.12a: not paid, the effect happens. Paying is
-                    // Task 7's frame (no Unless asks before it).
+                    // CR 118.12a: not paid, the effect happens; paid, it doesn't.
                     OptionalKind::PayUnless => {
-                        if !yes {
+                        if yes {
+                            self.will_pay(&mut t, path, who);
+                        } else {
                             t.frames.push(Frame::Run(effect));
                         }
                     }
@@ -412,6 +438,18 @@ impl Game {
             (Some(Frame::ChooseName { who, store }), DecisionKind::ChooseName { names }) => {
                 self.name_chosen(&mut t, who, store, names[option]);
             }
+            (Some(Frame::Mana { who, .. }), DecisionKind::ChooseMana { options, .. }) => {
+                self.mana_added(who, &options[option]);
+            }
+            // The effect goes back first, so a payment by hand runs above
+            // it and the effect goes on once it is done (the old engine's
+            // order, E:622-645).
+            (Some(Frame::PayUnless { who, cost, .. }), DecisionKind::PayMana { spell, plans }) => {
+                if !t.frames.is_empty() {
+                    self.push_task(Task::Effect(t));
+                }
+                return self.pay_mana_answer(who, spell, &plans, option, cost);
+            }
             (frame, kind) => unreachable!("effect frame {frame:?} answered with {kind:?}"),
         }
         if !t.frames.is_empty() {
@@ -419,11 +457,13 @@ impl Game {
         }
     }
 
-    /// Decided 6 (KD-3): the player the top frame asked left the game, so
-    /// that step is dropped and the effect goes on (CR 800.4a, CR 608.2c).
-    /// A player who left doesn't pay a cost they were asked to choose
-    /// whether to pay (CR 800.4f), so the "unless" effect happens (CR
-    /// 118.12a). A pick of theirs is dropped like any other step.
+    /// Decided 6: the player the top frame asked left the game, so that
+    /// step is dropped and the effect goes on (CR 800.4a, CR 608.2c). A
+    /// player who left doesn't pay a cost they were asked to choose whether
+    /// to pay (CR 800.4f), so the "unless" effect happens (CR 118.12a). One
+    /// who chose to pay is not asked how (`ask_payment`), and the
+    /// `UnlessPaid` frame under the payment lets the effect happen. A pick
+    /// of theirs is dropped like any other step.
     pub(crate) fn skip_effect_step(&mut self, mut t: Box<EffectTask>) {
         if let Some(Frame::Ask {
             path,
