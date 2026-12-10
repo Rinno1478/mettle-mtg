@@ -1,9 +1,10 @@
 //! Resolving the top item of the stack (CR 608) and E2's four spell effects
-//! (G5, G6). Plan E3 replaces the effects with the IR interpreter.
+//! (G5, G6), read from the effect tree. Task 3 replaces them with the
+//! effect task.
 
 use smallvec::SmallVec;
 
-use crate::card::SpellEffect;
+use crate::card::effect::{Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
 use crate::events::Event;
 use crate::game::Game;
 use crate::procs::MoveRequest;
@@ -33,7 +34,7 @@ impl Game {
         let legal = |g: &Game, target: Target, slot: u8| {
             def.as_ref()
                 .and_then(|d| d.targets.get(usize::from(slot)))
-                .is_some_and(|spec| g.target_ok(spec.filter, target, you))
+                .is_some_and(|spec| g.target_ok(spec, target, you))
         };
         let chosen = item.cast().targets().iter().zip(item.cast().slots());
         let still_legal: SmallVec<[(Target, u8); 1]> = chosen
@@ -64,28 +65,40 @@ impl Game {
             .iter()
             .filter(|(_, slot)| *slot == 0)
             .map(|(t, _)| *t);
+        // CR 107.1b: an amount below 0 is 0.
+        let amount = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
+        // Until Task 3, E2's four shapes; any other effect does nothing.
         match def.map(|d| d.effect) {
-            Some(SpellEffect::DamageTarget(n)) => {
+            Some(Eff::DealDamage {
+                to: Recipient::Target(0),
+                amount: Qty::Fixed(n),
+            }) => {
                 // The source is the spell on the stack (CR 120.2).
                 for t in target0 {
-                    self.deal_damage(spell, t, n);
+                    self.deal_damage(spell, t, amount(n));
                 }
             }
-            Some(SpellEffect::DestroyTarget) => {
+            Some(Eff::Destroy(ObjSet::One(ObjRef::Target(0)))) => {
                 for t in target0 {
                     if let Target::Object(id) = t {
                         self.destroy(id);
                     }
                 }
             }
-            Some(SpellEffect::Draw(n)) => {
+            Some(Eff::Draw {
+                who: PlayerSel::You,
+                amount: Qty::Fixed(n),
+            }) => {
                 // CR 121.2: one card at a time.
-                for _ in 0..n {
+                for _ in 0..amount(n) {
                     self.draw(you);
                 }
             }
-            Some(SpellEffect::GainLife(n)) => self.gain_life(you, n),
-            None => {}
+            Some(Eff::GainLife {
+                who: PlayerSel::You,
+                amount: Qty::Fixed(n),
+            }) => self.gain_life(you, amount(n)),
+            _ => {}
         }
         // CR 608.2n: last, an instant or sorcery goes to its owner's graveyard.
         // (Plan E3 makes effects tasks; this then goes under them.)

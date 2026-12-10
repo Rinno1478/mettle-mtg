@@ -101,4 +101,25 @@ impl CardPool {
     pub fn by_name(&self, name: &str) -> Option<DefId> {
         self.by_name.get(name).copied()
     }
+
+    /// Definitions a player may name (decided 11): all of them, in DefId order.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by Task 5: choosing a card name")
+    )]
+    pub(crate) fn nameable(&self) -> impl Iterator<Item = DefId> + '_ {
+        (0..self.defs.len()).map(|i| DefId(u32::try_from(i).unwrap_or(u32::MAX)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ids::DefId;
+    use crate::testing::e3;
+
+    #[test] // decided 11
+    fn nameable_lists_every_definition_in_order() {
+        let ids: Vec<DefId> = e3().nameable().collect();
+        assert_eq!(ids, (0..42).map(DefId).collect::<Vec<_>>());
+    }
 }

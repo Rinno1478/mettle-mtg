@@ -1,7 +1,10 @@
 //! Compiled card definitions and the card pool.
 
+pub(crate) mod effect;
+pub(crate) mod filter;
 mod input;
 mod lower;
+mod lower_effect;
 mod pool;
 
 use std::collections::BTreeSet;
@@ -12,6 +15,8 @@ use smallvec::SmallVec;
 
 use crate::cost::CostReq;
 use crate::ids::{DefId, NameId};
+use effect::Eff;
+use filter::TargetSpec;
 
 pub use input::{CardInput, FaceInput, Layout, Unsupported};
 pub(crate) use lower::lower;
@@ -183,52 +188,14 @@ impl Keywords {
     }
 }
 
-/// What a target may be: players, and permanents with any of these card types.
-/// One form for every target filter (design 5.3); E3 adds conditions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct Filter {
-    pub(crate) players: bool,
-    /// Bit i is `CardType::ALL[i]`.
-    pub(crate) types: u16,
-}
-
-impl Filter {
-    /// CR 115.4: a creature, player, planeswalker or battle.
-    pub(crate) const ANY: Filter = Filter {
-        players: true,
-        types: type_bit(CardType::Creature)
-            | type_bit(CardType::Planeswalker)
-            | type_bit(CardType::Battle),
-    };
-    pub(crate) const CREATURE: Filter = Filter {
-        players: false,
-        types: type_bit(CardType::Creature),
-    };
-}
-
-/// One target a spell requires (exactly one; "up to" is plan E3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct TargetSpec {
-    pub(crate) filter: Filter,
-}
-
-/// E2's spell effects, replaced by the IR interpreter in plan E3.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum SpellEffect {
-    /// Damage to target 0 (CR 120.3).
-    DamageTarget(u32),
-    /// Destroy target 0 (CR 701.8a).
-    DestroyTarget,
-    /// The controller draws (CR 121.2).
-    Draw(u32),
-    /// The controller gains life (CR 119.3).
-    GainLife(u32),
-}
-
+/// The spell ability of an instant or sorcery (CR 113.3a), compiled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpellDef {
+    /// The target slots, in order (CR 601.2c).
     pub(crate) targets: SmallVec<[TargetSpec; 1]>,
-    pub(crate) effect: SpellEffect,
+    pub(crate) effect: Eff,
+    /// Per mode, the target slots it uses; empty unless the effect is Modal.
+    pub(crate) mode_masks: SmallVec<[u32; 3]>,
 }
 
 /// A compiled card: its layout and faces.

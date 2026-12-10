@@ -117,8 +117,9 @@ impl<'g> Chars<'g> {
 
 #[cfg(test)]
 mod tests {
-    use crate::card::{AbilityRef, AbilitySlot, EngineAbility, ManaType};
-    use crate::card::{Filter, Keywords, SpellEffect};
+    use crate::card::effect::{Eff, Qty, Recipient};
+    use crate::card::filter::TargetKind;
+    use crate::card::{AbilityRef, AbilitySlot, EngineAbility, Keywords, ManaType};
     use crate::game::Game;
     use crate::ids::PlayerId;
     use crate::procs::MoveRequest;
@@ -184,8 +185,14 @@ mod tests {
         assert!(!b.is_permanent());
         let s = b.spell().unwrap_or_else(|| panic!("a spell"));
         assert_eq!(
-            (s.effect, s.targets[0].filter),
-            (SpellEffect::DamageTarget(3), Filter::ANY)
+            (&s.effect, &s.targets[0].kind),
+            (
+                &Eff::DealDamage {
+                    to: Recipient::Target(0),
+                    amount: Qty::Fixed(3)
+                },
+                &TargetKind::Any
+            )
         );
     }
 }

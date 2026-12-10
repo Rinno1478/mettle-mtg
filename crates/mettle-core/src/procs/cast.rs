@@ -53,7 +53,9 @@ impl Game {
             .iter()
             .enumerate()
         {
-            if self.legal_targets(spec.filter, p).is_empty() {
+            // The card is in hand, so it isn't a spell that could target
+            // itself (CR 115.5).
+            if self.legal_targets(spec, p, None).is_empty() {
                 let slot = u8::try_from(slot).unwrap_or(u8::MAX);
                 refusals.push(Refusal::NoLegalTarget { slot });
             }
@@ -98,7 +100,7 @@ impl Game {
                 let spec = self
                     .chars(t.spell)
                     .and_then(|c| c.spell())
-                    .and_then(|s| s.targets.get(usize::from(slot)).copied());
+                    .and_then(|s| s.targets.get(usize::from(slot)).cloned());
                 let Some(spec) = spec else {
                     return self.push_task(Task::Cast(CastTask {
                         stage: CastStage::Pay,
@@ -113,7 +115,7 @@ impl Game {
                     }));
                 }
                 let targets: Vec<_> = self
-                    .legal_targets(spec.filter, t.caster)
+                    .legal_targets(&spec, t.caster, Some(t.spell))
                     .into_iter()
                     .map(Some)
                     .collect();

@@ -1,0 +1,380 @@
+//! The effect tree (decided 3, design §5.3): what a spell does, compiled
+//! from card IR with no strings left. Children are numbered as in the old
+//! engine (`effects.rs` `child`), so a [`Path`] names the same node in both.
+
+use smallvec::SmallVec;
+
+use super::ManaBag;
+use super::filter::{Filter, FilterZone, Rel};
+use crate::cost::CostReq;
+use crate::procs::escapes::EscapeId;
+
+/// A node of an effect tree: the child numbers from the root.
+#[expect(
+    dead_code,
+    reason = "used by Task 3: effect frames name their node by path"
+)]
+pub(crate) type Path = SmallVec<[u8; 6]>;
+
+/// A one-shot effect (CR 608.2c: in written order).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Eff {
+    /// "…, then …".
+    Seq(Box<[Eff]>),
+    /// "You may …" (CR 608.2d).
+    May(Box<Eff>),
+    If {
+        cond: Cond,
+        then: Box<Eff>,
+        otherwise: Option<Box<Eff>>,
+    },
+    /// "[who] may [action]. If they do, [then]. If they don't, [otherwise]." (CR 118.12)
+    IfDoes {
+        who: PlayerSel,
+        action: Box<Eff>,
+        then: Box<Eff>,
+        otherwise: Option<Box<Eff>>,
+    },
+    /// "[effect] unless [payer] pays [cost]" (CR 118.12a).
+    Unless {
+        payer: PlayerSel,
+        cost: CostReq,
+        effect: Box<Eff>,
+    },
+    /// "Each player …" (CR 101.4).
+    ForEachPlayer {
+        players: Rel,
+        effect: Box<Eff>,
+    },
+    /// "Choose N —" (CR 700.2); only at the root of a spell's effect.
+    Modal {
+        min: u8,
+        max: u8,
+        modes: Box<[Eff]>,
+    },
+    DealDamage {
+        to: Recipient,
+        amount: Qty,
+    },
+    Destroy(ObjSet),
+    Exile(ObjSet),
+    Untap(ObjSet),
+    Counter(ObjSet),
+    Move {
+        what: ObjSet,
+        to: Dest,
+    },
+    Sacrifice {
+        who: PlayerSel,
+        what: ObjSet,
+    },
+    Draw {
+        who: PlayerSel,
+        amount: Qty,
+    },
+    Discard {
+        who: PlayerSel,
+        what: DiscardSel,
+    },
+    GainLife {
+        who: PlayerSel,
+        amount: Qty,
+    },
+    LoseLife {
+        who: PlayerSel,
+        amount: Qty,
+    },
+    /// CR 106.3: one of `bags`, precomputed at lowering (H12).
+    AddMana {
+        to: Option<PlayerSel>,
+        bags: SmallVec<[ManaBag; 1]>,
+    },
+    /// CR 701.23
+    Search {
+        who: PlayerSel,
+        filter: Filter,
+        count: u8,
+        to: Dest,
+        reveal: bool,
+    },
+    /// CR 701.24
+    Shuffle(PlayerSel),
+    /// CR 701.22
+    Scry {
+        who: PlayerSel,
+        amount: Qty,
+    },
+    LookAtTop {
+        who: PlayerSel,
+        count: Qty,
+        take: Option<Take>,
+        rest: RestOrder,
+    },
+    /// Cards `who` chooses from one of their zones go to `to`.
+    MoveCards {
+        who: PlayerSel,
+        from: FilterZone,
+        count: Qty,
+        to: Dest,
+    },
+    RevealUntil {
+        who: PlayerSel,
+        filter: Filter,
+        found_to: Dest,
+        rest_to: Dest,
+    },
+    /// Choose a card name and keep it in name store `store`.
+    ChooseName {
+        store: u8,
+    },
+    /// CR 104.2b
+    WinGame(PlayerSel),
+    /// A card-specific procedure (decided 13).
+    Escape(EscapeId),
+}
+
+/// A number (CR 107.1).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Qty {
+    Fixed(i64),
+    /// The announced X (CR 107.3); 0 in E3a.
+    X,
+    PowerOf(ObjRef),
+    /// The objects matching the filter, in its zone.
+    Count(Filter),
+    /// The most cards a player discarded this way.
+    MostDiscarded,
+    LifeOf(PlayerSel),
+    HalfRoundedUp(Box<Qty>),
+}
+
+/// A player an effect refers to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum PlayerSel {
+    /// The controller.
+    You,
+    /// The player [`Eff::ForEachPlayer`] is at.
+    Each,
+    /// The player chosen for target slot n.
+    Target(u8),
+    ControllerOf(ObjRef),
+}
+
+/// One object an effect refers to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ObjRef {
+    /// The source of the effect.
+    This,
+    /// The object chosen for target slot n.
+    Target(u8),
+}
+
+/// The objects an effect acts on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ObjSet {
+    One(ObjRef),
+    /// Every object matching the filter, in its zone.
+    All(Filter),
+    TopOfLibrary {
+        owner: PlayerSel,
+        count: Qty,
+    },
+    /// `count` objects `who` chooses among those matching the filter.
+    ChosenFrom {
+        who: PlayerSel,
+        filter: Filter,
+        count: u8,
+    },
+}
+
+/// Who or what is dealt damage.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Recipient {
+    /// Whatever was chosen for target slot n, player or object.
+    Target(u8),
+    Player(PlayerSel),
+    Object(ObjRef),
+}
+
+/// Where moved cards go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Dest {
+    Hand,
+    Battlefield,
+    Graveyard,
+    Exile,
+    LibraryTop,
+    LibraryBottom,
+}
+
+/// What a player discards (CR 701.9).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum DiscardSel {
+    /// The whole hand.
+    Hand,
+    /// Cards the player chooses among those matching the filter.
+    Chosen {
+        count: Qty,
+        filter: Filter,
+    },
+    Random(Qty),
+}
+
+/// The cards a player may take from those looked at.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Take {
+    pub(crate) filter: Filter,
+    pub(crate) up_to: u8,
+    pub(crate) to: Dest,
+}
+
+/// Where the cards looked at and not taken go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum RestOrder {
+    TopAnyOrder,
+    BottomAnyOrder,
+    BottomRandom,
+}
+
+/// A condition of an [`Eff::If`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Cond {
+    /// left ≥ right.
+    AtLeast(Qty, Qty),
+}
+
+impl Eff {
+    /// Child `i` by the old engine's numbering (decided 3): Seq's i-th
+    /// effect, Modal's mode i, 0 for May, Unless and ForEachPlayer; IfDoes
+    /// 0 action, 1 then, 2 otherwise; If 0 then, 1 otherwise.
+    pub(crate) fn child(&self, i: u8) -> Option<&Eff> {
+        let i = usize::from(i);
+        match self {
+            Eff::Seq(v) | Eff::Modal { modes: v, .. } => v.get(i),
+            Eff::May(x) | Eff::Unless { effect: x, .. } | Eff::ForEachPlayer { effect: x, .. } => {
+                (i == 0).then_some(&**x)
+            }
+            Eff::IfDoes {
+                action,
+                then,
+                otherwise,
+                ..
+            } => match i {
+                0 => Some(action),
+                1 => Some(then),
+                2 => otherwise.as_deref(),
+                _ => None,
+            },
+            Eff::If {
+                then, otherwise, ..
+            } => match i {
+                0 => Some(then),
+                1 => otherwise.as_deref(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The target slots this effect and its children refer to, as a bit
+    /// mask (H13; the old engine's `card::target_slots`). Slots from 32 on
+    /// have no bit.
+    pub(crate) fn target_mask(&self) -> u32 {
+        let own = match self {
+            Eff::Seq(_) | Eff::May(_) | Eff::Modal { .. } | Eff::ForEachPlayer { .. } => 0,
+            Eff::If { cond, .. } => match cond {
+                Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
+            },
+            Eff::IfDoes { who, .. } => who.target_mask(),
+            Eff::Unless { payer, .. } => payer.target_mask(),
+            Eff::DealDamage { to, amount } => to.target_mask() | amount.target_mask(),
+            Eff::Destroy(s) | Eff::Exile(s) | Eff::Untap(s) | Eff::Counter(s) => s.target_mask(),
+            Eff::Move { what, .. } => what.target_mask(),
+            Eff::Sacrifice { who, what } => who.target_mask() | what.target_mask(),
+            Eff::Draw { who, amount }
+            | Eff::GainLife { who, amount }
+            | Eff::LoseLife { who, amount }
+            | Eff::Scry { who, amount }
+            | Eff::MoveCards {
+                who, count: amount, ..
+            }
+            | Eff::LookAtTop {
+                who, count: amount, ..
+            } => who.target_mask() | amount.target_mask(),
+            Eff::Discard { who, what } => {
+                who.target_mask()
+                    | match what {
+                        DiscardSel::Hand => 0,
+                        DiscardSel::Chosen { count: q, .. } | DiscardSel::Random(q) => {
+                            q.target_mask()
+                        }
+                    }
+            }
+            Eff::AddMana { to, .. } => to.as_ref().map_or(0, PlayerSel::target_mask),
+            Eff::Search { who, .. }
+            | Eff::Shuffle(who)
+            | Eff::RevealUntil { who, .. }
+            | Eff::WinGame(who) => who.target_mask(),
+            Eff::ChooseName { .. } | Eff::Escape(_) => 0,
+        };
+        (0..=u8::MAX)
+            .map_while(|i| self.child(i))
+            .fold(own, |m, c| m | c.target_mask())
+    }
+}
+
+/// The bit of target slot `n`; none from 32 on.
+fn slot(n: u8) -> u32 {
+    1u32.checked_shl(u32::from(n)).unwrap_or(0)
+}
+
+impl Qty {
+    fn target_mask(&self) -> u32 {
+        match self {
+            Qty::Fixed(_) | Qty::X | Qty::Count(_) | Qty::MostDiscarded => 0,
+            Qty::PowerOf(r) => r.target_mask(),
+            Qty::LifeOf(p) => p.target_mask(),
+            Qty::HalfRoundedUp(q) => q.target_mask(),
+        }
+    }
+}
+
+impl PlayerSel {
+    fn target_mask(&self) -> u32 {
+        match self {
+            PlayerSel::You | PlayerSel::Each => 0,
+            PlayerSel::Target(n) => slot(*n),
+            PlayerSel::ControllerOf(r) => r.target_mask(),
+        }
+    }
+}
+
+impl ObjRef {
+    fn target_mask(&self) -> u32 {
+        match self {
+            ObjRef::This => 0,
+            ObjRef::Target(n) => slot(*n),
+        }
+    }
+}
+
+impl ObjSet {
+    fn target_mask(&self) -> u32 {
+        match self {
+            ObjSet::One(r) => r.target_mask(),
+            ObjSet::All(_) => 0,
+            ObjSet::TopOfLibrary { owner, count } => owner.target_mask() | count.target_mask(),
+            ObjSet::ChosenFrom { who, .. } => who.target_mask(),
+        }
+    }
+}
+
+impl Recipient {
+    fn target_mask(&self) -> u32 {
+        match self {
+            Recipient::Target(n) => slot(*n),
+            Recipient::Player(p) => p.target_mask(),
+            Recipient::Object(r) => r.target_mask(),
+        }
+    }
+}

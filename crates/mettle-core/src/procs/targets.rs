@@ -3,14 +3,26 @@
 
 use mettle_types::CardType;
 
-use crate::card::{Filter, type_bit};
+use crate::card::filter::{Filter, Rel, TargetKind, TargetSpec};
+use crate::card::type_bit;
 use crate::game::Game;
-use crate::ids::PlayerId;
+use crate::ids::{ObjectId, PlayerId};
 use crate::state::{Target, ZoneId};
 
 impl Game {
-    /// G11: players in the game in seat order, then permanents in battlefield order.
-    pub(crate) fn legal_targets(&self, filter: Filter, you: PlayerId) -> Vec<Target> {
+    /// The candidates for one target slot (CR 601.2c). G11: players in the
+    /// game in seat order, then permanents in battlefield order. `casting`
+    /// is the spell being cast, which can't target itself (CR 115.5); a
+    /// spell slot has no candidates until Task 6 puts the stack in.
+    pub(crate) fn legal_targets(
+        &self,
+        spec: &TargetSpec,
+        you: PlayerId,
+        _casting: Option<ObjectId>,
+    ) -> Vec<Target> {
+        if matches!(spec.kind, TargetKind::Spell(_)) {
+            return Vec::new();
+        }
         let players = self.state().seats().map(Target::Player);
         let permanents = self
             .state()
@@ -20,41 +32,83 @@ impl Game {
             .map(Target::Object);
         players
             .chain(permanents)
-            .filter(|t| self.target_ok(filter, *t, you))
+            .filter(|t| self.target_ok(spec, *t, you))
             .collect()
     }
 
-    /// The one judge of a target, used when choosing and when resolving (CR 608.2b).
-    /// A player must be in the game; an object must be the same object
-    /// (CR 400.7), on the battlefield, with one of the filter's card types.
-    /// `_you`, the spell's controller, matters from plan E3 on (hexproof,
-    /// CR 702.11b).
-    pub(crate) fn target_ok(&self, filter: Filter, target: Target, _you: PlayerId) -> bool {
-        match target {
-            Target::Player(p) => filter.players && self.in_game(p),
-            Target::Object(id) => {
-                self.state().zone_of(id) == Some(ZoneId::Battlefield)
-                    && self.chars(id).is_some_and(|c| {
-                        CardType::ALL
-                            .iter()
-                            .any(|&t| filter.types & type_bit(t) != 0 && c.has_type(t))
-                    })
+    /// The one judge of a target, used when choosing and when resolving
+    /// (CR 608.2b). A player must be in the game and stand in the slot's
+    /// relation to `you`, the spell's controller (CR 109.5); an object must
+    /// be the same object (CR 400.7), on the battlefield, with one of the
+    /// card types the slot asks for. Hexproof (CR 702.11b) is plan E4.
+    pub(crate) fn target_ok(&self, spec: &TargetSpec, target: Target, you: PlayerId) -> bool {
+        match (&spec.kind, target) {
+            (TargetKind::Any, Target::Player(p)) => self.in_game(p),
+            (TargetKind::Player(rel), Target::Player(p)) => {
+                self.in_game(p)
+                    && match rel {
+                        Rel::Any => true,
+                        Rel::You => p == you,
+                        Rel::Opponent => p != you,
+                    }
             }
+            // CR 115.4: a creature, planeswalker or battle.
+            (TargetKind::Any, Target::Object(id)) => self.permanent_with_type(
+                id,
+                type_bit(CardType::Creature)
+                    | type_bit(CardType::Planeswalker)
+                    | type_bit(CardType::Battle),
+            ),
+            (TargetKind::Object(f), Target::Object(id)) => self.permanent_matches(f, id),
+            // A spell (CR 115.1) is judged from Task 6 on.
+            (TargetKind::Spell(_), _)
+            | (TargetKind::Player(_), Target::Object(_))
+            | (TargetKind::Object(_), Target::Player(_)) => false,
         }
+    }
+
+    /// E2's judge of a permanent target: the filter's card types only. Task
+    /// 3's `matches` judges the whole filter.
+    fn permanent_matches(&self, f: &Filter, id: ObjectId) -> bool {
+        self.permanent_with_type(id, if f.types == 0 { u16::MAX } else { f.types })
+    }
+
+    /// `id` is on the battlefield with one of the card types in `types`.
+    fn permanent_with_type(&self, id: ObjectId, types: u16) -> bool {
+        self.state().zone_of(id) == Some(ZoneId::Battlefield)
+            && self.chars(id).is_some_and(|c| {
+                CardType::ALL
+                    .iter()
+                    .any(|&t| types & type_bit(t) != 0 && c.has_type(t))
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::card::Filter;
+    use mettle_types::CardType;
+
+    use crate::card::filter::{Filter, Rel, TargetKind, TargetSpec};
+    use crate::card::type_bit;
     use crate::ids::PlayerId;
     use crate::procs::MoveRequest;
     use crate::state::{Target, ZoneId};
-    use crate::testing::{MOUNTAIN, MURDER, WALL, main_phase, put};
+    use crate::testing::{BOLT, MOUNTAIN, MURDER, WALL, main_phase, put};
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
     const P3: PlayerId = PlayerId(2);
+
+    fn spec(kind: TargetKind) -> TargetSpec {
+        TargetSpec { kind }
+    }
+
+    fn creature() -> TargetSpec {
+        spec(TargetKind::Object(Filter {
+            types: type_bit(CardType::Creature),
+            ..Filter::default()
+        }))
+    }
 
     #[test] // CR 115.4, CR 608.2b
     fn targets_are_players_in_seat_order_then_permanents_in_battlefield_order() {
@@ -64,16 +118,37 @@ mod tests {
         let w1 = put(&mut g, WALL, P1, ZoneId::Battlefield);
         assert!(g.concede(P3));
         use Target::{Object, Player};
+        let any = spec(TargetKind::Any);
         assert_eq!(
-            g.legal_targets(Filter::ANY, P1),
+            g.legal_targets(&any, P1, None),
             vec![Player(P1), Player(P2), Object(w2), Object(w1)]
         );
         assert_eq!(
-            g.legal_targets(Filter::CREATURE, P1),
+            g.legal_targets(&creature(), P1, None),
             vec![Object(w2), Object(w1)]
         );
-        assert!(!g.target_ok(Filter::ANY, Player(P3), P1));
+        assert!(!g.target_ok(&any, Player(P3), P1));
         let gone = g.move_object(MoveRequest::new(w2, ZoneId::Graveyard(P2)));
-        assert!(gone.is_some() && !g.target_ok(Filter::CREATURE, Object(w2), P1));
+        assert!(gone.is_some() && !g.target_ok(&creature(), Object(w2), P1));
+    }
+
+    #[test] // CR 109.5, CR 115.1
+    fn a_player_slot_takes_the_players_in_its_relation() {
+        let mut g = main_phase(3, vec![MURDER; 20]);
+        put(&mut g, WALL, P2, ZoneId::Battlefield);
+        use Target::Player;
+        let players = |rel| g.legal_targets(&spec(TargetKind::Player(rel)), P2, None);
+        assert_eq!(players(Rel::Any), vec![Player(P1), Player(P2), Player(P3)]);
+        assert_eq!(players(Rel::You), vec![Player(P2)]);
+        assert_eq!(players(Rel::Opponent), vec![Player(P1), Player(P3)]);
+    }
+
+    #[test] // H14: Task 6 gives a spell slot its candidates
+    fn a_spell_slot_has_no_candidates_yet() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P2, ZoneId::Stack);
+        let spell = spec(TargetKind::Spell(Filter::default()));
+        assert!(g.legal_targets(&spell, P1, None).is_empty());
+        assert!(!g.target_ok(&spell, Target::Object(bolt), P1));
     }
 }

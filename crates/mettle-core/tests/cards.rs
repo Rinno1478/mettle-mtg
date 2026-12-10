@@ -100,20 +100,20 @@ fn printed_mana_abilities_come_before_intrinsic_ones() {
 }
 
 #[test]
-fn non_lands_and_other_abilities_are_unsupported_naming_the_plan() {
-    let rock = CardInput {
+fn unsupported_card_types_and_abilities_name_the_plan() {
+    let walker = CardInput {
         faces: vec![FaceInput {
-            type_line: "Artifact".parse().unwrap_or_default(),
-            ..face("Test Rock")
+            type_line: "Planeswalker — Tester".parse().unwrap_or_default(),
+            ..face("Test Walker")
         }],
         ..input()
     };
-    let err = CardPool::from_inputs(&[rock])
+    let err = CardPool::from_inputs(&[walker])
         .err()
         .map(|e| e.to_string())
         .unwrap_or_default();
     assert!(
-        err.contains("Test Rock") && err.contains("only lands"),
+        err.contains("Test Walker") && err.ends_with("card type planeswalker (plan E4)"),
         "{err}"
     );
     let flying = land(
@@ -125,7 +125,10 @@ fn non_lands_and_other_abilities_are_unsupported_naming_the_plan() {
         .err()
         .map(|e| e.to_string())
         .unwrap_or_default();
-    assert!(err.contains("ability 0"), "{err}");
+    assert!(
+        err.ends_with("ability 0: keyword flying (plan E4)"),
+        "{err}"
+    );
 }
 
 #[test]

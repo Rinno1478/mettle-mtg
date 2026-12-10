@@ -1,10 +1,11 @@
 //! Test fixtures: the six synthetic lands and the E2 spells (the old engine's
-//! `test_set`), ways to reach a game position (`main_phase`, `put`), and ways
-//! to play by option label (`choose`, `cast`, `pass_until_resolved`,
-//! `pass_until`, `zone_names`).
+//! `test_set`), the E3a pool (`e3`, decided 2), ways to reach a game position
+//! (`main_phase`, `put`), and ways to play by option label (`choose`, `cast`,
+//! `pass_until_resolved`, `pass_until`, `zone_names`).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use mettle_cards::defs::{SyntheticCard, parse_synthetic};
 use mettle_cards::ir::{self, Ability, ActivatedAbility, CostPart, ManaSpec};
 use mettle_types::{Colors, ManaCost};
 
@@ -177,6 +178,13 @@ pub(crate) fn spells() -> Arc<CardPool> {
 
 /// The 13 E2 cards, then `extra` inputs (DefId 13 on): test-only cards.
 pub(crate) fn spells_with(extra: Vec<CardInput>) -> Arc<CardPool> {
+    let mut inputs = e2_inputs();
+    inputs.extend(extra);
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// The inputs of the 13 E2 cards (DefId 0 to 12).
+fn e2_inputs() -> Vec<CardInput> {
     let mut inputs: Vec<CardInput> = vec![
         land("Test Plains", "Basic Land — Plains", Vec::new()),
         land("Test Island", "Basic Land — Island", Vec::new()),
@@ -202,7 +210,112 @@ pub(crate) fn spells_with(extra: Vec<CardInput>) -> Arc<CardPool> {
     ] {
         inputs.push(card(name, cost, types, None, vec![ability]));
     }
-    inputs.extend(extra);
+    inputs
+}
+
+/// Decided 2: the synthetic IR cards of the E3a pool (DefId 13 to 41), in
+/// the order of `tests/fixtures/synthetic-ir-cards.yaml`.
+const E3_SYNTHETIC: [&str; 29] = [
+    "Test Tutor",
+    "Test Land Seeker",
+    "Test Seal",
+    "Test Scry",
+    "Test Ponder",
+    "Test Brainstorm",
+    "Test Windfall",
+    "Test Exile",
+    "Test Ritual",
+    "Test Prism",
+    "Test Tax",
+    "Test Consult",
+    "Test Gamble",
+    "Test Purge",
+    "Test Mind Rot",
+    "Test Ascension",
+    "Test Reckoning",
+    "Test Bounce",
+    "Test Bargain",
+    "Test Seer",
+    "Test Sign",
+    "Test Charm",
+    "Test Command",
+    "Test Counterspell",
+    "Test Pierce",
+    "Test Enchantment",
+    "Test Blade",
+    "Test Reversal",
+    "Test Tuck",
+];
+
+/// Every card of the synthetic YAML (the old engine's `m3_test_set` reads it too).
+fn synthetic_cards() -> &'static [SyntheticCard] {
+    static CARDS: OnceLock<Vec<SyntheticCard>> = OnceLock::new();
+    CARDS.get_or_init(|| {
+        let text = include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml");
+        parse_synthetic(text, "synthetic-ir-cards.yaml").unwrap_or_else(|e| panic!("{e}"))
+    })
+}
+
+/// The input of a made-up card. It mirrors the old engine's `card::synthetic`
+/// (as `mettle_library::from_synthetic` does; mettle-core may not depend on
+/// that crate, design §5.1): the colors come from the cost (CR 202.2), and
+/// there is no Oracle id and no loyalty.
+pub(crate) fn synthetic_input(c: &SyntheticCard) -> CardInput {
+    let cost: Option<ManaCost> = c.cost.as_deref().map(|s| s.parse().unwrap_or_default());
+    CardInput {
+        oracle_id: None,
+        layout: Layout::Normal,
+        faces: vec![FaceInput {
+            name: c.name.clone(),
+            colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
+            mana_cost: cost,
+            type_line: c.types.parse().unwrap_or_default(),
+            power: c.pt.map(|[p, _]| p),
+            toughness: c.pt.map(|[_, t]| t),
+            loyalty: None,
+            abilities: c.abilities.clone(),
+        }],
+    }
+}
+
+/// The input of the synthetic YAML's card `name`; panics if there is none.
+pub(crate) fn synthetic(name: &str) -> CardInput {
+    let card = synthetic_cards().iter().find(|c| c.name == name);
+    synthetic_input(card.unwrap_or_else(|| panic!("no {name:?} in the synthetic YAML")))
+}
+
+/// The inputs of the E3a pool (decided 2): the E2 cards, then the synthetic
+/// ones. Task 9 adds Parity Doomsday and Parity Pact (DefId 42 and 43).
+fn e3_inputs() -> Vec<CardInput> {
+    let mut inputs = e2_inputs();
+    inputs.extend(E3_SYNTHETIC.iter().map(|name| synthetic(name)));
+    inputs
+}
+
+/// The E3a pool (decided 2), built once.
+pub(crate) fn e3() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e3_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// The DefId of `name` in [`e3`]; panics if absent.
+pub(crate) fn def(name: &str) -> DefId {
+    e3().by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E3a pool"))
+}
+
+/// Test-only cards after the E3a pool's; Tasks 3 to 9 add theirs here.
+fn test_only_cards() -> Vec<CardInput> {
+    Vec::new()
+}
+
+/// [`e3`]'s cards, then the test-only cards (after the last E3a DefId).
+pub(crate) fn extra() -> Arc<CardPool> {
+    let mut inputs = e3_inputs();
+    inputs.extend(test_only_cards());
     Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
 }
 
@@ -347,6 +460,15 @@ mod tests {
         pass_until(&mut g, |g| g.state().turn().number() == 2);
         assert_eq!(g.state().turn().number(), 2);
         assert!(g.pending().is_some());
+    }
+
+    #[test]
+    fn extra_starts_with_the_e3_cards() {
+        let (e3, extra) = (e3(), extra());
+        assert!(extra.len() >= e3.len());
+        for i in 0..u32::try_from(e3.len()).unwrap_or_else(|e| panic!("{e}")) {
+            assert_eq!(extra.card_name(DefId(i)), e3.card_name(DefId(i)));
+        }
     }
 
     #[test]
