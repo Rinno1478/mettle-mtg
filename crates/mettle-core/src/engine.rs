@@ -18,10 +18,6 @@ type Players = SmallVec<[PlayerId; 8]>;
 
 /// A suspended rules procedure.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the effect task is held inline, as plan E3a gives it; plan E5 measures whether boxing it pays"
-)]
 pub(crate) enum Task {
     /// CR 103.5: draw the opening hands.
     OpeningHands,
@@ -58,8 +54,9 @@ pub(crate) enum Task {
     ManualPay(ManualPayTask),
     /// CR 608.1: the top item of the stack resolves.
     Resolve,
-    /// CR 608.2c: a spell's effect, one frame at a time (decided 4).
-    Effect(EffectTask),
+    /// CR 608.2c: a spell's effect, one frame at a time (decided 4). Boxed,
+    /// so the other tasks don't take its size (R7).
+    Effect(Box<EffectTask>),
     /// CR 608.2n: once its effect is done, the spell goes to its owner's
     /// graveyard (decided 5).
     FinishSpell {

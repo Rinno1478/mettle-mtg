@@ -335,6 +335,13 @@ const TEST_ONLY_YAML: &str = r#"
   abilities:
     - spell:
         effect: { for_each_player: { players: any, effect: { draw: { who: each, amount: 1 } } } }
+
+- name: Test Ransack
+  cost: "{B}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect: { discard: { who: you, what: { random: 2 } } }
 "#;
 
 fn test_only_cards() -> Vec<CardInput> {

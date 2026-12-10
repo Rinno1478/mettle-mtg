@@ -242,6 +242,12 @@ impl GameState {
         id
     }
 
+    /// Puts an object on top or bottom of the zone it is in: the same object,
+    /// with the same knowledge (H9). Only the zone-change pipeline can call it.
+    pub(crate) fn reorder(&mut self, _: Pipeline, id: ObjectId, place: Place) -> Option<ZoneId> {
+        self.zones.reorder(id, place)
+    }
+
     /// Puts a spell on top of the stack; its object is already on top of the
     /// stack zone (CR 405.2). Only the zone-change pipeline can call it.
     pub(crate) fn push_stack_item(&mut self, _: Pipeline, item: StackItem) {

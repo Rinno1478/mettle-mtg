@@ -7,10 +7,14 @@
 //! So running the task again after a concession asks only that step again
 //! (Q55), and `Game::check_rerun` proves it at every decision.
 
+mod hands;
+mod pick;
 mod refs;
 
 use mettle_types::CrRef;
 use smallvec::{SmallVec, smallvec};
+
+pub(crate) use pick::Pick;
 
 use crate::card::effect::{Eff, Path};
 use crate::card::{AbilityRef, CardPool};
@@ -116,7 +120,9 @@ pub(crate) enum Frame {
     /// After an "if they do" node's action: its `then` (child 1) if `did`,
     /// else its `otherwise` (child 2).
     IfDoesThen { path: Path, did: bool },
-    // Tasks 4-9 add: Pick(Pick), Mana {..}, ChooseName {..}, PayUnless {..}, UnlessPaid {..}, Escape(EscapeFrame)
+    /// A pick in progress (H5).
+    Pick(Pick),
+    // Tasks 5-9 add: Mana {..}, ChooseName {..}, PayUnless {..}, UnlessPaid {..}, Escape(EscapeFrame)
 }
 
 /// What running one frame did. `Asked`: the frame pushed itself back and
@@ -148,7 +154,7 @@ impl Game {
     /// Runs the top frame (decided 4). While frames remain the task goes
     /// back on the task stack, unless the frame asked (the task then went
     /// with the decision) or the game is over.
-    pub(crate) fn effect_step(&mut self, mut t: EffectTask) {
+    pub(crate) fn effect_step(&mut self, mut t: Box<EffectTask>) {
         let Some(frame) = t.frames.pop() else {
             return;
         };
@@ -205,6 +211,7 @@ impl Game {
                     .push(Frame::Run(child(&path, if did { 1 } else { 2 })));
                 Flow::Continue
             }
+            Frame::Pick(p) => self.pick_step(t, p),
         }
     }
 
@@ -223,7 +230,7 @@ impl Game {
             ctx: t.ctx.clone(),
             frames: std::mem::take(&mut t.frames),
         };
-        self.decide(who, kind, cr, Task::Effect(task));
+        self.decide(who, kind, cr, Task::Effect(Box::new(task)));
         Flow::Asked
     }
 
@@ -254,15 +261,21 @@ impl Game {
                 let branch = if self.condition(&t.ctx, cond) { 0 } else { 1 };
                 t.frames.push(Frame::Run(child(path, branch)));
             }
-            // CR 118.12: `who` chooses whether to take the action. Every
-            // action of this plan's cards can be taken; Task 4 sends one
-            // that can't straight to `otherwise`, unasked.
-            Eff::IfDoes { who, .. } => {
+            // CR 118.12: `who` chooses whether to take the action; one
+            // they can't take goes to `otherwise`, unasked (H7).
+            Eff::IfDoes { who, action, .. } => {
                 let who = self.player_ref(&t.ctx, who).unwrap_or(t.ctx.controller);
-                t.frames.push(Frame::Ask {
-                    path: path.clone(),
-                    who,
-                    kind: OptionalKind::IfDoes,
+                t.frames.push(if self.can_do(&t.ctx, who, action) {
+                    Frame::Ask {
+                        path: path.clone(),
+                        who,
+                        kind: OptionalKind::IfDoes,
+                    }
+                } else {
+                    Frame::IfDoesThen {
+                        path: path.clone(),
+                        did: false,
+                    }
                 });
             }
             // H8, CR 101.4: the players in the game in turn order from the
@@ -318,20 +331,25 @@ impl Game {
                     self.lose_life(p, n);
                 }
             }
-            // Tasks 4 to 9 run these; until then they do nothing.
+            Eff::Sacrifice { who, what } => self.sacrifice(t, who, what),
+            Eff::Discard { who, what } => self.discard(t, who, what),
+            Eff::MoveCards {
+                who,
+                from,
+                count,
+                to,
+            } => self.move_cards(t, who, *from, count, *to),
+            // Tasks 5 to 9 run these; until then they do nothing.
             Eff::Unless { .. }
             | Eff::Exile(_)
             | Eff::Untap(_)
             | Eff::Counter(_)
             | Eff::Move { .. }
-            | Eff::Sacrifice { .. }
-            | Eff::Discard { .. }
             | Eff::AddMana { .. }
             | Eff::Search { .. }
             | Eff::Shuffle(_)
             | Eff::Scry { .. }
             | Eff::LookAtTop { .. }
-            | Eff::MoveCards { .. }
             | Eff::RevealUntil { .. }
             | Eff::ChooseName { .. }
             | Eff::WinGame(_)
@@ -340,11 +358,11 @@ impl Game {
         Flow::Continue
     }
 
-    /// The answer to the question the top frame asked (H7). The frames that
-    /// come next go on with the change the answer makes (decided 4).
+    /// The answer to the question the top frame asked (H5, H7). The frames
+    /// that come next go on with the change the answer makes (decided 4).
     pub(crate) fn effect_answer(
         &mut self,
-        mut t: EffectTask,
+        mut t: Box<EffectTask>,
         decision: PendingDecision,
         option: usize,
     ) {
@@ -374,6 +392,9 @@ impl Game {
                     }
                 }
             }
+            (Some(Frame::Pick(p)), DecisionKind::ChooseCard { cards, .. }) => {
+                self.pick_answer(&mut t, p, cards[option]);
+            }
             (frame, kind) => unreachable!("effect frame {frame:?} answered with {kind:?}"),
         }
         if !t.frames.is_empty() {
@@ -385,8 +406,8 @@ impl Game {
     /// that step is dropped and the effect goes on (CR 800.4a, CR 608.2c).
     /// A player who left doesn't pay a cost they were asked to choose
     /// whether to pay (CR 800.4f), so the "unless" effect happens (CR
-    /// 118.12a).
-    pub(crate) fn skip_effect_step(&mut self, mut t: EffectTask) {
+    /// 118.12a). A pick of theirs is dropped like any other step.
+    pub(crate) fn skip_effect_step(&mut self, mut t: Box<EffectTask>) {
         if let Some(Frame::Ask {
             path,
             kind: OptionalKind::PayUnless,
@@ -405,13 +426,15 @@ impl Game {
 mod tests {
     use smallvec::smallvec;
 
-    use super::{EffectCtx, EffectTask, Frame};
+    use super::pick::AfterPick;
+    use super::{EffectCtx, EffectTask, Frame, Pick};
     use crate::card::{AbilityRef, AbilitySlot};
-    use crate::decision::{DecisionKind, OptionalKind};
+    use crate::decision::{DecisionKind, OptionalKind, Purpose};
     use crate::engine::Task;
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::{DefId, ObjectId, PlayerId};
+    use crate::procs::MoveRequest;
     use crate::state::{GameObject, PlayerState, Step, ZoneId};
     use crate::testing::{
         BOLT, FOREST, ISLAND, MOUNTAIN, MURDER, SWAMP, WALL, cast, choose, def, extra, extra_def,
@@ -423,7 +446,7 @@ mod tests {
     const P3: PlayerId = PlayerId(2);
 
     /// The events from the first `Resolved` of `card` on.
-    fn from_resolved(g: &Game, card: DefId) -> &[Event] {
+    pub(super) fn from_resolved(g: &Game, card: DefId) -> &[Event] {
         let at = g
             .events()
             .iter()
@@ -431,11 +454,11 @@ mod tests {
         &g.events()[at.unwrap_or_else(|| panic!("{card:?} did not resolve: {:?}", g.events()))..]
     }
 
-    fn hand(g: &Game, p: PlayerId) -> usize {
+    pub(super) fn hand(g: &Game, p: PlayerId) -> usize {
         g.state().zone(ZoneId::Hand(p)).len()
     }
 
-    fn library(g: &Game, p: PlayerId) -> Vec<ObjectId> {
+    pub(super) fn library(g: &Game, p: PlayerId) -> Vec<ObjectId> {
         g.state().zone(ZoneId::Library(p)).to_vec()
     }
 
@@ -443,8 +466,20 @@ mod tests {
         g.state().player(p).map_or(0, PlayerState::life)
     }
 
-    fn pending_tag(g: &Game) -> Option<(&'static str, PlayerId)> {
+    pub(super) fn pending_tag(g: &Game) -> Option<(&'static str, PlayerId)> {
         g.pending().map(|d| (d.kind.tag(), d.player))
+    }
+
+    /// Puts `p`'s hand into their graveyard, then `cards` into their hand
+    /// in this order, and asks the pending decision again.
+    pub(super) fn set_hand(g: &mut Game, p: PlayerId, cards: &[DefId]) {
+        for id in g.state().zone(ZoneId::Hand(p)).to_vec() {
+            g.move_object(MoveRequest::new(id, ZoneId::Graveyard(p)));
+        }
+        for card in cards {
+            put(g, *card, p, ZoneId::Hand(p));
+        }
+        g.ask_again();
     }
 
     /// `players` players with 20 Murders each; P1 casts the test-only card
@@ -460,7 +495,7 @@ mod tests {
 
     /// Checks that the pending decision asks the same when asked again
     /// (Q55), then applies the option with this label.
-    fn answer(g: &mut Game, label: &str) {
+    pub(super) fn answer(g: &mut Game, label: &str) {
         g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
         choose(g, label);
     }
@@ -651,9 +686,11 @@ mod tests {
             face: 0,
             slot: AbilitySlot::Printed(0),
         };
-        let task = |frames: Vec<Frame>| EffectTask {
-            ctx: EffectCtx::new(source, P1, ability),
-            frames: frames.into_iter().collect(),
+        let task = |frames: Vec<Frame>| {
+            Box::new(EffectTask {
+                ctx: EffectCtx::new(source, P1, ability),
+                frames: frames.into_iter().collect(),
+            })
         };
         let ask = |kind| Frame::Ask {
             path: smallvec![1],
@@ -670,6 +707,16 @@ mod tests {
         // Another question is dropped, and the frames under it go on.
         g.skip_effect_step(task(vec![Frame::Run(smallvec![2]), ask(OptionalKind::May)]));
         assert_eq!(top_frames(&mut g), Some(vec![Frame::Run(smallvec![2])]));
+        // So is a pick (H5).
+        let pick = Pick::exact(
+            P2,
+            Purpose::Discard,
+            smallvec![source],
+            1,
+            AfterPick::Discard,
+        );
+        g.skip_effect_step(task(vec![Frame::Run(smallvec![3]), Frame::Pick(pick)]));
+        assert_eq!(top_frames(&mut g), Some(vec![Frame::Run(smallvec![3])]));
         // With nothing left, no effect task goes back.
         g.skip_effect_step(task(vec![ask(OptionalKind::IfDoes)]));
         assert_eq!(top_frames(&mut g), None);

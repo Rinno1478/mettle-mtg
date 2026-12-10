@@ -3,7 +3,7 @@
 //! from the old engine they are the old engine's texts.
 
 use crate::card::{ManaBag, ManaType};
-use crate::decision::{Action, DecisionKind, ManaStep, OptionalKind, PendingDecision};
+use crate::decision::{Action, DecisionKind, ManaStep, OptionalKind, PendingDecision, Purpose};
 use crate::game::Game;
 use crate::ids::ObjectId;
 use crate::state::{Target, ZoneId};
@@ -97,6 +97,25 @@ impl Game {
                 (OptionalKind::PayUnless, _) => "Pay",
             }
             .to_owned(),
+            // H16: a permanent with its controller; `Stop` declines.
+            DecisionKind::ChooseCard { purpose, cards, .. } => match cards[i] {
+                None => "Stop".to_owned(),
+                Some(id) => {
+                    let verb = match purpose {
+                        Purpose::Search => "Find",
+                        Purpose::Discard => "Discard",
+                        Purpose::Sacrifice => "Sacrifice",
+                        Purpose::Exile => "Exile",
+                        Purpose::PutOnTop => "Put on top",
+                        Purpose::PutOnBottom => "Put on bottom",
+                        Purpose::Take => "Take",
+                        Purpose::ReturnToHand => "Return to hand",
+                        Purpose::PutOntoBattlefield => "Put onto the battlefield",
+                        Purpose::PutIntoGraveyard => "Put into graveyard",
+                    };
+                    format!("{verb} {}", self.name_and_controller(id))
+                }
+            },
         }
     }
 
@@ -128,7 +147,7 @@ mod tests {
     use crate::ids::PlayerId;
     use crate::procs::MoveRequest;
     use crate::testing::{
-        BOLT, FOREST, MOUNTAIN, MURDER, SWAMP, WASTES, lands, main_phase, put, setup,
+        BOLT, FOREST, MOUNTAIN, MURDER, SWAMP, WALL, WASTES, lands, main_phase, put, setup,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -250,6 +269,48 @@ mod tests {
                 Task::BeginTurn,
             );
             assert_eq!(g.option_labels(), labels, "{kind:?}");
+        }
+    }
+
+    #[test] // H16
+    fn choose_card_labels_say_the_purpose_and_stop_first() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        let mut ask = |purpose, cards: Vec<Option<ObjectId>>| {
+            g.decide(
+                P1,
+                DecisionKind::ChooseCard {
+                    source: bolt,
+                    purpose,
+                    cards,
+                },
+                cr::RESOLUTION_CHOICE,
+                Task::BeginTurn,
+            );
+            g.option_labels()
+        };
+        // A permanent shows its controller; a card elsewhere just its name.
+        assert_eq!(
+            ask(Purpose::Sacrifice, vec![None, Some(wall), Some(bolt)]),
+            ["Stop", "Sacrifice Test Wall (P2)", "Sacrifice Test Bolt"]
+        );
+        for (purpose, verb) in [
+            (Purpose::Search, "Find"),
+            (Purpose::Discard, "Discard"),
+            (Purpose::Exile, "Exile"),
+            (Purpose::PutOnTop, "Put on top"),
+            (Purpose::PutOnBottom, "Put on bottom"),
+            (Purpose::Take, "Take"),
+            (Purpose::ReturnToHand, "Return to hand"),
+            (Purpose::PutOntoBattlefield, "Put onto the battlefield"),
+            (Purpose::PutIntoGraveyard, "Put into graveyard"),
+        ] {
+            assert_eq!(
+                ask(purpose, vec![Some(bolt)]),
+                [format!("{verb} Test Bolt")],
+                "{purpose:?}"
+            );
         }
     }
 

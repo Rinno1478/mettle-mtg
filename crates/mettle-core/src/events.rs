@@ -101,6 +101,16 @@ pub enum Event {
     Destroyed {
         object: ObjectId,
     },
+    /// CR 701.9a: `player` discarded the card that is now `object` in their
+    /// graveyard (logged after its zone change, H10).
+    Discarded {
+        player: PlayerId,
+        object: ObjectId,
+    },
+    /// CR 701.21a: `object` was sacrificed (logged before its zone change, H9).
+    Sacrificed {
+        object: ObjectId,
+    },
     PlayerLost {
         player: PlayerId,
         reason: LossReason,

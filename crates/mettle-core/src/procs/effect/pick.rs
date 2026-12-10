@@ -1,0 +1,510 @@
+//! Picking (H5): a player chooses objects one per decision, asked again
+//! until the pick is done. Each step first drops the candidates that are
+//! gone, so asking again after a concession asks about what is left, and
+//! a pick that asks pushes itself back and changes nothing (decided 4).
+//! "Place" picks move each card as it is chosen; the others act on what
+//! was chosen once the pick is done.
+
+use mettle_types::CrRef;
+use smallvec::SmallVec;
+
+use super::{EffectCtx, EffectTask, Flow, Frame};
+use crate::card::effect::{Dest, RestOrder};
+use crate::cr;
+use crate::decision::{DecisionKind, Purpose};
+use crate::game::Game;
+use crate::ids::{ObjectId, PlayerId};
+use crate::procs::MoveRequest;
+use crate::procs::escapes::EscapeId;
+use crate::state::{GameObject, Place, ZoneId};
+
+/// A pick in progress (H5): `who` chooses at most `max` and at least `min`
+/// more of `candidates`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Pick {
+    pub(crate) who: PlayerId,
+    pub(crate) purpose: Purpose,
+    /// What may still be chosen, in the order offered.
+    pub(crate) candidates: SmallVec<[ObjectId; 8]>,
+    /// What was chosen so far, in order, for a pick that acts at the end.
+    pub(crate) picked: SmallVec<[ObjectId; 4]>,
+    pub(crate) max: u8,
+    pub(crate) min: u8,
+    pub(crate) then: AfterPick,
+}
+
+/// What a pick does with the cards chosen (H5).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum AfterPick {
+    /// Each card goes there as it is chosen.
+    Place(Dest),
+    /// Scrying (CR 701.22a): each card goes to the bottom of the library as
+    /// it is chosen, then the rest go on top.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "constructed by Task 5: scrying")
+    )]
+    ScryBottom,
+    Discard,
+    Sacrifice,
+    #[expect(dead_code, reason = "constructed by Task 6: exiling chosen cards")]
+    Exile,
+    /// Searching (CR 701.23): the cards found go to `to`, revealed if `reveal`.
+    #[expect(dead_code, reason = "constructed by Task 5: searching")]
+    Search {
+        to: Dest,
+        reveal: bool,
+    },
+    /// Taking from the cards `looked` at: the cards taken go to `to`, the
+    /// rest as `rest` says.
+    #[expect(dead_code, reason = "constructed by Task 5: looking at the top")]
+    Take {
+        to: Dest,
+        rest: RestOrder,
+        looked: SmallVec<[ObjectId; 8]>,
+    },
+    /// A card-specific procedure's pick (decided 13).
+    #[expect(dead_code, reason = "constructed by Task 9: Doomsday")]
+    Escape(EscapeId),
+}
+
+impl Pick {
+    /// H5: min = max = min(n, candidates).
+    pub(crate) fn exact(
+        who: PlayerId,
+        purpose: Purpose,
+        candidates: SmallVec<[ObjectId; 8]>,
+        n: u32,
+        then: AfterPick,
+    ) -> Pick {
+        let n = n.min(u32::try_from(candidates.len()).unwrap_or(u32::MAX));
+        let n = u8::try_from(n).unwrap_or(u8::MAX);
+        Pick {
+            who,
+            purpose,
+            candidates,
+            picked: SmallVec::new(),
+            max: n,
+            min: n,
+            then,
+        }
+    }
+
+    /// Place and ScryBottom picks are ordered (H5).
+    pub(crate) fn ordered(&self) -> bool {
+        matches!(self.then, AfterPick::Place(_) | AfterPick::ScryBottom)
+    }
+
+    /// The rule that asks (H6).
+    fn cr(&self) -> CrRef {
+        match self.purpose {
+            Purpose::Search => cr::SEARCH,
+            Purpose::Discard => cr::DISCARD,
+            Purpose::Sacrifice => cr::SACRIFICE,
+            Purpose::PutOnBottom if matches!(self.then, AfterPick::ScryBottom) => cr::SCRY_BOTTOM,
+            _ => cr::RESOLUTION_CHOICE,
+        }
+    }
+}
+
+/// The purpose of a pick that puts cards at `to` (H6).
+pub(super) fn purpose_for(to: Dest) -> Purpose {
+    match to {
+        Dest::Hand => Purpose::ReturnToHand,
+        Dest::Battlefield => Purpose::PutOntoBattlefield,
+        Dest::LibraryTop => Purpose::PutOnTop,
+        Dest::LibraryBottom => Purpose::PutOnBottom,
+        Dest::Graveyard => Purpose::PutIntoGraveyard,
+        Dest::Exile => Purpose::Exile,
+    }
+}
+
+impl Game {
+    /// One step of a pick (H5). The pick ends unasked when nothing more can
+    /// be chosen, and takes the rest unasked when all of it must be taken
+    /// and the order doesn't matter (or one card is left to place).
+    /// Otherwise it asks for one card, offering `Stop` first only when it
+    /// may stop now.
+    pub(super) fn pick_step(&mut self, t: &mut EffectTask, mut p: Pick) -> Flow {
+        p.candidates.retain(|id| self.state().object(*id).is_some());
+        let left = p.candidates.len();
+        p.max = p.max.min(u8::try_from(left).unwrap_or(u8::MAX));
+        p.min = p.min.min(p.max);
+        if p.max == 0 {
+            self.finish_pick(t, p);
+            return Flow::Continue;
+        }
+        if usize::from(p.min) == left && (!p.ordered() || left == 1) {
+            for id in std::mem::take(&mut p.candidates) {
+                match p.then {
+                    AfterPick::Place(to) => self.place(&mut t.ctx, id, to, p.who),
+                    _ => p.picked.push(id),
+                }
+            }
+            (p.max, p.min) = (0, 0);
+            self.finish_pick(t, p);
+            return Flow::Continue;
+        }
+        let mut cards = Vec::with_capacity(left + 1);
+        if p.min == 0 {
+            cards.push(None);
+        }
+        cards.extend(p.candidates.iter().copied().map(Some));
+        let (who, cr) = (p.who, p.cr());
+        let kind = DecisionKind::ChooseCard {
+            source: t.ctx.source,
+            purpose: p.purpose,
+            cards,
+        };
+        self.effect_ask(t, Frame::Pick(p), who, kind, cr)
+    }
+
+    /// The answer to a pick's question (H5): `None` stops it. A card chosen
+    /// leaves the candidates, and one fewer is needed; a card to place
+    /// moves now, any other is kept for the end. The pick goes on next.
+    pub(super) fn pick_answer(
+        &mut self,
+        t: &mut EffectTask,
+        mut p: Pick,
+        chosen: Option<ObjectId>,
+    ) {
+        let Some(id) = chosen else {
+            self.finish_pick(t, p);
+            return;
+        };
+        p.candidates.retain(|c| *c != id);
+        p.max = p.max.saturating_sub(1);
+        p.min = p.min.saturating_sub(1);
+        let to = match p.then {
+            AfterPick::Place(to) => Some(to),
+            AfterPick::ScryBottom => Some(Dest::LibraryBottom),
+            _ => None,
+        };
+        if to.is_none() {
+            p.picked.push(id);
+        }
+        let who = p.who;
+        t.frames.push(Frame::Pick(p));
+        if let Some(to) = to {
+            self.place(&mut t.ctx, id, to, who);
+        }
+    }
+
+    /// The end of a pick (H5): what was chosen is acted on, in the order chosen.
+    fn finish_pick(&mut self, t: &mut EffectTask, p: Pick) {
+        let Pick {
+            who, picked, then, ..
+        } = p;
+        match then {
+            // Placed as chosen.
+            AfterPick::Place(_) => {}
+            AfterPick::Discard => self.discard_all(&mut t.ctx, who, &picked),
+            AfterPick::Sacrifice => self.sacrifice_all(&mut t.ctx, &picked),
+            // Tasks 5, 6 and 9 finish these; no effect makes them yet.
+            AfterPick::ScryBottom
+            | AfterPick::Exile
+            | AfterPick::Search { .. }
+            | AfterPick::Take { .. }
+            | AfterPick::Escape(_) => {}
+        }
+    }
+
+    /// Puts `id` at `to` (H9): into its owner's hand, graveyard or library
+    /// (top or bottom), into exile, or onto the battlefield under `who`'s
+    /// control (CR 110.2). A card already in that library only takes its
+    /// new place there; any other move is recorded first (CR 608.2h).
+    pub(super) fn place(&mut self, ctx: &mut EffectCtx, id: ObjectId, to: Dest, who: PlayerId) {
+        let Some(owner) = self.state().object(id).map(GameObject::owner) else {
+            return;
+        };
+        let (zone, place) = match to {
+            Dest::Hand => (ZoneId::Hand(owner), Place::Top),
+            Dest::Graveyard => (ZoneId::Graveyard(owner), Place::Top),
+            Dest::Exile => (ZoneId::Exile, Place::Top),
+            Dest::Battlefield => (ZoneId::Battlefield, Place::Top),
+            Dest::LibraryTop => (ZoneId::Library(owner), Place::Top),
+            Dest::LibraryBottom => (ZoneId::Library(owner), Place::Bottom),
+        };
+        let reorder = matches!(zone, ZoneId::Library(_)) && self.state().zone_of(id) == Some(zone);
+        if !reorder {
+            self.record_known(ctx, id);
+        }
+        self.move_object(MoveRequest::new(id, zone).place(place).controller(who));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use smallvec::SmallVec;
+
+    use super::super::tests::{answer, from_resolved, pending_tag, set_hand};
+    use super::{AfterPick, Pick, purpose_for};
+    use crate::card::effect::Dest;
+    use crate::decision::{DecisionKind, Purpose};
+    use crate::events::Event;
+    use crate::game::Game;
+    use crate::ids::{DefId, ObjectId, PlayerId};
+    use crate::state::{GameObject, ZoneId};
+    use crate::testing::{
+        BOLT, ISLAND, MURDER, SWAMP, WALL, cast, def, e3, main_phase_in, pass_until_resolved, put,
+        zone_names,
+    };
+
+    const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
+
+    /// Three players with `walls[seat]` Test Walls each; P1 casts Test
+    /// Purge and everyone passes until it resolves.
+    fn purge(walls: [usize; 3]) -> Game {
+        let mut g = main_phase_in(e3(), 3, vec![MURDER; 20]);
+        for (p, n) in [P1, P2, P3].into_iter().zip(walls) {
+            for _ in 0..n {
+                put(&mut g, WALL, p, ZoneId::Battlefield);
+            }
+        }
+        put(&mut g, def("Test Purge"), P1, ZoneId::Hand(P1));
+        for _ in 0..3 {
+            put(&mut g, SWAMP, P1, ZoneId::Battlefield);
+        }
+        cast(&mut g, "Test Purge", &[]);
+        pass_until_resolved(&mut g);
+        g
+    }
+
+    /// The Test Walls `p` controls, in battlefield order.
+    fn walls(g: &Game, p: PlayerId) -> Vec<ObjectId> {
+        let wall = |id: &&ObjectId| {
+            g.state()
+                .object(**id)
+                .is_some_and(|o| o.card() == WALL && o.controller() == p)
+        };
+        g.state()
+            .zone(ZoneId::Battlefield)
+            .iter()
+            .filter(wall)
+            .copied()
+            .collect()
+    }
+
+    /// Each `Sacrificed` with the zone change right after it (H9).
+    fn sacrificed(events: &[Event]) -> Vec<(ObjectId, ZoneId)> {
+        events
+            .windows(2)
+            .filter_map(|w| match w {
+                [
+                    Event::Sacrificed { object },
+                    Event::ZoneChange {
+                        old,
+                        from: ZoneId::Battlefield,
+                        to,
+                        ..
+                    },
+                ] if old == object => Some((*object, *to)),
+                [Event::Sacrificed { .. }, next] => {
+                    panic!("a sacrifice without its move: {next:?}")
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test] // H5, H6
+    fn exact_picks_take_as_many_as_there_are_and_placing_is_ordered() {
+        let ids: SmallVec<[ObjectId; 8]> = (0..3)
+            .map(|index| ObjectId {
+                index,
+                generation: 0,
+            })
+            .collect();
+        let pick = |n, then| Pick::exact(P1, Purpose::Discard, ids.clone(), n, then);
+        let p = pick(2, AfterPick::Discard);
+        assert_eq!((p.min, p.max, p.picked.len()), (2, 2, 0));
+        assert_eq!(pick(5, AfterPick::Discard).max, 3);
+        assert_eq!(pick(0, AfterPick::Discard).min, 0);
+        for (then, ordered) in [
+            (AfterPick::Place(Dest::LibraryTop), true),
+            (AfterPick::ScryBottom, true),
+            (AfterPick::Discard, false),
+            (AfterPick::Sacrifice, false),
+        ] {
+            assert_eq!(pick(1, then.clone()).ordered(), ordered, "{then:?}");
+        }
+        let to = [
+            (Dest::Hand, Purpose::ReturnToHand),
+            (Dest::Battlefield, Purpose::PutOntoBattlefield),
+            (Dest::LibraryTop, Purpose::PutOnTop),
+            (Dest::LibraryBottom, Purpose::PutOnBottom),
+            (Dest::Graveyard, Purpose::PutIntoGraveyard),
+            (Dest::Exile, Purpose::Exile),
+        ];
+        for (dest, purpose) in to {
+            assert_eq!(purpose_for(dest), purpose);
+        }
+        // CR 701.22a only for scrying to the bottom; 608.2d for other placing.
+        let rule = |purpose, then| {
+            let mut p = pick(1, then);
+            p.purpose = purpose;
+            p.cr().to_string()
+        };
+        assert_eq!(rule(Purpose::PutOnBottom, AfterPick::ScryBottom), "701.22a");
+        assert_eq!(
+            rule(Purpose::PutOnBottom, AfterPick::Place(Dest::LibraryBottom)),
+            "608.2d"
+        );
+        assert_eq!(rule(Purpose::Search, AfterPick::Discard), "701.23a");
+    }
+
+    fn purpose_of(g: &Game) -> Option<Purpose> {
+        match g.pending().map(|d| &d.kind) {
+            Some(DecisionKind::ChooseCard { purpose, .. }) => Some(*purpose),
+            _ => None,
+        }
+    }
+
+    #[test] // H5, H9, decided 9, CR 101.4, CR 701.21a
+    fn purge_asks_each_player_with_a_choice_in_turn_order() {
+        let purge_card = def("Test Purge");
+        let mut g = purge([2, 1, 0]);
+        let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        let DecisionKind::ChooseCard { source, cards, .. } = &d.kind else {
+            panic!("{d:?}");
+        };
+        assert_eq!(
+            g.state().object(*source).map(GameObject::card),
+            Some(purge_card)
+        );
+        assert_eq!(purpose_of(&g), Some(Purpose::Sacrifice));
+        assert_eq!((d.player, d.cr.to_string()), (P1, "701.21a".to_owned()));
+        assert!(!d.has_decline());
+        assert_eq!(
+            g.option_labels(),
+            ["Sacrifice Test Wall (P1)", "Sacrifice Test Wall (P1)"]
+        );
+        let chosen = cards[0].unwrap_or_else(|| panic!("{cards:?}"));
+        let p2_wall = walls(&g, P2)[0];
+        answer(&mut g, "Sacrifice Test Wall (P1)");
+        // P2's only Wall goes unasked; P3, with none, is not asked.
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+        assert_eq!(
+            [P1, P2, P3].map(|p| walls(&g, p).len()),
+            [1, 0, 0],
+            "{:?}",
+            g.events()
+        );
+        assert_eq!(
+            sacrificed(from_resolved(&g, purge_card)),
+            [
+                (chosen, ZoneId::Graveyard(P1)),
+                (p2_wall, ZoneId::Graveyard(P2))
+            ]
+        );
+    }
+
+    #[test] // Review Focus, decided 6 (KD-3), CR 800.4a, CR 608.2c
+    fn purge_goes_on_for_the_others_when_a_chooser_concedes() {
+        let mut g = purge([0, 2, 2]);
+        assert_eq!(pending_tag(&g), Some(("ChooseCard", P2)));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        assert!(g.concede(P2));
+        assert_eq!(pending_tag(&g), Some(("ChooseCard", P3)));
+        assert_eq!(purpose_of(&g), Some(Purpose::Sacrifice));
+        assert_eq!(
+            g.option_labels(),
+            ["Sacrifice Test Wall (P3)", "Sacrifice Test Wall (P3)"]
+        );
+        let chosen = walls(&g, P3)[0];
+        answer(&mut g, "Sacrifice Test Wall (P3)");
+        assert_eq!(walls(&g, P3).len(), 1);
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+        assert_eq!(
+            sacrificed(from_resolved(&g, def("Test Purge"))),
+            [(chosen, ZoneId::Graveyard(P3))]
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// P2's hand is `cards`; P1 casts Test Mind Rot at P2 and everyone
+    /// passes until it resolves.
+    fn mind_rot(cards: &[DefId]) -> Game {
+        let mut g = main_phase_in(e3(), 2, vec![MURDER; 20]);
+        set_hand(&mut g, P2, cards);
+        put(&mut g, def("Test Mind Rot"), P1, ZoneId::Hand(P1));
+        for _ in 0..3 {
+            put(&mut g, SWAMP, P1, ZoneId::Battlefield);
+        }
+        cast(&mut g, "Test Mind Rot", &["Target P2"]);
+        pass_until_resolved(&mut g);
+        g
+    }
+
+    /// The cards discarded, in order: each zone change from `p`'s hand with
+    /// the `Discarded` right after it (H10).
+    fn discarded(events: &[Event], p: PlayerId) -> Vec<DefId> {
+        events
+            .windows(2)
+            .filter_map(|w| match w {
+                [
+                    Event::ZoneChange {
+                        card,
+                        from: ZoneId::Hand(from),
+                        to: ZoneId::Graveyard(to),
+                        new,
+                        ..
+                    },
+                    Event::Discarded { player, object },
+                ] if *from == p && *to == p && player == from && object == new => Some(*card),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test] // H5, H10, CR 701.9a
+    fn mind_rot_asks_one_card_at_a_time_and_discards_both_at_the_end() {
+        let rot = def("Test Mind Rot");
+        let mut g = mind_rot(&[BOLT, ISLAND, WALL]);
+        let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!(purpose_of(&g), Some(Purpose::Discard));
+        assert_eq!((d.player, d.cr.to_string()), (P2, "701.9a".to_owned()));
+        assert_eq!(
+            g.option_labels(),
+            [
+                "Discard Test Bolt",
+                "Discard Test Island",
+                "Discard Test Wall"
+            ]
+        );
+        answer(&mut g, "Discard Test Island");
+        // Nothing is discarded until the pick is done.
+        assert!(
+            !from_resolved(&g, rot)
+                .iter()
+                .any(|e| matches!(e, Event::ZoneChange { .. } | Event::Discarded { .. })),
+            "{:?}",
+            from_resolved(&g, rot)
+        );
+        assert_eq!(pending_tag(&g), Some(("ChooseCard", P2)));
+        assert_eq!(
+            g.option_labels(),
+            ["Discard Test Bolt", "Discard Test Wall"]
+        );
+        answer(&mut g, "Discard Test Wall");
+        let events = from_resolved(&g, rot);
+        assert_eq!(discarded(events, P2), [ISLAND, WALL]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Discarded { .. }))
+                .count(),
+            2
+        );
+        assert_eq!(zone_names(&g, ZoneId::Hand(P2)), ["Test Bolt"]);
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+
+        // Two cards in hand: both, unasked.
+        let g = mind_rot(&[BOLT, ISLAND]);
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+        assert_eq!(discarded(from_resolved(&g, rot), P2), [BOLT, ISLAND]);
+        assert!(zone_names(&g, ZoneId::Hand(P2)).is_empty());
+    }
+}

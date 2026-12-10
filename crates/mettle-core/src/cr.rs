@@ -16,6 +16,14 @@ pub(crate) const PAY_MANA: CrRef = CrRef::from_parts(601, Some(2), Some('h'));
 pub(crate) const MANA_STEP: CrRef = CrRef::from_parts(601, Some(2), Some('g'));
 /// CR 608.2d: a choice an effect offers while it resolves.
 pub(crate) const RESOLUTION_CHOICE: CrRef = CrRef::from_parts(608, Some(2), Some('d'));
+/// CR 701.23a: finding a card while searching.
+pub(crate) const SEARCH: CrRef = CrRef::from_parts(701, Some(23), Some('a'));
+/// CR 701.9a: choosing a card to discard.
+pub(crate) const DISCARD: CrRef = CrRef::from_parts(701, Some(9), Some('a'));
+/// CR 701.21a: choosing a permanent to sacrifice.
+pub(crate) const SACRIFICE: CrRef = CrRef::from_parts(701, Some(21), Some('a'));
+/// CR 701.22a: choosing a card to put on the bottom while scrying.
+pub(crate) const SCRY_BOTTOM: CrRef = CrRef::from_parts(701, Some(22), Some('a'));
 
 #[cfg(test)]
 mod tests {
@@ -31,6 +39,10 @@ mod tests {
             (PAY_MANA, "601.2h"),
             (MANA_STEP, "601.2g"),
             (RESOLUTION_CHOICE, "608.2d"),
+            (SEARCH, "701.23a"),
+            (DISCARD, "701.9a"),
+            (SACRIFICE, "701.21a"),
+            (SCRY_BOTTOM, "701.22a"),
         ] {
             assert_eq!(text.parse::<CrRef>().ok(), Some(c));
             assert_eq!(c.to_string(), text);

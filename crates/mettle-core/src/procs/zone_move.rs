@@ -150,7 +150,8 @@ impl Game {
     }
 
     /// The only way an object changes zone (CR 400.7: it becomes a new
-    /// object, so a new id comes back). Entering the battlefield or the
+    /// object, so a new id comes back); a card sent to the library it is in
+    /// only takes its new place there (H9). Entering the battlefield or the
     /// stack, it is controlled by `controller` (else its owner); entering the
     /// stack it gets its stack item, which only `MoveCause::Cast` may do
     /// (CR 601.2a). `None` if the object is gone, or if the request is not a
@@ -181,6 +182,13 @@ impl Game {
             MoveCause::Rule if to != ZoneId::Stack => None,
             _ => return None,
         };
+        // H9: a card put on top or bottom of the library it is in only takes
+        // its new place. It doesn't move from one zone to another, so it
+        // stays the same object (CR 400.7), and no zone change is logged.
+        if matches!(to, ZoneId::Library(_)) && self.state().zone_of(id) == Some(to) {
+            self.state_mut().reorder(Pipeline(()), id, place);
+            return Some(id);
+        }
         // (E4: replacement effects go here, CR 614.1.)
         let (_, from) = self.state_mut().detach(Pipeline(()), id)?;
         // (E4: last-known information goes here.)
@@ -366,6 +374,45 @@ mod tests {
                 position: only_p1
             }
         );
+    }
+
+    #[test] // H9, CR 400.7
+    fn a_card_put_into_the_library_it_is_in_only_takes_its_new_place() {
+        let mut g = two_player_game();
+        let library = |g: &Game| g.state().zone(ZoneId::Library(P1)).to_vec();
+        let before = library(&g);
+        let (bottom, top) = (before[0], before[before.len() - 1]);
+        let logged = g.events().len();
+        let to_library = MoveRequest::new(bottom, ZoneId::Library(P1));
+        // The same object, on top, with no zone change logged.
+        assert_eq!(g.move_object(to_library), Some(bottom));
+        let after = library(&g);
+        assert_eq!(
+            (after.len(), after[after.len() - 1]),
+            (before.len(), bottom)
+        );
+        assert_eq!(&after[..after.len() - 1], &before[1..]);
+        assert_eq!(
+            g.move_object(MoveRequest::new(top, ZoneId::Library(P1)).place(Place::Bottom)),
+            Some(top)
+        );
+        assert_eq!(library(&g)[0], top);
+        assert_eq!(g.events().len(), logged);
+        // From another zone it is a zone change, to the place asked.
+        let a = drawn(&mut g);
+        let back = g
+            .move_object(MoveRequest::new(a, ZoneId::Library(P1)))
+            .unwrap_or_else(|| panic!("no move"));
+        assert_ne!(back, a);
+        assert_eq!(library(&g).last(), Some(&back));
+        assert!(matches!(
+            g.events().last(),
+            Some(Event::ZoneChange {
+                from: ZoneId::Hand(P1),
+                to: ZoneId::Library(P1),
+                ..
+            })
+        ));
     }
 
     #[test] // CR 701.24a

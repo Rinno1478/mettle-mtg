@@ -70,6 +70,29 @@ pub enum OptionalKind {
     PayUnless,
 }
 
+/// Why a card is chosen while an effect resolves (H6): the verb of the
+/// option labels and, with the effect, the rule that asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Purpose {
+    /// Find it while searching (CR 701.23a).
+    Search,
+    /// Discard it (CR 701.9a).
+    Discard,
+    /// Sacrifice it (CR 701.21a).
+    Sacrifice,
+    Exile,
+    /// Put it on top of its owner's library next: the last one placed ends
+    /// up on top.
+    PutOnTop,
+    /// Put it on the bottom of its owner's library next.
+    PutOnBottom,
+    /// Take it from the cards looked at.
+    Take,
+    ReturnToHand,
+    PutOntoBattlefield,
+    PutIntoGraveyard,
+}
+
 /// What is being decided, with the legal options.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DecisionKind {
@@ -111,6 +134,14 @@ pub enum DecisionKind {
         source: ObjectId,
         kind: OptionalKind,
     },
+    /// The next card for `purpose` while `source`'s effect resolves (H5):
+    /// one card per decision. `cards[0]` is `None` (stop) only when the
+    /// pick may stop; an ordered pick chooses the next card to place.
+    ChooseCard {
+        source: ObjectId,
+        purpose: Purpose,
+        cards: Vec<Option<ObjectId>>,
+    },
 }
 
 impl DecisionKind {
@@ -125,6 +156,7 @@ impl DecisionKind {
             DecisionKind::PayMana { .. } => "PayMana",
             DecisionKind::ManaStep { .. } => "ManaStep",
             DecisionKind::Optional { .. } => "Optional",
+            DecisionKind::ChooseCard { .. } => "ChooseCard",
         }
     }
 }
@@ -152,17 +184,19 @@ impl PendingDecision {
             DecisionKind::PayMana { plans, .. } => plans.len() + 1,
             DecisionKind::ManaStep { steps, .. } => steps.len(),
             DecisionKind::Optional { .. } => 2,
+            DecisionKind::ChooseCard { cards, .. } => cards.len(),
         }
     }
 
     /// Whether option 0 declines: keeping a hand, passing priority, choosing
-    /// no more targets, or saying no.
+    /// no more targets or cards, or saying no.
     pub fn has_decline(&self) -> bool {
         match &self.kind {
             DecisionKind::Mulligan { .. }
             | DecisionKind::Priority { .. }
             | DecisionKind::Optional { .. } => true,
             DecisionKind::ChooseTarget { targets, .. } => targets.first() == Some(&None),
+            DecisionKind::ChooseCard { cards, .. } => cards.first() == Some(&None),
             DecisionKind::BottomCard { .. }
             | DecisionKind::Discard { .. }
             | DecisionKind::PayMana { .. }
@@ -294,6 +328,26 @@ mod tests {
                 "Optional",
                 2,
                 true,
+            ),
+            (
+                DecisionKind::ChooseCard {
+                    source: id,
+                    purpose: Purpose::Search,
+                    cards: vec![None, Some(id), Some(id)],
+                },
+                "ChooseCard",
+                3,
+                true,
+            ),
+            (
+                DecisionKind::ChooseCard {
+                    source: id,
+                    purpose: Purpose::Discard,
+                    cards: vec![Some(id); 2],
+                },
+                "ChooseCard",
+                2,
+                false,
             ),
         ];
         for (kind, tag, count, decline) in cases {

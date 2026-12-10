@@ -70,7 +70,7 @@ impl Game {
         if let Some(ability) = ability {
             let mut ctx = EffectCtx::new(spell, you, ability);
             ctx.targets = legal;
-            self.push_task(Task::Effect(EffectTask::new(ctx)));
+            self.push_task(Task::Effect(Box::new(EffectTask::new(ctx))));
         }
     }
 

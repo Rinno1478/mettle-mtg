@@ -83,6 +83,15 @@ impl Zones {
         self.location.insert(id, zone);
     }
 
+    /// Puts an object on top or bottom of the zone it is in, as when a card
+    /// goes to the top or bottom of the library it is in (H9). Returns the
+    /// zone, or `None` if the object is in none.
+    pub(crate) fn reorder(&mut self, id: ObjectId, place: Place) -> Option<ZoneId> {
+        let zone = self.zone_of(id)?;
+        self.insert(id, zone, place);
+        Some(zone)
+    }
+
     pub(crate) fn remove(&mut self, id: ObjectId) -> Option<ZoneId> {
         let zone = self.location.remove(&id)?;
         self.vec_mut(zone).retain(|x| *x != id);
@@ -137,6 +146,21 @@ mod tests {
         assert_eq!(z.zone_of(a), None);
         assert_eq!(z.zone_of(b), Some(ZoneId::Hand(P1)));
         assert_eq!(z.list(ZoneId::Hand(P1)), &[c, b]);
+    }
+
+    #[test] // H9
+    fn reorder_moves_an_object_within_its_zone() {
+        let mut z = Zones::new(2);
+        let (a, b, c) = (id(0), id(1), id(2));
+        for x in [a, b, c] {
+            z.insert(x, ZoneId::Library(P1), Place::Top);
+        }
+        assert_eq!(z.reorder(a, Place::Top), Some(ZoneId::Library(P1)));
+        assert_eq!(z.list(ZoneId::Library(P1)), &[b, c, a]);
+        assert_eq!(z.reorder(c, Place::Bottom), Some(ZoneId::Library(P1)));
+        assert_eq!(z.list(ZoneId::Library(P1)), &[c, b, a]);
+        assert_eq!(z.zone_of(c), Some(ZoneId::Library(P1)));
+        assert_eq!(z.reorder(id(9), Place::Top), None);
     }
 
     #[test]
