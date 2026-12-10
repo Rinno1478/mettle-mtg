@@ -11,7 +11,7 @@ use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, Pilots, run_game,
 };
 use mettle_parity::snapshot::{
-    DecisionDetail, DecisionSnapshot, ObjRef, PlayerSummary, PublicSummary, StackSummary,
+    DecisionDetail, DecisionSnapshot, ObjRef, PlayerSummary, PublicSummary, StackSummary, TargetRef,
 };
 use mettle_parity::suite::Config;
 use mettle_types::PlayerId;
@@ -528,10 +528,16 @@ fn obj(name: &str, zone: &str, index: usize) -> ObjRef {
     }
 }
 
-/// `player` is asked how to pay for `spell` on the stack.
+/// `player` is asked how to pay for `spell`, second from the bottom of the
+/// stack.
 fn pay(id: u64, player: u8, spell: &str) -> DecisionSnapshot {
+    pay_at(id, player, spell, 1)
+}
+
+/// `player` is asked how to pay for `spell` at `index` on the stack.
+fn pay_at(id: u64, player: u8, spell: &str, index: usize) -> DecisionSnapshot {
     let detail = DecisionDetail::PayMana {
-        spell: obj(spell, "Stack", 1),
+        spell: obj(spell, "Stack", index),
         plans: Vec::new(),
     };
     decision(id, "PayMana", player, detail)
@@ -554,23 +560,51 @@ fn spell(name: &str, controller: u8) -> StackSummary {
     }
 }
 
-/// KD-3's shape: P3's Test Bolt is under P1's Test Tax; P2 is asked to pay
-/// for the Tax and P3 concedes; the old engine gives P1 priority, mettle-core
-/// asks P2 again. The states differ (the old Tax is in the graveyard) but
-/// are not what KD-3 reads.
-fn payment_asked_again() -> Divergence {
-    let mut d = divergence(
-        DivergenceKind::Decision,
-        summary(4, 0, [true, true, false]),
-        summary(4, 0, [true, true, false]),
-    );
+/// The state while P2 is asked to pay for P1's Test Tax, above P3's Test
+/// Bolt: each player has cards in hand, library and graveyard.
+fn paying() -> PublicSummary {
     let mut before = summary(4, 0, [true; 3]);
+    let cards = ["Test Bolt", "Test Wall", "Test Murder"];
+    for (player, card) in before.players.iter_mut().zip(cards) {
+        player.hand = vec![card.into(), "Test Island".into()];
+        player.library = vec!["Test Swamp".into(), card.into()];
+        player.graveyard = vec![card.into()];
+    }
     before.stack = vec![spell("Test Bolt", 2), spell("Test Tax", 0)];
+    before
+}
+
+/// `before` once `seat` has left (CR 800.4a): their cards gone, and their
+/// items off the stack.
+fn left(before: &PublicSummary, seat: usize) -> PublicSummary {
+    let mut after = before.clone();
+    let player = &mut after.players[seat];
+    player.in_game = false;
+    player.hand.clear();
+    player.library.clear();
+    player.graveyard.clear();
+    after
+        .stack
+        .retain(|item| usize::from(item.controller) != seat);
+    after
+}
+
+/// KD-3's shape: P2 is asked to pay for the Tax and P3 concedes. mettle-core
+/// asks P2 again for the Tax, now one place lower, and its state shows only
+/// P3 leaving; the old engine gives P1 priority, its Tax in P1's graveyard
+/// (the old state is not what KD-3 reads).
+fn payment_asked_again() -> Divergence {
+    let before = paying();
+    let new = left(&before, 2);
+    let mut old = new.clone();
+    old.stack.clear();
+    old.players[0].graveyard.push("Test Tax".into());
+    let mut d = divergence(DivergenceKind::Decision, old, new);
     d.previous_summary = Some(before);
     d.last_input = Some(Input::ConcedeSeat(2));
     d.previous = Some(pay(30, 1, "Test Tax"));
     d.old_decision = Some(priority(31, 0));
-    d.new_decision = Some(pay(31, 1, "Test Tax"));
+    d.new_decision = Some(pay_at(31, 1, "Test Tax", 0));
     d
 }
 
@@ -582,6 +616,7 @@ fn payment_for_a_spell_gone() -> Divergence {
         "Pay manually".to_owned(),
     ];
     let mut d = payment_asked_again();
+    d.new_summary = d.previous_summary.as_ref().map(|before| left(before, 0));
     d.last_input = Some(Input::ConcedeSeat(0));
     d.previous = Some(pay(30, 1, "Test Tax")).map(|mut x| {
         x.labels.clone_from(&labels);
@@ -606,17 +641,8 @@ fn payment_for_a_spell_gone() -> Divergence {
 
 #[test] // CR 601.2h, 118.12a
 fn kd_3_is_only_a_payment_the_old_engine_skips() {
+    // The concession moved the Tax down the stack: still the same spell.
     assert_eq!(explain(&payment_asked_again()), Some("KD-3"));
-    // The concession moved the spell down the stack: still the same spell.
-    let mut d = payment_asked_again();
-    d.new_decision = Some(pay(31, 1, "Test Tax")).map(|mut x| {
-        x.detail = DecisionDetail::PayMana {
-            spell: obj("Test Tax", "Stack", 0),
-            plans: Vec::new(),
-        };
-        x
-    });
-    assert_eq!(explain(&d), Some("KD-3"));
     let refused = |change: &dyn Fn(&mut Divergence)| {
         let mut d = payment_asked_again();
         change(&mut d);
@@ -690,6 +716,91 @@ fn kd_3_takes_a_spell_gone_only_with_the_seat_that_controlled_it() {
     });
     // The old engine asks that payment too.
     refused(&|d| d.old_decision = d.new_decision.clone());
+}
+
+#[test] // CR 601.2h, 118.12a, 800.4a
+fn kd_3_asks_the_same_options_at_the_place_the_concession_leaves() {
+    let refused = |fixture: fn() -> Divergence, change: &dyn Fn(&mut Divergence)| {
+        let mut d = fixture();
+        change(&mut d);
+        assert_eq!(explain(&d), None, "{d:?}");
+    };
+    let labels = |d: &mut Divergence, labels: &[&str]| {
+        if let Some(x) = &mut d.new_decision {
+            x.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+        }
+    };
+    // The same spell, but other options (another cost, other plans).
+    refused(payment_asked_again, &|d| labels(d, &["Pay manually"]));
+    refused(payment_for_a_spell_gone, &|d| labels(d, &["Pay manually"]));
+    // The Tax not moved down, though P3's Bolt below it left.
+    refused(payment_asked_again, &|d| {
+        d.new_decision = Some(pay_at(31, 1, "Test Tax", 1));
+    });
+    // The state then shows another spell at the payment's place.
+    refused(payment_asked_again, &|d| {
+        if let Some(s) = &mut d.previous_summary {
+            s.stack[1].name = "Test Pierce".into();
+        }
+    });
+    // The conceding seat's own spell still on the stack: it must have left.
+    refused(payment_for_a_spell_gone, &|d| {
+        if let Some(x) = &mut d.new_decision {
+            x.detail = DecisionDetail::PayMana {
+                spell: obj("Test Tax", "Stack", 1),
+                plans: Vec::new(),
+            };
+        }
+    });
+    // The old engine asks the payer a payment, even with other options.
+    refused(payment_asked_again, &|d| {
+        d.old_decision = Some(pay_at(31, 1, "Test Tax", 0)).map(|mut x| {
+            x.labels = vec!["Pay manually".to_owned()];
+            x
+        });
+    });
+}
+
+#[test] // CR 800.4a
+fn kd_3_sees_only_the_conceding_seat_leave() {
+    let refused = |change: &dyn Fn(&mut PublicSummary)| {
+        let mut d = payment_asked_again();
+        if let Some(new) = &mut d.new_summary {
+            change(new);
+        }
+        assert_eq!(explain(&d), None, "{d:?}");
+    };
+    // Another seat's life, or a card moved in another seat's hand, library
+    // or graveyard.
+    refused(&|s| s.players[0].life = 19);
+    refused(&|s| s.players[1].hand.swap(0, 1));
+    refused(&|s| {
+        let card = s.players[1].hand.pop();
+        s.players[1].graveyard.extend(card);
+    });
+    refused(&|s| {
+        let card = s.players[0].library.pop();
+        s.players[0].hand.extend(card);
+    });
+    refused(&|s| s.players[1].graveyard.clear());
+    // A stack item that should have left and did not, or one that left and
+    // should not have.
+    refused(&|s| s.stack.insert(0, spell("Test Bolt", 2)));
+    refused(&|s| s.stack.clear());
+    refused(&|s| s.stack[0].targets.push(TargetRef::Player(1)));
+    // Neither state can be read.
+    let mut d = payment_asked_again();
+    d.new_summary = None;
+    assert_eq!(explain(&d), None);
+    let mut d = payment_asked_again();
+    d.previous_summary = None;
+    assert_eq!(explain(&d), None);
+    // The conceding seat's own cards are not compared: they left.
+    let mut d = payment_asked_again();
+    if let Some(s) = &mut d.new_summary {
+        s.players[2].hand = vec!["Test Bolt".into()];
+    }
+    assert_eq!(explain(&d), Some("KD-3"));
 }
 
 /// P3 is asked whether to take the card Parity Pact exiled (Test Bolt).

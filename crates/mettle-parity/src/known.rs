@@ -94,19 +94,31 @@ fn kd_2(d: &Divergence) -> bool {
 /// the same payment again: the payer is still in the game and has paid
 /// nothing (CR 601.2h). The old engine pushes the payment's next part before
 /// asking, so the concession runs that part and the effect goes on as if the
-/// cost were paid (plan E3a, decided 7). Recognised by context only: the last
+/// cost were paid (plan E3a, decided 7). Recognised only as that: the last
 /// input is a concession by a seat other than the payer, given at a `PayMana`
-/// for a spell on the stack; mettle-core asks the payer that payment again
-/// and the old engine asks something else. A cast's payment is asked again
-/// by both engines, so it never matches. "That payment" is either:
-/// - a `PayMana` for the same spell, by name and zone: its index moves when
-///   the conceding player's spells below it leave the stack (CR 800.4a);
-/// - or, when the conceding seat controlled the spell (the state at
-///   `previous` shows it there), a `PayMana` with the same options for a
-///   spell that is gone. The card left the game with its owner (CR 800.4a),
-///   but nothing ends the resolution: its instructions are still followed
-///   (CR 608.2c), as CR 800.4f and 800.4i expect of effects whose players
-///   left (ruling R23).
+/// for a spell on the stack (the state at `previous` shows it at that
+/// place); mettle-core asks the payer that payment again, with the same
+/// options (labels), and the old engine asks the payer no payment. A cast's
+/// payment is asked again by both engines, so it never matches. "That
+/// payment" is for:
+/// - the same spell, by name and zone, when the conceding seat did not
+///   control it: one place lower for each of that seat's items below it,
+///   which leave the stack (CR 800.4a);
+/// - a spell that is gone, when the conceding seat controlled it (and only
+///   then: their spell must have left). The card left the game with its
+///   owner (CR 800.4a), but nothing ends the resolution: its instructions
+///   are still followed (CR 608.2c), as CR 800.4f and 800.4i expect of
+///   effects whose players left (ruling R23).
+///
+/// Then the state (ruling R25): compared with the state at `previous`,
+/// mettle-core's shows only the conceding seat leaving. Every other seat has
+/// the same life, hand, library and graveyard, and the stack is the one
+/// before without the conceding seat's items (CR 800.4a; by controller, as
+/// the summary shows no owner). Exile is not compared: its cards show no
+/// owner, so the conceding seat's cards leaving it cannot be told from
+/// another change. The battlefield, mana pools and lands played are not
+/// compared either. The old engine's state is not read: it has run the
+/// payment's next part.
 const KD_3: KnownDifference = KnownDifference {
     id: "KD-3",
     cr: "601.2h, 118.12a",
@@ -121,27 +133,67 @@ fn kd_3(d: &Divergence) -> bool {
     let DecisionDetail::PayMana { spell, .. } = &previous.detail else {
         return false;
     };
+    let (Some(before), Some(new)) = (&d.previous_summary, &d.new_summary) else {
+        return false;
+    };
     if d.kind != DivergenceKind::Decision || seat == previous.player || spell.zone != "Stack" {
         return false;
     }
-    // The conceding seat controlled the spell, as the stack showed then
-    // (both are bottom first).
-    let seats_spell = d
-        .previous_summary
-        .as_ref()
-        .and_then(|s| s.stack.get(spell.index))
-        .is_some_and(|item| item.name == spell.name && item.controller == seat);
+    // The spell as the stack showed it then (both are bottom first).
+    let Some(item) = before
+        .stack
+        .get(spell.index)
+        .filter(|item| item.name == spell.name)
+    else {
+        return false;
+    };
+    let seats_spell = item.controller == seat;
+    // Where the spell is once the conceding seat's items below it left.
+    let below = before.stack[..spell.index]
+        .iter()
+        .filter(|item| item.controller == seat)
+        .count();
     // The same payment asked of the same player.
     let asked_again = |x: &DecisionSnapshot| {
         let DecisionDetail::PayMana { spell: s, .. } = &x.detail else {
             return false;
         };
-        let same_spell = s.name == spell.name && s.zone == spell.zone;
-        let gone = s.zone == "gone" && seats_spell && x.labels == previous.labels;
-        x.player == previous.player && (same_spell || gone)
+        let same_spell = !seats_spell
+            && s.name == spell.name
+            && s.zone == spell.zone
+            && s.index == spell.index - below;
+        let gone = seats_spell && s.zone == "gone";
+        x.player == previous.player && x.labels == previous.labels && (same_spell || gone)
     };
+    // The old engine asks the payer no payment at all.
+    let old_asks_payer = d.old_decision.as_ref().is_some_and(|x| {
+        x.player == previous.player && matches!(x.detail, DecisionDetail::PayMana { .. })
+    });
     d.new_decision.as_ref().is_some_and(asked_again)
-        && !d.old_decision.as_ref().is_some_and(asked_again)
+        && !old_asks_payer
+        && only_seat_left(before, new, seat)
+}
+
+/// Whether `after` shows only `seat` leaving `before` (CR 800.4a), as far as
+/// the summary can tell: every other seat's life, hand, library and
+/// graveyard are as they were, and the stack is the one before without
+/// `seat`'s items. Exile, the battlefield and mana are not compared.
+fn only_seat_left(before: &PublicSummary, after: &PublicSummary, seat: u8) -> bool {
+    let others_same = before.players.len() == after.players.len()
+        && before
+            .players
+            .iter()
+            .zip(&after.players)
+            .enumerate()
+            .filter(|(p, _)| *p != usize::from(seat))
+            .all(|(_, (b, a))| {
+                b.life == a.life
+                    && b.hand == a.hand
+                    && b.library == a.library
+                    && b.graveyard == a.graveyard
+            });
+    let stack = before.stack.iter().filter(|item| item.controller != seat);
+    others_same && stack.eq(after.stack.iter())
 }
 
 /// The message of the old engine's assertion that Tainted Pact's asked step
