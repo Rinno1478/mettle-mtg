@@ -1,0 +1,18 @@
+[package]
+name = "mettle-library"
+description = "Card inputs for mettle-core, built from synthetic cards, card-database records and card files."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+mettle-core.workspace = true
+mettle-cards.workspace = true
+mettle-data.workspace = true
+mettle-types.workspace = true
+
+[lints]
+workspace = true

@@ -2,7 +2,7 @@
 type: architecture
 status: accepted-in-part
 tags: [architecture, rust, crates]
-updated: 2026-12-09
+updated: 2026-12-11
 ---
 
 # Crate Layout (proposed)
@@ -39,6 +39,7 @@ mettle-testkit     ← scenario file loader, assertion helpers, golden replay ru
 | `mettle-cards` | lib | `nom` or `winnow` (if parser front-end), `serde` | M3 |
 | `kiln-engine` | lib | `rand_chacha`, `slotmap` or `rpds`/`im` (benchmark), `smallvec` | M2 |
 | `mettle-core` | lib | `mettle-types`, `mettle-cards`, `rand_chacha`, `rand_core`, `serde`, `smallvec`, `thiserror` (not `mettle-data`, not `kiln-engine`) | E1 |
+| `mettle-library` | lib | `mettle-core`, `mettle-cards`, `mettle-data`, `mettle-types`; holds the constructors of `mettle-core`'s card inputs from synthetic cards, database records and card files (the only crate that knows both the core and the card database); after the engine switch, the users of the pool (`mettle-sim`, the CLI, `mettle-testkit`) | E3a |
 | `mettle-parity` | lib | `mettle-core`, `kiln-engine`, `mettle-policy`, `rayon` | E1 |
 | `mettle-policy` | lib | — | M2 |
 | `mettle-sim` | lib | `rayon`, `arrow`/`parquet` (optional feature), `statrs` | M7 |
