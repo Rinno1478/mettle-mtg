@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::cards::CardSets;
-use crate::run::{GameReport, GameSpec, run_game};
+use crate::run::{DeckKind, GameReport, GameSpec, Pilots, run_game};
 use crate::snapshot::EndSnapshot;
 
 /// `games` games that share their settings; game `i` gets its own seed.
@@ -29,6 +29,9 @@ pub struct Config {
     /// The number of the first game: game `index` is game `first_game +
     /// index` of the full set (so a single game picked out keeps its seed).
     pub first_game: u64,
+    pub deck: DeckKind,
+    pub pilots: Pilots,
+    pub concede_other_permille: u64,
 }
 
 impl Config {
@@ -44,6 +47,9 @@ impl Config {
             concede_permille: self.concede_permille,
             checks: self.checks,
             seed: game_seed(self.seed, self.first_game + index),
+            deck: self.deck,
+            pilots: self.pilots,
+            concede_other_permille: self.concede_other_permille,
         }
     }
 }
@@ -182,6 +188,9 @@ pub fn smoke() -> Vec<Config> {
                 games,
                 seed: splitmix64(0x2026_1209 ^ i as u64),
                 first_game: 0,
+                deck: DeckKind::Lands,
+                pilots: Pilots::Random,
+                concede_other_permille: 0,
             },
         )
         .collect()
@@ -232,9 +241,191 @@ pub fn e1() -> Vec<Config> {
                 games,
                 seed: splitmix64(0x2026_1209 ^ i as u64),
                 first_game: 0,
+                deck: DeckKind::Lands,
+                pilots: Pilots::Random,
+                concede_other_permille: 0,
             },
         )
         .collect()
+}
+
+/// One row of an E2 suite.
+struct E2Row {
+    name: String,
+    players: usize,
+    deck_size: usize,
+    life: i64,
+    turns: u32,
+    land: u64,
+    pass: u64,
+    keep: u64,
+    concede: u64,
+    pilots: Pilots,
+    games: u64,
+}
+
+/// Configurations from rows: configuration `i` gets the seed
+/// `splitmix64(0x2026_1210 ^ i)`, `checks` on, and spell decks.
+fn e2_configs(rows: Vec<E2Row>) -> Vec<Config> {
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, r)| Config {
+            name: r.name,
+            players: r.players,
+            deck_size: r.deck_size,
+            starting_life: r.life,
+            max_turns: r.turns,
+            pass_permille: r.pass,
+            keep_permille: r.keep,
+            concede_permille: r.concede,
+            checks: true,
+            games: r.games,
+            seed: splitmix64(0x2026_1210 ^ i as u64),
+            first_game: 0,
+            deck: DeckKind::Spells {
+                land_permille: r.land,
+            },
+            pilots: r.pilots,
+            concede_other_permille: r.concede,
+        })
+        .collect()
+}
+
+/// The E2 gate: 84 configurations, 3,460 games with spell decks (lands and the
+/// seven other E2 cards). `x100` is the size of a Commander game (100 cards,
+/// 40 life) without commander objects. Random-AI games vary the share of lands,
+/// the pass and concession rates; greedy games use [`Pilots::Greedy`] for
+/// every seat; `t10` decks of 10 cards end by decking. Every concession rate
+/// applies to the deciding player and to the other players alike.
+pub fn e2() -> Vec<Config> {
+    // (label, deck size, life, turn limit)
+    const DECKS: [(&str, usize, i64, u32); 2] = [("c40", 40, 20, 200), ("x100", 100, 40, 500)];
+    let mut rows = Vec::new();
+    for players in 2..=5 {
+        for (deck, size, life, limit) in DECKS {
+            for land in [400, 600] {
+                for pass in [300, 700] {
+                    for concede in [0, 3] {
+                        rows.push(E2Row {
+                            name: format!(
+                                "p{players}-{deck}-land{land}-pass{pass}-keep700-concede{concede}-random"
+                            ),
+                            players,
+                            deck_size: size,
+                            life,
+                            turns: limit,
+                            land,
+                            pass,
+                            keep: 700,
+                            concede,
+                            pilots: Pilots::Random,
+                            games: 40,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    for players in 2..=5 {
+        for (deck, size, life, limit) in DECKS {
+            for concede in [0, 3] {
+                rows.push(E2Row {
+                    name: format!("p{players}-{deck}-land400-concede{concede}-greedy"),
+                    players,
+                    deck_size: size,
+                    life,
+                    turns: limit,
+                    land: 400,
+                    pass: 0,
+                    keep: 0,
+                    concede,
+                    pilots: Pilots::Greedy,
+                    games: 50,
+                });
+            }
+        }
+    }
+    for players in 2..=5 {
+        rows.push(E2Row {
+            name: format!("p{players}-t10-land500-pass500-keep850-concede0-random"),
+            players,
+            deck_size: 10,
+            life: 20,
+            turns: 20,
+            land: 500,
+            pass: 500,
+            keep: 850,
+            concede: 0,
+            pilots: Pilots::Random,
+            games: 25,
+        });
+    }
+    e2_configs(rows)
+}
+
+/// A quick set for E2: 3 games in each of four configurations (two and three
+/// seats with random AIs, one with concessions, greedy pilots, and 10-card
+/// decks that end by decking). Configuration `i` gets the seed
+/// `splitmix64(0x2026_1210 ^ i)`.
+pub fn e2_smoke() -> Vec<Config> {
+    let random = |name: &str, players, deck_size, turns, land, pass, keep, concede| E2Row {
+        name: name.to_owned(),
+        players,
+        deck_size,
+        life: 20,
+        turns,
+        land,
+        pass,
+        keep,
+        concede,
+        pilots: Pilots::Random,
+        games: 3,
+    };
+    e2_configs(vec![
+        random(
+            "p2-c40-land500-pass300-keep700-concede0-random",
+            2,
+            40,
+            200,
+            500,
+            300,
+            700,
+            0,
+        ),
+        random(
+            "p3-c40-land500-pass300-keep700-concede5-random",
+            3,
+            40,
+            200,
+            500,
+            300,
+            700,
+            5,
+        ),
+        E2Row {
+            name: "p4-c40-land400-concede0-greedy".to_owned(),
+            players: 4,
+            deck_size: 40,
+            life: 20,
+            turns: 200,
+            land: 400,
+            pass: 0,
+            keep: 0,
+            concede: 0,
+            pilots: Pilots::Greedy,
+            games: 3,
+        },
+        random(
+            "p2-t10-land500-pass500-keep850-concede0-random",
+            2,
+            10,
+            20,
+            500,
+            500,
+            850,
+            0,
+        ),
+    ])
 }
 
 /// Narrows `configs` to the one named `only` and, with `game`, to that single
@@ -316,6 +507,7 @@ mod tests {
             ]
         );
         assert_eq!(configs.iter().map(|c| c.games).sum::<u64>(), 24);
+        assert!(configs.iter().all(|c| c.deck == DeckKind::Lands));
         assert_eq!(configs[3].seed, splitmix64(0x2026_1209 ^ 3));
         assert_eq!(configs[3].spec(1).seed, game_seed(configs[3].seed, 1));
         let c40 = &configs[4];

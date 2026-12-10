@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use crate::card::{CardPool, FaceDef, GameCards};
+use crate::card::{CardPool, GameCards};
 use crate::decision::{Choice, ChoiceError, PendingDecision};
 use crate::engine::Task;
 use crate::events::Event;
 use crate::hash::{STATE_HASH_VERSION, stable_hash};
-use crate::ids::{DefId, ObjectId, PlayerId};
+use crate::ids::{DefId, PlayerId};
 use crate::options::{GameOptions, GameSetup, SetupError};
 use crate::runtime::Runtime;
 use crate::state::{AbortReason, Elimination, GameResult, GameState};
@@ -170,17 +170,6 @@ impl Game {
     /// The event log; empty unless the setup turned logging on.
     pub fn events(&self) -> &[Event] {
         self.rt.events()
-    }
-
-    /// The face an object shows, from its card's definition: the face its
-    /// `FaceState` names (CR 712.8). The one place that picks the face whose
-    /// printed characteristics an object has (design §5.7).
-    pub(crate) fn printed_face(&self, id: ObjectId) -> Option<&FaceDef> {
-        let o = self.state.object(id)?;
-        self.pool()
-            .get(o.card())
-            .faces()
-            .get(usize::from(o.face().face))
     }
 
     pub(crate) fn state_mut(&mut self) -> &mut GameState {

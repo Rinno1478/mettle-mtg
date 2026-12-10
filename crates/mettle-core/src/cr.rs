@@ -8,6 +8,12 @@ pub(crate) const MULLIGAN: CrRef = CrRef::from_parts(103, Some(5), None);
 pub(crate) const PRIORITY: CrRef = CrRef::from_parts(117, Some(1), None);
 /// CR 514.1: cleanup-step discard to maximum hand size.
 pub(crate) const CLEANUP_DISCARD: CrRef = CrRef::from_parts(514, Some(1), None);
+/// CR 601.2c: choosing a spell's targets.
+pub(crate) const TARGETS: CrRef = CrRef::from_parts(601, Some(2), Some('c'));
+/// CR 601.2h: paying a spell's total cost.
+pub(crate) const PAY_MANA: CrRef = CrRef::from_parts(601, Some(2), Some('h'));
+/// CR 601.2g: activating mana abilities while paying by hand.
+pub(crate) const MANA_STEP: CrRef = CrRef::from_parts(601, Some(2), Some('g'));
 
 #[cfg(test)]
 mod tests {
@@ -19,6 +25,9 @@ mod tests {
             (MULLIGAN, "103.5"),
             (PRIORITY, "117.1"),
             (CLEANUP_DISCARD, "514.1"),
+            (TARGETS, "601.2c"),
+            (PAY_MANA, "601.2h"),
+            (MANA_STEP, "601.2g"),
         ] {
             assert_eq!(text.parse::<CrRef>().ok(), Some(c));
             assert_eq!(c.to_string(), text);

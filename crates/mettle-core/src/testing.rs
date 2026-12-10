@@ -1,13 +1,19 @@
-//! Test fixtures: the six synthetic lands (the old engine's `test_set` prefix).
+//! Test fixtures: the six synthetic lands and the E2 spells (the old engine's
+//! `test_set`), ways to reach a game position (`main_phase`, `put`), and ways
+//! to play by option label (`choose`, `cast`, `pass_until_resolved`,
+//! `pass_until`, `zone_names`).
 
 use std::sync::Arc;
 
 use mettle_cards::ir::{self, Ability, ActivatedAbility, CostPart, ManaSpec};
-use mettle_types::Colors;
+use mettle_types::{Colors, ManaCost};
 
 use crate::card::{CardInput, CardPool, FaceInput, Layout};
-use crate::ids::{DefId, PlayerId};
+use crate::game::Game;
+use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::{GameOptions, GameRules, GameSetup};
+use crate::procs::{MoveCause, MoveRequest};
+use crate::state::{Place, Step, ZoneId};
 
 pub(crate) fn tap_for(symbol: &str) -> Ability {
     Ability::Activated(ActivatedAbility {
@@ -44,6 +50,102 @@ pub(crate) fn land(name: &str, type_line: &str, abilities: Vec<Ability>) -> Card
     }
 }
 
+/// A face with the given cost, type line and power and toughness; its colors
+/// come from the cost (CR 202.2), as in the old engine's `synthetic`.
+pub(crate) fn card(
+    name: &str,
+    cost: &str,
+    type_line: &str,
+    pt: Option<(i32, i32)>,
+    abilities: Vec<Ability>,
+) -> CardInput {
+    let cost: ManaCost = cost.parse().unwrap_or_default();
+    CardInput {
+        oracle_id: None,
+        layout: Layout::Normal,
+        faces: vec![FaceInput {
+            name: name.into(),
+            colors: cost.colors(),
+            mana_cost: Some(cost),
+            type_line: type_line.parse().unwrap_or_default(),
+            power: pt.map(|(p, _)| p),
+            toughness: pt.map(|(_, t)| t),
+            loyalty: None,
+            abilities,
+        }],
+    }
+}
+
+pub(crate) fn keyword(k: ir::Keyword) -> Ability {
+    Ability::Keyword(k)
+}
+
+fn spell(targets: Vec<ir::TargetSpec>, effect: ir::Effect) -> Ability {
+    Ability::Spell(ir::SpellAbility {
+        targets,
+        effect,
+        alternative_costs: Vec::new(),
+        additional_costs: Vec::new(),
+        per_extra_target: Vec::new(),
+        cost_reduction: None,
+    })
+}
+
+fn one_target(what: ir::TargetKind) -> Vec<ir::TargetSpec> {
+    vec![ir::TargetSpec { what, up_to: None }]
+}
+
+/// "~ deals N damage to any target."
+pub(crate) fn damage_any(n: i64) -> Ability {
+    spell(
+        one_target(ir::TargetKind::Any),
+        ir::Effect::DealDamage {
+            to: ir::Recipient::Target(0),
+            amount: ir::Quantity::Fixed(n),
+        },
+    )
+}
+
+/// "Destroy target creature."
+pub(crate) fn destroy_creature() -> Ability {
+    spell(
+        one_target(ir::TargetKind::Object(ir::ObjectFilter {
+            types: vec!["creature".into()],
+            ..Default::default()
+        })),
+        ir::Effect::Destroy(ir::ObjectSet::One(ir::ObjectRef::Target(0))),
+    )
+}
+
+/// "Draw N cards."
+pub(crate) fn draw(n: i64) -> Ability {
+    spell(
+        Vec::new(),
+        ir::Effect::Draw {
+            who: ir::PlayerRef::You,
+            amount: ir::Quantity::Fixed(n),
+        },
+    )
+}
+
+/// "You gain N life."
+pub(crate) fn gain_life(n: i64) -> Ability {
+    spell(
+        Vec::new(),
+        ir::Effect::GainLife {
+            who: ir::PlayerRef::You,
+            amount: ir::Quantity::Fixed(n),
+        },
+    )
+}
+
+pub(crate) const PLAINS: DefId = DefId(0);
+pub(crate) const ISLAND: DefId = DefId(1);
+pub(crate) const SWAMP: DefId = DefId(2);
+pub(crate) const MOUNTAIN: DefId = DefId(3);
+pub(crate) const FOREST: DefId = DefId(4);
+pub(crate) const WASTES: DefId = DefId(5);
+
 /// Test Plains, Island, Swamp, Mountain, Forest, Wastes (DefId 0 to 5).
 pub(crate) fn lands() -> Arc<CardPool> {
     let mut inputs: Vec<CardInput> = [
@@ -57,6 +159,44 @@ pub(crate) fn lands() -> Arc<CardPool> {
     .map(|(n, s)| land(n, &format!("Basic Land — {s}"), Vec::new()))
     .collect();
     inputs.push(land("Test Wastes", "Land", vec![tap_for("{C}")]));
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
+pub(crate) const WALL: DefId = DefId(6);
+pub(crate) const BOLT: DefId = DefId(7);
+pub(crate) const BLAST: DefId = DefId(8);
+pub(crate) const MURDER: DefId = DefId(9);
+pub(crate) const INSIGHT: DefId = DefId(10);
+pub(crate) const STUDY: DefId = DefId(11);
+pub(crate) const RENEWAL: DefId = DefId(12);
+
+/// The 13 E2 cards: the six lands, Test Wall, and six spells (DefId 0 to 12).
+pub(crate) fn spells() -> Arc<CardPool> {
+    let mut inputs: Vec<CardInput> = vec![
+        land("Test Plains", "Basic Land — Plains", Vec::new()),
+        land("Test Island", "Basic Land — Island", Vec::new()),
+        land("Test Swamp", "Basic Land — Swamp", Vec::new()),
+        land("Test Mountain", "Basic Land — Mountain", Vec::new()),
+        land("Test Forest", "Basic Land — Forest", Vec::new()),
+        land("Test Wastes", "Land", vec![tap_for("{C}")]),
+        card(
+            "Test Wall",
+            "{1}{W}",
+            "Creature — Wall",
+            Some((0, 4)),
+            vec![keyword(ir::Keyword::Defender)],
+        ),
+    ];
+    for (name, cost, types, ability) in [
+        ("Test Bolt", "{R}", "Instant", damage_any(3)),
+        ("Test Blast", "{2}{R}", "Sorcery", damage_any(5)),
+        ("Test Murder", "{1}{B}{B}", "Instant", destroy_creature()),
+        ("Test Insight", "{1}{U}", "Instant", draw(2)),
+        ("Test Study", "{2}{U}", "Sorcery", draw(3)),
+        ("Test Renewal", "{W}", "Instant", gain_life(4)),
+    ] {
+        inputs.push(card(name, cost, types, None, vec![ability]));
+    }
     Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
 }
 
@@ -79,16 +219,141 @@ pub(crate) fn mixed(n: u32) -> Vec<DefId> {
     (0..n).map(|i| DefId(i % 6)).collect()
 }
 
+/// P1 first with `players` copies of `deck`; everyone keeps; runs to P1's
+/// first priority in turn 1's precombat main phase.
+pub(crate) fn main_phase(players: usize, deck: Vec<DefId>) -> Game {
+    let p1 = PlayerId(0);
+    let mut g = Game::new(spells(), &setup(vec![deck; players], Some(p1)))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let there = |g: &Game| {
+        let turn = g.state().turn();
+        turn.number() == 1
+            && turn.step() == Step::PrecombatMain
+            && g.pending()
+                .is_some_and(|d| d.player == p1 && d.kind.tag() == "Priority")
+    };
+    // Option 0 keeps every hand and passes every priority.
+    while !there(&g) {
+        assert!(
+            g.pending().is_some(),
+            "the game ended before turn 1's main phase"
+        );
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    }
+    g
+}
+
+/// Creates `card` for `owner` in `zone` through the pipeline (a stack object
+/// gets a stack item cast by its owner), then asks the pending decision again.
+pub(crate) fn put(g: &mut Game, card: DefId, owner: PlayerId, zone: ZoneId) -> ObjectId {
+    // The card joins its owner's deck, so the invariants still hold.
+    g.runtime_mut().cards_mut().add(card, owner);
+    let id = if zone == ZoneId::Stack {
+        let in_hand = g.create_object(card, owner, ZoneId::Hand(owner), Place::Top);
+        let cast = MoveCause::Cast {
+            caster: owner,
+            face: 0,
+        };
+        g.move_object(
+            MoveRequest::new(in_hand, ZoneId::Stack)
+                .controller(owner)
+                .cause(cast),
+        )
+        .unwrap_or_else(|| panic!("{card:?} could not be cast"))
+    } else {
+        g.create_object(card, owner, zone, Place::Top)
+    };
+    g.ask_again();
+    id
+}
+
+/// Applies the first option with this label; panics if there is none.
+pub(crate) fn choose(g: &mut Game, label: &str) {
+    let labels = g.option_labels();
+    let Some(i) = labels.iter().position(|l| l == label) else {
+        panic!("no option {label:?} among {labels:?}");
+    };
+    let option = u32::try_from(i).unwrap_or_else(|e| panic!("{e}"));
+    g.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Chooses `Cast {card}`, then each target label in order, then the first payment plan.
+pub(crate) fn cast(g: &mut Game, card: &str, targets: &[&str]) {
+    choose(g, &format!("Cast {card}"));
+    for target in targets {
+        choose(g, target);
+    }
+    let tag = g.pending().map(|d| d.kind.tag());
+    assert_eq!(tag, Some("PayMana"), "casting {card}");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Option 0 while the decision is Priority and the stack is not empty.
+pub(crate) fn pass_until_resolved(g: &mut Game) {
+    while g.pending().is_some_and(|d| d.kind.tag() == "Priority") && !g.state().stack().is_empty() {
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+/// Option 0 until `stop` holds (or the game ends).
+pub(crate) fn pass_until(g: &mut Game, stop: impl Fn(&Game) -> bool) {
+    while g.pending().is_some() && !stop(g) {
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+/// The card names in zone `z`, in its order.
+pub(crate) fn zone_names(g: &Game, z: ZoneId) -> Vec<String> {
+    g.state()
+        .zone(z)
+        .iter()
+        .filter_map(|id| g.state().object(*id))
+        .map(|o| g.pool().card_name(o.card()).to_owned())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ids::DefId;
+
+    const P1: PlayerId = PlayerId(0);
+
+    #[test] // CR 601.2, CR 601.2h
+    fn cast_chooses_the_targets_then_the_first_payment_plan() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        cast(&mut g, "Test Bolt", &["Target P2"]);
+        assert_eq!(zone_names(&g, ZoneId::Stack), ["Test Bolt"]);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+    }
+
+    #[test]
+    fn pass_until_stops_once_the_condition_holds() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        pass_until(&mut g, |g| g.state().turn().number() == 2);
+        assert_eq!(g.state().turn().number(), 2);
+        assert!(g.pending().is_some());
+    }
 
     #[test]
     fn six_lands_in_order() {
         let pool = lands();
         assert_eq!(pool.len(), 6);
         assert_eq!(pool.by_name("Test Wastes"), Some(DefId(5)));
-        assert_eq!(pool.card_name(DefId(0)), "Test Plains");
+        let names = [PLAINS, ISLAND, SWAMP, MOUNTAIN, FOREST, WASTES].map(|d| pool.card_name(d));
+        assert_eq!(
+            names,
+            [
+                "Test Plains",
+                "Test Island",
+                "Test Swamp",
+                "Test Mountain",
+                "Test Forest",
+                "Test Wastes"
+            ]
+        );
     }
 }

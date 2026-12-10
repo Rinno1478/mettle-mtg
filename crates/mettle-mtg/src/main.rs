@@ -235,7 +235,7 @@ enum DevCmd {
 
 #[derive(Debug, Args)]
 struct ParityArgs {
-    /// `e1` (3,740 lands-only games) or `smoke`.
+    /// `e1` (3,740 lands-only games), `smoke`, `e2` (3,460 games with spells) or `e2-smoke`.
     #[arg(long, default_value = "e1")]
     suite: String,
     /// Worker threads (default: all cores).
@@ -562,13 +562,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
 mod spike;
 
 fn parity(a: &ParityArgs) -> Result<ExitCode> {
-    use mettle_parity::{cards::land_sets, report, suite};
+    use mettle_parity::{cards::card_sets, report, suite};
 
     let configs = match a.suite.as_str() {
         "e1" => suite::e1(),
         "smoke" => suite::smoke(),
+        "e2" => suite::e2(),
+        "e2-smoke" => suite::e2_smoke(),
         other => {
-            eprintln!("unknown suite {other} (e1 or smoke)");
+            eprintln!("unknown suite {other} (e1, smoke, e2 or e2-smoke)");
             return Ok(ExitCode::from(2));
         }
     };
@@ -579,7 +581,7 @@ fn parity(a: &ParityArgs) -> Result<ExitCode> {
             return Ok(ExitCode::from(2));
         }
     };
-    let cards = land_sets().map_err(|e| anyhow::anyhow!(e))?;
+    let cards = card_sets().map_err(|e| anyhow::anyhow!(e))?;
     let started = Instant::now();
     let result = suite::run_suite(&cards, &configs, a.threads);
     let secs = started.elapsed().as_secs_f64();

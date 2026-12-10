@@ -3,9 +3,10 @@
 //! from the old engine they are the old engine's texts.
 
 use crate::card::{ManaBag, ManaType};
-use crate::decision::{Action, DecisionKind, PendingDecision};
+use crate::decision::{Action, DecisionKind, ManaStep, PendingDecision};
 use crate::game::Game;
 use crate::ids::ObjectId;
+use crate::state::{Target, ZoneId};
 
 /// Mana symbols in W U B R G C order: `{G}`, `{C}{C}`.
 fn bag_text(bag: &ManaBag) -> String {
@@ -40,10 +41,9 @@ impl Game {
             DecisionKind::Priority { actions } => match actions[i] {
                 Action::Pass => "Pass".to_owned(),
                 Action::PlayLand(id) => format!("Play {}", self.name_of(id)),
+                Action::Cast { card, .. } => format!("Cast {}", self.name_of(card)),
                 Action::ActivateMana { source, ability } => {
-                    let m = self
-                        .printed_face(source)
-                        .and_then(|f| f.mana_abilities().get(usize::from(ability)));
+                    let m = self.chars(source).and_then(|c| c.mana_ability(ability));
                     let verb = if m.is_some_and(|m| m.tap_only) {
                         "Tap"
                     } else {
@@ -57,28 +57,74 @@ impl Game {
                     format!("{verb} {} for {what}", self.name_of(source))
                 }
             },
+            DecisionKind::ChooseTarget { targets, .. } => match targets[i] {
+                None => "No more targets".to_owned(),
+                Some(Target::Player(p)) => format!("Target {p}"),
+                Some(Target::Object(id)) => format!("Target {}", self.name_and_controller(id)),
+            },
+            DecisionKind::PayMana { plans, .. } => match plans.get(i) {
+                None => "Pay manually".to_owned(),
+                Some(plan) => {
+                    // The sources it taps, then the mana it takes from the pool.
+                    let mut parts: Vec<String> = plan
+                        .activations
+                        .iter()
+                        .map(|(id, _, _)| self.name_of(*id))
+                        .collect();
+                    let produced: u32 = plan
+                        .activations
+                        .iter()
+                        .map(|(_, _, bag)| bag.iter().map(|n| u32::from(*n)).sum::<u32>())
+                        .sum();
+                    let from_pool = plan.spend.iter().sum::<u32>().saturating_sub(produced);
+                    if from_pool > 0 {
+                        parts.push(format!("{from_pool} from pool"));
+                    }
+                    format!("Pay with {}", parts.join(", "))
+                }
+            },
+            DecisionKind::ManaStep { steps, .. } => match steps[i] {
+                ManaStep::Activate { source, bag, .. } => {
+                    format!("Tap {} for {}", self.name_of(source), bag_text(&bag))
+                }
+                ManaStep::Spend(m) => format!("Spend {}", m.symbol()),
+            },
         }
     }
 
     /// The name of the face an object shows; the id if the object is gone.
     fn name_of(&self, id: ObjectId) -> String {
-        self.printed_face(id)
-            .map_or_else(|| id.to_string(), |f| self.pool().name(f.name()).to_owned())
+        self.chars(id)
+            .map_or_else(|| id.to_string(), |c| c.name().to_owned())
+    }
+
+    /// A permanent's name with its controller, `Test Wall (P2)`; elsewhere just the name.
+    fn name_and_controller(&self, id: ObjectId) -> String {
+        let name = self.name_of(id);
+        match self.state().object(id) {
+            Some(o) if self.state().zone_of(id) == Some(ZoneId::Battlefield) => {
+                format!("{name} ({})", o.controller())
+            }
+            _ => name,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::card::{AbilityRef, AbilitySlot, EngineAbility};
     use crate::cr;
-    use crate::ids::{DefId, PlayerId};
-    use crate::state::{Place, ZoneId};
-    use crate::testing::{lands, setup};
+    use crate::decision::PaymentPlan;
+    use crate::engine::Task;
+    use crate::ids::PlayerId;
+    use crate::procs::MoveRequest;
+    use crate::testing::{
+        BOLT, FOREST, MOUNTAIN, MURDER, SWAMP, WASTES, lands, main_phase, put, setup,
+    };
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
-    const FOREST: DefId = DefId(4);
-    const WASTES: DefId = DefId(5);
 
     fn drawn(g: &mut Game, p: PlayerId) -> ObjectId {
         g.draw(p).unwrap_or_else(|| panic!("no card"))
@@ -86,7 +132,7 @@ mod tests {
 
     fn on_battlefield(g: &mut Game, p: PlayerId) -> ObjectId {
         let id = drawn(g, p);
-        g.move_object(id, ZoneId::Battlefield, Place::Top, None)
+        g.move_object(MoveRequest::new(id, ZoneId::Battlefield))
             .unwrap_or_else(|| panic!("no move"))
     }
 
@@ -112,7 +158,7 @@ mod tests {
         assert!(g.option_labels().is_empty() && g.option_label(0).is_none());
 
         let kind = |g: &mut Game, kind, cr| {
-            g.decide(P1, kind, cr);
+            g.decide(P1, kind, cr, Task::BeginTurn);
             g.option_labels()
         };
         assert_eq!(
@@ -151,11 +197,19 @@ mod tests {
             Action::PlayLand(in_hand),
             Action::ActivateMana {
                 source: wastes,
-                ability: 0,
+                ability: AbilityRef {
+                    card: WASTES,
+                    face: 0,
+                    slot: AbilitySlot::Printed(0),
+                },
             },
             Action::ActivateMana {
                 source: forest,
-                ability: 0,
+                ability: AbilityRef {
+                    card: FOREST,
+                    face: 0,
+                    slot: AbilitySlot::Engine(EngineAbility::BasicLandMana(ManaType::Green)),
+                },
             },
         ];
         assert_eq!(
@@ -176,7 +230,7 @@ mod tests {
         let mut g = Game::setup(lands(), &setup(vec![vec![WASTES; 2]; 2], None))
             .unwrap_or_else(|e| panic!("{e}"));
         let old = drawn(&mut g, P1);
-        g.move_object(old, ZoneId::Graveyard(P1), Place::Top, None);
+        g.move_object(MoveRequest::new(old, ZoneId::Graveyard(P1)));
         g.decide(
             P1,
             DecisionKind::Discard {
@@ -184,7 +238,66 @@ mod tests {
                 cards: vec![old],
             },
             cr::CLEANUP_DISCARD,
+            Task::BeginTurn,
         );
         assert_eq!(g.option_labels(), vec![format!("Discard {old}")]);
+    }
+
+    #[test] // G10
+    fn casting_labels_name_targets_and_the_sources_of_a_plan() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        let [m, s] = [MOUNTAIN, SWAMP].map(|c| put(&mut g, c, P1, ZoneId::Battlefield));
+        let tap = |id: ObjectId| {
+            let c = g.chars(id).unwrap_or_else(|| panic!("no chars"));
+            c.ability(c.mana_abilities()[0].slot)
+        };
+        let (tap_m, tap_s) = (tap(m), tap(s));
+        // No more targets; a card off the battlefield has no controller shown.
+        let targets = vec![None, Some(Target::Object(bolt)), Some(Target::Object(m))];
+        g.decide(
+            P1,
+            DecisionKind::ChooseTarget {
+                spell: bolt,
+                slot: 0,
+                targets,
+            },
+            cr::TARGETS,
+            Task::BeginTurn,
+        );
+        assert_eq!(
+            g.option_labels(),
+            [
+                "No more targets",
+                "Target Test Bolt",
+                "Target Test Mountain (P1)"
+            ]
+        );
+        // Each source a plan taps, then what it takes from the pool.
+        let plan = PaymentPlan {
+            activations: [
+                (m, tap_m, [0, 0, 0, 1, 0, 0]),
+                (s, tap_s, [0, 0, 1, 0, 0, 0]),
+            ]
+            .into_iter()
+            .collect(),
+            spend: [0, 0, 1, 1, 0, 1],
+        };
+        g.decide(
+            P1,
+            DecisionKind::PayMana {
+                spell: bolt,
+                plans: vec![plan],
+            },
+            cr::PAY_MANA,
+            Task::BeginTurn,
+        );
+        assert_eq!(
+            g.option_labels(),
+            [
+                "Pay with Test Mountain, Test Swamp, 1 from pool",
+                "Pay manually"
+            ]
+        );
     }
 }

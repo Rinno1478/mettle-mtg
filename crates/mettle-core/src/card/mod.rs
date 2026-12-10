@@ -6,9 +6,11 @@ mod pool;
 
 use std::collections::BTreeSet;
 
-use mettle_types::{CardType, Colors, ManaCost, PlayerId, Supertype};
+use mettle_types::{CardType, Color, Colors, ManaCost, PlayerId, Supertype};
+use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
+use crate::cost::CostReq;
 use crate::ids::{DefId, NameId};
 
 pub use input::{CardInput, FaceInput, Layout, Unsupported};
@@ -17,7 +19,7 @@ pub use pool::CardPool;
 pub(crate) use pool::Names;
 
 /// The six types of mana (CR 106.1a, 106.1b).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ManaType {
     White,
     Blue,
@@ -41,6 +43,17 @@ impl ManaType {
         self as usize
     }
 
+    /// The type of mana a color's mana is (CR 106.1a).
+    pub(crate) fn of_color(c: Color) -> ManaType {
+        match c {
+            Color::White => ManaType::White,
+            Color::Blue => ManaType::Blue,
+            Color::Black => ManaType::Black,
+            Color::Red => ManaType::Red,
+            Color::Green => ManaType::Green,
+        }
+    }
+
     pub fn symbol(self) -> &'static str {
         match self {
             ManaType::White => "{W}",
@@ -57,14 +70,14 @@ impl ManaType {
 pub type ManaBag = [u8; 6];
 
 /// An ability the rules give an object without it being printed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum EngineAbility {
     /// A basic land type's intrinsic "{T}: Add {X}" (CR 305.6).
     BasicLandMana(ManaType),
 }
 
 /// Where an ability comes from on its face.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum AbilitySlot {
     /// The i-th printed ability.
     Printed(u16),
@@ -74,7 +87,7 @@ pub enum AbilitySlot {
 }
 
 /// A reference to one ability of one face of one definition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct AbilityRef {
     pub card: DefId,
     pub face: u8,
@@ -107,6 +120,12 @@ pub struct FaceDef {
     pub(crate) toughness: Option<i32>,
     pub(crate) loyalty: Option<i32>,
     pub(crate) mana_abilities: Vec<ManaAbilityDef>,
+    /// The mana cost, parsed once at lowering (design 5.3). None for lands
+    /// and for faces without a cost (CR 202.1a).
+    pub(crate) cost: Option<CostReq>,
+    pub(crate) keywords: Keywords,
+    /// What the spell does, for an instant or a sorcery.
+    pub(crate) spell: Option<SpellDef>,
 }
 
 impl FaceDef {
@@ -127,14 +146,89 @@ impl FaceDef {
     }
 }
 
-pub(crate) fn type_bit(t: CardType) -> u16 {
-    let i = CardType::ALL.iter().position(|x| *x == t).unwrap_or(0);
-    1 << i
+pub(crate) const fn type_bit(t: CardType) -> u16 {
+    let mut i = 0;
+    while i < CardType::ALL.len() {
+        if CardType::ALL[i] as u8 == t as u8 {
+            return 1 << i;
+        }
+        i += 1;
+    }
+    1
 }
 
 pub(crate) fn supertype_bit(t: Supertype) -> u8 {
     let i = Supertype::ALL.iter().position(|x| *x == t).unwrap_or(0);
     1 << i
+}
+
+/// The keyword abilities E2 can run (CR 702). E4 adds the rest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Keywords(u32);
+
+impl Keywords {
+    /// CR 702.3
+    pub(crate) const DEFENDER: Keywords = Keywords(1);
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by plan E4: keyword abilities in combat")
+    )]
+    pub(crate) fn has(self, k: Keywords) -> bool {
+        self.0 & k.0 == k.0
+    }
+
+    pub(crate) fn with(self, k: Keywords) -> Keywords {
+        Keywords(self.0 | k.0)
+    }
+}
+
+/// What a target may be: players, and permanents with any of these card types.
+/// One form for every target filter (design 5.3); E3 adds conditions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Filter {
+    pub(crate) players: bool,
+    /// Bit i is `CardType::ALL[i]`.
+    pub(crate) types: u16,
+}
+
+impl Filter {
+    /// CR 115.4: a creature, player, planeswalker or battle.
+    pub(crate) const ANY: Filter = Filter {
+        players: true,
+        types: type_bit(CardType::Creature)
+            | type_bit(CardType::Planeswalker)
+            | type_bit(CardType::Battle),
+    };
+    pub(crate) const CREATURE: Filter = Filter {
+        players: false,
+        types: type_bit(CardType::Creature),
+    };
+}
+
+/// One target a spell requires (exactly one; "up to" is plan E3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct TargetSpec {
+    pub(crate) filter: Filter,
+}
+
+/// E2's spell effects, replaced by the IR interpreter in plan E3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SpellEffect {
+    /// Damage to target 0 (CR 120.3).
+    DamageTarget(u32),
+    /// Destroy target 0 (CR 701.8a).
+    DestroyTarget,
+    /// The controller draws (CR 121.2).
+    Draw(u32),
+    /// The controller gains life (CR 119.3).
+    GainLife(u32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SpellDef {
+    pub(crate) targets: SmallVec<[TargetSpec; 1]>,
+    pub(crate) effect: SpellEffect,
 }
 
 /// A compiled card: its layout and faces.
@@ -183,5 +277,15 @@ impl GameCards {
             .get(usize::from(seat.0))
             .copied()
             .unwrap_or(0)
+    }
+
+    /// Test only: one more `def` in `seat`'s deck, for an object a test
+    /// creates in the middle of a game (`testing::put`).
+    #[cfg(test)]
+    pub(crate) fn add(&mut self, def: DefId, seat: PlayerId) {
+        self.defs.insert(def);
+        if let Some(n) = self.deck_sizes.get_mut(usize::from(seat.0)) {
+            *n += 1;
+        }
     }
 }

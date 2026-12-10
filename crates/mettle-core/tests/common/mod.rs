@@ -111,13 +111,18 @@ pub fn new_game(setup: &GameSetup) -> Game {
 }
 
 /// Option 0 for every decision until the game ends.
+/// Every decision is first checked to be askable again (Q48).
 pub fn passive(g: &mut Game) {
-    g.drive(|_, _| 0).unwrap_or_else(|e| panic!("{e}"));
+    while g.pending().is_some() {
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    }
 }
 
 /// Option 0 for every decision until `stop` holds or the game ends.
 pub fn until(g: &mut Game, stop: impl Fn(&Game) -> bool) {
     while g.pending().is_some() && !stop(g) {
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
         g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
     }
 }

@@ -2,6 +2,8 @@
 //! `kiln-engine` by `mettle-parity`.
 
 pub mod card;
+pub(crate) mod chars;
+pub(crate) mod cost;
 pub(crate) mod cr;
 pub mod decision;
 pub(crate) mod engine;
@@ -24,13 +26,19 @@ pub use card::{
     AbilityRef, AbilitySlot, CardDef, CardInput, CardPool, EngineAbility, FaceDef, FaceInput,
     Layout, ManaAbilityDef, ManaBag, ManaType, Unsupported,
 };
-pub use decision::{Action, Choice, ChoiceError, DecisionKind, PendingDecision};
+pub use decision::{
+    Action, Choice, ChoiceError, DecisionKind, ManaStep, PaymentPlan, PendingDecision,
+};
 pub use events::Event;
 pub use game::Game;
 pub use ids::{DecisionId, DefId, NameId, ObjectId, PlayerId, PlayerSet, TurnId};
 pub use options::{GameLimits, GameOptions, GameRules, GameSetup, SetupError};
 pub use state::{
-    AbortReason, DrawReason, Elimination, FaceState, GameObject, GameResult, GameState, Knowledge,
-    LossReason, ManaPool, PlayerState, PlayerStatus, Step, TurnState, ZoneId,
+    AbortReason, CastInfo, DrawReason, Elimination, FaceState, GameObject, GameResult, GameState,
+    Knowledge, LossReason, ManaPool, PlayerState, PlayerStatus, StackItem, Step, Target, TurnState,
+    ZoneId,
 };
-pub use view::{PlayerView, PublicPlayer, SharedView, VisibleObject};
+pub use view::{
+    DecisionSnapshot, ObjectSnapshot, PlayerView, PublicPlayer, SharedView, StackItemSnapshot,
+    ViewSnapshot, VisibleObject,
+};

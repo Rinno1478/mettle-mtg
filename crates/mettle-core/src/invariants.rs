@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
-use crate::state::{PlayerState, PlayerStatus, ZoneId};
+use crate::state::{PlayerState, PlayerStatus, StackItem, ZoneId};
 
 impl Game {
     /// Every zone of this game, per-player zones in seat order.
@@ -72,13 +72,42 @@ impl Game {
             if !matches!(zone, ZoneId::Library(_)) && !k.position.is_empty() {
                 return Err(format!("{id} has a known position outside a library"));
             }
+            // (4) Only a permanent has damage marked on it (CR 120.3e, CR 400.7).
+            if o.damage() > 0 && *zone != ZoneId::Battlefield {
+                return Err(format!(
+                    "{id} has damage outside the battlefield, in {zone:?}"
+                ));
+            }
             match owned.get_mut(usize::from(o.owner().0)) {
                 Some(n) => *n += 1,
                 None => return Err(format!("{id} has the unknown owner {}", o.owner())),
             }
         }
 
-        // (4) a player in the game owns all their deck, (5) one who left owns nothing (CR 800.4a).
+        // (5) The stack items are the stack zone's objects, in its order (CR 405.2).
+        let items: Vec<ObjectId> = state.stack().iter().map(StackItem::object).collect();
+        if items != state.zone(ZoneId::Stack) {
+            return Err(format!(
+                "the stack zone holds {:?} but the stack items are for {items:?}",
+                state.zone(ZoneId::Stack)
+            ));
+        }
+        // (6) Each spell's controller has not left the game (CR 800.4a); a
+        // game can end with the winner's spells on the stack (CR 104.2a).
+        for item in state.stack() {
+            let who = item.controller();
+            let left = state
+                .player(who)
+                .is_none_or(|s| matches!(s.status(), PlayerStatus::Lost(_)));
+            if left {
+                return Err(format!(
+                    "{} is controlled by {who}, who is not in the game",
+                    item.object()
+                ));
+            }
+        }
+
+        // (7) a player in the game owns all their deck, (8) one who left owns nothing (CR 800.4a).
         for p in state.seats() {
             let count = owned[usize::from(p.0)];
             if matches!(
@@ -96,7 +125,7 @@ impl Game {
             }
         }
 
-        // (6) The game is over or waiting for a player who is in it.
+        // (9) The game is over or waiting for a player who is in it.
         match (state.result(), self.pending()) {
             (None, None) => return Err("the game is not over and asks nothing".to_owned()),
             (None, Some(d)) => {
@@ -109,14 +138,70 @@ impl Game {
         }
         Ok(())
     }
+
+    /// Runs the pending decision's task again on a fork: it must ask the same
+    /// decision (player, kind, options, rule) and leave the same state, apart
+    /// from decision ids. Ok when no decision is pending (Q48).
+    pub fn check_rerun(&self) -> Result<(), String> {
+        let Some(original) = self.pending().cloned() else {
+            return Ok(());
+        };
+        let tag = original.kind.tag();
+        let mut fork = self.fork();
+        let procedure = fork.state_mut().procedure_mut();
+        let next = procedure.next_decision();
+        // The task that asked is on top; running it again asks again.
+        procedure.take_pending();
+        fork.run();
+        let Some(again) = fork.pending().cloned() else {
+            return Err(format!("{tag}: asked again, nothing is pending"));
+        };
+        if (again.player, &again.kind, again.cr) != (original.player, &original.kind, original.cr) {
+            return Err(format!(
+                "{tag}: asked again, a different decision: {again:?} instead of {original:?}"
+            ));
+        }
+        fork.state_mut()
+            .procedure_mut()
+            .restore_decision_ids(original.id, next);
+        let parts = fork.state().differing_parts(self.state());
+        if parts.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{tag}: asking again changed the game: {}",
+                parts.join(", ")
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+impl Game {
+    /// The test task `Task::TestBumpThenAsk`: changes the game, then asks.
+    pub(crate) fn test_bump_then_ask(&mut self) {
+        self.state_mut().player_mut(PlayerId(0)).add_life(1);
+        self.decide(
+            PlayerId(0),
+            crate::decision::DecisionKind::Priority {
+                actions: vec![crate::decision::Action::Pass],
+            },
+            crate::cr::PRIORITY,
+            crate::engine::Task::TestBumpThenAsk,
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::engine::Task;
     use crate::game::Game;
     use crate::ids::{DefId, PlayerId, PlayerSet};
-    use crate::state::{Knowledge, LossReason, PlayerStatus, ZoneId};
-    use crate::testing::{lands, mixed, setup};
+    use crate::state::{GameResult, Knowledge, LossReason, PlayerStatus, ZoneId};
+    use crate::testing::{
+        BOLT, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, cast, lands, main_phase, mixed,
+        pass_until_resolved, put, setup, zone_names,
+    };
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
@@ -128,6 +213,13 @@ mod tests {
     fn only(p: PlayerId) -> Knowledge {
         Knowledge {
             identity: PlayerSet::empty().with(p),
+            position: PlayerSet::empty(),
+        }
+    }
+
+    fn everyone() -> Knowledge {
+        Knowledge {
+            identity: PlayerSet::all(2),
             position: PlayerSet::empty(),
         }
     }
@@ -207,11 +299,104 @@ mod tests {
         assert!(e.contains("left the game and still owns"), "{e}");
     }
 
+    #[test] // CR 405.1, CR 800.4a, CR 120.3e
+    fn the_stack_and_damage_must_agree_with_the_zones() {
+        let first_error = |g: &Game| {
+            g.check_invariants()
+                .err()
+                .unwrap_or_else(|| panic!("no violation"))
+        };
+        // An object on the stack without its stack item.
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        g.runtime_mut().cards_mut().add(BOLT, P1);
+        g.create_object_known_by(BOLT, P1, everyone(), ZoneId::Stack);
+        let e = first_error(&g);
+        assert!(e.contains("the stack zone holds"), "{e}");
+        // A spell controlled by a player who is no longer in the game.
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        put(&mut g, BOLT, P2, ZoneId::Stack);
+        g.state_mut()
+            .player_mut(P2)
+            .set_status(PlayerStatus::Lost(LossReason::Conceded));
+        let e = first_error(&g);
+        assert!(
+            e.contains("controlled by P2, who is not in the game"),
+            "{e}"
+        );
+        // Damage on an object that is not a permanent.
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let wall = put(&mut g, WALL, P1, ZoneId::Hand(P1));
+        g.state_mut().add_damage(wall, 1);
+        let e = first_error(&g);
+        assert!(e.contains("damage outside the battlefield"), "{e}");
+    }
+
+    #[test] // CR 104.2a, CR 800.4a
+    fn a_game_won_with_the_winners_spell_on_the_stack_is_consistent() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        g.state_mut().player_mut(P2).add_life(-17);
+        for card in [RENEWAL, BOLT] {
+            put(&mut g, card, P1, ZoneId::Hand(P1));
+        }
+        for card in [PLAINS, MOUNTAIN] {
+            put(&mut g, card, P1, ZoneId::Battlefield);
+        }
+        // Bolt goes on top of Renewal (CR 117.3c), resolves first and wins the game.
+        cast(&mut g, "Test Renewal", &[]);
+        cast(&mut g, "Test Bolt", &["Target P2"]);
+        pass_until_resolved(&mut g);
+        assert_eq!(
+            g.result(),
+            Some(&GameResult::Win {
+                winner: P1,
+                turn: 1
+            })
+        );
+        assert_eq!(zone_names(&g, ZoneId::Stack), ["Test Renewal"]);
+        assert_eq!(g.check_invariants(), Ok(()));
+    }
+
     #[test]
     fn a_running_game_needs_a_decision() {
         let mut g = game();
         g.state_mut().procedure_mut().take_pending();
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(e.contains("asks nothing"), "{e}");
+    }
+
+    #[test] // Q48: asking again must change nothing
+    fn rerun_holds_for_every_e1_decision_kind() {
+        let mut g = Game::new(lands(), &setup(vec![mixed(9); 2], Some(P1)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let (mut seen, mut mulliganed) = (std::collections::BTreeSet::new(), false);
+        // P1 mulligans once (BottomCard); then everyone passes and never plays a
+        // land, so P2's hand reaches 8 in turn 2 (Discard).
+        while let Some(d) = g.pending().cloned() {
+            let tag = d.kind.tag();
+            seen.insert(tag);
+            g.check_rerun().unwrap_or_else(|e| panic!("{tag}: {e}"));
+            let option = if tag == "Mulligan" && !mulliganed {
+                mulliganed = true;
+                1
+            } else {
+                0
+            };
+            g.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
+            if seen.len() == 4 || g.state().turn().number() > 12 {
+                break;
+            }
+        }
+        for tag in ["Mulligan", "BottomCard", "Priority", "Discard"] {
+            assert!(seen.contains(tag), "{tag} not reached: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn rerun_catches_a_procedure_that_changes_the_game_before_asking() {
+        let mut g = Game::setup(lands(), &setup(vec![mixed(9); 2], Some(P1)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        g.push_task(Task::TestBumpThenAsk);
+        g.run();
+        assert!(g.check_rerun().is_err());
     }
 }

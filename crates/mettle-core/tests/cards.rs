@@ -101,19 +101,19 @@ fn printed_mana_abilities_come_before_intrinsic_ones() {
 
 #[test]
 fn non_lands_and_other_abilities_are_unsupported_naming_the_plan() {
-    let bear = CardInput {
+    let rock = CardInput {
         faces: vec![FaceInput {
-            type_line: "Creature — Bear".parse().unwrap_or_default(),
-            ..face("Test Bear")
+            type_line: "Artifact".parse().unwrap_or_default(),
+            ..face("Test Rock")
         }],
         ..input()
     };
-    let err = CardPool::from_inputs(&[bear])
+    let err = CardPool::from_inputs(&[rock])
         .err()
         .map(|e| e.to_string())
         .unwrap_or_default();
     assert!(
-        err.contains("Test Bear") && err.contains("only lands"),
+        err.contains("Test Rock") && err.contains("only lands"),
         "{err}"
     );
     let flying = land(

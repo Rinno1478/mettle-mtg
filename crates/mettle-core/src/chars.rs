@@ -1,0 +1,191 @@
+//! The one place rule code reads an object's characteristics from (design
+//! 5.4). In E2 an object has the printed characteristics of the face its
+//! `FaceState` names (CR 712.8); E4 replaces the body with the layers
+//! (CR 613.1) and keeps the methods.
+
+use mettle_types::CardType;
+
+use crate::card::{AbilityRef, AbilitySlot, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef};
+use crate::cost::CostReq;
+use crate::game::Game;
+use crate::ids::{DefId, ObjectId};
+
+/// An object's characteristics as rule code reads them (CR 109.3).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Chars<'g> {
+    card: DefId,
+    face: u8,
+    def: &'g FaceDef,
+    pool: &'g CardPool,
+}
+
+impl Game {
+    /// The one place rule code reads characteristics from (design 5.4).
+    pub(crate) fn chars(&self, id: ObjectId) -> Option<Chars<'_>> {
+        let o = self.state().object(id)?;
+        let face = o.face().face;
+        let def = self.pool().get(o.card()).faces().get(usize::from(face))?;
+        Some(Chars {
+            card: o.card(),
+            face,
+            def,
+            pool: self.pool(),
+        })
+    }
+}
+
+impl<'g> Chars<'g> {
+    pub(crate) fn name(&self) -> &'g str {
+        self.pool.name(self.def.name())
+    }
+
+    pub(crate) fn is_land(&self) -> bool {
+        self.has_type(CardType::Land)
+    }
+
+    pub(crate) fn has_type(&self, t: CardType) -> bool {
+        self.def.has_type(t)
+    }
+
+    /// The mana cost to pay, if the face has one (CR 202.1a).
+    pub(crate) fn cost(&self) -> Option<CostReq> {
+        self.def.cost
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by plan E4: combat damage (CR 510.1a)")
+    )]
+    pub(crate) fn power(&self) -> Option<i32> {
+        self.def.power
+    }
+
+    pub(crate) fn toughness(&self) -> Option<i32> {
+        self.def.toughness
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by plan E4: keyword abilities in combat (CR 702.3b)"
+        )
+    )]
+    pub(crate) fn keywords(&self) -> Keywords {
+        self.def.keywords
+    }
+
+    pub(crate) fn spell(&self) -> Option<&'g SpellDef> {
+        self.def.spell.as_ref()
+    }
+
+    /// CR 110.4: artifact, battle, creature, enchantment, land or planeswalker.
+    pub(crate) fn is_permanent(&self) -> bool {
+        [
+            CardType::Artifact,
+            CardType::Battle,
+            CardType::Creature,
+            CardType::Enchantment,
+            CardType::Land,
+            CardType::Planeswalker,
+        ]
+        .into_iter()
+        .any(|t| self.has_type(t))
+    }
+
+    pub(crate) fn mana_abilities(&self) -> &'g [ManaAbilityDef] {
+        self.def.mana_abilities()
+    }
+
+    /// The reference of one of this face's abilities.
+    pub(crate) fn ability(&self, slot: AbilitySlot) -> AbilityRef {
+        AbilityRef {
+            card: self.card,
+            face: self.face,
+            slot,
+        }
+    }
+
+    /// The mana ability `r` names, if the object has it.
+    pub(crate) fn mana_ability(&self, r: AbilityRef) -> Option<&'g ManaAbilityDef> {
+        if r.card != self.card || r.face != self.face {
+            return None;
+        }
+        self.mana_abilities().iter().find(|m| m.slot == r.slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::card::{AbilityRef, AbilitySlot, EngineAbility, ManaType};
+    use crate::card::{Filter, Keywords, SpellEffect};
+    use crate::game::Game;
+    use crate::ids::PlayerId;
+    use crate::procs::MoveRequest;
+    use crate::state::ZoneId;
+    use crate::testing::{BOLT, FOREST, WALL, WASTES, lands, setup, spells};
+
+    const P1: PlayerId = PlayerId(0);
+
+    #[test] // CR 305.6, CR 109.3
+    fn chars_read_the_shown_face_and_name_its_abilities() {
+        let mut g = Game::setup(
+            lands(),
+            &setup(vec![vec![FOREST; 4], vec![WASTES; 4]], None),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let forest = *g
+            .state()
+            .zone(ZoneId::Library(P1))
+            .last()
+            .unwrap_or_else(|| panic!("empty"));
+        let c = g.chars(forest).unwrap_or_else(|| panic!("no chars"));
+        assert_eq!((c.name(), c.is_land()), ("Test Forest", true));
+        let r = c.ability(AbilitySlot::Engine(EngineAbility::BasicLandMana(
+            ManaType::Green,
+        )));
+        assert_eq!(r.card, FOREST);
+        assert_eq!(
+            c.mana_ability(r).map(|m| m.bags.to_vec()),
+            Some(vec![[0, 0, 0, 0, 1, 0]])
+        );
+        let other = AbilityRef {
+            card: WASTES,
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        assert!(c.mana_ability(other).is_none());
+        let moved = g
+            .move_object(MoveRequest::new(forest, ZoneId::Graveyard(P1)))
+            .unwrap_or_else(|| panic!("no move"));
+        assert!(g.chars(forest).is_none() && g.chars(moved).is_some());
+    }
+
+    #[test] // CR 110.4, CR 202.1a
+    fn chars_read_cost_stats_keywords_and_spell() {
+        let g = Game::setup(
+            spells(),
+            &setup(vec![vec![WALL, BOLT], vec![FOREST; 2]], None),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let lib = g.state().zone(ZoneId::Library(P1));
+        let (bolt, wall) = (lib[0], lib[1]);
+        let (w, b) = (
+            g.chars(wall).unwrap_or_else(|| panic!("no chars")),
+            g.chars(bolt).unwrap_or_else(|| panic!("no chars")),
+        );
+        assert_eq!(
+            (w.power(), w.toughness(), w.is_permanent(), w.spell()),
+            (Some(0), Some(4), true, None)
+        );
+        assert!(w.keywords().has(Keywords::DEFENDER) && !b.keywords().has(Keywords::DEFENDER));
+        assert_eq!(w.cost().map(|c| c.total()), Some(2));
+        assert_eq!(b.power(), None);
+        assert!(!b.is_permanent());
+        let s = b.spell().unwrap_or_else(|| panic!("a spell"));
+        assert_eq!(
+            (s.effect, s.targets[0].filter),
+            (SpellEffect::DamageTarget(3), Filter::ANY)
+        );
+    }
+}

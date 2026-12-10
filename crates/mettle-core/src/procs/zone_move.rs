@@ -1,8 +1,9 @@
 //! The one zone-change pipeline (CR 400.7), drawing and shuffling. Every
 //! object is created, moved and removed here: `create_object`, `move_object`
-//! and `remove_object` are the only callers of `GameState::attach` and
-//! `GameState::detach`, which take a [`Pipeline`] that only this module can
-//! make.
+//! and `remove_object` are the only callers of `GameState::attach`,
+//! `GameState::detach` and `GameState::push_stack_item`, which take a
+//! [`Pipeline`] that only this module can make. So a stack item is made only
+//! by a cast move, and goes with its object (Q50).
 //!
 //! Later milestones add replacement effects, last-known information and
 //! triggers at the marked places in `move_object`.
@@ -10,13 +11,61 @@
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId, PlayerSet};
-use crate::state::{Knowledge, Place, ZoneId};
+use crate::state::{CastInfo, Knowledge, Place, StackItem, ZoneId};
 
 /// Proof that the caller is the zone-change pipeline. Its field is private
 /// to this module, so no other module can make one, and `GameState::attach`
 /// and `GameState::detach` cannot be called from anywhere else.
 #[derive(Debug)]
 pub(crate) struct Pipeline(());
+
+/// Why an object moves. Replacement effects (plan E4) look at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveCause {
+    /// A rule or an effect moves it.
+    Rule,
+    /// CR 601.2a: `caster` moves the card to the stack to cast it, with face
+    /// `face` up.
+    Cast { caster: PlayerId, face: u8 },
+}
+
+/// One zone change (design §5.4, Q47). Plan E4 makes it a resumable task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MoveRequest {
+    pub(crate) object: ObjectId,
+    pub(crate) to: ZoneId,
+    pub(crate) place: Place,
+    pub(crate) controller: Option<PlayerId>,
+    pub(crate) cause: MoveCause,
+}
+
+impl MoveRequest {
+    /// To the top of `to`, under its owner's control, for no special reason.
+    pub(crate) fn new(object: ObjectId, to: ZoneId) -> MoveRequest {
+        MoveRequest {
+            object,
+            to,
+            place: Place::Top,
+            controller: None,
+            cause: MoveCause::Rule,
+        }
+    }
+
+    pub(crate) fn place(self, place: Place) -> MoveRequest {
+        MoveRequest { place, ..self }
+    }
+
+    pub(crate) fn controller(self, p: PlayerId) -> MoveRequest {
+        MoveRequest {
+            controller: Some(p),
+            ..self
+        }
+    }
+
+    pub(crate) fn cause(self, cause: MoveCause) -> MoveRequest {
+        MoveRequest { cause, ..self }
+    }
+}
 
 /// Who knows a newly created object: everybody in a public zone (CR 400.2),
 /// nobody in a library (CR 401.2), its owner in a hand.
@@ -101,25 +150,40 @@ impl Game {
     }
 
     /// The only way an object changes zone (CR 400.7: it becomes a new
-    /// object, so a new id comes back). `controller` applies only when
-    /// entering the battlefield; `None` means the owner.
-    pub(crate) fn move_object(
-        &mut self,
-        id: ObjectId,
-        to: ZoneId,
-        place: Place,
-        controller: Option<PlayerId>,
-    ) -> Option<ObjectId> {
+    /// object, so a new id comes back). Entering the battlefield or the
+    /// stack, it is controlled by `controller` (else its owner); entering the
+    /// stack it gets its stack item, which only `MoveCause::Cast` may do
+    /// (CR 601.2a). `None` if the object is gone, or if the request is not a
+    /// move the rules make: a move to the stack that is not a cast, or a cast
+    /// that does not go to the top of the stack under its caster's control
+    /// (CR 601.2a).
+    pub(crate) fn move_object(&mut self, req: MoveRequest) -> Option<ObjectId> {
+        let MoveRequest {
+            object: id,
+            to,
+            place,
+            controller,
+            cause,
+        } = req;
         let seats = self.state().player_count();
         let old = self.state().object(id)?;
         let (card, owner, old_knowledge) = (old.card(), old.owner(), old.knowledge());
-        // (E2+: replacement effects go here.)
-        let (_, from) = self.state_mut().detach(Pipeline(()), id)?;
-        // (E2+: last-known information goes here.)
         let new_controller = match to {
-            ZoneId::Battlefield => controller.unwrap_or(owner),
+            ZoneId::Battlefield | ZoneId::Stack => controller.unwrap_or(owner),
             _ => owner,
         };
+        let cast_face = match cause {
+            MoveCause::Cast { caster, face }
+                if to == ZoneId::Stack && place == Place::Top && new_controller == caster =>
+            {
+                Some(face)
+            }
+            MoveCause::Rule if to != ZoneId::Stack => None,
+            _ => return None,
+        };
+        // (E4: replacement effects go here, CR 614.1.)
+        let (_, from) = self.state_mut().detach(Pipeline(()), id)?;
+        // (E4: last-known information goes here.)
         let knowledge = moved_knowledge(old_knowledge, from, to, seats);
         let new = self.state_mut().attach(
             Pipeline(()),
@@ -130,6 +194,11 @@ impl Game {
             to,
             place,
         );
+        if let Some(face) = cast_face {
+            // CR 601.2a: the spell's controller is its caster.
+            let item = StackItem::new(new, new_controller, CastInfo::new(from, face));
+            self.state_mut().push_stack_item(Pipeline(()), item);
+        }
         self.log(Event::ZoneChange {
             card,
             owner,
@@ -138,7 +207,7 @@ impl Game {
             old: id,
             new,
         });
-        // (E2+: zone-change triggers go here.)
+        // (E4: zone-change triggers go here.)
         Some(new)
     }
 
@@ -150,7 +219,7 @@ impl Game {
             self.state_mut().player_mut(p).flag_empty_draw();
             return None;
         };
-        let new = self.move_object(top, ZoneId::Hand(p), Place::Top, None)?;
+        let new = self.move_object(MoveRequest::new(top, ZoneId::Hand(p)))?;
         self.log(Event::Drew {
             player: p,
             object: new,
@@ -194,9 +263,10 @@ impl Game {
 mod tests {
     use super::*;
     use crate::state::{GameObject, PlayerState};
-    use crate::testing::{lands, mixed, setup};
+    use crate::testing::{BOLT, MURDER, WALL, lands, main_phase, mixed, put, setup};
 
     const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
 
     fn two_player_game() -> Game {
         Game::setup(lands(), &setup(vec![mixed(12), mixed(12)], Some(P1)))
@@ -262,14 +332,14 @@ mod tests {
         let mut g = two_player_game();
         let (a, b) = (drawn(&mut g), drawn(&mut g));
         let on_bf = g
-            .move_object(a, ZoneId::Battlefield, Place::Top, Some(P1))
+            .move_object(MoveRequest::new(a, ZoneId::Battlefield).controller(P1))
             .unwrap_or_else(|| panic!("no move"));
         let o = g.state().object(on_bf).unwrap_or_else(|| panic!("gone"));
         assert_eq!(o.knowledge().identity, PlayerSet::all(2));
         assert_eq!(o.controller(), P1);
         assert!(!o.tapped());
         let in_gy = g
-            .move_object(b, ZoneId::Graveyard(P1), Place::Top, None)
+            .move_object(MoveRequest::new(b, ZoneId::Graveyard(P1)))
             .unwrap_or_else(|| panic!("no move"));
         assert_eq!(
             knowledge(&g, in_gy),
@@ -285,7 +355,7 @@ mod tests {
         let mut g = two_player_game();
         let a = drawn(&mut g);
         let back = g
-            .move_object(a, ZoneId::Library(P1), Place::Bottom, None)
+            .move_object(MoveRequest::new(a, ZoneId::Library(P1)).place(Place::Bottom))
             .unwrap_or_else(|| panic!("no move"));
         assert_eq!(g.state().zone(ZoneId::Library(P1))[0], back);
         let only_p1 = PlayerSet::empty().with(P1);
@@ -302,7 +372,7 @@ mod tests {
     fn shuffling_forgets_identity_and_position() {
         let mut g = two_player_game();
         let a = drawn(&mut g);
-        g.move_object(a, ZoneId::Library(P1), Place::Bottom, None);
+        g.move_object(MoveRequest::new(a, ZoneId::Library(P1)).place(Place::Bottom));
         let before = g.state_mut().procedure_mut().rng_mut().draws();
         g.shuffle_library(P1);
         let lib = g.state().zone(ZoneId::Library(P1)).to_vec();
@@ -315,17 +385,75 @@ mod tests {
         assert!(g.events().contains(&Event::Shuffled { player: P1 }));
     }
 
+    #[test] // CR 601.2a, CR 405.1, CR 400.7
+    fn a_cast_move_makes_a_stack_item_and_leaving_the_stack_forgets_it() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        let spell = g
+            .move_object(MoveRequest::new(bolt, ZoneId::Stack).controller(P1).cause(
+                MoveCause::Cast {
+                    caster: P1,
+                    face: 0,
+                },
+            ))
+            .unwrap_or_else(|| panic!("no move"));
+        let item = &g.state().stack()[0];
+        assert_eq!(
+            (item.object(), item.controller(), item.cast().from()),
+            (spell, P1, ZoneId::Hand(P1))
+        );
+        g.move_object(MoveRequest::new(spell, ZoneId::Graveyard(P1)));
+        assert!(g.state().stack().is_empty());
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 601.2a
+    fn only_a_cast_puts_an_object_on_the_stack_under_its_casters_control() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        let cast_by = |caster| MoveCause::Cast { caster, face: 0 };
+        let refused = [
+            MoveRequest::new(bolt, ZoneId::Stack),
+            MoveRequest::new(bolt, ZoneId::Stack).cause(cast_by(P2)),
+            MoveRequest::new(bolt, ZoneId::Stack)
+                .place(Place::Bottom)
+                .cause(cast_by(P1)),
+            MoveRequest::new(bolt, ZoneId::Graveyard(P1)).cause(cast_by(P1)),
+        ];
+        for req in refused {
+            assert_eq!(g.move_object(req), None, "{req:?}");
+        }
+        assert_eq!(g.state().zone_of(bolt), Some(ZoneId::Hand(P1)));
+        assert!(g.state().stack().is_empty());
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 120.3e, CR 400.7, CR 514.2
+    fn damage_stays_on_the_object_until_it_moves_or_wears_off() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let w = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        g.state_mut().add_damage(w, 3);
+        assert_eq!(g.state().object(w).map(GameObject::damage), Some(3));
+        g.state_mut().clear_damage();
+        assert_eq!(g.state().object(w).map(GameObject::damage), Some(0));
+        g.state_mut().add_damage(w, 1);
+        let moved = g
+            .move_object(MoveRequest::new(w, ZoneId::Hand(P2)))
+            .unwrap_or_else(|| panic!("no move"));
+        assert_eq!(g.state().object(moved).map(GameObject::damage), Some(0));
+    }
+
     #[test] // CR 613.7d
     fn each_move_takes_a_later_timestamp() {
         let mut g = two_player_game();
         let a = drawn(&mut g);
         let t1 = g.state().object(a).map(GameObject::timestamp).unwrap_or(0);
         let b = g
-            .move_object(a, ZoneId::Battlefield, Place::Top, None)
+            .move_object(MoveRequest::new(a, ZoneId::Battlefield))
             .unwrap_or_else(|| panic!("no move"));
         let t2 = g.state().object(b).map(GameObject::timestamp).unwrap_or(0);
         let c = g
-            .move_object(b, ZoneId::Graveyard(P1), Place::Top, None)
+            .move_object(MoveRequest::new(b, ZoneId::Graveyard(P1)))
             .unwrap_or_else(|| panic!("no move"));
         let t3 = g.state().object(c).map(GameObject::timestamp).unwrap_or(0);
         assert!(t1 < t2 && t2 < t3);

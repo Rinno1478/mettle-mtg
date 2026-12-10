@@ -42,6 +42,8 @@ pub struct TurnState {
     regular_owner: Option<PlayerId>,
     /// Extra turns still to take, last in first out (CR 500.7).
     extra: Vec<PlayerId>,
+    /// The steps still to come this turn, next first (CR 500.1).
+    upcoming: Vec<Step>,
 }
 
 impl TurnState {
@@ -57,6 +59,7 @@ impl TurnState {
             own_turns: vec![0; seats],
             regular_owner: None,
             extra: Vec::new(),
+            upcoming: Vec::new(),
         }
     }
 
@@ -98,9 +101,63 @@ impl TurnState {
         self.step = Step::Untap;
         self.priority = None;
         self.passes = 0;
+        self.upcoming.clear();
         if let Some(n) = self.own_turns.get_mut(usize::from(next.0)) {
             *n += 1;
         }
+    }
+
+    /// The steps still to come this turn, next first.
+    pub fn upcoming(&self) -> &[Step] {
+        &self.upcoming
+    }
+
+    /// CR 500.1: the steps of a turn after its untap step, in order:
+    /// Upkeep, Draw, PrecombatMain, BeginCombat, DeclareAttackers,
+    /// DeclareBlockers, CombatDamage, EndCombat, PostcombatMain, End, Cleanup.
+    /// The first strike damage step is not listed: it exists only when a
+    /// creature has first or double strike (CR 510.4; plan E4).
+    pub(crate) fn schedule_turn(&mut self) {
+        self.upcoming = vec![
+            Step::Upkeep,
+            Step::Draw,
+            Step::PrecombatMain,
+            Step::BeginCombat,
+            Step::DeclareAttackers,
+            Step::DeclareBlockers,
+            Step::CombatDamage,
+            Step::EndCombat,
+            Step::PostcombatMain,
+            Step::End,
+            Step::Cleanup,
+        ];
+    }
+
+    /// Takes the next step off the list; `None` when the turn is over.
+    pub(crate) fn next_step(&mut self) -> Option<Step> {
+        if self.upcoming.is_empty() {
+            None
+        } else {
+            Some(self.upcoming.remove(0))
+        }
+    }
+
+    /// CR 500.11: these steps are skipped (removed from the list).
+    pub(crate) fn skip_steps(&mut self, steps: &[Step]) {
+        self.upcoming.retain(|s| !steps.contains(s));
+    }
+
+    /// CR 500.9: an added step comes directly after the current one (the most
+    /// recently added first).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by plan E4: effects that add steps (CR 500.9)"
+        )
+    )]
+    pub(crate) fn add_step_next(&mut self, step: Step) {
+        self.upcoming.insert(0, step);
     }
 
     pub(crate) fn set_step(&mut self, step: Step) {
@@ -165,6 +222,40 @@ mod tests {
     const P2: PlayerId = PlayerId(1);
     const P3: PlayerId = PlayerId(2);
     const P4: PlayerId = PlayerId(3);
+
+    #[test] // CR 500.1, CR 508.8
+    fn a_turn_lists_its_steps_and_skipping_removes_them() {
+        let mut t = TurnState::new(2);
+        t.begin(P1);
+        t.schedule_turn();
+        assert_eq!(t.upcoming().len(), 11);
+        assert_eq!(t.next_step(), Some(Step::Upkeep));
+        t.skip_steps(&[Step::DeclareBlockers, Step::CombatDamage]);
+        let rest: Vec<Step> = std::iter::from_fn(|| t.next_step()).collect();
+        assert_eq!(
+            rest,
+            vec![
+                Step::Draw,
+                Step::PrecombatMain,
+                Step::BeginCombat,
+                Step::DeclareAttackers,
+                Step::EndCombat,
+                Step::PostcombatMain,
+                Step::End,
+                Step::Cleanup,
+            ]
+        );
+    }
+
+    #[test] // CR 500.9
+    fn an_added_step_comes_next() {
+        let mut t = TurnState::new(2);
+        t.begin(P1);
+        t.schedule_turn();
+        t.add_step_next(Step::Cleanup);
+        assert_eq!(t.next_step(), Some(Step::Cleanup));
+        assert_eq!(t.next_step(), Some(Step::Upkeep));
+    }
 
     #[test]
     fn regular_turns_skip_players_who_left() {

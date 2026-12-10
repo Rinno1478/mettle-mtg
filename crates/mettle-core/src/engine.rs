@@ -6,10 +6,11 @@
 use mettle_types::CrRef;
 use smallvec::SmallVec;
 
+use crate::cost::CostReq;
 use crate::decision::{DecisionKind, PendingDecision};
 use crate::events::Event;
 use crate::game::Game;
-use crate::ids::PlayerId;
+use crate::ids::{ObjectId, PlayerId};
 use crate::state::{GameResult, PlayerState};
 
 type Players = SmallVec<[PlayerId; 8]>;
@@ -46,6 +47,44 @@ pub(crate) enum Task {
     Priority {
         checked: bool,
     },
+    /// CR 601.2: casting a spell, from its targets to becoming cast.
+    Cast(CastTask),
+    /// CR 601.2g: paying a spell's mana cost by hand.
+    ManualPay(ManualPayTask),
+    /// CR 608.1: the top item of the stack resolves.
+    Resolve,
+    /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
+    /// rule that a procedure changes nothing before it asks.
+    #[cfg(test)]
+    TestBumpThenAsk,
+}
+
+/// `caster` is casting `spell` (already on the stack, CR 601.2a); `stage` is
+/// what comes next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CastTask {
+    pub(crate) spell: ObjectId,
+    pub(crate) caster: PlayerId,
+    pub(crate) stage: CastStage,
+}
+
+/// The stages of casting a spell, in order (CR 601.2c–i).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CastStage {
+    /// CR 601.2c: target slot `slot` and the slots after it.
+    Targets { slot: u8 },
+    /// CR 601.2f–h: the total cost is the mana cost; pay it.
+    Pay,
+    /// CR 601.2i: the spell becomes cast.
+    Done,
+}
+
+/// `payer` pays `remaining` of `spell`'s mana cost one step at a time (CR 601.2g).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ManualPayTask {
+    pub(crate) spell: ObjectId,
+    pub(crate) payer: PlayerId,
+    pub(crate) remaining: CostReq,
 }
 
 impl Game {
@@ -72,6 +111,11 @@ impl Game {
                 Task::Cleanup => self.cleanup(),
                 Task::Sba => self.sba(),
                 Task::Priority { checked } => self.priority(checked),
+                Task::Cast(t) => self.cast_step(t),
+                Task::ManualPay(t) => self.manual_pay_step(t),
+                Task::Resolve => self.resolve_top(),
+                #[cfg(test)]
+                Task::TestBumpThenAsk => self.test_bump_then_ask(),
             }
         }
     }
@@ -90,12 +134,17 @@ impl Game {
             Task::MulliganBottom { player, remaining } => {
                 self.mulligan_bottom_answer(*player, *remaining, decision, option);
             }
+            Task::Cast(t) => self.cast_answer(*t, decision, option),
+            Task::ManualPay(t) => self.manual_pay_answer(*t, decision, option),
+            #[cfg(test)]
+            Task::TestBumpThenAsk => {}
             Task::OpeningHands
             | Task::MulliganRound
             | Task::BeginTurn
             | Task::BeginStep
             | Task::EndStep
-            | Task::Sba => {
+            | Task::Sba
+            | Task::Resolve => {
                 unreachable!("{task:?} asks no decision")
             }
         }
@@ -105,9 +154,14 @@ impl Game {
         self.state_mut().procedure_mut().push_task(task);
     }
 
-    /// Asks `player` a decision; the next decision id goes with it.
-    pub(crate) fn decide(&mut self, player: PlayerId, kind: DecisionKind, cr: CrRef) {
-        self.state_mut().procedure_mut().ask(player, kind, cr);
+    /// Pushes `resume` (the task the answer goes to), then asks `player` a
+    /// decision; the next decision id goes with it. The only way to ask.
+    /// Asking must change nothing: running `resume` again (a concession does
+    /// that) must ask the same decision, which `Game::check_rerun` proves.
+    pub(crate) fn decide(&mut self, player: PlayerId, kind: DecisionKind, cr: CrRef, resume: Task) {
+        let procedure = self.state_mut().procedure_mut();
+        procedure.push_task(resume);
+        procedure.ask(player, kind, cr);
     }
 
     /// Ends the game: the pending decision and every task are dropped.
@@ -185,12 +239,12 @@ mod tests {
                     actions: vec![crate::decision::Action::Pass],
                 },
                 crate::cr::PRIORITY,
+                Task::BeginTurn,
             );
             g.pending().map(|d| d.id.0)
         };
         assert_eq!(ask(&mut g), Some(0));
         assert_eq!(ask(&mut g), Some(1));
-        g.push_task(Task::BeginTurn);
         let result = GameResult::Aborted {
             reason: crate::state::AbortReason::TurnLimit,
             turn: 0,

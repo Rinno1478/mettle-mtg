@@ -4,7 +4,7 @@
 use std::hash::{Hash, Hasher};
 
 /// Bumped whenever the hashed byte layout changes.
-pub const STATE_HASH_VERSION: u32 = 1;
+pub const STATE_HASH_VERSION: u32 = 2;
 
 /// FNV-1a 64-bit hasher, identical across platforms and Rust versions.
 #[derive(Debug, Clone, Copy)]

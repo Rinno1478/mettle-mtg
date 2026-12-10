@@ -7,9 +7,12 @@
 
 use mettle_types::CrRef;
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 use thiserror::Error;
 
+use crate::card::{AbilityRef, ManaBag, ManaType};
 use crate::ids::{DecisionId, ObjectId, PlayerId};
+use crate::state::Target;
 
 /// A player's answer: an option of the named decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -25,9 +28,34 @@ pub enum Action {
     Pass,
     /// A special action (CR 116.2a, CR 305.1).
     PlayLand(ObjectId),
-    /// Activate a mana ability (CR 605.3a). `ability` indexes the mana
-    /// abilities of the object's face.
-    ActivateMana { source: ObjectId, ability: u8 },
+    /// CR 601.2: cast `card` showing face `face` (design §5.7; 0 until plan E3).
+    Cast { card: ObjectId, face: u8 },
+    /// Activate a mana ability (CR 605.3a) of `source`.
+    ActivateMana {
+        source: ObjectId,
+        ability: AbilityRef,
+    },
+}
+
+/// One way to pay a mana cost (CR 601.2g–h): sources to activate, in order,
+/// then the mana spent from the pool by ManaType index.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PaymentPlan {
+    pub activations: SmallVec<[(ObjectId, AbilityRef, ManaBag); 8]>,
+    pub spend: [u32; 6],
+}
+
+/// One step of paying by hand (CR 601.2g).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ManaStep {
+    /// Activate `source`'s mana ability `ability` for the outcome `bag`.
+    Activate {
+        source: ObjectId,
+        ability: AbilityRef,
+        bag: ManaBag,
+    },
+    /// Spend one mana of this type from the pool.
+    Spend(ManaType),
 }
 
 /// What is being decided, with the legal options.
@@ -48,6 +76,23 @@ pub enum DecisionKind {
         remaining: u32,
         cards: Vec<ObjectId>,
     },
+    /// CR 601.2c: a target for slot `slot` of `spell`; `None` (option 0) only
+    /// once the slot needs no more.
+    ChooseTarget {
+        spell: ObjectId,
+        slot: u8,
+        targets: Vec<Option<Target>>,
+    },
+    /// CR 601.2h: one option per plan, then a last option to pay by hand.
+    PayMana {
+        spell: ObjectId,
+        plans: Vec<PaymentPlan>,
+    },
+    /// CR 601.2g: one step of paying by hand.
+    ManaStep {
+        spell: ObjectId,
+        steps: Vec<ManaStep>,
+    },
 }
 
 impl DecisionKind {
@@ -58,6 +103,9 @@ impl DecisionKind {
             DecisionKind::BottomCard { .. } => "BottomCard",
             DecisionKind::Priority { .. } => "Priority",
             DecisionKind::Discard { .. } => "Discard",
+            DecisionKind::ChooseTarget { .. } => "ChooseTarget",
+            DecisionKind::PayMana { .. } => "PayMana",
+            DecisionKind::ManaStep { .. } => "ManaStep",
         }
     }
 }
@@ -80,15 +128,24 @@ impl PendingDecision {
                 cards.len()
             }
             DecisionKind::Priority { actions } => actions.len(),
+            DecisionKind::ChooseTarget { targets, .. } => targets.len(),
+            // The last option pays by hand.
+            DecisionKind::PayMana { plans, .. } => plans.len() + 1,
+            DecisionKind::ManaStep { steps, .. } => steps.len(),
         }
     }
 
-    /// Whether option 0 declines: keeping a hand, or passing priority.
+    /// Whether option 0 declines: keeping a hand, passing priority, or
+    /// choosing no more targets.
     pub fn has_decline(&self) -> bool {
-        matches!(
-            self.kind,
-            DecisionKind::Mulligan { .. } | DecisionKind::Priority { .. }
-        )
+        match &self.kind {
+            DecisionKind::Mulligan { .. } | DecisionKind::Priority { .. } => true,
+            DecisionKind::ChooseTarget { targets, .. } => targets.first() == Some(&None),
+            DecisionKind::BottomCard { .. }
+            | DecisionKind::Discard { .. }
+            | DecisionKind::PayMana { .. }
+            | DecisionKind::ManaStep { .. } => false,
+        }
     }
 }
 
@@ -161,6 +218,50 @@ mod tests {
                 },
                 "Discard",
                 9,
+                false,
+            ),
+            (
+                DecisionKind::ChooseTarget {
+                    spell: id,
+                    slot: 0,
+                    targets: vec![Some(Target::Player(PlayerId(1))), None],
+                },
+                "ChooseTarget",
+                2,
+                false,
+            ),
+            (
+                DecisionKind::ChooseTarget {
+                    spell: id,
+                    slot: 1,
+                    targets: vec![None, Some(Target::Object(id))],
+                },
+                "ChooseTarget",
+                2,
+                true,
+            ),
+            (
+                DecisionKind::PayMana {
+                    spell: id,
+                    plans: vec![
+                        PaymentPlan {
+                            activations: SmallVec::new(),
+                            spend: [0, 0, 0, 1, 0, 0],
+                        };
+                        2
+                    ],
+                },
+                "PayMana",
+                3,
+                false,
+            ),
+            (
+                DecisionKind::ManaStep {
+                    spell: id,
+                    steps: vec![ManaStep::Spend(ManaType::Red)],
+                },
+                "ManaStep",
+                1,
                 false,
             ),
         ];

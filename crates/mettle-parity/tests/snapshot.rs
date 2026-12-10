@@ -1,15 +1,22 @@
 //! The decision snapshot carries the decision's id and payload, not only what
-//! its labels show: two decisions with the same labels can still differ.
+//! its labels show: two decisions with the same labels can still differ, and
+//! two same-named cards are told apart by their place.
 
 use std::sync::Arc;
 
-use mettle_parity::cards::{CardSets, land_sets};
+use mettle_parity::cards::{CardSets, card_sets};
 use mettle_parity::decks::land_deck;
-use mettle_parity::snapshot::{ActionSnapshot, DecisionDetail, DecisionSnapshot};
+use mettle_parity::run::{Owner, panic_texts};
+use mettle_parity::snapshot::{
+    ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, TargetRef,
+};
 
-/// A two-player game of 40-card land decks in both engines, seed `seed`.
-fn games(cards: &CardSets, seed: u64) -> (kiln_engine::Game, mettle_core::Game) {
-    let decks: Vec<Vec<u32>> = (0..2).map(|seat| land_deck(seed, seat, 40)).collect();
+/// A two-player game in both engines with these decks (new DefIds), seed `seed`.
+fn games_with(
+    cards: &CardSets,
+    decks: &[Vec<u32>],
+    seed: u64,
+) -> (kiln_engine::Game, mettle_core::Game) {
     let old = kiln_engine::Game::new(
         Arc::clone(&cards.old),
         &kiln_engine::GameSetup {
@@ -22,7 +29,7 @@ fn games(cards: &CardSets, seed: u64) -> (kiln_engine::Game, mettle_core::Game) 
             },
             decks: decks
                 .iter()
-                .map(|d| d.iter().map(|i| kiln_engine::DefId(*i)).collect())
+                .map(|d| d.iter().map(|i| cards.old_ids[*i as usize]).collect())
                 .collect(),
             seed,
             first_player: None,
@@ -53,6 +60,12 @@ fn games(cards: &CardSets, seed: u64) -> (kiln_engine::Game, mettle_core::Game) 
     (old, new)
 }
 
+/// A two-player game of 40-card land decks in both engines, seed `seed`.
+fn games(cards: &CardSets, seed: u64) -> (kiln_engine::Game, mettle_core::Game) {
+    let decks: Vec<Vec<u32>> = (0..2).map(|seat| land_deck(seed, seat, 40)).collect();
+    games_with(cards, &decks, seed)
+}
+
 /// Both engines' snapshots, which must agree.
 fn snapshot(old: &kiln_engine::Game, new: &mettle_core::Game) -> DecisionSnapshot {
     let n = DecisionSnapshot::of_new(new).unwrap_or_else(|| panic!("no decision"));
@@ -65,10 +78,31 @@ fn apply(old: &mut kiln_engine::Game, new: &mut mettle_core::Game, option: u32) 
     new.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
 }
 
-/// The names of the cards in a player's hand in the new engine, in order.
-fn hand(new: &mettle_core::Game, p: mettle_core::PlayerId) -> Vec<String> {
+/// The first option whose label starts with `prefix`.
+fn option(d: &DecisionSnapshot, prefix: &str) -> Option<u32> {
+    let i = d.labels.iter().position(|l| l.starts_with(prefix))?;
+    u32::try_from(i).ok()
+}
+
+/// The cards in a player's hand in the new engine, in order, by place.
+fn hand(new: &mettle_core::Game, p: mettle_core::PlayerId) -> Vec<ObjRef> {
     let s = new.state();
     s.zone(mettle_core::ZoneId::Hand(p))
+        .iter()
+        .filter_map(|id| s.object(*id))
+        .enumerate()
+        .map(|(index, o)| ObjRef {
+            name: new.pool().card_name(o.card()).to_owned(),
+            zone: format!("Hand({p})"),
+            index,
+        })
+        .collect()
+}
+
+/// The names of the permanents in the new engine, in battlefield order.
+fn battlefield(new: &mettle_core::Game) -> Vec<String> {
+    let s = new.state();
+    s.zone(mettle_core::ZoneId::Battlefield)
         .iter()
         .filter_map(|id| s.object(*id))
         .map(|o| new.pool().card_name(o.card()).to_owned())
@@ -77,7 +111,7 @@ fn hand(new: &mettle_core::Game, p: mettle_core::PlayerId) -> Vec<String> {
 
 #[test]
 fn snapshots_carry_the_decision_id_and_payload() {
-    let cards = land_sets().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
     let (mut old, mut new) = games(&cards, 7);
 
     // Both engines number decisions from 0 (CR 103.5: the first is a mulligan).
@@ -91,7 +125,7 @@ fn snapshots_carry_the_decision_id_and_payload() {
 
     // The starting player mulligans and the other keeps; in a two-player
     // game the first mulligan costs a card (CR 103.5): one BottomCard
-    // naming the hand's cards in order.
+    // naming the hand's cards in order, by place.
     apply(&mut old, &mut new, 1);
     assert_eq!(snapshot(&old, &new).id, 1);
     apply(&mut old, &mut new, 0);
@@ -122,7 +156,7 @@ fn snapshots_carry_the_decision_id_and_payload() {
     assert_ne!(again, first);
 
     // Keep, then pass to the starting player's first main phase: Pass, then
-    // each land in hand, by name (CR 305.1).
+    // each land in hand, by place (CR 305.1).
     apply(&mut old, &mut new, 0);
     let mut main = snapshot(&old, &new);
     while !(main.tag == "Priority" && new.state().turn().step() == mettle_core::Step::PrecombatMain)
@@ -138,8 +172,8 @@ fn snapshots_carry_the_decision_id_and_payload() {
     );
     assert_eq!(main.detail, DecisionDetail::Priority { actions: want });
 
-    // Play the first land: now its mana ability is offered, by source name
-    // and ability index (CR 605.3a).
+    // Play the first land: now its mana ability is offered, by source and
+    // ability index (CR 605.3a).
     apply(&mut old, &mut new, 1);
     let tap = snapshot(&old, &new);
     let DecisionDetail::Priority { actions } = &tap.detail else {
@@ -150,9 +184,129 @@ fn snapshots_carry_the_decision_id_and_payload() {
             actions.as_slice(),
             [
                 ActionSnapshot::Pass,
-                ActionSnapshot::ActivateMana { ability: 0, .. }
-            ]
+                ActionSnapshot::ActivateMana { ability: 0, source }
+            ] if source.zone == "Battlefield" && source.index == 0
         ),
         "{actions:?}"
+    );
+}
+
+#[test]
+fn same_named_permanents_differ_by_their_place() {
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
+    let (mut old, mut new) = games(&cards, 7);
+    // Keep, play a land whenever one can be played, pass otherwise, until a
+    // player can tap two lands of the same name.
+    let twins = loop {
+        let d = snapshot(&old, &new);
+        if let DecisionDetail::Priority { actions } = &d.detail {
+            let sources: Vec<&ObjRef> = actions
+                .iter()
+                .filter_map(|a| match a {
+                    ActionSnapshot::ActivateMana { source, .. } => Some(source),
+                    _ => None,
+                })
+                .collect();
+            let pair = sources.iter().enumerate().find_map(|(i, a)| {
+                sources[i + 1..]
+                    .iter()
+                    .find(|b| b.name == a.name)
+                    .map(|b| ((*a).clone(), (*b).clone()))
+            });
+            if let Some(pair) = pair {
+                break pair;
+            }
+        }
+        let choice = option(&d, "Play ").unwrap_or(0);
+        apply(&mut old, &mut new, choice);
+    };
+    let (a, b) = twins;
+    assert_eq!(
+        (a.zone.as_str(), b.zone.as_str()),
+        ("Battlefield", "Battlefield")
+    );
+    assert_ne!(a.index, b.index);
+    assert_ne!(a, b);
+    let names = battlefield(&new);
+    assert_eq!(names.get(a.index), Some(&a.name));
+    assert_eq!(names.get(b.index), Some(&b.name));
+}
+
+#[test] // CR 601.2c, CR 115.4
+fn a_bolt_names_the_wall_it_may_target_by_place() {
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
+    let index = |name: &str| {
+        cards
+            .new
+            .by_name(name)
+            .map_or_else(|| panic!("no {name}"), |d| d.0)
+    };
+    let cycle = [
+        index("Test Plains"),
+        index("Test Mountain"),
+        index("Test Wall"),
+        index("Test Bolt"),
+    ];
+    let deck: Vec<u32> = (0..40).map(|i| cycle[i % 4]).collect();
+    let (mut old, mut new) = games_with(&cards, &[deck.clone(), deck], 7);
+    // Keep, cast a Wall, play lands; cast a Bolt once a Wall is out; pay with
+    // the first plan. Every snapshot on the way (plans included) must agree.
+    let targets = loop {
+        let d = snapshot(&old, &new);
+        let wall_out = battlefield(&new).iter().any(|n| n == "Test Wall");
+        if d.tag == "ChooseTarget" {
+            let DecisionDetail::ChooseTarget { targets, .. } = d.detail else {
+                panic!("{d:?}");
+            };
+            break targets;
+        }
+        let choice = match d.tag.as_str() {
+            "Priority" => (if wall_out {
+                option(&d, "Cast Test Bolt")
+            } else {
+                None
+            })
+            .or_else(|| option(&d, "Cast Test Wall"))
+            .or_else(|| option(&d, "Play "))
+            .unwrap_or(0),
+            _ => 0,
+        };
+        apply(&mut old, &mut new, choice);
+    };
+    let walls: Vec<usize> = battlefield(&new)
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| *n == "Test Wall")
+        .map(|(i, _)| i)
+        .collect();
+    assert!(!walls.is_empty());
+    for index in walls {
+        let wall = TargetRef::Object(ObjRef {
+            name: "Test Wall".to_owned(),
+            zone: "Battlefield".to_owned(),
+            index,
+        });
+        assert!(targets.contains(&Some(wall)), "{targets:?}");
+    }
+}
+
+#[test] // Q49 (1)
+fn a_panic_is_told_on_the_side_that_panicked() {
+    let texts = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(
+        panic_texts(Owner::MettleCore, "boom"),
+        texts("no panic", "panic in mettle-core: boom")
+    );
+    assert_eq!(
+        panic_texts(Owner::KilnEngine, "boom"),
+        texts("panic in kiln-engine: boom", "no panic")
+    );
+    // The harness itself is neither engine: both sides tell it.
+    assert_eq!(
+        panic_texts(Owner::MettleParity, "boom"),
+        texts(
+            "panic in mettle-parity: boom",
+            "panic in mettle-parity: boom"
+        )
     );
 }

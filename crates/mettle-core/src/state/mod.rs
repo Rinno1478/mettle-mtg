@@ -27,6 +27,7 @@ pub use players::{Elimination, LossReason, ManaPool, PlayerState, PlayerStatus};
 pub(crate) use procedure::Procedure;
 pub use procedure::{AbortReason, DrawReason, GameResult};
 pub(crate) use stack::Stack;
+pub use stack::{CastInfo, StackItem, Target};
 pub(crate) use triggers::Triggers;
 pub use turn::{Step, TurnState};
 pub use zones::ZoneId;
@@ -47,6 +48,26 @@ pub struct GameState {
 }
 
 impl GameState {
+    /// The names of the parts that differ from `other`, in field order.
+    pub(crate) fn differing_parts(&self, other: &GameState) -> Vec<&'static str> {
+        let parts = [
+            ("rules", self.rules == other.rules),
+            ("objects", self.objects == other.objects),
+            ("zones", self.zones == other.zones),
+            ("stack", self.stack == other.stack),
+            ("turn", self.turn == other.turn),
+            ("players", self.players == other.players),
+            ("continuous", self.continuous == other.continuous),
+            ("triggers", self.triggers == other.triggers),
+            ("commander", self.commander == other.commander),
+            ("procedure", self.procedure == other.procedure),
+        ];
+        parts
+            .into_iter()
+            .filter_map(|(name, same)| (!same).then_some(name))
+            .collect()
+    }
+
     /// The only constructor: an empty game for `seats` players.
     pub(crate) fn new(rules: GameRules, seats: usize, rng: GameRng) -> GameState {
         let players = Players::new(seats, rules.starting_life);
@@ -102,6 +123,36 @@ impl GameState {
         self.stack.is_empty()
     }
 
+    /// The spells on the stack, bottom first (CR 405.2), in the stack zone's order.
+    pub fn stack(&self) -> &[StackItem] {
+        self.stack.items()
+    }
+
+    /// The item that resolves next (CR 405.5).
+    pub(crate) fn stack_top(&self) -> Option<&StackItem> {
+        self.stack.top()
+    }
+
+    pub(crate) fn stack_item_mut(&mut self, object: ObjectId) -> Option<&mut StackItem> {
+        self.stack.item_mut(object)
+    }
+
+    /// CR 120.3e: marks damage on an object.
+    pub(crate) fn add_damage(&mut self, id: ObjectId, amount: u32) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.add_damage(amount);
+        }
+    }
+
+    /// CR 514.2: damage on every permanent wears off.
+    pub(crate) fn clear_damage(&mut self) {
+        for &id in self.zones.list(ZoneId::Battlefield) {
+            if let Some(o) = self.objects.get_mut(id) {
+                o.clear_damage();
+            }
+        }
+    }
+
     pub fn result(&self) -> Option<&GameResult> {
         self.procedure.result()
     }
@@ -140,15 +191,21 @@ impl GameState {
     }
 
     /// Takes an object out of its zone and the arena (the first half of a zone
-    /// change, CR 400.7). Returns it with the zone it was in. Only the
+    /// change, CR 400.7, or its removal, CR 800.4a). Returns it with the zone
+    /// it was in. A part that keeps data on objects forgets the object here
+    /// (Q50): leaving the stack zone takes its stack item along. Only the
     /// zone-change pipeline can call it: it alone can make a [`Pipeline`].
     pub(crate) fn detach(&mut self, _: Pipeline, id: ObjectId) -> Option<(GameObject, ZoneId)> {
         let zone = self.zones.remove(id)?;
         let object = self.objects.free(id)?;
+        if zone == ZoneId::Stack {
+            self.stack.forget(id);
+        }
         Some((object, zone))
     }
 
     /// Creates a new object in a zone with the next timestamp (CR 613.7d).
+    /// It makes no stack item: that is the pipeline's to add, for a cast.
     /// Only the zone-change pipeline can call it: it alone can make a
     /// [`Pipeline`].
     #[expect(
@@ -171,6 +228,29 @@ impl GameState {
         ));
         self.zones.insert(id, zone, place);
         id
+    }
+
+    /// Puts a spell on top of the stack; its object is already on top of the
+    /// stack zone (CR 405.2). Only the zone-change pipeline can call it.
+    pub(crate) fn push_stack_item(&mut self, _: Pipeline, item: StackItem) {
+        self.stack.push(item);
+    }
+
+    /// Swaps the cards of two objects, nothing else: not their knowledge or
+    /// zones (the differential audit only).
+    pub(crate) fn swap_cards(&mut self, a: ObjectId, b: ObjectId) {
+        let (Some(ca), Some(cb)) = (
+            self.objects.get(a).map(GameObject::card),
+            self.objects.get(b).map(GameObject::card),
+        ) else {
+            return;
+        };
+        if let Some(o) = self.objects.get_mut(a) {
+            o.set_card(cb);
+        }
+        if let Some(o) = self.objects.get_mut(b) {
+            o.set_card(ca);
+        }
     }
 
     /// Taps or untaps an object.
@@ -240,6 +320,11 @@ mod tests {
         changed(&s, "objects");
         s.zones.insert(id, ZoneId::Hand(P1), Place::Top);
         changed(&s, "zones");
+        s.add_damage(id, 2);
+        changed(&s, "object damage");
+        s.stack
+            .push(StackItem::new(id, P1, CastInfo::new(ZoneId::Hand(P1), 0)));
+        changed(&s, "stack");
         s.turn.begin(P1);
         changed(&s, "turn");
         s.continuous.next_timestamp();

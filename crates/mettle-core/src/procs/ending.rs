@@ -15,11 +15,17 @@ impl Game {
         if self.result().is_some() || !self.in_game(p) {
             return false;
         }
-        self.state_mut().procedure_mut().take_pending();
         self.players_lose(&[(p, LossReason::Conceded)]);
-        // The decision's task is on top of the stack and runs again against
-        // the game that remains. A procedure that now needs a player who
-        // left, or has no legal option, ends (CR 800.4a).
+        self.ask_again();
+        true
+    }
+
+    /// Asks the pending decision again for the game as it now is: the task
+    /// that asked is on top of the stack and runs again (a priority performs
+    /// state-based actions again first, CR 117.5). A procedure that now needs
+    /// a player who left, or has no legal option, ends (CR 800.4a).
+    pub(crate) fn ask_again(&mut self) {
+        self.state_mut().procedure_mut().take_pending();
         while self.result().is_none() {
             self.state_mut().procedure_mut().recheck_top_priority();
             self.run();
@@ -32,7 +38,6 @@ impl Game {
                 _ => break,
             }
         }
-        true
     }
 
     /// Players lose at the same time (CR 104.3): record one group, mark each

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::card::ManaBag;
+use crate::card::{ManaBag, ManaType};
 use crate::ids::PlayerId;
 
 /// Why a player lost (CR 104.3).
@@ -32,6 +32,12 @@ pub enum PlayerStatus {
 /// Mana by type, in [`crate::ManaType`] order (CR 106.4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ManaPool(pub [u32; 6]);
+
+impl ManaPool {
+    pub fn get(&self, t: ManaType) -> u32 {
+        self.0[t.index()]
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PlayerState {
@@ -80,13 +86,7 @@ impl PlayerState {
         self.kept
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by plan E2: damage and life loss from spells (CR 120.3a, CR 119.3)"
-        )
-    )]
+    /// CR 119.3: the life total changes by `delta`.
     pub(crate) fn add_life(&mut self, delta: i64) {
         self.life += delta;
     }
@@ -96,6 +96,18 @@ impl PlayerState {
     pub(crate) fn add_mana(&mut self, bag: ManaBag) {
         for (slot, n) in self.pool.0.iter_mut().zip(bag) {
             *slot += u32::from(n);
+        }
+    }
+    /// Spends mana from the pool by [`ManaType`] index (CR 601.2h): the last
+    /// step of a payment plan.
+    pub(crate) fn spend_mana(&mut self, spend: [u32; 6]) {
+        for t in ManaType::ALL {
+            let n = spend[t.index()];
+            debug_assert!(
+                self.pool.get(t) >= n,
+                "spends more {t:?} than the pool holds"
+            );
+            self.pool.0[t.index()] = self.pool.get(t).saturating_sub(n);
         }
     }
     /// CR 500.5: mana empties from pools at the end of steps and phases.
@@ -235,6 +247,12 @@ mod tests {
         assert_eq!(
             ps.get(P1).map(PlayerState::mana_pool),
             Some(ManaPool([2, 0, 0, 0, 0, 2]))
+        );
+        ps.get_mut(P1).spend_mana([1, 0, 0, 0, 0, 1]);
+        let pool = ps.get(P1).map(PlayerState::mana_pool).unwrap_or_default();
+        assert_eq!(
+            (pool.get(ManaType::White), pool.get(ManaType::Colorless)),
+            (1, 1)
         );
         ps.get_mut(P1).empty_pool();
         assert_eq!(

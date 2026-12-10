@@ -27,6 +27,7 @@ pub struct GameObject {
     timestamp: u64,
     face: FaceState,
     knowledge: Knowledge,
+    damage: u32,
 }
 
 impl GameObject {
@@ -52,6 +53,10 @@ impl GameObject {
     pub fn knowledge(&self) -> Knowledge {
         self.knowledge
     }
+    /// CR 120.3e: damage marked on it. Reset by a zone change (CR 400.7).
+    pub fn damage(&self) -> u32 {
+        self.damage
+    }
 
     pub(crate) fn new(
         card: DefId,
@@ -68,7 +73,12 @@ impl GameObject {
             timestamp,
             face: FaceState::default(),
             knowledge,
+            damage: 0,
         }
+    }
+
+    pub(crate) fn set_card(&mut self, card: DefId) {
+        self.card = card;
     }
 
     pub(crate) fn set_tapped(&mut self, tapped: bool) {
@@ -77,6 +87,14 @@ impl GameObject {
 
     pub(crate) fn set_knowledge(&mut self, knowledge: Knowledge) {
         self.knowledge = knowledge;
+    }
+
+    pub(crate) fn add_damage(&mut self, amount: u32) {
+        self.damage = self.damage.saturating_add(amount);
+    }
+
+    pub(crate) fn clear_damage(&mut self) {
+        self.damage = 0;
     }
 }
 

@@ -93,6 +93,20 @@ impl Procedure {
         self.pending.take()
     }
 
+    /// The id the next decision gets.
+    pub(crate) fn next_decision(&self) -> u64 {
+        self.next_decision
+    }
+
+    /// Puts the decision counter and the pending decision's id back
+    /// (`check_rerun` only).
+    pub(crate) fn restore_decision_ids(&mut self, pending: DecisionId, next: u64) {
+        self.next_decision = next;
+        if let Some(d) = self.pending.as_mut() {
+            d.id = pending;
+        }
+    }
+
     /// Makes a decision pending under the next decision id.
     pub(crate) fn ask(&mut self, player: PlayerId, kind: DecisionKind, cr: CrRef) {
         let id = DecisionId(self.next_decision);
