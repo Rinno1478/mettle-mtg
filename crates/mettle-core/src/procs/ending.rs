@@ -1,5 +1,6 @@
 //! Losing, leaving the game and the end of the game (CR 104, CR 800.4).
 
+use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::PlayerId;
@@ -23,7 +24,8 @@ impl Game {
     /// Asks the pending decision again for the game as it now is: the task
     /// that asked is on top of the stack and runs again (a priority performs
     /// state-based actions again first, CR 117.5). A procedure that now needs
-    /// a player who left, or has no legal option, ends (CR 800.4a).
+    /// a player who left, or has no legal option, ends (CR 800.4a); an
+    /// effect drops only the step that asked and goes on (decided 6).
     pub(crate) fn ask_again(&mut self) {
         self.state_mut().procedure_mut().take_pending();
         while self.result().is_none() {
@@ -33,7 +35,9 @@ impl Game {
                 Some(d) if !self.in_game(d.player) || d.option_count() == 0 => {
                     let procedure = self.state_mut().procedure_mut();
                     procedure.take_pending();
-                    procedure.pop_task();
+                    if let Some(Task::Effect(t)) = procedure.pop_task() {
+                        self.skip_effect_step(t);
+                    }
                 }
                 _ => break,
             }

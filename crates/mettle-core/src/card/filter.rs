@@ -1,8 +1,10 @@
 //! The one filter form (decided 19, design §5.3): what an object must be to
 //! be targeted, counted, searched for or acted on, with every string
-//! compiled away at lowering. `Game::matches` (Task 3) is its one judge.
+//! compiled away at lowering. `Game::matches` is its one judge.
 
 use smallvec::SmallVec;
+
+use crate::ids::PlayerId;
 
 /// A relation to the controller of the spell or ability (CR 109.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -10,6 +12,17 @@ pub(crate) enum Rel {
     Any,
     You,
     Opponent,
+}
+
+impl Rel {
+    /// Whether player `p` stands in this relation to `you`.
+    pub(crate) fn holds(self, you: PlayerId, p: PlayerId) -> bool {
+        match self {
+            Rel::Any => true,
+            Rel::You => p == you,
+            Rel::Opponent => p != you,
+        }
+    }
 }
 
 /// Object characteristics a filter tests; an empty field doesn't restrict.

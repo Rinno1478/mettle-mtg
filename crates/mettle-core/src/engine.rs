@@ -11,12 +11,17 @@ use crate::decision::{DecisionKind, PendingDecision};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
+use crate::procs::effect::EffectTask;
 use crate::state::{GameResult, PlayerState};
 
 type Players = SmallVec<[PlayerId; 8]>;
 
 /// A suspended rules procedure.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the effect task is held inline, as plan E3a gives it; plan E5 measures whether boxing it pays"
+)]
 pub(crate) enum Task {
     /// CR 103.5: draw the opening hands.
     OpeningHands,
@@ -53,6 +58,13 @@ pub(crate) enum Task {
     ManualPay(ManualPayTask),
     /// CR 608.1: the top item of the stack resolves.
     Resolve,
+    /// CR 608.2c: a spell's effect, one frame at a time (decided 4).
+    Effect(EffectTask),
+    /// CR 608.2n: once its effect is done, the spell goes to its owner's
+    /// graveyard (decided 5).
+    FinishSpell {
+        spell: ObjectId,
+    },
     /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
     /// rule that a procedure changes nothing before it asks.
     #[cfg(test)]
@@ -118,6 +130,8 @@ impl Game {
                 Task::Cast(t) => self.cast_step(t),
                 Task::ManualPay(t) => self.manual_pay_step(t),
                 Task::Resolve => self.resolve_top(),
+                Task::Effect(t) => self.effect_step(t),
+                Task::FinishSpell { spell } => self.finish_spell(spell),
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
                 #[cfg(test)]
@@ -142,6 +156,7 @@ impl Game {
             }
             Task::Cast(t) => self.cast_answer(*t, decision, option),
             Task::ManualPay(t) => self.manual_pay_answer(*t, decision, option),
+            Task::Effect(t) => self.effect_answer(t.clone(), decision, option),
             #[cfg(test)]
             Task::TestBumpThenAsk | Task::TestLogThenAsk => {}
             Task::OpeningHands
@@ -150,7 +165,8 @@ impl Game {
             | Task::BeginStep
             | Task::EndStep
             | Task::Sba
-            | Task::Resolve => {
+            | Task::Resolve
+            | Task::FinishSpell { .. } => {
                 unreachable!("{task:?} asks no decision")
             }
         }

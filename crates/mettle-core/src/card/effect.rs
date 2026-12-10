@@ -10,10 +10,6 @@ use crate::cost::CostReq;
 use crate::procs::escapes::EscapeId;
 
 /// A node of an effect tree: the child numbers from the root.
-#[expect(
-    dead_code,
-    reason = "used by Task 3: effect frames name their node by path"
-)]
 pub(crate) type Path = SmallVec<[u8; 6]>;
 
 /// A one-shot effect (CR 608.2c: in written order).

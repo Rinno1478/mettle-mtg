@@ -191,6 +191,8 @@ impl Keywords {
 /// The spell ability of an instant or sorcery (CR 113.3a), compiled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpellDef {
+    /// The printed ability it is: `AbilitySlot::Printed(i)`.
+    pub(crate) slot: AbilitySlot,
     /// The target slots, in order (CR 601.2c).
     pub(crate) targets: SmallVec<[TargetSpec; 1]>,
     pub(crate) effect: Eff,

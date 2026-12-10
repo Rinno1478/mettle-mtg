@@ -16,7 +16,7 @@ use super::effect::{
 };
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
 use super::lower::{Plan, cost_req, words};
-use super::{ManaBag, ManaType, Names, SpellDef, supertype_bit, type_bit};
+use super::{AbilitySlot, ManaBag, ManaType, Names, SpellDef, supertype_bit, type_bit};
 use crate::cost::CostReq;
 use crate::procs::escapes;
 
@@ -111,6 +111,7 @@ impl Lowering<'_> {
             ));
         }
         Ok(SpellDef {
+            slot: AbilitySlot::Printed(u16::try_from(self.ability).unwrap_or(u16::MAX)),
             targets,
             effect,
             mode_masks,

@@ -1,17 +1,20 @@
-//! Resolving the top item of the stack (CR 608) and E2's four spell effects
-//! (G5, G6), read from the effect tree. Task 3 replaces them with the
-//! effect task.
+//! Resolving the top item of the stack (CR 608): its targets are checked
+//! again (G5); a permanent spell enters the battlefield (CR 608.3a); an
+//! instant or sorcery runs its effect as an effect task and then goes to its
+//! owner's graveyard (H1, decided 5).
 
 use smallvec::SmallVec;
 
-use crate::card::effect::{Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
+use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
+use crate::ids::ObjectId;
 use crate::procs::MoveRequest;
-use crate::state::{Target, ZoneId};
+use crate::procs::effect::{EffectCtx, EffectTask};
+use crate::state::{GameObject, Target, ZoneId};
 
 impl Game {
-    /// G5: the top item of the stack resolves (CR 608).
+    /// G5, H1: the top item of the stack resolves (CR 608).
     pub(crate) fn resolve_top(&mut self) {
         // CR 117.3b: the active player receives priority after it resolves.
         self.state_mut().turn_mut().set_priority(None);
@@ -26,22 +29,23 @@ impl Game {
             self.state_mut().forget_stack_item(spell);
             return;
         };
-        let (permanent, def) = match self.chars(spell) {
-            Some(c) => (c.is_permanent(), c.spell().cloned()),
-            None => (false, None),
-        };
-        // CR 608.2b: each target is checked again by the one judge.
-        let legal = |g: &Game, target: Target, slot: u8| {
-            def.as_ref()
-                .and_then(|d| d.targets.get(usize::from(slot)))
-                .is_some_and(|spec| g.target_ok(spec, target, you))
-        };
+        // CR 608.2b: each target is checked again by the one judge; the
+        // effect gets the legal ones, with their slots.
         let chosen = item.cast().targets().iter().zip(item.cast().slots());
-        let still_legal: SmallVec<[(Target, u8); 1]> = chosen
-            .filter(|&(&t, &slot)| legal(self, t, slot))
-            .map(|(&t, &slot)| (t, slot))
-            .collect();
-        if !item.cast().targets().is_empty() && still_legal.is_empty() {
+        let (permanent, ability, legal) = {
+            let c = self.chars(spell);
+            let def = c.and_then(|c| c.spell());
+            let legal: SmallVec<[(u8, Target); 2]> = chosen
+                .filter(|&(&t, &slot)| {
+                    def.and_then(|d| d.targets.get(usize::from(slot)))
+                        .is_some_and(|spec| self.target_ok(spec, t, you))
+                })
+                .map(|(&t, &slot)| (slot, t))
+                .collect();
+            let ability = c.and_then(|c| def.map(|d| c.ability(d.slot)));
+            (c.is_some_and(|c| c.is_permanent()), ability, legal)
+        };
+        if !item.cast().targets().is_empty() && legal.is_empty() {
             // CR 608.2b: every target is illegal; it doesn't resolve and goes
             // to its owner's graveyard.
             self.log(Event::DidNotResolve {
@@ -60,49 +64,23 @@ impl Game {
             self.move_object(MoveRequest::new(spell, ZoneId::Battlefield).controller(you));
             return;
         }
-        // CR 608.2b: an illegal target is not affected; target 0 is the only slot in E2.
-        let target0 = still_legal
-            .iter()
-            .filter(|(_, slot)| *slot == 0)
-            .map(|(t, _)| *t);
-        // CR 107.1b: an amount below 0 is 0.
-        let amount = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
-        // Until Task 3, E2's four shapes; any other effect does nothing.
-        match def.map(|d| d.effect) {
-            Some(Eff::DealDamage {
-                to: Recipient::Target(0),
-                amount: Qty::Fixed(n),
-            }) => {
-                // The source is the spell on the stack (CR 120.2).
-                for t in target0 {
-                    self.deal_damage(spell, t, amount(n));
-                }
-            }
-            Some(Eff::Destroy(ObjSet::One(ObjRef::Target(0)))) => {
-                for t in target0 {
-                    if let Target::Object(id) = t {
-                        self.destroy(id);
-                    }
-                }
-            }
-            Some(Eff::Draw {
-                who: PlayerSel::You,
-                amount: Qty::Fixed(n),
-            }) => {
-                // CR 121.2: one card at a time.
-                for _ in 0..amount(n) {
-                    self.draw(you);
-                }
-            }
-            Some(Eff::GainLife {
-                who: PlayerSel::You,
-                amount: Qty::Fixed(n),
-            }) => self.gain_life(you, amount(n)),
-            _ => {}
+        // Decided 5: the spell goes to the graveyard last, after its effect,
+        // which goes on top. The modes come with Task 8, X with plan E3b.
+        self.push_task(Task::FinishSpell { spell });
+        if let Some(ability) = ability {
+            let mut ctx = EffectCtx::new(spell, you, ability);
+            ctx.targets = legal;
+            self.push_task(Task::Effect(EffectTask::new(ctx)));
         }
-        // CR 608.2n: last, an instant or sorcery goes to its owner's graveyard.
-        // (Plan E3 makes effects tasks; this then goes under them.)
-        if self.state().zone_of(spell) == Some(ZoneId::Stack) {
+    }
+
+    /// CR 608.2n: the last part of an instant or sorcery's resolution: it
+    /// goes to its owner's graveyard, if it is still on the stack.
+    pub(crate) fn finish_spell(&mut self, spell: ObjectId) {
+        if self.state().zone_of(spell) != Some(ZoneId::Stack) {
+            return;
+        }
+        if let Some(owner) = self.state().object(spell).map(GameObject::owner) {
             self.move_object(MoveRequest::new(spell, ZoneId::Graveyard(owner)));
         }
     }

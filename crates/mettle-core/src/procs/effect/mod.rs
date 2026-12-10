@@ -1,0 +1,721 @@
+//! The effect task (decided 4, H2). A spell's effect runs as one task: what
+//! the effect refers to ([`EffectCtx`]) and a stack of [`Frame`]s, each
+//! naming a node of the effect tree by its path (decided 3). Frames run last
+//! in, first out, one per step. A frame that changes the game pushes the
+//! frames that come next as it changes it; a frame that asks pushes itself
+//! back and hands the task to `decide`, logging nothing and changing nothing.
+//! So running the task again after a concession asks only that step again
+//! (Q55), and `Game::check_rerun` proves it at every decision.
+
+mod refs;
+
+use mettle_types::CrRef;
+use smallvec::{SmallVec, smallvec};
+
+use crate::card::effect::{Eff, Path};
+use crate::card::{AbilityRef, CardPool};
+use crate::cr;
+use crate::decision::{DecisionKind, OptionalKind, PendingDecision};
+use crate::engine::Task;
+use crate::game::Game;
+use crate::ids::{DefId, ObjectId, PlayerId};
+use crate::state::{Target, ZoneId};
+
+/// A resumable effect: its context and its frames, the last on top.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct EffectTask {
+    pub(crate) ctx: EffectCtx,
+    pub(crate) frames: SmallVec<[Frame; 4]>,
+}
+
+impl EffectTask {
+    /// The whole effect of `ctx`'s ability, from its root.
+    pub(crate) fn new(ctx: EffectCtx) -> EffectTask {
+        EffectTask {
+            ctx,
+            frames: smallvec![Frame::Run(Path::new())],
+        }
+    }
+}
+
+/// Everything an effect refers to while it resolves (H1, H4).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct EffectCtx {
+    /// The spell whose effect this is (CR 608.2).
+    pub(crate) source: ObjectId,
+    pub(crate) controller: PlayerId,
+    /// The ability whose effect runs.
+    pub(crate) ability: AbilityRef,
+    /// (slot, target) for the targets still legal as it began to resolve
+    /// (CR 608.2b), in the order chosen.
+    pub(crate) targets: SmallVec<[(u8, Target); 2]>,
+    /// The chosen modes, ascending (CR 700.2a).
+    pub(crate) modes: SmallVec<[u8; 2]>,
+    /// The announced X (CR 107.3); 0 in E3a.
+    pub(crate) x: u32,
+    /// The player "each player" is at (H8).
+    pub(crate) each: Option<PlayerId>,
+    /// (name store, name): the card names chosen; `None` names a card that
+    /// is not in this game (decided 11).
+    pub(crate) names: SmallVec<[(u8, Option<DefId>); 1]>,
+    /// What the effect knew of each object it moved, as it moved it (CR 608.2h).
+    pub(crate) lki: SmallVec<[(ObjectId, Known); 2]>,
+    /// The cards each seat discarded during this effect, by seat.
+    pub(crate) discarded: SmallVec<[u32; 8]>,
+}
+
+impl EffectCtx {
+    /// The context of `controller`'s `ability` of `source`, nothing chosen.
+    pub(crate) fn new(source: ObjectId, controller: PlayerId, ability: AbilityRef) -> EffectCtx {
+        EffectCtx {
+            source,
+            controller,
+            ability,
+            targets: SmallVec::new(),
+            modes: SmallVec::new(),
+            x: 0,
+            each: None,
+            names: SmallVec::new(),
+            lki: SmallVec::new(),
+            discarded: SmallVec::new(),
+        }
+    }
+}
+
+/// What an effect knows of an object (CR 608.2h): its values now, or its
+/// last known information once it is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Known {
+    pub(crate) power: i32,
+    pub(crate) toughness: i32,
+    pub(crate) controller: PlayerId,
+    pub(crate) owner: PlayerId,
+    pub(crate) card: DefId,
+}
+
+/// One step of an effect. A `path` names the effect node the step is about.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Frame {
+    /// Runs the node at the path.
+    Run(Path),
+    /// "Each player" (H8): the node's child runs for `players[next]`, then
+    /// for the players after, with `each` bound to that player; `outer` is
+    /// the `each` to restore at the end.
+    ForEach {
+        path: Path,
+        players: SmallVec<[PlayerId; 8]>,
+        next: u8,
+        outer: Option<PlayerId>,
+    },
+    /// Asks `who` the yes/no question of the node (H7).
+    Ask {
+        path: Path,
+        who: PlayerId,
+        kind: OptionalKind,
+    },
+    /// After an "if they do" node's action: its `then` (child 1) if `did`,
+    /// else its `otherwise` (child 2).
+    IfDoesThen { path: Path, did: bool },
+    // Tasks 4-9 add: Pick(Pick), Mana {..}, ChooseName {..}, PayUnless {..}, UnlessPaid {..}, Escape(EscapeFrame)
+}
+
+/// What running one frame did. `Asked`: the frame pushed itself back and
+/// handed the task to `decide` (decided 4), so `effect_step` stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Flow {
+    Continue,
+    Asked,
+}
+
+/// The path of child `i` of the node at `path`.
+fn child(path: &Path, i: u8) -> Path {
+    let mut p = path.clone();
+    p.push(i);
+    p
+}
+
+/// The effect node at `path` of `ability`'s effect, if there is one.
+fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p Eff> {
+    let face = pool
+        .get(ability.card)
+        .faces()
+        .get(usize::from(ability.face))?;
+    let spell = face.spell.as_ref().filter(|s| s.slot == ability.slot)?;
+    path.iter().try_fold(&spell.effect, |e, &i| e.child(i))
+}
+
+impl Game {
+    /// Runs the top frame (decided 4). While frames remain the task goes
+    /// back on the task stack, unless the frame asked (the task then went
+    /// with the decision) or the game is over.
+    pub(crate) fn effect_step(&mut self, mut t: EffectTask) {
+        let Some(frame) = t.frames.pop() else {
+            return;
+        };
+        let flow = self.run_frame(&mut t, frame);
+        if flow == Flow::Continue && !t.frames.is_empty() && self.result().is_none() {
+            self.push_task(Task::Effect(t));
+        }
+    }
+
+    /// Runs one popped frame; every frame kind's code returns [`Flow`].
+    fn run_frame(&mut self, t: &mut EffectTask, frame: Frame) -> Flow {
+        match frame {
+            Frame::Run(path) => {
+                // The tree stays in the pool; the copy of the `Arc` lets the
+                // game change while a node is borrowed.
+                let pool = self.runtime().shared_pool();
+                match node(&pool, t.ctx.ability, &path) {
+                    Some(e) => self.run_node(t, &path, e),
+                    None => Flow::Continue,
+                }
+            }
+            Frame::ForEach {
+                path,
+                players,
+                next,
+                outer,
+            } => {
+                match players.get(usize::from(next)).copied() {
+                    Some(p) => {
+                        let body = child(&path, 0);
+                        t.frames.push(Frame::ForEach {
+                            path,
+                            players,
+                            next: next.saturating_add(1),
+                            outer,
+                        });
+                        t.ctx.each = Some(p);
+                        t.frames.push(Frame::Run(body));
+                    }
+                    None => t.ctx.each = outer,
+                }
+                Flow::Continue
+            }
+            // H7: asked even of a player who left; `ask_again` then drops
+            // the step (decided 6), as the old engine asks once too.
+            Frame::Ask { path, who, kind } => {
+                let source = t.ctx.source;
+                let frame = Frame::Ask { path, who, kind };
+                let kind = DecisionKind::Optional { source, kind };
+                self.effect_ask(t, frame, who, kind, cr::RESOLUTION_CHOICE)
+            }
+            Frame::IfDoesThen { path, did } => {
+                t.frames
+                    .push(Frame::Run(child(&path, if did { 1 } else { 2 })));
+                Flow::Continue
+            }
+        }
+    }
+
+    /// Puts `frame` back on top and asks `who` (decided 4): the effect task
+    /// goes with the decision, and nothing is logged or changed.
+    pub(crate) fn effect_ask(
+        &mut self,
+        t: &mut EffectTask,
+        frame: Frame,
+        who: PlayerId,
+        kind: DecisionKind,
+        cr: CrRef,
+    ) -> Flow {
+        t.frames.push(frame);
+        let task = EffectTask {
+            ctx: t.ctx.clone(),
+            frames: std::mem::take(&mut t.frames),
+        };
+        self.decide(who, kind, cr, Task::Effect(task));
+        Flow::Asked
+    }
+
+    /// Runs the effect node `e` at `path` (H2–H4, H7, H8, G6).
+    fn run_node(&mut self, t: &mut EffectTask, path: &Path, e: &Eff) -> Flow {
+        match e {
+            // CR 608.2c: in written order; each child, its questions
+            // included, is done before the next starts.
+            Eff::Seq(effects) => {
+                for i in (0..effects.len()).rev() {
+                    let i = u8::try_from(i).unwrap_or(u8::MAX);
+                    t.frames.push(Frame::Run(child(path, i)));
+                }
+            }
+            // CR 700.2a: the modes chosen as it was cast, in printed order.
+            Eff::Modal { .. } => {
+                for &m in t.ctx.modes.iter().rev() {
+                    t.frames.push(Frame::Run(child(path, m)));
+                }
+            }
+            // CR 608.2d: the controller chooses.
+            Eff::May(_) => t.frames.push(Frame::Ask {
+                path: path.clone(),
+                who: t.ctx.controller,
+                kind: OptionalKind::May,
+            }),
+            Eff::If { cond, .. } => {
+                let branch = if self.condition(&t.ctx, cond) { 0 } else { 1 };
+                t.frames.push(Frame::Run(child(path, branch)));
+            }
+            // CR 118.12: `who` chooses whether to take the action. Every
+            // action of this plan's cards can be taken; Task 4 sends one
+            // that can't straight to `otherwise`, unasked.
+            Eff::IfDoes { who, .. } => {
+                let who = self.player_ref(&t.ctx, who).unwrap_or(t.ctx.controller);
+                t.frames.push(Frame::Ask {
+                    path: path.clone(),
+                    who,
+                    kind: OptionalKind::IfDoes,
+                });
+            }
+            // H8, CR 101.4: the players in the game in turn order from the
+            // active player, fixed now.
+            Eff::ForEachPlayer { players: rel, .. } => {
+                let you = t.ctx.controller;
+                let players = self
+                    .turn_order_from(self.state().turn().active())
+                    .into_iter()
+                    .filter(|p| rel.holds(you, *p))
+                    .collect();
+                t.frames.push(Frame::ForEach {
+                    path: path.clone(),
+                    players,
+                    next: 0,
+                    outer: t.ctx.each,
+                });
+            }
+            // G6: the source is the spell (CR 120.2).
+            Eff::DealDamage { to, amount } => {
+                let amount = self.amount(&t.ctx, amount);
+                let source = t.ctx.source;
+                for target in self.recipients(&t.ctx, to) {
+                    self.deal_damage(source, target, amount);
+                }
+            }
+            Eff::Destroy(set) => {
+                for id in self.set_now(&t.ctx, set) {
+                    if self.state().zone_of(id) == Some(ZoneId::Battlefield) {
+                        self.record_known(&mut t.ctx, id);
+                        self.destroy(id);
+                    }
+                }
+            }
+            Eff::Draw { who, amount } => {
+                let n = self.amount(&t.ctx, amount);
+                if let Some(p) = self.player_ref(&t.ctx, who) {
+                    // CR 121.2: one card at a time.
+                    for _ in 0..n {
+                        self.draw(p);
+                    }
+                }
+            }
+            Eff::GainLife { who, amount } => {
+                let n = self.amount(&t.ctx, amount);
+                if let Some(p) = self.player_ref(&t.ctx, who) {
+                    self.gain_life(p, n);
+                }
+            }
+            Eff::LoseLife { who, amount } => {
+                let n = self.amount(&t.ctx, amount);
+                if let Some(p) = self.player_ref(&t.ctx, who) {
+                    self.lose_life(p, n);
+                }
+            }
+            // Tasks 4 to 9 run these; until then they do nothing.
+            Eff::Unless { .. }
+            | Eff::Exile(_)
+            | Eff::Untap(_)
+            | Eff::Counter(_)
+            | Eff::Move { .. }
+            | Eff::Sacrifice { .. }
+            | Eff::Discard { .. }
+            | Eff::AddMana { .. }
+            | Eff::Search { .. }
+            | Eff::Shuffle(_)
+            | Eff::Scry { .. }
+            | Eff::LookAtTop { .. }
+            | Eff::MoveCards { .. }
+            | Eff::RevealUntil { .. }
+            | Eff::ChooseName { .. }
+            | Eff::WinGame(_)
+            | Eff::Escape(_) => {}
+        }
+        Flow::Continue
+    }
+
+    /// The answer to the question the top frame asked (H7). The frames that
+    /// come next go on with the change the answer makes (decided 4).
+    pub(crate) fn effect_answer(
+        &mut self,
+        mut t: EffectTask,
+        decision: PendingDecision,
+        option: usize,
+    ) {
+        match (t.frames.pop(), decision.kind) {
+            (Some(Frame::Ask { path, kind, .. }), DecisionKind::Optional { .. }) => {
+                let yes = option == 1;
+                let effect = child(&path, 0);
+                match kind {
+                    OptionalKind::May => {
+                        if yes {
+                            t.frames.push(Frame::Run(effect));
+                        }
+                    }
+                    // The action first, then `then` or `otherwise`.
+                    OptionalKind::IfDoes => {
+                        t.frames.push(Frame::IfDoesThen { path, did: yes });
+                        if yes {
+                            t.frames.push(Frame::Run(effect));
+                        }
+                    }
+                    // CR 118.12a: not paid, the effect happens. Paying is
+                    // Task 7's frame (no Unless asks before it).
+                    OptionalKind::PayUnless => {
+                        if !yes {
+                            t.frames.push(Frame::Run(effect));
+                        }
+                    }
+                }
+            }
+            (frame, kind) => unreachable!("effect frame {frame:?} answered with {kind:?}"),
+        }
+        if !t.frames.is_empty() {
+            self.push_task(Task::Effect(t));
+        }
+    }
+
+    /// Decided 6 (KD-3): the player the top frame asked left the game, so
+    /// that step is dropped and the effect goes on (CR 800.4a, CR 608.2c).
+    /// A player who left doesn't pay a cost they were asked to choose
+    /// whether to pay (CR 800.4f), so the "unless" effect happens (CR
+    /// 118.12a).
+    pub(crate) fn skip_effect_step(&mut self, mut t: EffectTask) {
+        if let Some(Frame::Ask {
+            path,
+            kind: OptionalKind::PayUnless,
+            ..
+        }) = t.frames.pop()
+        {
+            t.frames.push(Frame::Run(child(&path, 0)));
+        }
+        if !t.frames.is_empty() && self.result().is_none() {
+            self.push_task(Task::Effect(t));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use smallvec::smallvec;
+
+    use super::{EffectCtx, EffectTask, Frame};
+    use crate::card::{AbilityRef, AbilitySlot};
+    use crate::decision::{DecisionKind, OptionalKind};
+    use crate::engine::Task;
+    use crate::events::Event;
+    use crate::game::Game;
+    use crate::ids::{DefId, ObjectId, PlayerId};
+    use crate::state::{GameObject, PlayerState, Step, ZoneId};
+    use crate::testing::{
+        BOLT, FOREST, ISLAND, MOUNTAIN, MURDER, SWAMP, WALL, cast, choose, def, extra, extra_def,
+        main_phase_in, pass_until, pass_until_resolved, put, zone_names,
+    };
+
+    const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
+
+    /// The events from the first `Resolved` of `card` on.
+    fn from_resolved(g: &Game, card: DefId) -> &[Event] {
+        let at = g
+            .events()
+            .iter()
+            .position(|e| matches!(e, Event::Resolved { card: c, .. } if *c == card));
+        &g.events()[at.unwrap_or_else(|| panic!("{card:?} did not resolve: {:?}", g.events()))..]
+    }
+
+    fn hand(g: &Game, p: PlayerId) -> usize {
+        g.state().zone(ZoneId::Hand(p)).len()
+    }
+
+    fn library(g: &Game, p: PlayerId) -> Vec<ObjectId> {
+        g.state().zone(ZoneId::Library(p)).to_vec()
+    }
+
+    fn life(g: &Game, p: PlayerId) -> i64 {
+        g.state().player(p).map_or(0, PlayerState::life)
+    }
+
+    fn pending_tag(g: &Game) -> Option<(&'static str, PlayerId)> {
+        g.pending().map(|d| (d.kind.tag(), d.player))
+    }
+
+    /// `players` players with 20 Murders each; P1 casts the test-only card
+    /// `name` with `land` in play, and everyone passes until it resolves.
+    fn resolve(players: usize, name: &str, land: DefId) -> Game {
+        let mut g = main_phase_in(extra(), players, vec![MURDER; 20]);
+        put(&mut g, extra_def(name), P1, ZoneId::Hand(P1));
+        put(&mut g, land, P1, ZoneId::Battlefield);
+        cast(&mut g, name, &[]);
+        pass_until_resolved(&mut g);
+        g
+    }
+
+    /// Checks that the pending decision asks the same when asked again
+    /// (Q55), then applies the option with this label.
+    fn answer(g: &mut Game, label: &str) {
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        choose(g, label);
+    }
+
+    #[test] // CR 608.2c, CR 121.2, CR 119.3, CR 608.2n
+    fn sign_makes_its_target_draw_then_lose_life() {
+        let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+        let sign = def("Test Sign");
+        put(&mut g, sign, P1, ZoneId::Hand(P1));
+        for _ in 0..2 {
+            put(&mut g, SWAMP, P1, ZoneId::Battlefield);
+        }
+        let before = hand(&g, P2);
+        cast(&mut g, "Test Sign", &["Target P2"]);
+        pass_until_resolved(&mut g);
+        assert_eq!((hand(&g, P2), life(&g, P2)), (before + 2, 18));
+        let drew = |e: &Event| matches!(e, Event::Drew { player: P2, .. });
+        let events = from_resolved(&g, sign);
+        assert!(
+            matches!(
+                events,
+                [
+                    Event::Resolved { .. },
+                    Event::ZoneChange {
+                        from: ZoneId::Library(P2),
+                        to: ZoneId::Hand(P2),
+                        ..
+                    },
+                    d1,
+                    Event::ZoneChange {
+                        from: ZoneId::Library(P2),
+                        to: ZoneId::Hand(P2),
+                        ..
+                    },
+                    d2,
+                    Event::LifeLost {
+                        player: P2,
+                        amount: 2
+                    },
+                    Event::ZoneChange {
+                        from: ZoneId::Stack,
+                        to: ZoneId::Graveyard(P1),
+                        ..
+                    },
+                ] if drew(d1) && drew(d2)
+            ),
+            "{events:?}"
+        );
+    }
+
+    #[test] // CR 608.2d
+    fn may_asks_the_controller_and_yes_runs_it() {
+        let maybe = extra_def("Test Maybe");
+        for (label, drawn) in [("Yes", 1), ("No", 0)] {
+            let mut g = resolve(2, "Test Maybe", ISLAND);
+            let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+            let DecisionKind::Optional { source, kind } = d.kind else {
+                panic!("{d:?}");
+            };
+            assert_eq!(kind, OptionalKind::May);
+            assert_eq!(g.state().object(source).map(GameObject::card), Some(maybe));
+            assert_eq!((d.player, d.cr.to_string()), (P1, "608.2d".to_owned()));
+            assert_eq!(g.option_labels(), ["No", "Yes"]);
+            let before = hand(&g, P1);
+            answer(&mut g, label);
+            assert_eq!(hand(&g, P1), before + drawn, "{label}");
+            assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Maybe"]);
+            assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+        }
+    }
+
+    #[test] // CR 608.2d, CR 118.12
+    fn if_does_runs_then_after_the_action() {
+        let offer = extra_def("Test Offer");
+        let mut g = resolve(2, "Test Offer", SWAMP);
+        assert!(matches!(
+            g.pending().map(|d| &d.kind),
+            Some(DecisionKind::Optional {
+                kind: OptionalKind::IfDoes,
+                ..
+            })
+        ));
+        assert_eq!(g.option_labels(), ["No", "Yes"]);
+        let before = hand(&g, P1);
+        answer(&mut g, "Yes");
+        assert_eq!((hand(&g, P1), life(&g, P1)), (before + 2, 18));
+        let events = from_resolved(&g, offer);
+        let lost = events.iter().position(|e| {
+            matches!(
+                e,
+                Event::LifeLost {
+                    player: P1,
+                    amount: 2
+                }
+            )
+        });
+        let drew = events
+            .iter()
+            .position(|e| matches!(e, Event::Drew { player: P1, .. }));
+        assert!(lost.is_some() && lost < drew, "{events:?}");
+
+        let mut g = resolve(2, "Test Offer", SWAMP);
+        let before = hand(&g, P1);
+        answer(&mut g, "No");
+        assert_eq!((hand(&g, P1), life(&g, P1)), (before, 20));
+        assert!(
+            !from_resolved(&g, offer)
+                .iter()
+                .any(|e| matches!(e, Event::LifeLost { .. } | Event::Drew { .. }))
+        );
+    }
+
+    #[test] // CR 101.4, H8
+    fn for_each_player_goes_in_turn_order_from_the_active_player() {
+        let round = extra_def("Test Round");
+        let mut g = main_phase_in(extra(), 3, vec![MURDER; 20]);
+        pass_until(&mut g, |g| {
+            let turn = g.state().turn();
+            turn.number() == 2
+                && turn.step() == Step::PrecombatMain
+                && pending_tag(g) == Some(("Priority", P2))
+        });
+        put(&mut g, round, P2, ZoneId::Hand(P2));
+        put(&mut g, FOREST, P2, ZoneId::Battlefield);
+        cast(&mut g, "Test Round", &[]);
+        pass_until_resolved(&mut g);
+        let drew: Vec<PlayerId> = from_resolved(&g, round)
+            .iter()
+            .filter_map(|e| match e {
+                Event::Drew { player, .. } => Some(*player),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drew, [P2, P3, P1]);
+    }
+
+    #[test] // Q55, decided 4, CR 800.4a
+    fn an_effect_question_is_asked_again_after_another_player_concedes() {
+        let mut g = main_phase_in(extra(), 3, vec![MURDER; 20]);
+        put(&mut g, extra_def("Test Maybe"), P1, ZoneId::Hand(P1));
+        put(&mut g, ISLAND, P1, ZoneId::Battlefield);
+        answer(&mut g, "Cast Test Maybe");
+        answer(&mut g, "Pay with Test Island");
+        for _ in 0..3 {
+            answer(&mut g, "Pass");
+        }
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let asked = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert!(matches!(asked.kind, DecisionKind::Optional { .. }));
+        let (cards, deck) = (hand(&g, P1), library(&g, P1));
+        assert!(g.concede(P3));
+        let again = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (again.player, &again.kind, again.cr),
+            (asked.player, &asked.kind, asked.cr)
+        );
+        assert!(again.id.0 > asked.id.0);
+        assert_eq!((hand(&g, P1), library(&g, P1)), (cards, deck));
+        answer(&mut g, "Yes");
+        assert_eq!(hand(&g, P1), cards + 1);
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // decided 6, CR 800.4a
+    fn a_controller_who_leaves_at_a_may_ends_the_effect() {
+        let maybe = extra_def("Test Maybe");
+        let mut g = resolve(3, "Test Maybe", ISLAND);
+        assert_eq!(pending_tag(&g), Some(("Optional", P1)));
+        assert!(g.concede(P1));
+        assert_eq!(pending_tag(&g), Some(("Priority", P2)));
+        assert!(g.state().objects().all(|(_, o)| o.owner() != P1));
+        assert!(g.state().stack().is_empty());
+        assert!(
+            !from_resolved(&g, maybe)
+                .iter()
+                .any(|e| matches!(e, Event::Drew { .. }))
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // decided 6, CR 800.4f, CR 118.12a
+    fn skipping_a_step_drops_the_asking_frame_and_an_unpaid_cost_lets_the_effect_happen() {
+        let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+        let source = g.state().zone(ZoneId::Library(P1))[0];
+        let ability = AbilityRef {
+            card: BOLT,
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        let task = |frames: Vec<Frame>| EffectTask {
+            ctx: EffectCtx::new(source, P1, ability),
+            frames: frames.into_iter().collect(),
+        };
+        let ask = |kind| Frame::Ask {
+            path: smallvec![1],
+            who: P2,
+            kind,
+        };
+        let top_frames = |g: &mut Game| match g.state_mut().procedure_mut().pop_task() {
+            Some(Task::Effect(t)) => Some(t.frames.into_vec()),
+            _ => None,
+        };
+        // Not asked whether to pay, they don't pay: the effect (child 0) runs.
+        g.skip_effect_step(task(vec![ask(OptionalKind::PayUnless)]));
+        assert_eq!(top_frames(&mut g), Some(vec![Frame::Run(smallvec![1, 0])]));
+        // Another question is dropped, and the frames under it go on.
+        g.skip_effect_step(task(vec![Frame::Run(smallvec![2]), ask(OptionalKind::May)]));
+        assert_eq!(top_frames(&mut g), Some(vec![Frame::Run(smallvec![2])]));
+        // With nothing left, no effect task goes back.
+        g.skip_effect_step(task(vec![ask(OptionalKind::IfDoes)]));
+        assert_eq!(top_frames(&mut g), None);
+    }
+
+    #[test] // G6, CR 120.3a, Q55
+    fn damage_logs_damage_before_life_lost() {
+        let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        cast(&mut g, "Test Bolt", &["Target P2"]);
+        pass_until_resolved(&mut g);
+        let events = from_resolved(&g, BOLT);
+        let at = events
+            .iter()
+            .position(|e| matches!(e, Event::Damage { amount: 3, .. }))
+            .unwrap_or_else(|| panic!("no damage: {events:?}"));
+        assert!(
+            matches!(
+                events.get(at + 1),
+                Some(Event::LifeLost {
+                    player: P2,
+                    amount: 3
+                })
+            ),
+            "{events:?}"
+        );
+    }
+
+    #[test] // G7, CR 704.5g, CR 701.8a, Q55
+    fn state_based_actions_log_destroyed_before_the_zone_change() {
+        let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+        let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        g.state_mut().add_damage(wall, 4);
+        g.sba();
+        let events = g.events();
+        let at = events
+            .iter()
+            .position(|e| matches!(e, Event::Destroyed { object } if *object == wall))
+            .unwrap_or_else(|| panic!("not destroyed: {events:?}"));
+        assert!(
+            matches!(
+                events.get(at + 1),
+                Some(Event::ZoneChange { old, to: ZoneId::Graveyard(P2), .. }) if *old == wall
+            ),
+            "{events:?}"
+        );
+    }
+}

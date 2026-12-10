@@ -58,6 +58,18 @@ pub enum ManaStep {
     Spend(ManaType),
 }
 
+/// What a yes/no question while an effect resolves is about (CR 608.2d).
+/// Option 0 declines: "No", or "Don't pay".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OptionalKind {
+    /// "You may …".
+    May,
+    /// "[Player] may [action]. If they do, …": whether to take the action.
+    IfDoes,
+    /// "… unless [player] pays [cost]" (CR 118.12a): whether to pay.
+    PayUnless,
+}
+
 /// What is being decided, with the legal options.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DecisionKind {
@@ -93,6 +105,12 @@ pub enum DecisionKind {
         spell: ObjectId,
         steps: Vec<ManaStep>,
     },
+    /// CR 608.2d: a yes/no choice while `source`'s effect resolves; option
+    /// 0 declines, option 1 accepts.
+    Optional {
+        source: ObjectId,
+        kind: OptionalKind,
+    },
 }
 
 impl DecisionKind {
@@ -106,6 +124,7 @@ impl DecisionKind {
             DecisionKind::ChooseTarget { .. } => "ChooseTarget",
             DecisionKind::PayMana { .. } => "PayMana",
             DecisionKind::ManaStep { .. } => "ManaStep",
+            DecisionKind::Optional { .. } => "Optional",
         }
     }
 }
@@ -132,14 +151,17 @@ impl PendingDecision {
             // The last option pays by hand.
             DecisionKind::PayMana { plans, .. } => plans.len() + 1,
             DecisionKind::ManaStep { steps, .. } => steps.len(),
+            DecisionKind::Optional { .. } => 2,
         }
     }
 
-    /// Whether option 0 declines: keeping a hand, passing priority, or
-    /// choosing no more targets.
+    /// Whether option 0 declines: keeping a hand, passing priority, choosing
+    /// no more targets, or saying no.
     pub fn has_decline(&self) -> bool {
         match &self.kind {
-            DecisionKind::Mulligan { .. } | DecisionKind::Priority { .. } => true,
+            DecisionKind::Mulligan { .. }
+            | DecisionKind::Priority { .. }
+            | DecisionKind::Optional { .. } => true,
             DecisionKind::ChooseTarget { targets, .. } => targets.first() == Some(&None),
             DecisionKind::BottomCard { .. }
             | DecisionKind::Discard { .. }
@@ -263,6 +285,15 @@ mod tests {
                 "ManaStep",
                 1,
                 false,
+            ),
+            (
+                DecisionKind::Optional {
+                    source: id,
+                    kind: OptionalKind::PayUnless,
+                },
+                "Optional",
+                2,
+                true,
             ),
         ];
         for (kind, tag, count, decline) in cases {

@@ -27,7 +27,7 @@ pub use card::{
     Layout, ManaAbilityDef, ManaBag, ManaType, Unsupported,
 };
 pub use decision::{
-    Action, Choice, ChoiceError, DecisionKind, ManaStep, PaymentPlan, PendingDecision,
+    Action, Choice, ChoiceError, DecisionKind, ManaStep, OptionalKind, PaymentPlan, PendingDecision,
 };
 pub use events::Event;
 pub use game::Game;

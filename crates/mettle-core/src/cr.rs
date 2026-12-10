@@ -14,6 +14,8 @@ pub(crate) const TARGETS: CrRef = CrRef::from_parts(601, Some(2), Some('c'));
 pub(crate) const PAY_MANA: CrRef = CrRef::from_parts(601, Some(2), Some('h'));
 /// CR 601.2g: activating mana abilities while paying by hand.
 pub(crate) const MANA_STEP: CrRef = CrRef::from_parts(601, Some(2), Some('g'));
+/// CR 608.2d: a choice an effect offers while it resolves.
+pub(crate) const RESOLUTION_CHOICE: CrRef = CrRef::from_parts(608, Some(2), Some('d'));
 
 #[cfg(test)]
 mod tests {
@@ -28,6 +30,7 @@ mod tests {
             (TARGETS, "601.2c"),
             (PAY_MANA, "601.2h"),
             (MANA_STEP, "601.2g"),
+            (RESOLUTION_CHOICE, "608.2d"),
         ] {
             assert_eq!(text.parse::<CrRef>().ok(), Some(c));
             assert_eq!(c.to_string(), text);

@@ -1,5 +1,6 @@
 //! Test fixtures: the six synthetic lands and the E2 spells (the old engine's
-//! `test_set`), the E3a pool (`e3`, decided 2), ways to reach a game position
+//! `test_set`), the E3a pool (`e3`, decided 2) and the same with test-only
+//! cards after it (`extra`), ways to reach a game position
 //! (`main_phase`, `put`), and ways to play by option label (`choose`, `cast`,
 //! `pass_until_resolved`, `pass_until`, `zone_names`).
 
@@ -307,16 +308,56 @@ pub(crate) fn def(name: &str) -> DefId {
         .unwrap_or_else(|| panic!("no {name:?} in the E3a pool"))
 }
 
-/// Test-only cards after the E3a pool's; Tasks 3 to 9 add theirs here.
+/// Test-only cards after the E3a pool's, in the synthetic YAML's form; Tasks
+/// 3 to 9 add theirs here. Not in the parity pool.
+const TEST_ONLY_YAML: &str = r#"
+- name: Test Maybe
+  cost: "{U}"
+  types: Instant
+  abilities:
+    - spell:
+        effect: { may: { draw: { who: you, amount: 1 } } }
+
+- name: Test Offer
+  cost: "{B}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          if_does:
+            who: you
+            action: { lose_life: { who: you, amount: 2 } }
+            then: { draw: { who: you, amount: 2 } }
+
+- name: Test Round
+  cost: "{G}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect: { for_each_player: { players: any, effect: { draw: { who: each, amount: 1 } } } }
+"#;
+
 fn test_only_cards() -> Vec<CardInput> {
-    Vec::new()
+    let cards = parse_synthetic(TEST_ONLY_YAML, "testing.rs").unwrap_or_else(|e| panic!("{e}"));
+    cards.iter().map(synthetic_input).collect()
 }
 
-/// [`e3`]'s cards, then the test-only cards (after the last E3a DefId).
+/// [`e3`]'s cards, then the test-only cards (after the last E3a DefId), built once.
 pub(crate) fn extra() -> Arc<CardPool> {
-    let mut inputs = e3_inputs();
-    inputs.extend(test_only_cards());
-    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let mut inputs = e3_inputs();
+        inputs.extend(test_only_cards());
+        Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// The DefId of `name` in [`extra`]; panics if absent.
+pub(crate) fn extra_def(name: &str) -> DefId {
+    extra()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the extra pool"))
 }
 
 /// A setup with the default rules, logging on, no limits and seed 7.

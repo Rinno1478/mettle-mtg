@@ -3,7 +3,7 @@
 
 use mettle_types::CardType;
 
-use crate::card::filter::{Filter, Rel, TargetKind, TargetSpec};
+use crate::card::filter::{TargetKind, TargetSpec};
 use crate::card::type_bit;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
@@ -39,19 +39,13 @@ impl Game {
     /// The one judge of a target, used when choosing and when resolving
     /// (CR 608.2b). A player must be in the game and stand in the slot's
     /// relation to `you`, the spell's controller (CR 109.5); an object must
-    /// be the same object (CR 400.7), on the battlefield, with one of the
-    /// card types the slot asks for. Hexproof (CR 702.11b) is plan E4.
+    /// be the same object (CR 400.7), on the battlefield, and match the
+    /// slot's filter by the one filter judge (decided 19). Hexproof (CR
+    /// 702.11b) is plan E4.
     pub(crate) fn target_ok(&self, spec: &TargetSpec, target: Target, you: PlayerId) -> bool {
         match (&spec.kind, target) {
             (TargetKind::Any, Target::Player(p)) => self.in_game(p),
-            (TargetKind::Player(rel), Target::Player(p)) => {
-                self.in_game(p)
-                    && match rel {
-                        Rel::Any => true,
-                        Rel::You => p == you,
-                        Rel::Opponent => p != you,
-                    }
-            }
+            (TargetKind::Player(rel), Target::Player(p)) => self.in_game(p) && rel.holds(you, p),
             // CR 115.4: a creature, planeswalker or battle.
             (TargetKind::Any, Target::Object(id)) => self.permanent_with_type(
                 id,
@@ -59,18 +53,15 @@ impl Game {
                     | type_bit(CardType::Planeswalker)
                     | type_bit(CardType::Battle),
             ),
-            (TargetKind::Object(f), Target::Object(id)) => self.permanent_matches(f, id),
+            (TargetKind::Object(f), Target::Object(id)) => {
+                self.state().zone_of(id) == Some(ZoneId::Battlefield)
+                    && self.matches(f, id, you, None)
+            }
             // A spell (CR 115.1) is judged from Task 6 on.
             (TargetKind::Spell(_), _)
             | (TargetKind::Player(_), Target::Object(_))
             | (TargetKind::Object(_), Target::Player(_)) => false,
         }
-    }
-
-    /// E2's judge of a permanent target: the filter's card types only. Task
-    /// 3's `matches` judges the whole filter.
-    fn permanent_matches(&self, f: &Filter, id: ObjectId) -> bool {
-        self.permanent_with_type(id, if f.types == 0 { u16::MAX } else { f.types })
     }
 
     /// `id` is on the battlefield with one of the card types in `types`.
@@ -141,6 +132,27 @@ mod tests {
         assert_eq!(players(Rel::Any), vec![Player(P1), Player(P2), Player(P3)]);
         assert_eq!(players(Rel::You), vec![Player(P2)]);
         assert_eq!(players(Rel::Opponent), vec![Player(P1), Player(P3)]);
+    }
+
+    #[test] // decided 19, CR 109.5: the one filter judge, the whole filter
+    fn an_object_slot_judges_its_whole_filter() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let theirs = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        put(&mut g, WALL, P1, ZoneId::Battlefield);
+        let opponents = spec(TargetKind::Object(Filter {
+            types: type_bit(CardType::Creature),
+            controller: Some(Rel::Opponent),
+            ..Filter::default()
+        }));
+        assert_eq!(
+            g.legal_targets(&opponents, P1, None),
+            vec![Target::Object(theirs)]
+        );
+        let lands = spec(TargetKind::Object(Filter {
+            types: type_bit(CardType::Land),
+            ..Filter::default()
+        }));
+        assert!(g.legal_targets(&lands, P1, None).is_empty());
     }
 
     #[test] // H14: Task 6 gives a spell slot its candidates

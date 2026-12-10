@@ -3,7 +3,7 @@
 //! from the old engine they are the old engine's texts.
 
 use crate::card::{ManaBag, ManaType};
-use crate::decision::{Action, DecisionKind, ManaStep, PendingDecision};
+use crate::decision::{Action, DecisionKind, ManaStep, OptionalKind, PendingDecision};
 use crate::game::Game;
 use crate::ids::ObjectId;
 use crate::state::{Target, ZoneId};
@@ -89,6 +89,14 @@ impl Game {
                 }
                 ManaStep::Spend(m) => format!("Spend {}", m.symbol()),
             },
+            // H16: option 0 declines.
+            DecisionKind::Optional { kind, .. } => match (kind, i) {
+                (OptionalKind::May | OptionalKind::IfDoes, 0) => "No",
+                (OptionalKind::May | OptionalKind::IfDoes, _) => "Yes",
+                (OptionalKind::PayUnless, 0) => "Don't pay",
+                (OptionalKind::PayUnless, _) => "Pay",
+            }
+            .to_owned(),
         }
     }
 
@@ -223,6 +231,26 @@ mod tests {
         );
         assert_eq!(g.option_label(1).as_deref(), Some("Play Test Wastes"));
         assert_eq!(g.option_label(4), None);
+    }
+
+    #[test] // H16, CR 608.2d
+    fn optional_labels_decline_first() {
+        let mut g = Game::setup(lands(), &setup(vec![vec![WASTES; 2]; 2], None))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let source = drawn(&mut g, P1);
+        for (kind, labels) in [
+            (OptionalKind::May, ["No", "Yes"]),
+            (OptionalKind::IfDoes, ["No", "Yes"]),
+            (OptionalKind::PayUnless, ["Don't pay", "Pay"]),
+        ] {
+            g.decide(
+                P1,
+                DecisionKind::Optional { source, kind },
+                cr::RESOLUTION_CHOICE,
+                Task::BeginTurn,
+            );
+            assert_eq!(g.option_labels(), labels, "{kind:?}");
+        }
     }
 
     #[test]

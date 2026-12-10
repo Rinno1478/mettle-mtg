@@ -51,7 +51,7 @@ pub enum DecisionDetail {
     ManaStep {
         steps: Vec<StepSnapshot>,
     },
-    /// A kind mettle-core does not have yet (the tag says which).
+    /// A kind whose details are not compared yet (the tag says which).
     Other,
 }
 
@@ -262,6 +262,9 @@ impl DecisionSnapshot {
                     })
                     .collect(),
             },
+            // The tag, labels and rule tell it apart; plan E3a Task 11
+            // snapshots the effect decisions' details.
+            K::Optional { .. } => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
             id: d.id.0,

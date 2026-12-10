@@ -47,15 +47,26 @@ impl<'g> Chars<'g> {
         self.def.has_type(t)
     }
 
+    /// The card types; bit i is `CardType::ALL[i]`.
+    pub(crate) fn types(&self) -> u16 {
+        self.def.types
+    }
+
+    /// The supertypes; bit i is `Supertype::ALL[i]`.
+    pub(crate) fn supertypes(&self) -> u8 {
+        self.def.supertypes
+    }
+
+    /// Whether it has the subtype with this id of the pool's subtype table.
+    pub(crate) fn has_subtype(&self, subtype: u32) -> bool {
+        self.def.subtypes.binary_search(&subtype).is_ok()
+    }
+
     /// The mana cost to pay, if the face has one (CR 202.1a).
     pub(crate) fn cost(&self) -> Option<CostReq> {
         self.def.cost
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by plan E4: combat damage (CR 510.1a)")
-    )]
     pub(crate) fn power(&self) -> Option<i32> {
         self.def.power
     }

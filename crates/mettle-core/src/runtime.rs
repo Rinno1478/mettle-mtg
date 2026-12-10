@@ -54,6 +54,12 @@ impl Runtime {
         &self.pool
     }
 
+    /// The pool itself, shared: code that changes the game while it reads a
+    /// definition (an effect walking its tree) holds this copy.
+    pub(crate) fn shared_pool(&self) -> Arc<CardPool> {
+        Arc::clone(&self.pool)
+    }
+
     pub(crate) fn cards(&self) -> &GameCards {
         &self.cards
     }
