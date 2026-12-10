@@ -133,6 +133,18 @@ impl GameState {
         self.stack.top()
     }
 
+    /// Q50: drops the stack item of `object` when the stack zone no longer
+    /// holds the object (a resolution that finds its object gone).
+    pub(crate) fn forget_stack_item(&mut self, object: ObjectId) -> Option<StackItem> {
+        self.stack.forget(object)
+    }
+
+    /// The stack part, for tests that need an item without its object.
+    #[cfg(test)]
+    pub(crate) fn stack_part_mut(&mut self) -> &mut Stack {
+        &mut self.stack
+    }
+
     pub(crate) fn stack_item_mut(&mut self, object: ObjectId) -> Option<&mut StackItem> {
         self.stack.item_mut(object)
     }

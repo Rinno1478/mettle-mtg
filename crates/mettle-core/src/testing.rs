@@ -172,6 +172,11 @@ pub(crate) const RENEWAL: DefId = DefId(12);
 
 /// The 13 E2 cards: the six lands, Test Wall, and six spells (DefId 0 to 12).
 pub(crate) fn spells() -> Arc<CardPool> {
+    spells_with(Vec::new())
+}
+
+/// The 13 E2 cards, then `extra` inputs (DefId 13 on): test-only cards.
+pub(crate) fn spells_with(extra: Vec<CardInput>) -> Arc<CardPool> {
     let mut inputs: Vec<CardInput> = vec![
         land("Test Plains", "Basic Land — Plains", Vec::new()),
         land("Test Island", "Basic Land — Island", Vec::new()),
@@ -197,6 +202,7 @@ pub(crate) fn spells() -> Arc<CardPool> {
     ] {
         inputs.push(card(name, cost, types, None, vec![ability]));
     }
+    inputs.extend(extra);
     Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
 }
 
@@ -222,9 +228,14 @@ pub(crate) fn mixed(n: u32) -> Vec<DefId> {
 /// P1 first with `players` copies of `deck`; everyone keeps; runs to P1's
 /// first priority in turn 1's precombat main phase.
 pub(crate) fn main_phase(players: usize, deck: Vec<DefId>) -> Game {
+    main_phase_in(spells(), players, deck)
+}
+
+/// [`main_phase`] with a pool of the caller's (see [`spells_with`]).
+pub(crate) fn main_phase_in(pool: Arc<CardPool>, players: usize, deck: Vec<DefId>) -> Game {
     let p1 = PlayerId(0);
-    let mut g = Game::new(spells(), &setup(vec![deck; players], Some(p1)))
-        .unwrap_or_else(|e| panic!("{e}"));
+    let mut g =
+        Game::new(pool, &setup(vec![deck; players], Some(p1))).unwrap_or_else(|e| panic!("{e}"));
     let there = |g: &Game| {
         let turn = g.state().turn();
         turn.number() == 1

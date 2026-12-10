@@ -57,6 +57,10 @@ pub(crate) enum Task {
     /// rule that a procedure changes nothing before it asks.
     #[cfg(test)]
     TestBumpThenAsk,
+    /// Test only: logs an event, then asks. It breaks the rule that asking
+    /// records nothing.
+    #[cfg(test)]
+    TestLogThenAsk,
 }
 
 /// `caster` is casting `spell` (already on the stack, CR 601.2a); `stage` is
@@ -116,6 +120,8 @@ impl Game {
                 Task::Resolve => self.resolve_top(),
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
+                #[cfg(test)]
+                Task::TestLogThenAsk => self.test_log_then_ask(),
             }
         }
     }
@@ -137,7 +143,7 @@ impl Game {
             Task::Cast(t) => self.cast_answer(*t, decision, option),
             Task::ManualPay(t) => self.manual_pay_answer(*t, decision, option),
             #[cfg(test)]
-            Task::TestBumpThenAsk => {}
+            Task::TestBumpThenAsk | Task::TestLogThenAsk => {}
             Task::OpeningHands
             | Task::MulliganRound
             | Task::BeginTurn

@@ -30,7 +30,8 @@ pub(crate) enum Refusal {
     NotALand,
     /// CR 305.1, CR 305.9: a land is played, never cast.
     IsALand,
-    /// CR 712.11: a spell is cast front face up (another face is plan E3).
+    /// CR 712.11: a spell is cast front face up (another face comes with
+    /// multi-face layouts, after the switch).
     Face,
     /// CR 601.2c: target slot `slot` has no legal target.
     NoLegalTarget { slot: u8 },
@@ -47,8 +48,11 @@ pub(crate) enum Refusal {
 
 impl Game {
     /// Every reason `p` may not take `action` now; empty when they may
-    /// (design §5.4). Cheap checks come first; a cast's payability, the
-    /// costly one, is checked only when nothing else refused it.
+    /// (design §5.4), so the result alone says whether the action is legal.
+    /// All the independent reasons are returned together. A card that is not
+    /// in the hand, is a land or has no mana cost is refused for that reason
+    /// alone. Whether a cast can be paid is the costly check, made only when
+    /// nothing else refused it.
     pub(crate) fn check_action(&self, p: PlayerId, action: &Action) -> Vec<Refusal> {
         let mut refusals = Vec::new();
         if self.state().turn().priority() != Some(p) {

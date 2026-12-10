@@ -36,6 +36,10 @@ impl Game {
             refusals.push(Refusal::IsALand);
             return;
         }
+        let Some(cost) = c.cost() else {
+            refusals.push(Refusal::NoManaCost);
+            return;
+        };
         if face != 0 {
             refusals.push(Refusal::Face);
         }
@@ -54,10 +58,6 @@ impl Game {
                 refusals.push(Refusal::NoLegalTarget { slot });
             }
         }
-        let Some(cost) = c.cost() else {
-            refusals.push(Refusal::NoManaCost);
-            return;
-        };
         // The costly check last, and only if nothing else refused the cast.
         if refusals.is_empty() && !payable(&cost, &self.pool_of(p), &self.mana_sources(p)) {
             refusals.push(Refusal::CannotPay);
@@ -120,8 +120,7 @@ impl Game {
                 if targets.is_empty() {
                     // Only a concession leaves a required slot with no
                     // candidate (castability guaranteed one).
-                    let from = item.cast().from();
-                    return self.rewind_cast(t, from);
+                    return self.rewind_cast(t.spell, t.caster);
                 }
                 self.decide(
                     t.caster,
@@ -135,8 +134,12 @@ impl Game {
                 );
             }
             CastStage::Pay => {
-                // CR 601.2f: the total cost is the mana cost.
-                let req = self.mana_cost(t.spell);
+                // CR 601.2f: the total cost is the mana cost. A spell with none
+                // can't be cast (CR 118.6): castability refuses it, so this is
+                // out of reach; the cast is reversed all the same.
+                let Some(req) = self.mana_cost(t.spell) else {
+                    return self.rewind_cast(t.spell, t.caster);
+                };
                 if req.is_paid() {
                     return self.push_task(Task::Cast(CastTask {
                         stage: CastStage::Done,
@@ -195,7 +198,10 @@ impl Game {
                     Some(plan) => self.pay_with_plan(t.caster, plan),
                     // The last option: pay by hand (CR 601.2g).
                     None => {
-                        let remaining = self.mana_cost(t.spell);
+                        // The plans were made from this spell's mana cost.
+                        let Some(remaining) = self.mana_cost(t.spell) else {
+                            return self.rewind_cast(t.spell, t.caster);
+                        };
                         self.push_task(Task::ManualPay(ManualPayTask {
                             spell: t.spell,
                             payer: t.caster,
@@ -209,6 +215,11 @@ impl Game {
     }
 
     /// The next step of paying by hand, until nothing remains (CR 601.2g).
+    ///
+    /// A player in the game who has no step left can't pay what remains: the
+    /// cast is reversed (KD-2, CR 733.1). The mana already spent does not come
+    /// back. Out of reach: "Pay manually" is offered only when the cost is
+    /// payable, and every step taken keeps it so.
     pub(crate) fn manual_pay_step(&mut self, t: ManualPayTask) {
         if t.remaining.is_paid() {
             return;
@@ -218,10 +229,9 @@ impl Game {
         // the departed payer an empty ManaStep and `concede` discards the ask.
         // Asking too keeps decision ids equal (CR 800.4a).
         let steps = self.manual_steps(t.payer, &t.remaining);
-        debug_assert!(
-            !steps.is_empty() || !self.in_game(t.payer),
-            "a payable cost has a next step"
-        );
+        if steps.is_empty() && self.in_game(t.payer) {
+            return self.rewind_cast(t.spell, t.payer);
+        }
         self.decide(
             t.payer,
             DecisionKind::ManaStep {
@@ -264,23 +274,31 @@ impl Game {
     }
 
     /// KD-2, CR 733.1: a cast that can't be completed is reversed: the spell
-    /// returns to the top of `from`, the zone it was cast from, and the
-    /// procedure ends. Targets come before payment in E2, so nothing was
-    /// paid yet.
-    fn rewind_cast(&mut self, t: CastTask, from: ZoneId) {
-        self.move_object(MoveRequest::new(t.spell, from));
+    /// returns to the top of the zone it was cast from, and the procedure
+    /// ends. Mana already spent stays spent (it is paid in the last stage, so
+    /// only a manual payment under way has spent any).
+    fn rewind_cast(&mut self, spell: ObjectId, caster: PlayerId) {
+        // The spell left the stack: its caster left the game (CR 800.4a).
+        let Some(from) = self
+            .state()
+            .stack()
+            .iter()
+            .find(|i| i.object() == spell)
+            .map(|i| i.cast().from())
+        else {
+            return;
+        };
+        self.move_object(MoveRequest::new(spell, from));
         self.log(Event::CastRewound {
-            player: t.caster,
-            object: t.spell,
+            player: caster,
+            object: spell,
         });
     }
 
     /// The total cost of `spell`, which in E2 is its mana cost (CR 601.2f,
-    /// CR 202.1a). Castability guaranteed it has one.
-    fn mana_cost(&self, spell: ObjectId) -> CostReq {
-        let cost = self.chars(spell).and_then(|c| c.cost());
-        debug_assert!(cost.is_some(), "a spell being cast has a mana cost");
-        cost.unwrap_or_default()
+    /// CR 202.1a); `None` when it has none (CR 118.6).
+    fn mana_cost(&self, spell: ObjectId) -> Option<CostReq> {
+        self.chars(spell).and_then(|c| c.cost())
     }
 
     fn pool_of(&self, p: PlayerId) -> ManaPool {
@@ -293,15 +311,18 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    use crate::cost::CostReq;
     use crate::decision::Action;
+    use crate::engine::{ManualPayTask, Task};
     use crate::events::Event;
     use crate::game::Game;
-    use crate::ids::PlayerId;
+    use crate::ids::{DefId, PlayerId};
     use crate::procs::priority::Refusal;
     use crate::state::{GameObject, Target, ZoneId};
     use crate::testing::{
-        BLAST, BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, SWAMP, WALL,
-        choose, main_phase, put,
+        BLAST, BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, SWAMP, WALL, card,
+        choose, destroy_creature, draw, land, main_phase, main_phase_in, pass_until, put,
+        spells_with, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -595,5 +616,85 @@ mod tests {
         assert!(labels.iter().any(|l| l == "Target P2"), "{labels:?}");
         g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// The first card after the E2 set (DefId 13) in the tests below.
+    const EXTRA: DefId = DefId(13);
+
+    fn rewound(g: &Game) -> bool {
+        g.events()
+            .iter()
+            .any(|e| matches!(e, Event::CastRewound { player: P1, .. }))
+    }
+
+    #[test] // CR 118.6, CR 733.1: a cost that can't be paid reverses the cast
+    fn a_cast_without_a_mana_cost_is_rewound() {
+        // An instant with no mana cost (test-only input).
+        let free = land("Test Free", "Instant", vec![draw(1)]);
+        let mut g = main_phase_in(spells_with(vec![free]), 2, vec![MURDER; 20]);
+        let spell = put(&mut g, EXTRA, P1, ZoneId::Hand(P1));
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        let hand = g.state().zone(ZoneId::Hand(P1)).len();
+        g.state_mut().procedure_mut().take_pending();
+        g.begin_cast(P1, spell, 0);
+        g.run();
+        assert!(rewound(&g));
+        assert!(g.state().stack().is_empty());
+        let names = zone_names(&g, ZoneId::Hand(P1));
+        assert_eq!(names.len(), hand);
+        assert_eq!(names.last().map(String::as_str), Some("Test Free"));
+        // Only the priority that was waiting before the cast is asked again.
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+    }
+
+    #[test] // CR 601.2g, CR 733.1: nothing is left to tap or spend
+    fn an_unpayable_manual_payment_is_rewound() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let spell = put(&mut g, BLAST, P1, ZoneId::Stack);
+        g.state_mut().procedure_mut().take_pending();
+        g.push_task(Task::ManualPay(ManualPayTask {
+            spell,
+            payer: P1,
+            remaining: CostReq {
+                generic: 5,
+                ..CostReq::default()
+            },
+        }));
+        g.run();
+        assert!(rewound(&g));
+        assert!(g.state().stack().is_empty());
+        assert_eq!(
+            zone_names(&g, ZoneId::Hand(P1)).last().map(String::as_str),
+            Some("Test Blast")
+        );
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+    }
+
+    #[test] // design §5.4; CR 307.1, CR 601.2c
+    fn check_action_reports_independent_reasons_together() {
+        // `{R}` Sorcery, "Destroy target creature" (test-only input).
+        let smite = card(
+            "Test Smite",
+            "{R}",
+            "Sorcery",
+            None,
+            vec![destroy_creature()],
+        );
+        let mut g = main_phase_in(spells_with(vec![smite]), 2, vec![MURDER; 20]);
+        pass_until(&mut g, |g| {
+            g.state().turn().number() == 2 && g.state().turn().priority() == Some(P1)
+        });
+        assert_eq!(g.state().turn().active(), P2);
+        let spell = put(&mut g, EXTRA, P1, ZoneId::Hand(P1));
+        assert_eq!(
+            g.check_action(
+                P1,
+                &Action::Cast {
+                    card: spell,
+                    face: 0
+                }
+            ),
+            [Refusal::SorceryTiming, Refusal::NoLegalTarget { slot: 0 }]
+        );
     }
 }

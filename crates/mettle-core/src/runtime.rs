@@ -82,6 +82,11 @@ impl Runtime {
         }
     }
 
+    /// Turns logging on with an empty log (`Game::check_rerun`'s fork only).
+    pub(crate) fn start_log(&mut self) {
+        self.events = Some(Vec::new());
+    }
+
     /// The events logged so far (empty when logging is off).
     pub(crate) fn events(&self) -> &[Event] {
         self.events.as_deref().unwrap_or_default()

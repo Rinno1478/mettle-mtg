@@ -19,8 +19,10 @@ impl Game {
         };
         let spell = item.object();
         let you = item.controller();
-        // An item goes with its object (Q50), so the object is there.
+        // An item goes with its object (Q50), so the object is there. If a
+        // part of the game broke that, drop the item: nothing resolves.
         let Some((card, owner)) = self.state().object(spell).map(|o| (o.card(), o.owner())) else {
+            self.state_mut().forget_stack_item(spell);
             return;
         };
         let (permanent, def) = match self.chars(spell) {
@@ -95,9 +97,10 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    use crate::engine::Task;
     use crate::events::Event;
-    use crate::ids::PlayerId;
-    use crate::state::{GameObject, LossReason, PlayerState, StackItem, ZoneId};
+    use crate::ids::{ObjectId, PlayerId};
+    use crate::state::{CastInfo, GameObject, LossReason, PlayerState, StackItem, ZoneId};
     use crate::testing::{
         BLAST, BOLT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, SWAMP, WALL, cast, choose,
         main_phase, pass_until, pass_until_resolved, put, zone_names,
@@ -106,6 +109,23 @@ mod tests {
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
     const P3: PlayerId = PlayerId(2);
+
+    #[test] // Q50: an item goes with its object, so one without is dropped
+    fn an_item_without_its_object_is_dropped() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let ghost = ObjectId {
+            index: 9999,
+            generation: 0,
+        };
+        let item = StackItem::new(ghost, P1, CastInfo::new(ZoneId::Hand(P1), 0));
+        g.state_mut().stack_part_mut().push(item);
+        let logged = g.events().len();
+        g.state_mut().procedure_mut().take_pending();
+        g.push_task(Task::Resolve);
+        g.run();
+        assert!(g.state().stack().is_empty());
+        assert_eq!(g.events().len(), logged);
+    }
 
     #[test] // CR 608.2n, CR 120.3a, CR 117.3b
     fn bolt_resolves_and_goes_to_the_graveyard() {

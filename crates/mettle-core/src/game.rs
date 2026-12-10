@@ -184,3 +184,29 @@ impl Game {
         &mut self.rt
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::game::Game;
+    use crate::ids::PlayerId;
+    use crate::testing::{lands, mixed, setup};
+
+    #[test] // design §5.8
+    fn drive_plays_a_game_to_its_end() {
+        let mut s = setup(vec![mixed(20); 2], Some(PlayerId(0)));
+        s.options.limits.max_turns = Some(20);
+        let mut g = Game::new(lands(), &s).unwrap_or_else(|e| panic!("{e}"));
+        let mut asked = 0;
+        g.drive(|view, decision| {
+            // E1: the decider is always the decision's player.
+            assert_eq!(view.me(), decision.player);
+            assert_eq!(view.pending().map(|d| d.id), Some(decision.id));
+            asked += 1;
+            0
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(g.result().is_some());
+        assert!(g.pending().is_none());
+        assert!(asked > 0, "a decision with several options was asked");
+    }
+}
