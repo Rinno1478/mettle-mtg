@@ -148,10 +148,13 @@ pub enum DecisionKind {
         purpose: Purpose,
         cards: Vec<Option<ObjectId>>,
     },
-    /// CR 201.4, CR 608.2d: a card name while an effect resolves. Every
-    /// definition of the pool in DefId order, then `None`, a card that is
-    /// not in this game (decided 11).
-    ChooseName { names: Vec<Option<DefId>> },
+    /// CR 201.4, CR 608.2d: a card name while `source`'s effect resolves.
+    /// Every definition of the pool in DefId order, then `None`, a card that
+    /// is not in this game (decided 11).
+    ChooseName {
+        source: ObjectId,
+        names: Vec<Option<DefId>>,
+    },
     /// CR 106.4: the mana `source`'s effect adds, one outcome per option
     /// (H12): every outcome in descending [W, U, B, R, G, C] order, so one
     /// mana of any color comes out W, U, B, R, G.
@@ -206,7 +209,7 @@ impl PendingDecision {
             DecisionKind::ManaStep { steps, .. } => steps.len(),
             DecisionKind::Optional { .. } => 2,
             DecisionKind::ChooseCard { cards, .. } => cards.len(),
-            DecisionKind::ChooseName { names } => names.len(),
+            DecisionKind::ChooseName { names, .. } => names.len(),
             DecisionKind::ChooseMana { options, .. } => options.len(),
         }
     }
@@ -395,6 +398,7 @@ mod tests {
             ),
             (
                 DecisionKind::ChooseName {
+                    source: id,
                     names: vec![Some(DefId(0)), Some(DefId(1)), None],
                 },
                 "ChooseName",

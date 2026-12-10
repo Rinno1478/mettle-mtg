@@ -437,7 +437,7 @@ impl Game {
             (Some(Frame::Pick(p)), DecisionKind::ChooseCard { cards, .. }) => {
                 self.pick_answer(&mut t, p, cards[option]);
             }
-            (Some(Frame::ChooseName { who, store }), DecisionKind::ChooseName { names }) => {
+            (Some(Frame::ChooseName { who, store }), DecisionKind::ChooseName { names, .. }) => {
                 self.name_chosen(&mut t, who, store, names[option]);
             }
             (Some(Frame::Mana { who, .. }), DecisionKind::ChooseMana { options, .. }) => {

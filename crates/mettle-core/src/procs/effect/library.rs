@@ -293,9 +293,13 @@ impl Game {
 
     /// H11, CR 201.4: asks `who` to name a card (decided 11): each
     /// definition of the pool in DefId order, then a card not in this game.
+    /// The source is the effect's, as the old engine's (E:1078-1082).
     pub(super) fn ask_name(&mut self, t: &mut EffectTask, who: PlayerId, store: u8) -> Flow {
         let names = self.pool().nameable().map(Some).chain([None]).collect();
-        let kind = DecisionKind::ChooseName { names };
+        let kind = DecisionKind::ChooseName {
+            source: t.ctx.source,
+            names,
+        };
         let frame = Frame::ChooseName { who, store };
         self.effect_ask(t, frame, who, kind, cr::RESOLUTION_CHOICE)
     }
@@ -739,6 +743,18 @@ mod tests {
         ];
         let mut g = resolve(&cards, "Test Consult", &[SWAMP]);
         assert_eq!(asked(&g), (P1, "ChooseName", "608.2d".to_owned(), false));
+        // The source is the resolving Consult, as in the old engine.
+        let source = match g.pending().map(|d| &d.kind) {
+            Some(DecisionKind::ChooseName { source, .. }) => *source,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            (
+                g.state().object(source).map(GameObject::card),
+                g.state().zone_of(source)
+            ),
+            (Some(consult), Some(ZoneId::Stack))
+        );
         let pool = e3();
         let mut names: Vec<String> = pool
             .nameable()

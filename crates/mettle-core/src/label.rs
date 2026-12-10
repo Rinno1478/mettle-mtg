@@ -122,7 +122,7 @@ impl Game {
                 }
             },
             // H16: decided 11.
-            DecisionKind::ChooseName { names } => match names[i] {
+            DecisionKind::ChooseName { names, .. } => match names[i] {
                 Some(card) => format!("Name {}", self.pool().card_name(card)),
                 None => "Name a card not in this game".to_owned(),
             },

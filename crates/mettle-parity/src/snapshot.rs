@@ -78,12 +78,16 @@ pub enum DecisionDetail {
         purpose: String,
         cards: Vec<Option<ObjRef>>,
     },
-    /// The mana an effect adds (CR 106.4): one outcome per option, W U B R G C.
+    /// The mana `source`'s effect adds (CR 106.4): one outcome per option,
+    /// W U B R G C.
     ChooseMana {
+        source: ObjRef,
         options: Vec<[u8; 6]>,
     },
-    /// A card name (CR 201.4): card names, then `None`, a card not in this game.
+    /// A card name while `source`'s effect resolves (CR 201.4): card names,
+    /// then `None`, a card not in this game.
     ChooseName {
+        source: ObjRef,
         names: Vec<Option<String>>,
     },
     /// An old-engine kind mettle-core does not have yet (the tag says which).
@@ -234,10 +238,12 @@ impl DecisionSnapshot {
                 purpose: format!("{purpose:?}"),
                 cards: cards.iter().map(|c| c.map(|id| old_ref(g, id))).collect(),
             },
-            K::ChooseMana { options, .. } => DecisionDetail::ChooseMana {
+            K::ChooseMana { source, options } => DecisionDetail::ChooseMana {
+                source: old_ref(g, *source),
                 options: options.clone(),
             },
-            K::ChooseName { names, .. } => DecisionDetail::ChooseName {
+            K::ChooseName { source, names } => DecisionDetail::ChooseName {
+                source: old_ref(g, *source),
                 names: names
                     .iter()
                     .map(|n| n.map(|d| g.card_pool().get(d).name.clone()))
@@ -355,10 +361,12 @@ impl DecisionSnapshot {
                 purpose: format!("{purpose:?}"),
                 cards: cards.iter().map(|c| c.map(|id| new_ref(g, id))).collect(),
             },
-            K::ChooseMana { options, .. } => DecisionDetail::ChooseMana {
+            K::ChooseMana { source, options } => DecisionDetail::ChooseMana {
+                source: new_ref(g, *source),
                 options: options.clone(),
             },
-            K::ChooseName { names } => DecisionDetail::ChooseName {
+            K::ChooseName { source, names } => DecisionDetail::ChooseName {
+                source: new_ref(g, *source),
                 names: names
                     .iter()
                     .map(|n| n.map(|d| g.pool().card_name(d).to_owned()))
@@ -1036,11 +1044,13 @@ mod tests {
             }
         );
 
-        // One mana of any color: W, U, B, R, G (CR 106.4).
+        // One mana of any color from the resolving Test Prism: W, U, B, R,
+        // G (CR 106.4).
         let (mana, _) = first("ChooseMana");
         assert_eq!(
             mana.detail,
             DecisionDetail::ChooseMana {
+                source: obj("Test Prism", "Stack", 0),
                 options: (0..5)
                     .map(|c| {
                         let mut bag = [0; 6];
@@ -1051,12 +1061,19 @@ mod tests {
             }
         );
 
-        // Every card of the pool by name, then a card not in this game.
+        // Every card of the pool by name, then a card not in this game,
+        // asked by the resolving Test Consult (CR 201.4).
         let (name, _) = first("ChooseName");
         let mut names: Vec<Option<String>> =
             E3_CARDS.iter().map(|n| Some((*n).to_owned())).collect();
         names.push(None);
-        assert_eq!(name.detail, DecisionDetail::ChooseName { names });
+        assert_eq!(
+            name.detail,
+            DecisionDetail::ChooseName {
+                source: obj("Test Consult", "Stack", 0),
+                names,
+            }
+        );
     }
 
     /// Q55: an ability reference names its definition and face; one of
