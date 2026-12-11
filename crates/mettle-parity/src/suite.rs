@@ -265,8 +265,9 @@ struct E2Row {
 }
 
 /// Configurations from rows: configuration `i` gets the seed
-/// `splitmix64(0x2026_1210 ^ i)`, `checks` on, and spell decks.
-fn e2_configs(rows: Vec<E2Row>) -> Vec<Config> {
+/// `splitmix64(seed ^ i)`, `checks` on, and the decks `deck` makes from the
+/// row's share of lands.
+fn spell_configs(rows: Vec<E2Row>, seed: u64, deck: fn(u64) -> DeckKind) -> Vec<Config> {
     rows.into_iter()
         .enumerate()
         .map(|(i, r)| Config {
@@ -280,11 +281,9 @@ fn e2_configs(rows: Vec<E2Row>) -> Vec<Config> {
             concede_permille: r.concede,
             checks: true,
             games: r.games,
-            seed: splitmix64(0x2026_1210 ^ i as u64),
+            seed: splitmix64(seed ^ i as u64),
             first_game: 0,
-            deck: DeckKind::Spells {
-                land_permille: r.land,
-            },
+            deck: deck(r.land),
             pilots: r.pilots,
             concede_other_permille: r.concede,
         })
@@ -297,7 +296,24 @@ fn e2_configs(rows: Vec<E2Row>) -> Vec<Config> {
 /// the pass and concession rates; greedy games use [`Pilots::Greedy`] for
 /// every seat; `t10` decks of 10 cards end by decking. Every concession rate
 /// applies to the deciding player and to the other players alike.
+/// Configuration `i` gets the seed `splitmix64(0x2026_1210 ^ i)`.
 pub fn e2() -> Vec<Config> {
+    spell_configs(e2_rows(), 0x2026_1210, |land_permille| DeckKind::Spells {
+        land_permille,
+    })
+}
+
+/// The E3a gate: E2's 84 rows with E3 decks; seeds splitmix64(0x2026_E3A0 ^ i).
+/// The decks hold lands and the 38 other E3a cards ([`DeckKind::E3`]), so
+/// the suite needs [`crate::cards::card_sets_e3`]: 3,460 games.
+pub fn e3() -> Vec<Config> {
+    spell_configs(e2_rows(), 0x2026_E3A0, |land_permille| DeckKind::E3 {
+        land_permille,
+    })
+}
+
+/// The rows of [`e2`] and [`e3`].
+fn e2_rows() -> Vec<E2Row> {
     // (label, deck size, life, turn limit)
     const DECKS: [(&str, usize, i64, u32); 2] = [("c40", 40, 20, 200), ("x100", 100, 40, 500)];
     let mut rows = Vec::new();
@@ -360,7 +376,7 @@ pub fn e2() -> Vec<Config> {
             games: 25,
         });
     }
-    e2_configs(rows)
+    rows
 }
 
 /// A quick set for E2: 3 games in each of four configurations (two and three
@@ -368,6 +384,21 @@ pub fn e2() -> Vec<Config> {
 /// decks that end by decking). Configuration `i` gets the seed
 /// `splitmix64(0x2026_1210 ^ i)`.
 pub fn e2_smoke() -> Vec<Config> {
+    spell_configs(e2_smoke_rows(), 0x2026_1210, |land_permille| {
+        DeckKind::Spells { land_permille }
+    })
+}
+
+/// 3 games in each of E2-smoke's four rows, with E3 decks and the same seed formula.
+/// Like [`e3`], it needs [`crate::cards::card_sets_e3`].
+pub fn e3_smoke() -> Vec<Config> {
+    spell_configs(e2_smoke_rows(), 0x2026_E3A0, |land_permille| DeckKind::E3 {
+        land_permille,
+    })
+}
+
+/// The rows of [`e2_smoke`] and [`e3_smoke`].
+fn e2_smoke_rows() -> Vec<E2Row> {
     let random = |name: &str, players, deck_size, turns, land, pass, keep, concede| E2Row {
         name: name.to_owned(),
         players,
@@ -381,7 +412,7 @@ pub fn e2_smoke() -> Vec<Config> {
         pilots: Pilots::Random,
         games: 3,
     };
-    e2_configs(vec![
+    vec![
         random(
             "p2-c40-land500-pass300-keep700-concede0-random",
             2,
@@ -425,7 +456,7 @@ pub fn e2_smoke() -> Vec<Config> {
             850,
             0,
         ),
-    ])
+    ]
 }
 
 /// Narrows `configs` to the one named `only` and, with `game`, to that single
@@ -515,6 +546,42 @@ mod tests {
             (c40.deck_size, c40.starting_life, c40.max_turns),
             (40, 20, 200)
         );
+    }
+
+    /// `e3` is `e2` with E3 decks of the same share of lands and the seeds
+    /// `splitmix64(0x2026_E3A0 ^ i)`; nothing else changes.
+    fn assert_e3_of(e2: Vec<Config>, e3: Vec<Config>) {
+        assert_eq!(e3.len(), e2.len());
+        for (i, (old, new)) in e2.into_iter().zip(e3).enumerate() {
+            let DeckKind::Spells { land_permille } = old.deck else {
+                panic!(
+                    "{}: an E2 row without spell decks: {:?}",
+                    old.name, old.deck
+                );
+            };
+            let want = Config {
+                seed: splitmix64(0x2026_E3A0 ^ i as u64),
+                deck: DeckKind::E3 { land_permille },
+                ..old
+            };
+            assert_eq!(new, want, "configuration {i}");
+        }
+    }
+
+    #[test]
+    fn e3_has_the_e2_rows_with_e3_decks() {
+        let configs = e3();
+        assert_eq!(configs.len(), 84);
+        assert_eq!(configs.iter().map(|c| c.games).sum::<u64>(), 3_460);
+        assert!(
+            configs
+                .iter()
+                .all(|c| matches!(c.deck, DeckKind::E3 { .. }))
+        );
+        assert_e3_of(e2(), configs);
+        let smoke = e3_smoke();
+        assert_eq!(smoke.iter().map(|c| c.games).sum::<u64>(), 12);
+        assert_e3_of(e2_smoke(), smoke);
     }
 
     #[test]

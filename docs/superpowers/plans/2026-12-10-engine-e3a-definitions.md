@@ -1,8 +1,8 @@
 ---
 type: plan
-status: draft
+status: complete
 tags: [engine, fork]
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 # エンジンのコアの作り直し E3a「定義と実行」 実装計画
@@ -304,7 +304,7 @@ impl Game {
 #[cfg(test)] Task::TestLogThenAsk
 ```
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `tests/fork.rs` に3つの固定のハッシュを足す（`STATE_HASH_VERSION` は 2 のまま）。局面は公開の判断だけで作る（`tests/common` の道具を足してよい）。
 - `state_hash_with_cast_and_tap_actions_pending_is_pinned`：P1 のメイン・フェイズで、手札に Test Bolt、戦場にアンタップの Test Mountain。保留中の Priority の表示が `["Pass", "Cast Test Bolt", "Tap Test Mountain for {R}"]` であることを確かめてから、ハッシュを固定する。
@@ -327,12 +327,12 @@ impl Game {
 `game.rs` の `mod tests` に：
 - `drive_plays_a_game_to_its_end`：2 人の土地だけの試合（ターンの上限 20）を、いつも 0 番を選ぶ決め手で `drive` すると `result()` が `Some`。決め手が受け取るビューのプレイヤーは、いつも `decider()` と同じ。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core`
 Expected: FAIL（固定の値が 0、`TestLogThenAsk` がない、3つの逃げ道がまだ `debug_assert` に頼っている）
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 - 3つの逃げ道を、release でも決まった振る舞いにする。それぞれの `debug_assert` は消す。
   - `mana_cost` は `Option` を返す。支払いの段階で None なら `rewind_cast`。
@@ -342,12 +342,12 @@ Expected: FAIL（固定の値が 0、`TestLogThenAsk` がない、3つの逃げ�
 - `check_action` の doc を実際の振る舞いに合わせる：「互いに独立した理由はすべて返す。手札にない、土地である、マナ・コストがない、のときはそれだけを返す。支払えるかは費用のかかる確かめなので、ほかの理由がないときだけ調べる」。設計 §5.4 の「結果が空かどうかで唱えられるかが決まる」はこれで保たれる。
 - `Refusal::Face` の doc の「another face is plan E3」は、「another face comes with multi-face layouts, after the switch」に直す。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -465,7 +465,7 @@ pub(crate) fn def(name: &str) -> DefId; // by name in e3(); panics if absent
 pub(crate) fn extra() -> Arc<CardPool>; // e3() plus test-only cards (Tasks 1-9 add them)
 ```
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `testing.rs` の `e3()` は、E2 の 13 枚の入力と、`include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml")` を `mettle_cards::defs::parse_synthetic` で読んだうちの 29 枚（決めたことの2の順）と、Parity Doomsday と Parity Pact（同じ YAML を `testing.rs` の文字列に持つ）から作る。合成のカードの入力は、テストだけの関数 `synthetic_input(&SyntheticCard) -> CardInput` で作る（古い `synthetic()` と同じく、色はコストから取る）。Doomsday と Pact は Task 9 まで lower できないので、`e3()` は Task 9 までは 42 枚とし、Task 9 で足す。
 
@@ -502,24 +502,24 @@ pub(crate) fn extra() -> Arc<CardPool>; // e3() plus test-only cards (Tasks 1-9 
 `card/pool.rs` の `mod tests`：
 - `nameable_lists_every_definition_in_order`：`e3()` の `nameable` が 0..len。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core card::`
 Expected: FAIL（`effect.rs` がない）
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 - `lower_effect.rs` は、決めたことの3の振り分けで IR の効果を `Eff` にする。マナ・コストの文字列は `ManaCost` を経て `CostReq` に、型とサブタイプの名前は `CardType::ALL`、`Supertype::ALL`、`Names::subtype` で整数にし、名前の保存先には能力の中で出てきた順に番号を振る。
 - 呪文の対象の欄は `TargetSpec` に、`mode_masks` は各モードの `target_mask` にする。
 - `Filter` の判定は Task 3 の `matches` が持つ。この Task では、`legal_targets` と `target_ok` は `TargetKind::Any`、`Player`、`Object` を E2 と同じに扱い、`Spell` は Task 6 まで候補を返さない（E3a のプールの打ち消しは Task 6 までテストしない）。
 - `resolve.rs` は、Task 3 までのつなぎとして、E2 の 4 つの形（対象 0 に固定のダメージ、対象 0 を破壊、あなたが固定の枚数を引く、あなたが固定のライフを得る）を `Eff` から読んで E2 と同じに行う。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`
 Expected: PASS（E2 の照合のテストも通る）
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -603,7 +603,7 @@ pub const STATE_HASH_VERSION: u32 = 3;
 
 テストだけのカード（`testing::extra()`。照合には入れない）：Test Maybe（`{U}` Instant、`may: draw 1`）、Test Offer（`{B}` Sorcery、`if_does: {who: you, action: {lose_life: {who: you, amount: 2}}, then: {draw: {who: you, amount: 2}}}`）、Test Round（`{G}` Sorcery、`for_each_player: {players: any, effect: {draw: {who: each, amount: 1}}}`）。
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `procs/effect/mod.rs` の `mod tests`：
 - `sign_makes_its_target_draw_then_lose_life`：P1 が Test Sign を P2 に唱えて解決する。P2 の手札が 2 枚増え、ライフが 2 減り、イベントは `Resolved`、ZoneChange・Drew が 2 回、`LifeLost`、呪文の墓地への ZoneChange の順。
@@ -618,12 +618,12 @@ pub const STATE_HASH_VERSION: u32 = 3;
 
 `tests/fork.rs`：E2 の固定の値と Task 1 の3つを、版 3 で書き直す（値は最初の実行の表示を写す）。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core effect`
 Expected: FAIL
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 - `resolve_top` は H1 と決めたことの5のとおり。文脈は、項目の合法な対象（欄つき）とモードから作り、`ability` は呪文の能力の `AbilityRef`（`AbilitySlot::Printed(呪文の能力の番号)`）。Task 2 のつなぎと `SpellEffect` をなくす。
 - `effect_step`：一番上のフレームを取って行う。フレームが残っていれば積み直す。判断を出したフレームは自分を積み直してから `decide(.., Task::Effect(t))`（決めたことの4）。効果の木は `Arc<CardPool>` を複製して借りる（木の節を複製しない）。
@@ -631,12 +631,12 @@ Expected: FAIL
 - `ask_again`：捨てる判断のタスクが `Task::Effect(t)` なら `skip_effect_step(t)`。聞いていた一番上のフレームを取り除いて残りを積み直す（決めたことの6）。取り除いたのが `Ask { kind: PayUnless }` なら、さらに子 0 を積む（Task 7 のテストで確かめる。支払いの途中の `Frame::PayUnless` を取り除いたときは、下の `UnlessPaid` が子 0 を積む）。
 - `label.rs` に `Optional` の表示（H16）を足す。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`
 Expected: PASS（E2 の解決のテストと照合のテストも通る）
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -691,7 +691,7 @@ Event::Discarded { player: PlayerId, object: ObjectId }, Event::Sacrificed { obj
 // LibraryBottom; a card already in that library is reordered without an event (H9).
 ```
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `procs/effect/hands.rs` と `pick.rs` の `mod tests`：
 - `purge_asks_each_player_with_a_choice_in_turn_order`：3 人、P1 がアクティブ。P1 の Test Wall は 2 つ、P2 は 1 つ、P3 は 0。P1 が Test Purge を解決する。
@@ -710,12 +710,12 @@ Event::Discarded { player: PlayerId, object: ObjectId }, Event::Sacrificed { obj
 - `brainstorm_puts_the_last_chosen_card_on_top`：3 枚引いた後、手札の数の `Put on top X`（CR 608.2d）。1 回目に A、2 回目に B を選ぶと、ライブラリの一番上が B、その下が A。手札が 2 枚なら 1 回だけ聞く。
 - `a_rerun_after_drawing_does_not_draw_again`（Q55）：Test Brainstorm の「戻すカード」の質問で P3 が投了すると、同じ質問が出直し、手札とライブラリの枚数は変わらない。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core effect`
 Expected: FAIL
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 - 選ぶことは H5 のとおり、`ChooseCard` の CR と目的は H6 のとおり、表示は H16 のとおりにする。
 - 捨てる（3 種類）、選んで生け贄、カードを動かす、`Sacrifice(One)` は H9 と H10 のとおりにする。
@@ -724,12 +724,12 @@ Expected: FAIL
 - 抜けた人の `Pick` のフレームは、`skip_effect_step` が取り除くだけでよい（Task 3 のまま）。
 - 無作為に捨てるときは、試合の乱数から `index` を引く（H10）。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -763,7 +763,7 @@ Event::Chose { player: PlayerId, name: Option<DefId> }
 pub(crate) fn stack_library(g: &mut Game, p: PlayerId, top_first: &[&str]);
 ```
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `procs/effect/library.rs` の `mod tests`（ライブラリの上を `stack_library` で決める）：
 - `tutor_finds_any_card_without_a_stop_and_shuffles`：ライブラリが上から Bolt、Wall、Island。
@@ -805,23 +805,23 @@ pub(crate) fn stack_library(g: &mut Game, p: PlayerId, top_first: &[&str]);
   - `audit_differential(P2, leaky)` は `Err`。最初の組（最初の Murder と Bolt）だけでは Wall が動かないので、今の監査ではこのテストが落ちる。
   - 試す組は最大3つで、この順に重複を除く：(最初、それより後で最初と別のカード)、(最初、最後から数えて最初と別のカード)、(最後、それより前で最後と別のカード)。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core library`
 Expected: FAIL
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 - 探す、切り直す、占術、上を見る、公開しながら探す、カード名、ライブラリの一番上からの追放を H11 のとおりにする。
 - 残りを無作為に下へ置くときと、公開しながら探して残りを下へ置くときは、上からの順の Vec を `shuffle` してから順に一番下へ置く。乱数を引く順と Vec の向きを古いエンジンと同じにする。
 - 決めたことの18を `audit_view` の `allowed` と `audit_differential` の「知らない」の両方に入れる。`audit_differential` は3つの組を試し、最初に見つかった漏れを返す。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -849,7 +849,7 @@ Event::Countered { object: ObjectId }, Event::WonByEffect { player: PlayerId }
 
 テストだけのカード：Test Ogre（`{2}{R}` Creature — Ogre、3/3、能力なし）。
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `procs/effect/objects.rs` の `mod tests`：
 - `reckoning_destroys_every_creature_in_battlefield_order`：P1 と P2 の Wall を戦場の順に、各々 `Destroyed` の後で ZoneChange。
@@ -868,23 +868,23 @@ Event::Countered { object: ObjectId }, Event::WonByEffect { player: PlayerId }
   - Wall が 2 つなら何も起きない。
 - `enchantment_and_blade_are_permanents`：どちらも解決して、唱えた人のコントロールで戦場に出る。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core objects`
 Expected: FAIL
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 - 破壊（`All`）、追放、移動、打ち消す、アンタップ、勝つ、`Count`、`PowerOf`、`ControllerOf`、`AtLeast` を、H4、H9、H14 のとおりにする。
 - 効果の移動の前に、最後の情報を文脈に記録する（H4）。
 - 唱える手続きの対象の段階では、`casting` に唱えている呪文を渡す。唱えられるかの判定では None を渡す（そのとき呪文は手札にある）。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -922,7 +922,7 @@ impl Game {
 
 テストだけのカード：Test Toll（`{1}{U}` Instant、対象のプレイヤー 1 人、`unless: {payer: {target: 0}, cost: [{mana: "{1}"}], effect: {draw: {who: you, amount: 2}}}`）。
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `procs/effect/mana.rs` の `mod tests`：
 - `ritual_adds_three_black`：解決で P1 のプールに B が 3、`ManaAdded` が 3 つ。
@@ -939,24 +939,24 @@ impl Game {
   - Pay を選んだ後の `PayMana` で P2 が投了しても、P1 が 2 枚引く。
 - `another_players_concession_asks_the_effect_payment_again`（Review Focus、KD-4）：3 人。Test Tax で P2 が Pay を選び、`PayMana` の間に P3 が投了すると、同じ `PayMana{spell: Test Tax}` が出直す。P2 のプールと土地は変わっていない。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core mana`
 Expected: FAIL
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 - マナを加えることと「〜しない限り」の支払いを、H7 と H12 のとおりにする。
 - PayUnless の Pay は、`UnlessPaid` を積み、その上に `PayUnless` を積む。`PayUnless` は自分を積み直して `PayMana` を聞く。
 - `PayMana` の答えは、唱える手続きと同じ `pay_mana_answer` で処理する。計画なら払う、手動なら手動の支払いのタスクを積む。
 - `UnlessPaid` は、支払う人がまだゲームにいれば何もしない。いなければ子 0 を積む。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -991,7 +991,7 @@ Refusal::NotEnoughModes // CR 700.2a: fewer usable modes than the minimum
 pub(crate) const MODES: CrRef; // 700.2a
 ```
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `procs/cast.rs` の `mod tests`：
 - `charm_asks_one_mode_and_skips_the_unused_target`：
@@ -1010,21 +1010,21 @@ pub(crate) const MODES: CrRef; // 700.2a
 
 `tests/fork.rs`：固定の値を版 3 のまま書き直す。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core cast`
 Expected: FAIL
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 H13 と決めたことの12のとおりにする。`cast_refusals` は、モードの呪文の欄ごとの `NoLegalTarget` の代わりに、使えるモードの数を調べる。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -1061,7 +1061,7 @@ Frame::Escape(EscapeFrame)
 
 `Flow` は Task 3 の `Flow`（`Continue`／`Asked`）。`run_frame` は `Frame::Escape(f)` を `ESCAPES[f.id.0].step` に渡す。
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `procs/escapes/doomsday.rs` の `mod tests`：
 - `doomsday_keeps_five_from_library_and_graveyard_on_top_and_exiles_the_rest`：ライブラリ 6 枚（下から L1〜L6）、墓地 2 枚（古い順に G1、G2）。
@@ -1084,23 +1084,23 @@ Frame::Escape(EscapeFrame)
 
 `testing::e3()` に Parity Doomsday と Parity Pact を足して 44 枚にする（`every_e3_card_lowers` が 44 を確かめる）。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-core escapes`
 Expected: FAIL
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 - H15 と決めたことの13のとおりにする。
 - Tainted Pact は2つの手順に分ける。`object` が None の手順は追放する。`object` が Some の手順は聞くだけにする（決めたことの4と8）。
 - `lookup` は表を二分探索する。escape の名前は、`suspend_haste`、`suspend_upkeep`、`sylvan_library` を E4、ほかの未登録を「not registered」として lower が拒否する。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-core
@@ -1137,7 +1137,7 @@ pub fn from_db(db: &CardDb, files: &[CardFile]) -> (Vec<CardInput>, Vec<Unsuppor
 
 `Cargo.toml`：`mettle-core`、`mettle-cards`、`mettle-data`、`mettle-types` に path で依存する。ワークスペースの lint を継ぐ。
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `src/lib.rs` の `mod tests`：
 - `synthetic_cards_take_their_colors_from_the_cost`：Test Flare（`{R/G}`）の色が赤と緑、Test Wall の P/T が `(0, 4)`、土地の Oracle ID と色が空。
@@ -1148,21 +1148,21 @@ pub fn from_db(db: &CardDb, files: &[CardFile]) -> (Vec<CardInput>, Vec<Unsuppor
   - 受け付けるものは、名前、Oracle ID、コスト、タイプ、色、P/T、能力を写す。
 - `cards_are_joined_to_records_by_exact_name`：2 枚のテストの DB で、名前が完全に一致する方だけが入力になり、もう一方は `not in the card database`。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-library`
 Expected: FAIL（クレートがない）
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 決めたことの14のとおりにする。`Crate Layout.md` に mettle-library の行（持つもの、依存、乗り換えの後の使い手）を足す。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-library "docs/03 Architecture/Crate Layout.md" Cargo.lock
@@ -1203,7 +1203,7 @@ DecisionDetail: ChooseTarget/PayMana/ManaStep gain `spell: ObjRef`; new
 
 `ObjRef` のライブラリの位置は、一番上を 0 として数える。
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `src/cards.rs` の `mod tests`：
 - `e3_card_sets_match_in_order`：
@@ -1222,12 +1222,12 @@ DecisionDetail: ChooseTarget/PayMana/ManaStep gain `spell: ObjRef`; new
 - `library_inputs_agree_with_the_old_characteristics`：`cards/defs` の各ファイルについて、古い `Characteristics::from_record` と `mettle_library::from_record` が、受け付けるか（拒否の理由の文字列も）で一致する。受け付けるなら、名前、Oracle ID、コスト、タイプ、色、P/T、忠誠度が等しい。
 - 同じテストで、`mettle_core::CardPool::from_inputs` を1枚ずつ試し、lower の結果を理由ごとに数えて `--nocapture` で表示する（確かめるのは、どの理由も `(plan E3b)`、`(plan E4)`、`(not registered)`、`(multi-face layouts come after the switch)` のどれかで終わるか、カード全体の理由であること）。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-parity`
 Expected: FAIL
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 - `card_sets_e3` は決めたことの2のとおりに作る。
   - 古い側：E2 の 13 枚は `test_set()` の定義の複製、YAML の 29 枚と照合だけの 2 枚は `CardDef::new(synthetic(..), abilities)` で作り、`try_add` する。
@@ -1235,12 +1235,12 @@ Expected: FAIL
 - 写しは、新しい判断の種類と、モードと、呪文の `ObjRef` を、両方のエンジンから同じ形に写す。古いエンジンの判断の種類の名前（`old_tag`）は、その変種の名前。
 - `run.rs` は `DeckKind::E3` で `e3_deck` を使う。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`
 Expected: PASS（E1 と E2 の照合のテストも通る）
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-parity Cargo.lock
@@ -1277,7 +1277,7 @@ KD-2 と KD-5 は状態で、KD-3 と KD-4 は文脈で見分ける。
 - **KD-4**（CR 601.2h、118.12a）：`last_input` が `ConcedeSeat`、`previous` の種類が `PayMana`、`new_decision` が同じ呪文の `PayMana`、`old_decision` はそうでない。
 - **KD-5**（CR 608.2c）：`last_input` が `ConcedeSeat`、`previous` が `Optional`（May）、その発生源が追放にある。そして、古い要約の追放の最後のカードを、そのオーナーのライブラリの一番上に戻すと、新しい要約と等しい。デバッグのビルドでは、古いエンジンのパニックで、文に `an asked Tainted Pact frame is answered, not run` を含むものも KD-5 にする。
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `tests/known.rs` に、台本（`run_game` の `script`）で再現する3つを足す。各テストは、最初に台本の長さと種を探して見つけた値を固定し、その試合の `GameReport` の `divergence.explained` を確かめる。
 - `kd_3_purge_goes_on_after_a_chooser_concedes`：`DeckKind::E3`、3 人。Test Purge の生け贄の質問で、決めている人が `Concede`。期待は `Some("KD-3")`。
@@ -1290,21 +1290,21 @@ KD-2 と KD-5 は状態で、KD-3 と KD-4 は文脈で見分ける。
 - `a_scripted_concede_seat_replays_to_the_same_report`（Q55）：`ConcedeSeat` を含む台本で `run_game` を2回回すと、同じ `GameReport` になる。`inputs` を台本にしてもう一度回しても同じになる。
 - `divergence_records_the_last_input_and_both_decisions`：わざとずれさせた試合（E2 の既存のずれのテストの形）で、新しい4つの項目が埋まる。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-parity`
 Expected: FAIL
 
-- [ ] **Step 3: 実装する**
+- [x] **Step 3: 実装する**
 
 `diverge` に、最後の入力と、その前の古い判断と、ずれた所の両方の判断を渡す。`report.rs` の文字の出力は、説明済みの違いの一覧に KD-3〜KD-5 を出す。
 
-- [ ] **Step 4: テストが通ることを確かめる**
+- [x] **Step 4: テストが通ることを確かめる**
 
 Run: `cargo test --workspace`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add crates/mettle-parity
@@ -1331,7 +1331,7 @@ pub fn e3() -> Vec<Config>;
 pub fn e3_smoke() -> Vec<Config>;
 ```
 
-- [ ] **Step 1: 落ちるテストを書く**
+- [x] **Step 1: 落ちるテストを書く**
 
 `src/suite.rs` の `mod tests`：
 - `e3_has_the_e2_rows_with_e3_decks`：84 個の設定で、試合は 3,460。どれも `DeckKind::E3`。名前と行の値は E2 と同じで、種だけが `splitmix64(0x2026_E3A0 ^ i)`。
@@ -1339,16 +1339,16 @@ pub fn e3_smoke() -> Vec<Config>;
 `crates/mettle-parity/tests/` の照合のテストに：
 - `e3_smoke_has_no_unexplained_divergence`：`e3_smoke` の 12 試合で、説明のつかないずれが 0。
 
-- [ ] **Step 2: テストが落ちることを確かめる**
+- [x] **Step 2: テストが落ちることを確かめる**
 
 Run: `cargo test -p mettle-parity suite`
 Expected: FAIL
 
-- [ ] **Step 3: 組と CLI を実装する**
+- [x] **Step 3: 組と CLI を実装する**
 
 `mettle dev parity --suite e3`、`--suite e3-smoke` は `card_sets_e3()` を使う。ほかの組は今のカードのまま。
 
-- [ ] **Step 4: 出口のゲートを回す**
+- [x] **Step 4: 出口のゲートを回す**
 
 Run（Windows、11〜14 分。バックグラウンドで）：`cargo build --release && ./target/release/mettle dev parity --suite e3 --threads 22`
 Expected: 3,460 試合、`unexplained: 0`。説明済みの数は KD ごとに報告に出る。説明のつかないずれが出たら、`--only` と `--game` で1つの試合に絞り、superpowers:systematic-debugging で根本の原因を見つけて直す。古いエンジンが CR に反しているなら、known.rs に足す前に CR の根拠をこの計画の決めたことに書き足す。
@@ -1362,7 +1362,7 @@ Expected: PASS
 Run：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`./target/release/mettle dev cr-check`、`py -3 -I tools/vault/check_links.py docs`
 Expected: すべて通る（リンクの確かめは出力が空）
 
-- [ ] **Step 5: 文書を直す**
+- [x] **Step 5: 文書を直す**
 
 - `docs/12 Open Questions.md`：
   - Q53 の行き先を E3b にする。
@@ -1373,9 +1373,27 @@ Expected: すべて通る（リンクの確かめは出力が空）
 - `CLAUDE.md`、`docs/00 Home.md`、`docs/09 Roadmap/Roadmap.md`：E3a が終わり、次は E3b（コストと起動）。
 - この計画の frontmatter を `status: complete` にする。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add crates/mettle-parity crates/mettle-mtg docs CLAUDE.md
 git commit -m "mettle dev parity: the E3a gate (44 synthetic cards, IR execution) matches the old engine decision by decision"
 ```
+
+---
+
+## Execution notes
+
+実行が計画の文から離れた所。R の番号は実行中の裁定。
+
+- R3：Task 10 の `synthetic_cards_take_their_colors_from_the_cost` は、Test Wall（合成の YAML にない）の代わりに Test Hexproof Bear を、土地に Test Tomb を使う。
+- R9、R19：選んでいる人が抜けたときの違い（決めたことの6）は、E3a のカードでは照合に見えない。抜けた人の候補は本人と一緒にゲームを離れる（CR 800.4a）ので、両方のエンジンが聞かずにその手順を終える。だから KD にせず、Q54 の (f) に書いた。見える違いは番号を詰めた。効果の支払いの聞き直し（決めたことの7）が KD-3、Tainted Pact（決めたことの8）が KD-4 で、KD-5 はない。
+- R14：決めたことの12の巻き戻しも、E3a のモードのカードでは起きない（どれも対象のないモードを持つ）。KD にせず、Q54 の (f) に書いた。
+- R17：Tainted Pact の「Yes」と Doomsday の移動での統率者の領域の質問（CR 903.9b）は E4 に回した（Q55）。照合の試合に統率者はない。
+- R20：`DecisionKind::ChooseName` に `source` を足した。照合の写しは ChooseMana と ChooseName を発生源つきで比べる。
+- R22〜R25：KD-3 と KD-4 は次のように入れた（Testing Strategy）。
+  - KD-3 は文脈で見分ける。同じ支払う人と表示で、呪文は投了の後の位置にあるか、投了した人の呪文なら `gone`（R23）。mettle-core の状態には、ほかの席が変わらないことの部分的な確かめをする（R25）。
+  - KD-4 は状態で見分ける。古いエンジンの余分の追放を戻し、終わった Pact も戻す（R22）。デバッグのビルドでは、Pact の質問でのどの投了でも古いエンジンのアサートのパニックを KD-4 とする（R24）。
+  - `Divergence` に、`previous` の時の古いエンジンの状態 `previous_summary` を足した（R23）。
+  - コアの Tainted Pact は、聞く人が自分の質問で抜けたら聞かずに終わる。古いエンジンと判断の ID がそろう（R24）。
+- Task 13 のゲート（リリースのビルド、16 スレッド）：e3 は 3,460 試合、8,164,813 の判断で、説明のつかないずれは 0。説明済みは 12 試合で、KD-1 が 10、KD-2 が 1（Test Pierce の対象の呪文のコントローラーが、唱えている途中で投了）、KD-3 が 0、KD-4 が 1。458 秒。e2 と e1 は変わらない：e2 は 3,460 試合、13,573,681 の判断、KD-1 が 15、説明のつかないずれは 0（1,001 秒）。e1 は 3,740 試合、16,730,467 の判断、KD-1 が 8、説明のつかないずれは 0（1,224 秒）。

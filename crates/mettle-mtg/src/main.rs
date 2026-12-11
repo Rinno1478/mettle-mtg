@@ -235,7 +235,8 @@ enum DevCmd {
 
 #[derive(Debug, Args)]
 struct ParityArgs {
-    /// `e1` (3,740 lands-only games), `smoke`, `e2` (3,460 games with spells) or `e2-smoke`.
+    /// `e1` (3,740 lands-only games), `smoke`, `e2` (3,460 games with spells),
+    /// `e2-smoke`, `e3` (3,460 games with the 44 E3a cards) or `e3-smoke`.
     #[arg(long, default_value = "e1")]
     suite: String,
     /// Worker threads (default: all cores).
@@ -562,15 +563,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
 mod spike;
 
 fn parity(a: &ParityArgs) -> Result<ExitCode> {
-    use mettle_parity::{cards::card_sets, report, suite};
+    use mettle_parity::cards::{CardSets, card_sets, card_sets_e3};
+    use mettle_parity::{report, suite};
 
-    let configs = match a.suite.as_str() {
-        "e1" => suite::e1(),
-        "smoke" => suite::smoke(),
-        "e2" => suite::e2(),
-        "e2-smoke" => suite::e2_smoke(),
+    // The E3a suites' decks hold DefIds of the E3a pool; the others keep E2's.
+    let (configs, cards): (_, fn() -> Result<CardSets, String>) = match a.suite.as_str() {
+        "e1" => (suite::e1(), card_sets),
+        "smoke" => (suite::smoke(), card_sets),
+        "e2" => (suite::e2(), card_sets),
+        "e2-smoke" => (suite::e2_smoke(), card_sets),
+        "e3" => (suite::e3(), card_sets_e3),
+        "e3-smoke" => (suite::e3_smoke(), card_sets_e3),
         other => {
-            eprintln!("unknown suite {other} (e1, smoke, e2 or e2-smoke)");
+            eprintln!("unknown suite {other} (e1, smoke, e2, e2-smoke, e3 or e3-smoke)");
             return Ok(ExitCode::from(2));
         }
     };
@@ -581,7 +586,7 @@ fn parity(a: &ParityArgs) -> Result<ExitCode> {
             return Ok(ExitCode::from(2));
         }
     };
-    let cards = card_sets().map_err(|e| anyhow::anyhow!(e))?;
+    let cards = cards().map_err(|e| anyhow::anyhow!(e))?;
     let started = Instant::now();
     let result = suite::run_suite(&cards, &configs, a.threads);
     let secs = started.elapsed().as_secs_f64();
