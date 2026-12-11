@@ -389,7 +389,7 @@ pub fn e2_smoke() -> Vec<Config> {
     })
 }
 
-/// 3 games in each of E2-smoke's four rows, with E3 decks and the same seed formula.
+/// 3 games in each of E2-smoke's four rows, with E3 decks and seeds as [`e3`]: `splitmix64(0x2026_E3A0 ^ i)`.
 /// Like [`e3`], it needs [`crate::cards::card_sets_e3`].
 pub fn e3_smoke() -> Vec<Config> {
     spell_configs(e2_smoke_rows(), 0x2026_E3A0, |land_permille| DeckKind::E3 {

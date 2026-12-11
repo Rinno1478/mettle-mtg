@@ -361,8 +361,8 @@ impl Game {
     /// Q52 (3), Q55: `snapshot` must not change when two cards `me` does
     /// not know swap. `me` knows the objects their knowledge names and those
     /// their pending decision shows them (decided 18). Up to three pairs of
-    /// such objects (see [`differential_pairs`]) swap their cards, each in
-    /// its own fork; the first pair that changes the snapshot is the error.
+    /// such objects (see [`differential_pairs`]) swap their cards, one pair at a
+    /// time in one fork (swapped back after each); the first pair that changes the snapshot is the error.
     pub(crate) fn audit_differential<S: PartialEq + fmt::Debug>(
         &self,
         me: PlayerId,
@@ -380,8 +380,12 @@ impl Game {
             return Ok(());
         }
         let before = snapshot(self);
+        // One fork for the whole audit. `swap_cards` only exchanges the
+        // `card` of two objects, so a second swap restores them exactly, and
+        // nothing caches card characteristics (`Caches` is empty; `chars()`
+        // reads the pool directly).
+        let mut swapped = self.fork();
         for (a, b) in pairs {
-            let mut swapped = self.fork();
             swapped.state_mut().swap_cards(a, b);
             let after = snapshot(&swapped);
             if before != after {
@@ -389,6 +393,7 @@ impl Game {
                     "{me}'s snapshot depends on the cards of {a} and {b}, which they do not know: {before:?} became {after:?}"
                 ));
             }
+            swapped.state_mut().swap_cards(a, b);
         }
         Ok(())
     }

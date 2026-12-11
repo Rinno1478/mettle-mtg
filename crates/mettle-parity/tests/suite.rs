@@ -86,4 +86,8 @@ fn e3_smoke_has_no_unexplained_divergence() {
         })
         .collect();
     assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
+    let tags = r.tags();
+    for tag in ["ChooseCard", "Optional"] {
+        assert!(tags.contains_key(tag), "{tag}: {tags:?}");
+    }
 }

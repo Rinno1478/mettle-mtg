@@ -385,7 +385,7 @@ fn old_decisions(
 /// answered `Optional{PayUnless}`) and each Parity Pact question (an
 /// `Optional{May}` about a card in exile), every seat in the game concedes in
 /// turn, the asker too. Prints each unexplained divergence and a tally. Run
-/// in release (about 4 minutes): `cargo test --release -p mettle-parity
+/// in release (about 6 minutes): `cargo test --release -p mettle-parity
 /// --test known -- --ignored --nocapture find_kd_scripts`.
 #[test]
 #[ignore = "a search tool; its finds are pinned below"]

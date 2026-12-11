@@ -305,6 +305,12 @@ impl Game {
         // Asking too keeps decision ids equal (CR 800.4a).
         let steps = self.manual_steps(t.payer, &t.remaining);
         if steps.is_empty() && self.in_game(t.payer) {
+            // Only a cast's payment may rewind (CR 601.2). An effect's
+            // payment for a resolving spell must not (CF10, Q55: E3b).
+            debug_assert!(
+                !self.state().is_resolving(t.spell),
+                "an effect's manual payment has no next step; it must not rewind a resolving spell"
+            );
             return self.rewind_cast(t.spell, t.payer);
         }
         self.decide(
