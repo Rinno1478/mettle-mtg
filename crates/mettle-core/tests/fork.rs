@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 14_915_367_327_350_665_246);
+    assert_eq!(g.state_hash(), 10_903_063_526_374_894_270);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -252,13 +252,13 @@ fn maybe() -> CardInput {
     spell_card("Test Maybe", "{U}", "Instant", None, vec![spell])
 }
 
-const PINNED_AT_MAY: u64 = 10_543_129_498_757_694_414;
-const PINNED_WITH_ACTIONS: u64 = 12_171_244_520_882_666_231;
-const PINNED_WITH_STACK: u64 = 835_881_891_839_491_094;
-const PINNED_MID_PAYMENT: u64 = 5_408_654_564_546_323_835;
-const PINNED_AFTER_CONCESSION: u64 = 10_792_567_809_414_915_926;
-const PINNED_AT_DISCARD: u64 = 947_399_292_050_283_722;
-const PINNED_WITH_MANA: u64 = 3_923_647_928_891_655_796;
+const PINNED_AT_MAY: u64 = 15_078_880_437_351_356_942;
+const PINNED_WITH_ACTIONS: u64 = 14_711_095_824_859_789_943;
+const PINNED_WITH_STACK: u64 = 6_488_571_036_842_309_462;
+const PINNED_MID_PAYMENT: u64 = 10_455_379_098_193_488_091;
+const PINNED_AFTER_CONCESSION: u64 = 7_448_280_815_940_302_326;
+const PINNED_AT_DISCARD: u64 = 8_481_734_685_272_742_602;
+const PINNED_WITH_MANA: u64 = 3_512_797_890_500_460_628;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

@@ -502,8 +502,8 @@ const TEST_ONLY_YAML: &str = r#"
 "#;
 
 /// Cards of the synthetic YAML that plan E3b's tasks have made lowerable so
-/// far, in the order they were added (task 4: costs chosen as a spell is cast).
-const E3B_SO_FAR: [&str; 7] = [
+/// far, in the order they were added (tasks 4 to 6: costs chosen as a spell is cast, activated abilities).
+const E3B_SO_FAR: [&str; 10] = [
     "Test Will",
     "Test Offering",
     "Test Kicker Bolt",
@@ -511,6 +511,10 @@ const E3B_SO_FAR: [&str; 7] = [
     "Test Flare",
     "Test Fireball",
     "Test Volley",
+    // Task 6: activated abilities and split second.
+    "Test Totem",
+    "Test Fetch",
+    "Test Split Second",
 ];
 
 fn test_only_cards() -> Vec<CardInput> {

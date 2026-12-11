@@ -48,6 +48,17 @@ pub(crate) enum Refusal {
     /// CR 107.5, CR 118.3: the permanent has no such mana ability, or can't
     /// pay its {T} cost.
     CannotActivate,
+    /// CR 602.5b: an ability that may be activated only once each turn has
+    /// been this turn.
+    OncePerTurn,
+    /// CR 602.5b: "activate only if [condition]" and the condition is false.
+    ConditionFalse,
+    /// CR 702.61a: a spell with split second is on the stack, so no spell is
+    /// cast and no ability but a mana ability is activated.
+    SplitSecond,
+    /// CR 602.2: the permanent has no activated ability of that name (not a
+    /// mana ability, which `ActivateMana` names).
+    NoSuchAbility,
 }
 
 impl Game {
@@ -79,7 +90,16 @@ impl Game {
                     refusals.push(Refusal::NoLandPlayLeft);
                 }
             }
-            Action::Cast { card, face } => self.cast_refusals(p, card, face, &mut refusals),
+            Action::Cast { card, face } => {
+                // CR 702.61a: no spell is cast under split second.
+                if self.split_second_on_stack() {
+                    refusals.push(Refusal::SplitSecond);
+                }
+                self.cast_refusals(p, card, face, &mut refusals);
+            }
+            Action::Activate { source, ability } => {
+                self.activate_refusals(p, source, ability, &mut refusals);
+            }
             Action::ActivateMana { source, ability } => {
                 let yours = self.state().zone_of(source) == Some(ZoneId::Battlefield)
                     && self.state().object(source).map(GameObject::controller) == Some(p);
@@ -132,15 +152,23 @@ impl Game {
     /// refuse, in the old engine's order (G1): Pass; then the hand in hand
     /// order, a land as `PlayLand` and any other card as `Cast`; then each
     /// permanent `p` controls (battlefield order) with each of its mana
-    /// abilities (definition order).
+    /// abilities (definition order), then its other activated abilities
+    /// (definition order; J10). Under split second (CR 702.61a, J9) only Pass
+    /// and the mana abilities remain.
     fn priority_actions(&self, p: PlayerId) -> Vec<Action> {
         let mut actions = vec![Action::Pass];
+        let split_second = self.split_second_on_stack();
         let mut offer = |action: Action| {
             if self.check_action(p, &action).is_empty() {
                 actions.push(action);
             }
         };
-        for &id in self.state().zone(ZoneId::Hand(p)) {
+        let hand = if split_second {
+            &[][..]
+        } else {
+            self.state().zone(ZoneId::Hand(p))
+        };
+        for &id in hand {
             if self.chars(id).is_some_and(|c| c.is_land()) {
                 offer(Action::PlayLand(id));
             } else {
@@ -158,6 +186,15 @@ impl Game {
                 offer(Action::ActivateMana {
                     source: id,
                     ability: c.ability(m.slot),
+                });
+            }
+            if split_second {
+                continue;
+            }
+            for a in c.activated() {
+                offer(Action::Activate {
+                    source: id,
+                    ability: c.ability(a.slot),
                 });
             }
         }
@@ -220,6 +257,12 @@ impl Game {
                 self.state_mut().turn_mut().reset_passes();
                 self.push_task(Task::Priority { checked: false });
                 self.activate_mana(source, ability, None);
+            }
+            // Plan E3b task 7 starts the activation procedure here
+            // (`begin_activate`). Until then no pool the engine runs offers
+            // `Activate`, and answering it only asks for priority again.
+            Action::Activate { .. } => {
+                self.push_task(Task::Priority { checked: false });
             }
         }
     }

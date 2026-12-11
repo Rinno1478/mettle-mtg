@@ -23,8 +23,8 @@ pub(crate) mod testing;
 pub mod view;
 
 pub use card::{
-    AbilityRef, AbilitySlot, CardDef, CardInput, CardPool, EngineAbility, FaceDef, FaceInput,
-    Layout, ManaAbilityDef, ManaBag, ManaType, Unsupported,
+    AbilityRef, AbilitySlot, ActivatedDef, CardDef, CardInput, CardPool, EngineAbility, FaceDef,
+    FaceInput, Layout, ManaAbilityDef, ManaBag, ManaType, Unsupported,
 };
 pub use cost::SymbolPay;
 pub use decision::{

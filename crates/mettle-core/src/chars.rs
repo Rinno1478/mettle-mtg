@@ -5,7 +5,9 @@
 
 use mettle_types::{CardType, Color, Colors};
 
-use crate::card::{AbilityRef, AbilitySlot, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef};
+use crate::card::{
+    AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef,
+};
 use crate::cost::ManaShape;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId};
@@ -82,13 +84,6 @@ impl<'g> Chars<'g> {
         self.def.toughness
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by plan E4: keyword abilities in combat (CR 702.3b)"
-        )
-    )]
     pub(crate) fn keywords(&self) -> Keywords {
         self.def.keywords
     }
@@ -122,6 +117,20 @@ impl<'g> Chars<'g> {
             face: self.face,
             slot,
         }
+    }
+
+    /// The activated abilities that use the stack, in printed order (J10).
+    pub(crate) fn activated(&self) -> &'g [ActivatedDef] {
+        &self.def.activated
+    }
+
+    /// The activated ability `r` names (one that uses the stack), if the
+    /// object has it.
+    pub(crate) fn activated_ability(&self, r: AbilityRef) -> Option<&'g ActivatedDef> {
+        if r.card != self.card || r.face != self.face {
+            return None;
+        }
+        self.activated().iter().find(|a| a.slot == r.slot)
     }
 
     /// The mana ability `r` names, if the object has it.

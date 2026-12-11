@@ -36,6 +36,11 @@ pub enum Action {
         source: ObjectId,
         ability: AbilityRef,
     },
+    /// Activate an ability of `source` that uses the stack (CR 602.2).
+    Activate {
+        source: ObjectId,
+        ability: AbilityRef,
+    },
 }
 
 /// One way to pay a mana cost (CR 601.2g–h): sources to activate, in order,

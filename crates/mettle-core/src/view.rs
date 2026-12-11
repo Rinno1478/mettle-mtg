@@ -439,7 +439,8 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
                 Action::Pass => None,
                 Action::PlayLand(id)
                 | Action::Cast { card: id, .. }
-                | Action::ActivateMana { source: id, .. } => Some(id),
+                | Action::ActivateMana { source: id, .. }
+                | Action::Activate { source: id, .. } => Some(id),
             })
             .collect(),
         DecisionKind::ChooseTarget { targets, .. } => targets

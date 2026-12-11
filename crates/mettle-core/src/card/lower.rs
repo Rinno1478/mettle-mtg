@@ -9,7 +9,7 @@ use mettle_cards::ir::{Ability, ActivatedAbility, CostPart, Effect, Keyword, Man
 use mettle_types::{CardType, ManaCost, ManaSymbol};
 use smallvec::smallvec;
 
-use super::lower_effect::{lower_cost, spell_def};
+use super::lower_effect::{activated_def, lower_cost, spell_def};
 use super::{
     AbilitySlot, CardDef, CardInput, EngineAbility, FaceDef, Keywords, Layout, ManaAbilityDef,
     ManaBag, ManaType, Names, Unsupported, supertype_bit, type_bit,
@@ -87,6 +87,10 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     for (i, ability) in face.abilities.iter().enumerate() {
         match ability {
             Ability::Keyword(Keyword::Defender) => keywords = keywords.with(Keywords::DEFENDER),
+            // CR 702.61a
+            Ability::Keyword(Keyword::SplitSecond) => {
+                keywords = keywords.with(Keywords::SPLIT_SECOND);
+            }
             // CR 702.33a: only the first kicker is used, as in the old engine.
             Ability::Keyword(Keyword::Kicker(parts)) => {
                 if kicker.is_none() {
@@ -97,13 +101,14 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
                 return Err(unsupported(format!(
                     "ability {i}: keyword {} (plan {})",
                     words(k),
-                    keyword_plan(k)
+                    Plan::E4
                 )));
             }
             _ => {}
         }
     }
     let mut mana_abilities = Vec::new();
+    let mut activated = Vec::new();
     let mut spell = None;
     for (i, ability) in face.abilities.iter().enumerate() {
         let slot = AbilitySlot::Printed(u16::try_from(i).unwrap_or(u16::MAX));
@@ -111,7 +116,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             |what: &str, plan: Plan| Err(unsupported(format!("ability {i}: {what} (plan {plan})")));
         match ability {
             Ability::Keyword(_) => {}
-            Ability::Activated(_) => match tap_for_one_mana(ability) {
+            Ability::Activated(a) => match tap_for_one_mana(ability) {
                 Some(_) if is_creature => {
                     return refuse(
                         "a creature's mana ability needs summoning sickness",
@@ -119,7 +124,22 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
                     );
                 }
                 Some(t) if !is_spell => mana_abilities.push(mana_ability(slot, t)),
-                _ => return refuse("activated ability", Plan::E3b),
+                // CR 605.1a: the other mana abilities, with costs or choices,
+                // come with plan E3b's mana-ability task.
+                _ if is_mana_ability(a) => return refuse("activated ability", Plan::E3b),
+                // Only a permanent has an ability it can activate.
+                _ if is_spell => {
+                    return refuse("an activated ability on an instant or sorcery", Plan::E4);
+                }
+                // CR 602.5a: the old engine's `tap_sick`; a creature's {T} or
+                // {Q} ability needs to know since when it is controlled.
+                _ if is_creature && taps_source(a) => {
+                    return refuse(
+                        "a creature's {T} or {Q} ability needs summoning sickness",
+                        Plan::E4,
+                    );
+                }
+                _ => activated.push(activated_def(i, a, names).map_err(unsupported)?),
             },
             Ability::Spell(s) => {
                 if !is_spell {
@@ -198,6 +218,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             cost,
             keywords,
             spell,
+            activated,
         }],
     })
 }
@@ -212,14 +233,29 @@ fn mana_ability(slot: AbilitySlot, t: ManaType) -> ManaAbilityDef {
     }
 }
 
-/// Split second comes under plan E3b (decided 1); flashback, dash, convoke
-/// and the keywords that work in play, plan E4.
-fn keyword_plan(k: &Keyword) -> Plan {
-    match k {
-        Keyword::SplitSecond => Plan::E3b,
-        // Alternative costs from other zones and cost reduction (decided 1).
-        _ => Plan::E4,
+/// Whether `a` is a mana ability (CR 605.1a): no target, and it could add
+/// mana; the old engine's `is_mana_ability`.
+fn is_mana_ability(a: &ActivatedAbility) -> bool {
+    a.targets.is_empty() && could_add_mana(&a.effect)
+}
+
+fn could_add_mana(e: &Effect) -> bool {
+    match e {
+        Effect::AddMana { .. } => true,
+        Effect::Seq(v) => v.iter().any(could_add_mana),
+        Effect::May(x) => could_add_mana(x),
+        Effect::If {
+            then, otherwise, ..
+        } => could_add_mana(then) || otherwise.as_deref().is_some_and(could_add_mana),
+        _ => false,
     }
+}
+
+/// Whether the cost has {T} or {Q} (CR 602.5a).
+fn taps_source(a: &ActivatedAbility) -> bool {
+    a.cost
+        .iter()
+        .any(|p| matches!(p, CostPart::Tap | CostPart::Untap))
 }
 
 /// The words of a value's variant name, from its `Debug` form
@@ -322,13 +358,15 @@ mod tests {
     use crate::card::effect::{Cond, Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
     use crate::card::filter::{Filter, TargetKind};
     use crate::card::lower_effect::lower_cost;
-    use crate::card::{CardInput, CardPool, Keywords, Names, SpellDef, supertype_bit, type_bit};
+    use crate::card::{
+        AbilitySlot, CardInput, CardPool, Keywords, Names, SpellDef, supertype_bit, type_bit,
+    };
     use crate::cost::{CostPart as Part, CostShape, ManaShape, ManaSym, requirement};
     use crate::ids::DefId;
     use crate::procs::escapes::{DOOMSDAY, TAINTED_PACT};
     use crate::testing::{
-        BLAST, BOLT, INSIGHT, MURDER, RENEWAL, STUDY, WALL, card, damage_any, def, e3, gain_life,
-        keyword, land, spells, synthetic, tap_for,
+        BLAST, BOLT, INSIGHT, MURDER, RENEWAL, STUDY, WALL, card, damage_any, def, e3, extra,
+        extra_def, gain_life, keyword, land, spells, synthetic, tap_for,
     };
 
     fn spell_of(name: &str) -> SpellDef {
@@ -1028,5 +1066,81 @@ mod tests {
             reason(card("Test Lost", "{U}", "Sorcery", None, vec![draw])),
             "ability 0: refers to target slot 0 but declares 0 target slot(s)"
         );
+    }
+
+    /// The lowered activated abilities of the `extra` pool's card `name`.
+    fn activated_of(name: &str) -> Vec<crate::card::ActivatedDef> {
+        extra().get(extra_def(name)).front().activated.clone()
+    }
+
+    #[test] // J10, decided 12, CR 602.5b, CR 602.5d, CR 702.61a
+    fn totem_and_fetch_lower_their_activated_abilities() {
+        let totem = activated_of("Test Totem");
+        let [draw, gain] = totem.as_slice() else {
+            panic!("Test Totem has {} activated abilities", totem.len());
+        };
+        assert_eq!(draw.slot, AbilitySlot::Printed(0));
+        assert_eq!(gain.slot, AbilitySlot::Printed(1));
+        // Only as a sorcery (CR 602.5d); once each turn (CR 602.5b).
+        assert_eq!((draw.sorcery, draw.once_per_turn), (true, false));
+        assert_eq!((gain.sorcery, gain.once_per_turn), (false, true));
+        assert_eq!(draw.cost.mana.as_slice(), [ManaSym::Generic(2)]);
+        assert_eq!(gain.cost.mana.as_slice(), [ManaSym::Generic(1)]);
+        assert!(draw.cost.parts.is_empty() && draw.targets.is_empty() && draw.condition.is_none());
+        assert_eq!(
+            draw.effect,
+            Eff::Draw {
+                who: PlayerSel::You,
+                amount: Qty::Fixed(1)
+            }
+        );
+        let fetch = activated_of("Test Fetch");
+        let [search] = fetch.as_slice() else {
+            panic!("Test Fetch has {} activated abilities", fetch.len());
+        };
+        assert_eq!(search.slot, AbilitySlot::Printed(0));
+        assert_eq!(
+            search.cost.parts.as_slice(),
+            [
+                Part::Tap,
+                Part::PayLife(Qty::Fixed(1)),
+                Part::Sacrifice(ObjSet::One(ObjRef::This))
+            ]
+        );
+        assert!(!search.sorcery && !search.once_per_turn);
+        assert!(
+            extra()
+                .get(extra_def("Test Split Second"))
+                .front()
+                .keywords
+                .has(Keywords::SPLIT_SECOND)
+        );
+    }
+
+    #[test] // decided 1: what only E4's cards use
+    fn activated_abilities_needing_e4_name_plan_e4() {
+        // CR 602.5a: a creature's {T} ability needs summoning sickness.
+        let pinger = reason(synthetic("Test Pinger"));
+        assert!(
+            pinger.ends_with("(plan E4)") && pinger.contains("summoning sickness"),
+            "{pinger}"
+        );
+        let with = |change: &dyn Fn(&mut ir::ActivatedAbility)| {
+            let mut input = synthetic("Test Totem");
+            let Some(Ability::Activated(a)) = input.faces[0].abilities.get_mut(0) else {
+                panic!("Test Totem's first ability is activated");
+            };
+            change(a);
+            reason(input)
+        };
+        // CR 113.6b: an ability that works from the hand.
+        let hand = with(&|a| a.zone = Some(ir::ZoneName::Hand));
+        assert_eq!(
+            hand,
+            "ability 0: an ability that works outside the battlefield (plan E4)"
+        );
+        // CR 601.2f via CR 602.2b: the cost reduction.
+        let reduced = with(&|a| a.cost_reduction = Some(ir::Quantity::Fixed(1)));
+        assert_eq!(reduced, "ability 0: cost reduction (plan E4)");
     }
 }

@@ -4,9 +4,9 @@
 //! plan that brings it.
 
 use mettle_cards::ir::{
-    self, ChoiceSpec, Condition, CostPart, Destination, DiscardSpec, Effect, ManaSpec,
-    ObjectFilter, ObjectRef, ObjectSet, PlayerRef, PlayerRel, Quantity, QuantityExpr, SpellAbility,
-    TakeSpec, ZoneName,
+    self, ActivatedAbility, ChoiceSpec, Condition, CostPart, Destination, DiscardSpec, Effect,
+    ManaSpec, ObjectFilter, ObjectRef, ObjectSet, PlayerRef, PlayerRel, Quantity, QuantityExpr,
+    SpellAbility, TakeSpec, Timing, ZoneName,
 };
 use mettle_types::{CardType, Color, Colors, ManaCost, ManaSymbol, Supertype};
 use smallvec::SmallVec;
@@ -18,8 +18,8 @@ use super::effect::{
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
 use super::lower::{Plan, cost_req, mana_shape, words};
 use super::{
-    ANY_COLOR, AbilitySlot, AltCostDef, ManaBag, ManaType, Names, SpellDef, expand_bags,
-    supertype_bit, type_bit,
+    ANY_COLOR, AbilitySlot, ActivatedDef, AltCostDef, ManaBag, ManaType, Names, SpellDef,
+    expand_bags, supertype_bit, type_bit,
 };
 use crate::cost::{CostPart as Part, CostShape};
 use crate::procs::escapes;
@@ -37,6 +37,21 @@ pub(super) fn spell_def(
         stores: Vec::new(),
     }
     .spell(s)
+}
+
+/// Compiles activated ability `ability` (its index on the face) that uses
+/// the stack, or says why it can't yet.
+pub(super) fn activated_def(
+    ability: usize,
+    a: &ActivatedAbility,
+    names: &mut Names,
+) -> Result<ActivatedDef, String> {
+    Lowering {
+        ability,
+        names,
+        stores: Vec::new(),
+    }
+    .activated(a)
 }
 
 /// Compiles the cost `parts` of ability `ability` (its index on the face):
@@ -113,13 +128,75 @@ impl Lowering<'_> {
             })
             .collect::<Lowered<Vec<_>>>()?;
         let additional = self.cost(additional_costs)?;
+        let (targets, effect, mode_masks) = self.body(targets, effect)?;
+        Ok(SpellDef {
+            slot: self.slot(),
+            targets: targets.into_iter().collect(),
+            effect,
+            mode_masks: mode_masks.into_iter().collect(),
+            alternatives,
+            additional,
+            kicker: None,
+        })
+    }
+
+    fn slot(&self) -> AbilitySlot {
+        AbilitySlot::Printed(u16::try_from(self.ability).unwrap_or(u16::MAX))
+    }
+
+    /// An activated ability that uses the stack (CR 602.2) (J10): the cost
+    /// lowers first, as a spell's costs do, so one numbering of name stores
+    /// serves it.
+    fn activated(&mut self, a: &ActivatedAbility) -> Lowered<ActivatedDef> {
+        let ActivatedAbility {
+            cost,
+            targets,
+            effect,
+            timing,
+            once_per_turn,
+            condition,
+            zone,
+            cost_reduction,
+        } = a;
+        // CR 113.6b: an ability that works from another zone, as in the old
+        // engine's `ability_works_in`.
+        if zone.is_some() {
+            return self.refuse("an ability that works outside the battlefield", Plan::E4);
+        }
+        if cost_reduction.is_some() {
+            return self.refuse("cost reduction", Plan::E4);
+        }
+        if targets.len() > 32 {
+            return self.invalid("more than 32 target slots");
+        }
+        let cost = self.cost(cost)?;
+        let (targets, effect, mode_masks) = self.body(targets, effect)?;
+        Ok(ActivatedDef {
+            slot: self.slot(),
+            cost,
+            targets,
+            effect,
+            mode_masks,
+            sorcery: *timing == Timing::Sorcery,
+            once_per_turn: *once_per_turn,
+            condition: condition.as_ref().map(|c| self.cond(c)).transpose()?,
+        })
+    }
+
+    /// The target slots, the effect and, for a modal effect, the slots each
+    /// mode uses (CR 601.2c). The caller has checked there are at most 32 slots.
+    fn body(
+        &mut self,
+        targets: &[ir::TargetSpec],
+        effect: &Effect,
+    ) -> Lowered<(Vec<TargetSpec>, Eff, Vec<u32>)> {
         let targets = targets
             .iter()
             .enumerate()
             .map(|(i, t)| self.target(i, t))
-            .collect::<Lowered<SmallVec<[TargetSpec; 1]>>>()?;
-        // CR 700.2a: a spell's modes are chosen as it is cast, so a modal
-        // effect is the whole effect.
+            .collect::<Lowered<Vec<TargetSpec>>>()?;
+        // CR 700.2a: a spell's or ability's modes are chosen as it is cast, so
+        // a modal effect is the whole effect.
         let (effect, mode_masks) = match effect {
             Effect::Modal { min, max, modes } => {
                 let (Ok(min), Ok(max)) = (u8::try_from(*min), u8::try_from(*max)) else {
@@ -132,9 +209,9 @@ impl Lowering<'_> {
                 let masks = modes.iter().map(Eff::target_mask).collect();
                 (Eff::Modal { min, max, modes }, masks)
             }
-            e => (self.effect(e)?, SmallVec::new()),
+            e => (self.effect(e)?, Vec::new()),
         };
-        // At most 32 slots (checked above), so the mask of declared slots fits.
+        // At most 32 slots, so the mask of declared slots fits.
         let declared = (1u64 << targets.len()) - 1;
         let undeclared = u64::from(effect.target_mask()) & !declared;
         if undeclared != 0 {
@@ -144,15 +221,7 @@ impl Lowering<'_> {
                 targets.len()
             ));
         }
-        Ok(SpellDef {
-            slot: AbilitySlot::Printed(u16::try_from(self.ability).unwrap_or(u16::MAX)),
-            targets,
-            effect,
-            mode_masks,
-            alternatives,
-            additional,
-            kicker: None,
-        })
+        Ok((targets, effect, mode_masks))
     }
 
     fn cost(&mut self, parts: &[CostPart]) -> Lowered<CostShape> {

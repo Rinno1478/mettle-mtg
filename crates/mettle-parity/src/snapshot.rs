@@ -291,6 +291,19 @@ impl DecisionSnapshot {
                             source: new_ref(g, source),
                             ability: new_ability_index(g, source, ability),
                         },
+                        // Minimal arm (E3b task 6): the old engine's index is
+                        // the ability's index on the face, the slot's number.
+                        // Tasks 9 and 10 own the parity detail.
+                        A::Activate { source, ability } => ActionSnapshot::Activate {
+                            source: new_ref(g, source),
+                            ability: match ability.slot {
+                                mettle_core::AbilitySlot::Printed(i)
+                                | mettle_core::AbilitySlot::Keyword(i) => {
+                                    u8::try_from(i).unwrap_or(u8::MAX)
+                                }
+                                mettle_core::AbilitySlot::Engine(_) => u8::MAX,
+                            },
+                        },
                     })
                     .collect(),
             },

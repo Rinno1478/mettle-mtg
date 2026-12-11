@@ -166,6 +166,9 @@ pub struct FaceDef {
     pub(crate) keywords: Keywords,
     /// What the spell does, for an instant or a sorcery.
     pub(crate) spell: Option<SpellDef>,
+    /// The activated abilities that use the stack (CR 602), in printed order;
+    /// the mana abilities are in `mana_abilities` (CR 605.1a).
+    pub(crate) activated: Vec<ActivatedDef>,
 }
 
 impl FaceDef {
@@ -209,11 +212,9 @@ pub(crate) struct Keywords(u32);
 impl Keywords {
     /// CR 702.3
     pub(crate) const DEFENDER: Keywords = Keywords(1);
+    /// CR 702.61a
+    pub(crate) const SPLIT_SECOND: Keywords = Keywords(2);
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by plan E4: keyword abilities in combat")
-    )]
     pub(crate) fn has(self, k: Keywords) -> bool {
         self.0 & k.0 == k.0
     }
@@ -241,6 +242,28 @@ pub(crate) struct SpellDef {
     /// The first kicker cost (CR 702.33a); a later kicker is ignored, as in
     /// the old engine.
     pub(crate) kicker: Option<CostShape>,
+}
+
+/// An activated ability that uses the stack (CR 602.2), compiled: its cost,
+/// its targets and effect, and the limits on activating it (J10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivatedDef {
+    /// The printed ability it is: `AbilitySlot::Printed(i)`, `i` the ability's
+    /// index on the face (keywords and static abilities count).
+    pub slot: AbilitySlot,
+    /// The activation cost (CR 602.2b).
+    pub(crate) cost: CostShape,
+    /// The target slots, in order (CR 601.2c via CR 602.2b).
+    pub(crate) targets: Vec<TargetSpec>,
+    pub(crate) effect: Eff,
+    /// Per mode, the target slots it uses; empty unless the effect is Modal.
+    pub(crate) mode_masks: Vec<u32>,
+    /// "Activate only as a sorcery" (CR 602.5d).
+    pub(crate) sorcery: bool,
+    /// "Activate only once each turn" (CR 602.5b).
+    pub(crate) once_per_turn: bool,
+    /// "Activate only if [condition]" (CR 602.5b).
+    pub(crate) condition: Option<Cond>,
 }
 
 /// An alternative cost (CR 118.9): a cost that may be paid rather than the

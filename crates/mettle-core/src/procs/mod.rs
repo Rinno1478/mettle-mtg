@@ -3,6 +3,7 @@
 //! life, cleanup, state-based actions and the end of the game. Each file adds
 //! `impl Game` methods; `escapes` holds the card-specific procedures.
 
+mod activate;
 mod cast;
 mod cleanup;
 mod costs;

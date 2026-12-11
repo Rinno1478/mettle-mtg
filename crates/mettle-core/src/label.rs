@@ -2,7 +2,7 @@
 //! and search keys use them, so they are part of the core; until the switch
 //! from the old engine they are the old engine's texts.
 
-use crate::card::{ManaBag, ManaType};
+use crate::card::{AbilitySlot, ManaBag, ManaType};
 use crate::cost::SymbolPay;
 use crate::decision::{Action, DecisionKind, ManaStep, OptionalKind, PendingDecision, Purpose};
 use crate::game::Game;
@@ -56,6 +56,15 @@ impl Game {
                         _ => "mana".to_owned(),
                     };
                     format!("{verb} {} for {what}", self.name_of(source))
+                }
+                // Decided 12: the ability's number is its index on the face
+                // plus one (the old engine's labels count from 1).
+                Action::Activate { source, ability } => {
+                    let n = match ability.slot {
+                        AbilitySlot::Printed(i) | AbilitySlot::Keyword(i) => u32::from(i) + 1,
+                        AbilitySlot::Engine(_) => 0,
+                    };
+                    format!("Activate {} ability {n}", self.name_of(source))
                 }
             },
             // H16: modes count from 1.
