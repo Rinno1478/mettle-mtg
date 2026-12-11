@@ -3,6 +3,7 @@
 //! from the old engine they are the old engine's texts.
 
 use crate::card::{ManaBag, ManaType};
+use crate::cost::SymbolPay;
 use crate::decision::{Action, DecisionKind, ManaStep, OptionalKind, PendingDecision, Purpose};
 use crate::game::Game;
 use crate::ids::ObjectId;
@@ -67,6 +68,21 @@ impl Game {
                 CastCost::Normal => "Pay the mana cost".to_owned(),
                 CastCost::Alternative(a) => format!("Pay alternative cost {}", u16::from(a) + 1),
             },
+            // J4: the value of X is the option's number plus the least.
+            DecisionKind::ChooseNumber { min, .. } => {
+                format!("Choose {}", usize::try_from(*min).unwrap_or(0) + i)
+            }
+            // J5: `Pay {W/U} with {W}`, `Pay {2/W} with {2}`, `Pay {W/P} with 2 life`.
+            DecisionKind::ChooseSymbolPay {
+                symbol, options, ..
+            } => {
+                let with = match options[i] {
+                    SymbolPay::Mana(t) => t.symbol().to_owned(),
+                    SymbolPay::TwoGeneric => "{2}".to_owned(),
+                    SymbolPay::TwoLife => "2 life".to_owned(),
+                };
+                format!("Pay {symbol} with {with}")
+            }
             DecisionKind::ChooseTarget { targets, .. } => match targets[i] {
                 None => "No more targets".to_owned(),
                 Some(Target::Player(p)) => format!("Target {p}"),
@@ -291,6 +307,49 @@ mod tests {
             );
             assert_eq!(g.option_labels(), labels, "{kind:?}");
         }
+    }
+
+    #[test] // J4, J5, CR 107.3a, CR 601.2b: X counts from its least; symbols name their way
+    fn x_and_symbol_labels() {
+        use mettle_types::{Color, ManaSymbol};
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Stack);
+        let asks = |g: &mut Game, kind| {
+            g.decide(P1, kind, cr::COST, Task::BeginTurn);
+            g.option_labels()
+        };
+        let number = DecisionKind::ChooseNumber {
+            source: bolt,
+            min: 2,
+            max: 4,
+        };
+        assert_eq!(asks(&mut g, number), ["Choose 2", "Choose 3", "Choose 4"]);
+        let two = DecisionKind::ChooseSymbolPay {
+            spell: bolt,
+            symbol: ManaSymbol::TwoHybrid(Color::White),
+            options: vec![SymbolPay::Mana(ManaType::White), SymbolPay::TwoGeneric],
+        };
+        assert_eq!(
+            asks(&mut g, two),
+            ["Pay {2/W} with {W}", "Pay {2/W} with {2}"]
+        );
+        let colorless = DecisionKind::ChooseSymbolPay {
+            spell: bolt,
+            symbol: ManaSymbol::HybridPhyrexian(Color::Blue, Color::Black),
+            options: vec![
+                SymbolPay::Mana(ManaType::Blue),
+                SymbolPay::Mana(ManaType::Black),
+                SymbolPay::TwoLife,
+            ],
+        };
+        assert_eq!(
+            asks(&mut g, colorless),
+            [
+                "Pay {U/B/P} with {U}",
+                "Pay {U/B/P} with {B}",
+                "Pay {U/B/P} with 2 life"
+            ]
+        );
     }
 
     #[test] // J2, CR 601.2b: no option declines a cost choice

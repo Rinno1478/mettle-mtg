@@ -16,6 +16,41 @@ use smallvec::SmallVec;
 use crate::cost::{CostShape, ManaShape};
 use crate::ids::{DefId, NameId};
 use effect::{Cond, Eff};
+
+/// A unit of mana any of the five colors can fill (CR 106.1a): bit i is
+/// `ManaType::ALL[i]`.
+pub(crate) const ANY_COLOR: u8 = 0b1_1111;
+
+/// H12: every outcome of adding mana by one of `alternatives`, each a list
+/// of units (see [`ANY_COLOR`]), in descending [W, U, B, R, G, C] order (so
+/// one mana of any color comes out W, U, B, R, G), as the old engine's
+/// `mana_output` and `expand_bags`.
+pub(crate) fn expand_bags(alternatives: &[Vec<u8>]) -> SmallVec<[ManaBag; 1]> {
+    let mut out: Vec<ManaBag> = Vec::new();
+    for units in alternatives {
+        let mut bags: Vec<ManaBag> = vec![[0; 6]];
+        for unit in units {
+            let mut next = Vec::new();
+            for bag in &bags {
+                for t in ManaType::ALL
+                    .iter()
+                    .filter(|t| unit & (1 << t.index()) != 0)
+                {
+                    let mut b = *bag;
+                    b[t.index()] += 1;
+                    next.push(b);
+                }
+            }
+            next.sort_unstable();
+            next.dedup();
+            bags = next;
+        }
+        out.extend(bags);
+    }
+    out.sort_unstable_by(|a, b| b.cmp(a));
+    out.dedup();
+    out.into_iter().collect()
+}
 use filter::TargetSpec;
 
 pub use input::{CardInput, FaceInput, Layout, Unsupported};

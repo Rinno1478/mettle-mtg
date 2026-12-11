@@ -12,11 +12,15 @@ use mettle_types::{CardType, Color, Colors, ManaCost, ManaSymbol, Supertype};
 use smallvec::SmallVec;
 
 use super::effect::{
-    Cond, Dest, DiscardSel, Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient, RestOrder, Take,
+    Cond, Dest, DiscardSel, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty, Recipient, RestOrder,
+    Take,
 };
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
 use super::lower::{Plan, cost_req, mana_shape, words};
-use super::{AbilitySlot, AltCostDef, ManaBag, ManaType, Names, SpellDef, supertype_bit, type_bit};
+use super::{
+    ANY_COLOR, AbilitySlot, AltCostDef, ManaBag, ManaType, Names, SpellDef, expand_bags,
+    supertype_bit, type_bit,
+};
 use crate::cost::{CostPart as Part, CostShape};
 use crate::procs::escapes;
 
@@ -111,7 +115,8 @@ impl Lowering<'_> {
         let additional = self.cost(additional_costs)?;
         let targets = targets
             .iter()
-            .map(|t| self.target(t))
+            .enumerate()
+            .map(|(i, t)| self.target(i, t))
             .collect::<Lowered<SmallVec<[TargetSpec; 1]>>>()?;
         // CR 700.2a: a spell's modes are chosen as it is cast, so a modal
         // effect is the whole effect.
@@ -196,10 +201,15 @@ impl Lowering<'_> {
         Ok(shape)
     }
 
-    fn target(&mut self, t: &ir::TargetSpec) -> Lowered<TargetSpec> {
-        if let Some(n) = t.up_to {
-            return self.refuse(&format!("up to {n} targets"), Plan::E3b);
-        }
+    fn target(&mut self, slot: usize, t: &ir::TargetSpec) -> Lowered<TargetSpec> {
+        // The old engine's `support.rs` turns away a slot that takes no target.
+        let up_to = match t.up_to {
+            None => None,
+            Some(0) => return self.invalid(&format!("target slot {slot} allows zero targets")),
+            Some(n) => {
+                Some(u8::try_from(n).or_else(|_| self.invalid(&format!("up to {n} targets")))?)
+            }
+        };
         let kind = match &t.what {
             ir::TargetKind::Any => TargetKind::Any,
             ir::TargetKind::Player(r) => TargetKind::Player(rel(*r)),
@@ -220,7 +230,7 @@ impl Lowering<'_> {
                 return self.refuse("a target ability on the stack", Plan::E4);
             }
         };
-        Ok(TargetSpec { kind })
+        Ok(TargetSpec { kind, up_to })
     }
 
     /// A sequence or the modes: a child number is a u8 (decided 3).
@@ -328,6 +338,24 @@ impl Lowering<'_> {
             Effect::LoseLife { who, amount } => Eff::LoseLife {
                 who: self.player(who)?,
                 amount: self.qty(amount)?,
+            },
+            // CR 107.3: "add X mana", worked out as the effect runs (J4).
+            Effect::AddMana {
+                mana:
+                    mana @ (ManaSpec::AnyColor(Quantity::Expr(QuantityExpr::X))
+                    | ManaSpec::AnyOneColor(Quantity::Expr(QuantityExpr::X))
+                    | ManaSpec::Colorless(Quantity::Expr(QuantityExpr::X))),
+                spend_only_on: None,
+                uncounterable: false,
+                to,
+            } => Eff::AddManaX {
+                to: to.as_ref().map(|p| self.player(p)).transpose()?,
+                kind: match mana {
+                    ManaSpec::AnyColor(_) => ManaCount::AnyColor,
+                    ManaSpec::AnyOneColor(_) => ManaCount::AnyOneColor,
+                    _ => ManaCount::Colorless,
+                },
+                amount: Qty::X,
             },
             Effect::AddMana {
                 mana,
@@ -480,7 +508,6 @@ impl Lowering<'_> {
             Quantity::Fixed(n) => {
                 u8::try_from((*n).max(0)).or_else(|_| self.invalid(&format!("a count of {n}")))
             }
-            Quantity::Expr(QuantityExpr::X) => self.refuse("a count of X", Plan::E3b),
             Quantity::Expr(_) => self.refuse("a count that varies", Plan::E4),
         }
     }
@@ -698,13 +725,10 @@ impl Lowering<'_> {
     /// order (so one mana of any color comes out W, U, B, R, G), as the old
     /// engine's `mana_output` and `expand_bags`.
     fn bags(&self, mana: &ManaSpec) -> Lowered<SmallVec<[ManaBag; 1]>> {
-        /// A unit any of the five colors of mana can fill (CR 106.1a).
-        const ANY_COLOR: u8 = 0b1_1111;
         let amount = |q: &Quantity| match q {
             Quantity::Fixed(n) if (1..=16).contains(n) => {
                 usize::try_from(*n).or_else(|_| self.invalid(&format!("{n} mana")))
             }
-            Quantity::Expr(QuantityExpr::X) => self.refuse("X mana", Plan::E3b),
             _ => self.refuse("an amount of mana that varies", Plan::E4),
         };
         let alternatives: Vec<Vec<u8>> = match mana {
@@ -718,30 +742,7 @@ impl Lowering<'_> {
             ManaSpec::Colorless(q) => vec![vec![1 << ManaType::Colorless.index(); amount(q)?]],
             other => return self.refuse(&format!("mana {}", words(other)), Plan::E4),
         };
-        let mut out: Vec<ManaBag> = Vec::new();
-        for units in &alternatives {
-            let mut bags: Vec<ManaBag> = vec![[0; 6]];
-            for unit in units {
-                let mut next = Vec::new();
-                for bag in &bags {
-                    for t in ManaType::ALL
-                        .iter()
-                        .filter(|t| unit & (1 << t.index()) != 0)
-                    {
-                        let mut b = *bag;
-                        b[t.index()] += 1;
-                        next.push(b);
-                    }
-                }
-                next.sort_unstable();
-                next.dedup();
-                bags = next;
-            }
-            out.extend(bags);
-        }
-        out.sort_unstable_by(|a, b| b.cmp(a));
-        out.dedup();
-        Ok(out.into_iter().collect())
+        Ok(expand_bags(&alternatives))
     }
 
     /// One unit per symbol of mana such as `{B}{B}{B}`: bit i is `ManaType::ALL[i]`.

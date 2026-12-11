@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use mettle_types::ManaSymbol;
+use mettle_types::{Color, ManaSymbol};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -95,6 +95,29 @@ pub(crate) enum ManaSym {
 }
 
 impl ManaSym {
+    /// The symbol as printed, for a decision to name it (J5).
+    pub(crate) fn symbol(self) -> ManaSymbol {
+        let c = |t: ManaType| match t {
+            ManaType::White => Color::White,
+            ManaType::Blue => Color::Blue,
+            ManaType::Black => Color::Black,
+            ManaType::Red => Color::Red,
+            // A colored symbol never holds {C}.
+            ManaType::Green | ManaType::Colorless => Color::Green,
+        };
+        match self {
+            ManaSym::Generic(n) => ManaSymbol::Generic(n),
+            ManaSym::Colored(t) => ManaSymbol::Colored(c(t)),
+            ManaSym::Colorless => ManaSymbol::Colorless,
+            ManaSym::X => ManaSymbol::Variable('X'),
+            ManaSym::Hybrid(a, b) => ManaSymbol::Hybrid(c(a), c(b)),
+            ManaSym::TwoHybrid(t) => ManaSymbol::TwoHybrid(c(t)),
+            ManaSym::ColorlessHybrid(t) => ManaSymbol::ColorlessHybrid(c(t)),
+            ManaSym::Phyrexian(t) => ManaSymbol::Phyrexian(c(t)),
+            ManaSym::HybridPhyrexian(a, b) => ManaSymbol::HybridPhyrexian(c(a), c(b)),
+        }
+    }
+
     /// The symbol the engine models; `None` for snow (CR 107.4h, plan E4)
     /// and the non-tournament symbols.
     pub(crate) fn parse(s: &ManaSymbol) -> Option<ManaSym> {
@@ -170,7 +193,6 @@ impl CostShape {
     }
 
     /// Whether X is announced for this cost: `{X}`, or "pay X life" (J4).
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan E3b: the X stage"))]
     pub(crate) fn has_x(&self) -> bool {
         self.mana.contains(&ManaSym::X) || self.parts.contains(&CostPart::PayLife(Qty::X))
     }

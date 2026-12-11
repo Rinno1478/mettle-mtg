@@ -65,11 +65,13 @@ impl Game {
             return;
         }
         // Decided 5: the spell goes to the graveyard last, after its effect,
-        // which goes on top. X comes with plan E3b.
+        // which goes on top.
         self.push_task(Task::FinishSpell { spell });
         if let Some(ability) = ability {
             let mut ctx = EffectCtx::new(spell, you, ability);
             ctx.targets = legal;
+            // CR 107.3a: X is the value announced as it was cast.
+            ctx.x = item.cast().x();
             // CR 700.2a: the modes chosen as it was cast (H1).
             ctx.modes = item.cast().modes().iter().copied().collect();
             self.push_task(Task::Effect(Box::new(EffectTask::new(ctx))));

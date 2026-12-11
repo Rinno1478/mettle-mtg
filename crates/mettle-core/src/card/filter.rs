@@ -73,8 +73,12 @@ pub(crate) enum TargetKind {
     Spell(Filter),
 }
 
-/// One target slot of a spell: exactly one target ("up to" is plan E3b).
+/// One target slot of a spell: exactly one target, or up to `up_to` of them
+/// (CR 115.1, CR 601.2c; J8).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct TargetSpec {
     pub(crate) kind: TargetKind,
+    /// `None` = exactly one target; `Some(n)` = from 0 to n (never 0: lowering
+    /// refuses a slot that allows no target).
+    pub(crate) up_to: Option<u8>,
 }

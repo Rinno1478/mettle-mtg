@@ -503,7 +503,15 @@ const TEST_ONLY_YAML: &str = r#"
 
 /// Cards of the synthetic YAML that plan E3b's tasks have made lowerable so
 /// far, in the order they were added (task 4: costs chosen as a spell is cast).
-const E3B_SO_FAR: [&str; 3] = ["Test Will", "Test Offering", "Test Kicker Bolt"];
+const E3B_SO_FAR: [&str; 7] = [
+    "Test Will",
+    "Test Offering",
+    "Test Kicker Bolt",
+    "Test Probe",
+    "Test Flare",
+    "Test Fireball",
+    "Test Volley",
+];
 
 fn test_only_cards() -> Vec<CardInput> {
     let cards = parse_synthetic(TEST_ONLY_YAML, "testing.rs").unwrap_or_else(|e| panic!("{e}"));

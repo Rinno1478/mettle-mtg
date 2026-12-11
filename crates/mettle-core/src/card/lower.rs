@@ -544,11 +544,6 @@ mod tests {
             reason("Test Rock"),
             "ability 0: activated ability (plan E3b)"
         );
-        let volley = reason("Test Volley");
-        assert!(
-            volley.ends_with("(plan E3b)") && volley.contains("up to"),
-            "Test Volley: {volley}"
-        );
         // Plan E4: everything else.
         let growth = reason("Test Growth");
         assert!(
@@ -736,6 +731,89 @@ mod tests {
             None,
             vec![Ability::Spell(s)],
         )
+    }
+
+    #[test] // J4, CR 107.3
+    fn x_counts_and_x_mana_lower() {
+        use crate::card::effect::ManaCount;
+        let x = || ir::Quantity::Expr(ir::QuantityExpr::X);
+        let lowered = |effect| {
+            let pool = CardPool::from_inputs(&[spell_with(|s| s.effect = effect)])
+                .unwrap_or_else(|e| panic!("{e}"));
+            pool.get(DefId(0))
+                .front()
+                .spell
+                .clone()
+                .unwrap_or_else(|| panic!("no spell"))
+                .effect
+        };
+        // "Draw X cards."
+        let draw = lowered(ir::Effect::Draw {
+            who: ir::PlayerRef::You,
+            amount: x(),
+        });
+        assert!(matches!(draw, Eff::Draw { amount: Qty::X, .. }));
+        // "Add X mana": of any one color, of any colors, colorless.
+        for (spec, want) in [
+            (ir::ManaSpec::AnyOneColor(x()), ManaCount::AnyOneColor),
+            (ir::ManaSpec::AnyColor(x()), ManaCount::AnyColor),
+            (ir::ManaSpec::Colorless(x()), ManaCount::Colorless),
+        ] {
+            let add = lowered(ir::Effect::AddMana {
+                mana: spec,
+                spend_only_on: None,
+                uncounterable: false,
+                to: None,
+            });
+            assert!(
+                matches!(&add, Eff::AddManaX { to: None, kind, amount: Qty::X } if *kind == want),
+                "{add:?}"
+            );
+        }
+        // A count of X that is a number of cards to find is not E3b's.
+        let search = spell_with(|s| {
+            s.effect = ir::Effect::Search {
+                who: ir::PlayerRef::You,
+                filter: ir::ObjectFilter::default(),
+                count: x(),
+                to: ir::Destination::Hand,
+                reveal: false,
+                max_mana_value: None,
+                graveyard: false,
+                rest_to: None,
+                remember: None,
+                up_to: false,
+                different_names: false,
+                split: None,
+            };
+        });
+        assert_eq!(reason(search), "ability 0: a count that varies (plan E4)");
+    }
+
+    #[test] // J8, CR 601.2c
+    fn up_to_targets_lower_and_up_to_zero_is_invalid() {
+        let slot = |up_to| {
+            spell_with(|s| {
+                s.targets = vec![ir::TargetSpec {
+                    what: ir::TargetKind::Any,
+                    up_to,
+                }];
+            })
+        };
+        let pool = CardPool::from_inputs(&[slot(Some(2))]).unwrap_or_else(|e| panic!("{e}"));
+        let ups: Vec<_> = pool
+            .get(DefId(0))
+            .front()
+            .spell
+            .iter()
+            .flat_map(|s| s.targets.iter().map(|t| t.up_to))
+            .collect();
+        assert_eq!(ups, [Some(2)]);
+        // `support.rs:196-200`: invalid, so no plan is named.
+        assert_eq!(
+            reason(slot(Some(0))),
+            "ability 0: target slot 0 allows zero targets"
+        );
     }
 
     #[test] // decided 1: the plans' split

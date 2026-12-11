@@ -425,6 +425,8 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
         DecisionKind::Mulligan { .. }
         | DecisionKind::ChooseMode { .. }
         | DecisionKind::ChooseCost { .. }
+        | DecisionKind::ChooseNumber { .. }
+        | DecisionKind::ChooseSymbolPay { .. }
         | DecisionKind::Optional { .. }
         | DecisionKind::ChooseName { .. }
         | DecisionKind::ChooseMana { .. } => Vec::new(),

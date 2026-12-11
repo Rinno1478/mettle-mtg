@@ -11,6 +11,7 @@ use smallvec::SmallVec;
 use thiserror::Error;
 
 use crate::card::{AbilityRef, ManaBag, ManaType};
+use crate::cost::SymbolPay;
 use crate::ids::{DecisionId, DefId, ObjectId, PlayerId};
 use crate::state::{CastCost, Target};
 
@@ -174,6 +175,21 @@ pub enum DecisionKind {
         source: ObjectId,
         options: Vec<ManaBag>,
     },
+    /// CR 107.3a: the value of X `source` is cast for: option i is
+    /// `min + i`, up to `max` (always asked, even with only X = 0).
+    ChooseNumber {
+        source: ObjectId,
+        min: u32,
+        max: u32,
+    },
+    /// CR 601.2b: how one hybrid or Phyrexian `symbol` of `spell`'s cost is
+    /// paid (CR 107.4e, CR 107.4f); there are at least two options (with
+    /// one, it is not asked).
+    ChooseSymbolPay {
+        spell: ObjectId,
+        symbol: mettle_types::ManaSymbol,
+        options: Vec<SymbolPay>,
+    },
 }
 
 impl DecisionKind {
@@ -186,6 +202,8 @@ impl DecisionKind {
             DecisionKind::Discard { .. } => "Discard",
             DecisionKind::ChooseMode { .. } => "ChooseMode",
             DecisionKind::ChooseCost { .. } => "ChooseCost",
+            DecisionKind::ChooseNumber { .. } => "ChooseNumber",
+            DecisionKind::ChooseSymbolPay { .. } => "ChooseSymbolPay",
             DecisionKind::ChooseTarget { .. } => "ChooseTarget",
             DecisionKind::PayMana { .. } => "PayMana",
             DecisionKind::ManaStep { .. } => "ManaStep",
@@ -217,6 +235,10 @@ impl PendingDecision {
             DecisionKind::Priority { actions } => actions.len(),
             DecisionKind::ChooseMode { modes, .. } => modes.len(),
             DecisionKind::ChooseCost { options, .. } => options.len(),
+            DecisionKind::ChooseNumber { min, max, .. } => {
+                usize::try_from(max.saturating_sub(*min) + 1).unwrap_or(usize::MAX)
+            }
+            DecisionKind::ChooseSymbolPay { options, .. } => options.len(),
             DecisionKind::ChooseTarget { targets, .. } => targets.len(),
             // The last option pays by hand.
             DecisionKind::PayMana { plans, .. } => plans.len() + 1,
@@ -241,6 +263,8 @@ impl PendingDecision {
             DecisionKind::BottomCard { .. }
             | DecisionKind::Discard { .. }
             | DecisionKind::ChooseCost { .. }
+            | DecisionKind::ChooseNumber { .. }
+            | DecisionKind::ChooseSymbolPay { .. }
             | DecisionKind::PayMana { .. }
             | DecisionKind::ManaStep { .. }
             | DecisionKind::ChooseName { .. }

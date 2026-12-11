@@ -9,14 +9,34 @@ use std::sync::Arc;
 use smallvec::SmallVec;
 
 use super::{EffectTask, Flow, Frame, child, node};
-use crate::card::effect::{Eff, Path, PlayerSel};
-use crate::card::{ManaBag, ManaType};
+use crate::card::effect::{Eff, ManaCount, Path, PlayerSel};
+use crate::card::{ANY_COLOR, ManaBag, ManaType, expand_bags};
 use crate::cost::CostShape;
 use crate::cr;
 use crate::decision::{DecisionKind, OptionalKind};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::PlayerId;
+
+/// The outcomes of adding `n` mana of `kind` (CR 106.3), as the old engine's
+/// `dynamic_mana_bags`: in W U B R G order; none for 0 mana.
+pub(super) fn x_mana_bags(kind: ManaCount, n: u8) -> SmallVec<[ManaBag; 1]> {
+    if n == 0 {
+        return SmallVec::new();
+    }
+    match kind {
+        ManaCount::Colorless => SmallVec::from_buf([[0, 0, 0, 0, 0, n]]),
+        ManaCount::AnyOneColor => ManaType::ALL[..5]
+            .iter()
+            .map(|t| {
+                let mut bag = [0; 6];
+                bag[t.index()] = n;
+                bag
+            })
+            .collect(),
+        ManaCount::AnyColor => expand_bags(&[vec![ANY_COLOR; usize::from(n)]]),
+    }
+}
 
 impl Game {
     /// H12, CR 106.3: the mana goes to `to`, else to the player "each
@@ -124,6 +144,8 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{answer, from_resolved, hand, life, pending_tag};
+    use super::x_mana_bags;
+    use crate::card::effect::ManaCount;
     use crate::decision::{DecisionKind, OptionalKind};
     use crate::events::Event;
     use crate::game::Game;
@@ -387,5 +409,29 @@ mod tests {
         assert_eq!(life(&g, P2), 20);
         assert_eq!(pending_tag(&g), Some(("Priority", P1)));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 106.3, CR 107.3: X mana is worked out as the old engine does
+    fn x_mana_comes_out_in_the_old_engines_order() {
+        assert!(x_mana_bags(ManaCount::Colorless, 0).is_empty());
+        assert_eq!(
+            x_mana_bags(ManaCount::Colorless, 3).to_vec(),
+            [[0, 0, 0, 0, 0, 3]]
+        );
+        assert_eq!(
+            x_mana_bags(ManaCount::AnyOneColor, 2).to_vec(),
+            [
+                [2, 0, 0, 0, 0, 0],
+                [0, 2, 0, 0, 0, 0],
+                [0, 0, 2, 0, 0, 0],
+                [0, 0, 0, 2, 0, 0],
+                [0, 0, 0, 0, 2, 0]
+            ]
+        );
+        // Two of any colors: the 15 multisets, W W first.
+        let any = x_mana_bags(ManaCount::AnyColor, 2);
+        assert_eq!(any.len(), 15);
+        assert_eq!(any[0], [2, 0, 0, 0, 0, 0]);
+        assert_eq!(any[14], [0, 0, 0, 0, 2, 0]);
     }
 }

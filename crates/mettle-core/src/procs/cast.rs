@@ -7,7 +7,10 @@
 use mettle_types::CardType;
 
 use crate::card::effect::{Eff, Qty};
-use crate::cost::{CostPart, CostReq, CostShape, ManaShape, enumerate_plans, requirement};
+use crate::cost::{
+    CostPart, CostReq, CostShape, ManaShape, SymbolPay, enumerate_plans, requirement,
+    symbol_options,
+};
 use crate::cr;
 use crate::decision::{DecisionKind, ManaStep, OptionalKind, PendingDecision};
 use crate::engine::{CastStage, CastTask, ManualPayTask, Task};
@@ -18,7 +21,7 @@ use crate::procs::effect::EffectTask;
 use crate::procs::priority::Refusal;
 use crate::procs::targets::uses_slot;
 use crate::procs::{MoveCause, MoveRequest};
-use crate::state::{GameObject, ZoneId};
+use crate::state::{GameObject, Target, ZoneId};
 
 impl Game {
     /// G2: why `p` may not cast `card` with face `face` up now.
@@ -66,7 +69,7 @@ impl Game {
                 }
             } else {
                 for (slot, spec) in spell.targets.iter().enumerate() {
-                    if self.legal_targets(spec, p, None).is_empty() {
+                    if !self.slot_ok(spec, p, None) {
                         let slot = u8::try_from(slot).unwrap_or(u8::MAX);
                         refusals.push(Refusal::NoLegalTarget { slot });
                     }
@@ -217,16 +220,78 @@ impl Game {
                     Task::Cast(t),
                 );
             }
-            // Asked from plan E3b task 5 on: until then X is 0 and the
-            // symbols ask for nothing (R1).
-            CastStage::X => self.push_task(Task::Cast(CastTask {
-                stage: CastStage::Symbols,
-                ..t
-            })),
-            CastStage::Symbols => self.push_task(Task::Cast(CastTask {
-                stage: CastStage::Targets { slot: 0 },
-                ..t
-            })),
+            // J4, CR 107.3a: X, in the mana cost or an additional cost ("pay
+            // X life"), is announced; with no X, nothing is asked.
+            CastStage::X => {
+                let Some(shape) =
+                    self.spell_shape(t.spell, item.cast().cost(), item.cast().kicked())
+                else {
+                    return self.rewind_cast(t.spell, t.caster);
+                };
+                if !shape.has_x() {
+                    return self.push_task(Task::Cast(CastTask {
+                        stage: CastStage::Symbols,
+                        ..t
+                    }));
+                }
+                // Always asked, even when only 0 can be paid.
+                let max = self.max_x(t.caster, t.spell, &shape);
+                self.decide(
+                    t.caster,
+                    DecisionKind::ChooseNumber {
+                        source: t.spell,
+                        min: 0,
+                        max,
+                    },
+                    cr::X_VALUE,
+                    Task::Cast(t),
+                );
+            }
+            // J5, CR 601.2b: each hybrid or Phyrexian symbol, one at a time,
+            // paid a way that leaves the whole cost payable; asked only with
+            // a choice.
+            CastStage::Symbols => {
+                let (cost, kicked, x) = (item.cast().cost(), item.cast().kicked(), item.cast().x());
+                let pays = item.cast().pays();
+                let Some(shape) = self.spell_shape(t.spell, cost, kicked) else {
+                    return self.rewind_cast(t.spell, t.caster);
+                };
+                let Some(symbol) = shape.open_symbols().nth(pays.len()) else {
+                    return self.push_task(Task::Cast(CastTask {
+                        stage: CastStage::Targets { slot: 0 },
+                        ..t
+                    }));
+                };
+                let options: Vec<SymbolPay> = symbol_options(symbol)
+                    .into_iter()
+                    .filter(|&o| {
+                        let mut with = pays.to_vec();
+                        with.push(o);
+                        self.shape_payable(t.caster, t.spell, &shape, x, &with)
+                    })
+                    .collect();
+                match options.as_slice() {
+                    // The cost was payable, so some way pays the symbol.
+                    [] => self.rewind_cast(t.spell, t.caster),
+                    // The only way is not asked.
+                    [only] => {
+                        if let Some(item) = self.state_mut().stack_item_mut(t.spell) {
+                            item.cast_mut().add_pay(*only);
+                        }
+                        self.push_task(Task::Cast(t));
+                    }
+                    _ => self.decide(
+                        t.caster,
+                        DecisionKind::ChooseSymbolPay {
+                            spell: t.spell,
+                            symbol: symbol.symbol(),
+                            options,
+                        },
+                        cr::COST,
+                        Task::Cast(t),
+                    ),
+                }
+            }
             CastStage::Targets { slot } => {
                 let modes = item.cast().modes();
                 let spec = self.chars(t.spell).and_then(|c| c.spell()).and_then(|s| {
@@ -247,24 +312,48 @@ impl Game {
                         ..t
                     }));
                 };
-                // Each slot takes exactly one target in E3a ("up to" is plan
-                // E3b).
-                if !required || item.cast().slots().contains(&slot) {
-                    return self.push_task(Task::Cast(CastTask {
-                        stage: CastStage::Targets { slot: slot + 1 },
-                        ..t
-                    }));
+                let next = CastTask {
+                    stage: CastStage::Targets { slot: slot + 1 },
+                    ..t
+                };
+                if !required {
+                    return self.push_task(Task::Cast(next));
                 }
-                let targets: Vec<_> = self
+                // J8: a slot takes from `min` to `max` targets: one, or up to
+                // N (none at all is a choice, CR 601.2c).
+                let chosen: Vec<Target> = item
+                    .cast()
+                    .targets()
+                    .iter()
+                    .zip(item.cast().slots())
+                    .filter(|&(_, &s)| s == slot)
+                    .map(|(&target, _)| target)
+                    .collect();
+                let max = usize::from(spec.up_to.unwrap_or(1));
+                let min = usize::from(spec.up_to.is_none());
+                // CR 115.3: the same target can't be chosen twice for one
+                // "target".
+                let candidates: Vec<Target> = self
                     .legal_targets(&spec, t.caster, Some(t.spell))
                     .into_iter()
-                    .map(Some)
+                    .filter(|c| !chosen.contains(c))
                     .collect();
-                if targets.is_empty() {
-                    // Only a concession leaves a required slot with no
-                    // candidate (castability guaranteed one).
+                // The slot is full, or has enough and nothing more to take:
+                // not asked.
+                if chosen.len() >= max || (chosen.len() >= min && candidates.is_empty()) {
+                    return self.push_task(Task::Cast(next));
+                }
+                // Only a concession leaves a slot that needs a target with no
+                // candidate (castability guaranteed one), and so with a choice
+                // of nothing: reversed (KD-2).
+                if candidates.is_empty() {
                     return self.rewind_cast(t.spell, t.caster);
                 }
+                let mut targets: Vec<Option<Target>> = Vec::new();
+                if chosen.len() >= min {
+                    targets.push(None);
+                }
+                targets.extend(candidates.into_iter().map(Some));
                 self.decide(
                     t.caster,
                     DecisionKind::ChooseTarget {
@@ -372,6 +461,24 @@ impl Game {
                     stage: CastStage::Kicker,
                     ..t
                 }));
+            }
+            // CR 107.3a: the number is the least plus the option's index.
+            DecisionKind::ChooseNumber { min, .. } => {
+                let x = min.saturating_add(u32::try_from(option).unwrap_or(u32::MAX));
+                if let Some(item) = self.state_mut().stack_item_mut(t.spell) {
+                    item.cast_mut().set_x(x);
+                }
+                self.push_task(Task::Cast(CastTask {
+                    stage: CastStage::Symbols,
+                    ..t
+                }));
+            }
+            // CR 601.2b: the same stage again, for the next symbol.
+            DecisionKind::ChooseSymbolPay { options, .. } => {
+                if let Some(item) = self.state_mut().stack_item_mut(t.spell) {
+                    item.cast_mut().add_pay(options[option]);
+                }
+                self.push_task(Task::Cast(t));
             }
             // CR 702.33a: option 1 pays the kicker cost; either way X is next.
             DecisionKind::Optional {
@@ -544,18 +651,19 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
-    use crate::cost::CostReq;
+    use crate::cost::{CostReq, SymbolPay};
     use crate::decision::{Action, DecisionKind, PendingDecision, Purpose};
     use crate::engine::{ManualPayTask, Task};
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::{DefId, PlayerId};
+    use crate::procs::MoveRequest;
     use crate::procs::priority::Refusal;
     use crate::state::{CastCost, GameObject, PlayerState, Target, ZoneId};
     use crate::testing::{
-        BLAST, BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, SWAMP, WALL, card,
-        cast, choose, def, destroy_creature, draw, e3, extra, extra_def, land, main_phase,
-        main_phase_in, pass_until, pass_until_resolved, put, spells_with, zone_names,
+        BLAST, BOLT, FOREST, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, SWAMP,
+        WALL, card, cast, choose, def, destroy_creature, draw, e3, extra, extra_def, land,
+        main_phase, main_phase_in, pass_until, pass_until_resolved, put, spells_with, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -1372,5 +1480,271 @@ mod tests {
                 .unwrap_or_else(|e| panic!("after {label}: {e}"));
         }
         assert_eq!(tags(&g), Some("ChooseCard"));
+    }
+
+    // ---- Task 5: X, hybrid and Phyrexian symbols, up to N targets (J4, J5, J8)
+
+    /// P1 has `card` in hand and the lands `lands` in play; P2 has no permanents.
+    fn game_with(card: &str, lands: &[crate::ids::DefId]) -> Game {
+        let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+        put(&mut g, extra_def(card), P1, ZoneId::Hand(P1));
+        for &l in lands {
+            put(&mut g, l, P1, ZoneId::Battlefield);
+        }
+        g
+    }
+
+    fn damage_events(g: &Game) -> Vec<(Target, u32)> {
+        g.events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Damage { target, amount, .. } => Some((*target, *amount)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test] // J4, CR 107.3a, CR 601.2b, CR 601.2c, CR 601.2f
+    fn fireball_asks_x_before_its_target() {
+        let mut g = game_with("Test Fireball", &[MOUNTAIN; 4]);
+        choose(&mut g, "Cast Test Fireball");
+        let d = g.pending().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (d.kind.tag(), d.player, d.cr.to_string()),
+            ("ChooseNumber", P1, "107.3a".to_owned())
+        );
+        assert_eq!(
+            g.option_labels(),
+            ["Choose 0", "Choose 1", "Choose 2", "Choose 3"]
+        );
+        assert!(!g.pending().is_some_and(PendingDecision::has_decline));
+        choose(&mut g, "Choose 3");
+        assert_eq!(tags(&g), Some("ChooseTarget"));
+        choose(&mut g, "Target P2");
+        // {3}{R}: all four Mountains.
+        assert_eq!(tags(&g), Some("PayMana"));
+        assert_eq!(plan_sources(&g), 4);
+        assert_eq!(
+            g.state().stack().last().map(|i| i.cast().x()),
+            Some(3),
+            "the announced X is kept"
+        );
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        assert_eq!(g.state().player(P2).map(PlayerState::life), Some(17));
+        assert_eq!(damage_events(&g), [(Target::Player(P2), 3)]);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // J4, CR 107.3a, CR 107.3b
+    fn fireball_with_no_spare_mana_asks_for_x_0() {
+        let mut g = game_with("Test Fireball", &[MOUNTAIN]);
+        choose(&mut g, "Cast Test Fireball");
+        // Asked all the same, with the one option.
+        assert_eq!(tags(&g), Some("ChooseNumber"));
+        assert_eq!(g.option_labels(), ["Choose 0"]);
+        choose(&mut g, "Choose 0");
+        choose(&mut g, "Target P2");
+        assert_eq!(plan_sources(&g), 1);
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        assert_eq!(g.state().player(P2).map(PlayerState::life), Some(20));
+        assert!(damage_events(&g).is_empty(), "{:?}", g.events());
+    }
+
+    #[test] // J5, CR 601.2b, CR 107.4f, CR 119.4
+    fn phyrexian_and_hybrid_symbols_are_asked_only_with_a_choice() {
+        // {U/P} with an Island and 20 life: asked.
+        let mut g = game_with("Test Probe", &[ISLAND]);
+        choose(&mut g, "Cast Test Probe");
+        let d = g.pending().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (d.kind.tag(), d.player, d.cr.to_string()),
+            ("ChooseSymbolPay", P1, "601.2b".to_owned())
+        );
+        assert_eq!(
+            g.option_labels(),
+            ["Pay {U/P} with {U}", "Pay {U/P} with 2 life"]
+        );
+        assert!(!g.pending().is_some_and(PendingDecision::has_decline));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        // The life: no mana is asked, 2 life is lost.
+        choose(&mut g, "Pay {U/P} with 2 life");
+        assert_eq!(tags(&g), Some("Priority"));
+        assert_eq!(g.state().player(P1).map(PlayerState::life), Some(18));
+        assert!(g.events().iter().any(|e| matches!(
+            e,
+            Event::LifeLost {
+                player: P1,
+                amount: 2
+            }
+        )));
+        assert_eq!(
+            g.state().stack().last().map(|i| i.cast().pays().to_vec()),
+            Some(vec![SymbolPay::TwoLife])
+        );
+        // With the mana: it is paid, no life.
+        let mut g = game_with("Test Probe", &[ISLAND]);
+        choose(&mut g, "Cast Test Probe");
+        choose(&mut g, "Pay {U/P} with {U}");
+        assert_eq!(tags(&g), Some("PayMana"));
+        // No Island: not asked, the life is paid.
+        let mut g = game_with("Test Probe", &[MOUNTAIN]);
+        choose(&mut g, "Cast Test Probe");
+        assert_eq!(tags(&g), Some("Priority"));
+        assert_eq!(g.state().player(P1).map(PlayerState::life), Some(18));
+        // {R/G} with only a Mountain: not asked.
+        let mut g = game_with("Test Flare", &[MOUNTAIN]);
+        choose(&mut g, "Cast Test Flare");
+        assert_eq!(tags(&g), Some("ChooseTarget"));
+        choose(&mut g, "Target P2");
+        assert_eq!(tags(&g), Some("PayMana"));
+        // With a Mountain and a Forest: asked, the first color first.
+        let mut g = game_with("Test Flare", &[MOUNTAIN, FOREST]);
+        choose(&mut g, "Cast Test Flare");
+        assert_eq!(tags(&g), Some("ChooseSymbolPay"));
+        assert_eq!(
+            g.option_labels(),
+            ["Pay {R/G} with {R}", "Pay {R/G} with {G}"]
+        );
+        choose(&mut g, "Pay {R/G} with {G}");
+        choose(&mut g, "Target P2");
+        assert_eq!(g.option_labels(), ["Pay with Test Forest", "Pay manually"]);
+    }
+
+    /// P1 has Test Volley and two Mountains; Test Walls are in play for `walls`
+    /// (P2, P1, P2, ...).
+    fn volley_game(walls: usize) -> (Game, Vec<crate::ids::ObjectId>) {
+        let mut g = game_with("Test Volley", &[MOUNTAIN, MOUNTAIN]);
+        let ids = (0..walls)
+            .map(|i| {
+                let owner = if i % 2 == 0 { P2 } else { P1 };
+                put(&mut g, WALL, owner, ZoneId::Battlefield)
+            })
+            .collect();
+        (g, ids)
+    }
+
+    #[test] // J8, CR 601.2c, CR 115.3
+    fn volley_chooses_up_to_two_creatures() {
+        let (mut g, walls) = volley_game(3);
+        choose(&mut g, "Cast Test Volley");
+        assert_eq!(tags(&g), Some("ChooseTarget"));
+        assert_eq!(
+            g.option_labels(),
+            [
+                "No more targets",
+                "Target Test Wall (P2)",
+                "Target Test Wall (P1)",
+                "Target Test Wall (P2)"
+            ]
+        );
+        assert!(g.pending().is_some_and(PendingDecision::has_decline));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        choose(&mut g, "Target Test Wall (P1)");
+        // The second decision for the slot: stop, or one of the two left.
+        assert_eq!(tags(&g), Some("ChooseTarget"));
+        assert_eq!(
+            g.option_labels(),
+            [
+                "No more targets",
+                "Target Test Wall (P2)",
+                "Target Test Wall (P2)"
+            ]
+        );
+        choose(&mut g, "Target Test Wall (P2)");
+        // The slot is full: the payment is next.
+        assert_eq!(tags(&g), Some("PayMana"));
+        assert_eq!(
+            g.state()
+                .stack()
+                .last()
+                .map(|i| i.cast().targets().to_vec()),
+            Some(vec![Target::Object(walls[1]), Target::Object(walls[0])])
+        );
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        // One damage to each.
+        assert_eq!(
+            damage_events(&g),
+            [(Target::Object(walls[1]), 1), (Target::Object(walls[0]), 1)]
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // J8: "No more targets" with none chosen is allowed (min 0)
+    fn volley_can_stop_at_one_or_at_none() {
+        let (mut g, walls) = volley_game(2);
+        choose(&mut g, "Cast Test Volley");
+        choose(&mut g, "Target Test Wall (P2)");
+        choose(&mut g, "No more targets");
+        assert_eq!(tags(&g), Some("PayMana"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        assert_eq!(damage_events(&g), [(Target::Object(walls[0]), 1)]);
+        // Not even one.
+        let (mut g, _) = volley_game(2);
+        choose(&mut g, "Cast Test Volley");
+        choose(&mut g, "No more targets");
+        assert_eq!(tags(&g), Some("PayMana"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        assert!(damage_events(&g).is_empty());
+    }
+
+    #[test] // J8, CR 608.2b
+    fn volley_hits_the_creature_that_is_left() {
+        let (mut g, walls) = volley_game(2);
+        choose(&mut g, "Cast Test Volley");
+        choose(&mut g, "Target Test Wall (P2)");
+        choose(&mut g, "Target Test Wall (P1)");
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        // One of the two leaves the battlefield before it resolves.
+        let gone = g.move_object(MoveRequest::new(walls[0], ZoneId::Graveyard(P2)));
+        assert!(gone.is_some());
+        pass_until_resolved(&mut g);
+        assert_eq!(damage_events(&g), [(Target::Object(walls[1]), 1)]);
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::Resolved { .. })),
+            "it resolved"
+        );
+    }
+
+    #[test] // J8, CR 608.2b: only a spell with targets can fizzle
+    fn volley_can_be_cast_without_a_creature() {
+        let (mut g, _) = volley_game(0);
+        assert!(g.option_labels().iter().any(|l| l == "Cast Test Volley"));
+        choose(&mut g, "Cast Test Volley");
+        // No target decision: straight to the payment.
+        assert_eq!(tags(&g), Some("PayMana"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Volley"]);
+        let events = g.events();
+        assert!(events.iter().any(|e| matches!(e, Event::Resolved { .. })));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::DidNotResolve { .. }))
+        );
+    }
+
+    #[test] // Q48
+    fn every_x_and_symbol_decision_can_be_asked_again() {
+        let mut g = game_with("Test Fireball", &[MOUNTAIN; 3]);
+        choose(&mut g, "Cast Test Fireball");
+        assert_eq!(tags(&g), Some("ChooseNumber"));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let mut g = game_with("Test Probe", &[ISLAND]);
+        choose(&mut g, "Cast Test Probe");
+        assert_eq!(tags(&g), Some("ChooseSymbolPay"));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let (mut g, _) = volley_game(3);
+        choose(&mut g, "Cast Test Volley");
+        choose(&mut g, "Target Test Wall (P1)");
+        assert_eq!(tags(&g), Some("ChooseTarget"));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
     }
 }

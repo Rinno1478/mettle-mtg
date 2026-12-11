@@ -33,7 +33,7 @@ impl Game {
         let has_target: SmallVec<[bool; 2]> = spell
             .targets
             .iter()
-            .map(|spec| !self.legal_targets(spec, you, casting).is_empty())
+            .map(|spec| self.slot_ok(spec, you, casting))
             .collect();
         spell
             .mode_masks
@@ -47,6 +47,18 @@ impl Game {
             })
             .filter_map(|(m, _)| u8::try_from(m).ok())
             .collect()
+    }
+
+    /// Whether a target slot can be satisfied (J8): a slot that takes up to
+    /// N targets always can (CR 601.2c: it may take none); one that takes
+    /// exactly one needs a legal target.
+    pub(crate) fn slot_ok(
+        &self,
+        spec: &TargetSpec,
+        you: PlayerId,
+        casting: Option<ObjectId>,
+    ) -> bool {
+        spec.up_to.is_some() || !self.legal_targets(spec, you, casting).is_empty()
     }
 
     /// The candidates for one target slot (CR 601.2c). G11: players in the
@@ -142,7 +154,7 @@ mod tests {
     const P3: PlayerId = PlayerId(2);
 
     fn spec(kind: TargetKind) -> TargetSpec {
-        TargetSpec { kind }
+        TargetSpec { kind, up_to: None }
     }
 
     fn creature() -> TargetSpec {

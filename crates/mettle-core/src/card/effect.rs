@@ -91,6 +91,13 @@ pub(crate) enum Eff {
         to: Option<PlayerSel>,
         bags: SmallVec<[ManaBag; 1]>,
     },
+    /// CR 106.3, CR 107.3: mana whose amount is X, worked out as the effect
+    /// runs (the old engine's dynamic mana, `effects.rs` `dynamic_mana_bags`).
+    AddManaX {
+        to: Option<PlayerSel>,
+        kind: ManaCount,
+        amount: Qty,
+    },
     /// CR 701.23
     Search {
         who: PlayerSel,
@@ -135,11 +142,22 @@ pub(crate) enum Eff {
     Escape(EscapeId),
 }
 
+/// What an amount of mana is of (J4): the three specs the old engine counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ManaCount {
+    /// Each mana of any one of the five colors (CR 106.1a).
+    AnyColor,
+    /// All mana of one color of choice.
+    AnyOneColor,
+    /// Colorless mana.
+    Colorless,
+}
+
 /// A number (CR 107.1).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Qty {
     Fixed(i64),
-    /// The announced X (CR 107.3); 0 in E3a.
+    /// The announced X (CR 107.3); 0 where none was announced.
     X,
     PowerOf(ObjRef),
     /// The objects matching the filter, in its zone.
@@ -316,7 +334,9 @@ impl Eff {
                         }
                     }
             }
-            Eff::AddMana { to, .. } => to.as_ref().map_or(0, PlayerSel::target_mask),
+            Eff::AddMana { to, .. } | Eff::AddManaX { to, .. } => {
+                to.as_ref().map_or(0, PlayerSel::target_mask)
+            }
             Eff::Search { who, .. }
             | Eff::Shuffle(who)
             | Eff::RevealUntil { who, .. }

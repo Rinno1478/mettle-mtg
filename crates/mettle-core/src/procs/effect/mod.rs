@@ -77,7 +77,7 @@ pub(crate) struct EffectCtx {
     pub(crate) targets: SmallVec<[(u8, Target); 2]>,
     /// The chosen modes, ascending (CR 700.2a).
     pub(crate) modes: SmallVec<[u8; 2]>,
-    /// The announced X (CR 107.3); 0 in E3a.
+    /// The announced X (CR 107.3); 0 where none was announced.
     pub(crate) x: u32,
     /// The player "each player" is at (H8).
     pub(crate) each: Option<PlayerId>,
@@ -363,6 +363,10 @@ impl Game {
             // CR 118.12: the payer pays what they can (J7).
             Eff::Pay { who, cost } => self.pay_effect(t, who, cost),
             Eff::AddMana { to, bags } => self.add_mana(t, to.as_ref(), bags),
+            Eff::AddManaX { to, kind, amount } => {
+                let n = u8::try_from(self.amount(&t.ctx, amount)).unwrap_or(u8::MAX);
+                self.add_mana(t, to.as_ref(), &mana::x_mana_bags(*kind, n));
+            }
             Eff::Draw { who, amount } => {
                 let n = self.amount(&t.ctx, amount);
                 if let Some(p) = self.player_ref(&t.ctx, who) {

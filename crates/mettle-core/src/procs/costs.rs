@@ -47,9 +47,7 @@ impl Game {
         let spell = self.chars(card).and_then(|c| c.spell());
         let targets_ok = spell.is_none_or(|s| {
             matches!(s.effect, Eff::Modal { .. })
-                || s.targets
-                    .iter()
-                    .all(|spec| !self.legal_targets(spec, p, None).is_empty())
+                || s.targets.iter().all(|spec| self.slot_ok(spec, p, None))
         });
         if !targets_ok {
             return Vec::new();
@@ -267,7 +265,6 @@ impl Game {
     /// J4: the largest X `payer` could pay for `shape` (CR 107.3a);
     /// payability is monotonic in X, so it counts up from 0 to a cap: 1000,
     /// or what the pool and 16 mana from each source could come to.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan E3b: the X stage"))]
     pub(crate) fn max_x(&self, payer: PlayerId, source: ObjectId, shape: &CostShape) -> u32 {
         let except = shape.taps_source().then_some(source);
         let pool: u32 = self.pool_of(payer).0.iter().sum();

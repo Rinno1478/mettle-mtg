@@ -374,7 +374,9 @@ impl DecisionSnapshot {
             },
             // As the old side: the tag and the labels are compared; the
             // detail comes with plan E3b task 10.
-            K::ChooseCost { .. } => DecisionDetail::Other,
+            K::ChooseCost { .. } | K::ChooseNumber { .. } | K::ChooseSymbolPay { .. } => {
+                DecisionDetail::Other
+            }
         };
         Some(DecisionSnapshot {
             id: d.id.0,

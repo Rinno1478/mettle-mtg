@@ -26,6 +26,7 @@ pub use card::{
     AbilityRef, AbilitySlot, CardDef, CardInput, CardPool, EngineAbility, FaceDef, FaceInput,
     Layout, ManaAbilityDef, ManaBag, ManaType, Unsupported,
 };
+pub use cost::SymbolPay;
 pub use decision::{
     Action, Choice, ChoiceError, DecisionKind, ManaStep, OptionalKind, PaymentPlan,
     PendingDecision, Purpose,

@@ -105,9 +105,17 @@ impl CastInfo {
         self.x
     }
 
+    pub(crate) fn set_x(&mut self, x: u32) {
+        self.x = x;
+    }
+
     /// How each hybrid or Phyrexian symbol is paid, in order (CR 601.2b).
     pub fn pays(&self) -> &[SymbolPay] {
         &self.pays
+    }
+
+    pub(crate) fn add_pay(&mut self, pay: SymbolPay) {
+        self.pays.push(pay);
     }
 
     /// The chosen modes, ascending (CR 700.2a).
