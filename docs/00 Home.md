@@ -2,7 +2,7 @@
 type: hub
 status: living
 tags: [hub, moc]
-updated: 2026-12-09
+updated: 2026-12-11
 ---
 
 # Mettle: Home
@@ -12,7 +12,7 @@ updated: 2026-12-09
 
 Mettle is a fork of Kiln (https://github.com/SeanMcKeen/kiln-mtg); see [[ADR-0017 Project Name Mettle]] and [[Legal & Licensing]].
 
-**Phase:** engine-core rewrite in progress (plans E1 and E2 done, E3 (definitions and execution) next). Renamed from Kiln to Mettle on 2026-12-09 ([[ADR-0017 Project Name Mettle]]). See [[Roadmap]].
+**Phase:** engine-core rewrite in progress (plans E1, E2 and E3a (definitions and execution) done, the E3a gate matching the old engine over 3,460 games with 0 unexplained divergences; E3b (costs and activation) next). Renamed from Kiln to Mettle on 2026-12-09 ([[ADR-0017 Project Name Mettle]]). See [[Roadmap]].
 **Comprehensive Rules baseline:** effective **2026-06-19** (see [[CR Structure]]).
 
 ## The headline user story

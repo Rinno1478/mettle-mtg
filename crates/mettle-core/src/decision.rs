@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 use thiserror::Error;
 
 use crate::card::{AbilityRef, ManaBag, ManaType};
-use crate::ids::{DecisionId, ObjectId, PlayerId};
+use crate::ids::{DecisionId, DefId, ObjectId, PlayerId};
 use crate::state::Target;
 
 /// A player's answer: an option of the named decision.
@@ -58,6 +58,41 @@ pub enum ManaStep {
     Spend(ManaType),
 }
 
+/// What a yes/no question while an effect resolves is about (CR 608.2d).
+/// Option 0 declines: "No", or "Don't pay".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OptionalKind {
+    /// "You may …".
+    May,
+    /// "[Player] may [action]. If they do, …": whether to take the action.
+    IfDoes,
+    /// "… unless [player] pays [cost]" (CR 118.12a): whether to pay.
+    PayUnless,
+}
+
+/// Why a card is chosen while an effect resolves (H6): the verb of the
+/// option labels and, with the effect, the rule that asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Purpose {
+    /// Find it while searching (CR 701.23a).
+    Search,
+    /// Discard it (CR 701.9a).
+    Discard,
+    /// Sacrifice it (CR 701.21a).
+    Sacrifice,
+    Exile,
+    /// Put it on top of its owner's library next: the last one placed ends
+    /// up on top.
+    PutOnTop,
+    /// Put it on the bottom of its owner's library next.
+    PutOnBottom,
+    /// Take it from the cards looked at.
+    Take,
+    ReturnToHand,
+    PutOntoBattlefield,
+    PutIntoGraveyard,
+}
+
 /// What is being decided, with the legal options.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DecisionKind {
@@ -76,6 +111,12 @@ pub enum DecisionKind {
         remaining: u32,
         cards: Vec<ObjectId>,
     },
+    /// CR 700.2a, CR 601.2b: the next mode of modal `spell`; `None`
+    /// (option 0, "No more modes") only once enough modes are chosen (H13).
+    ChooseMode {
+        spell: ObjectId,
+        modes: Vec<Option<u8>>,
+    },
     /// CR 601.2c: a target for slot `slot` of `spell`; `None` (option 0) only
     /// once the slot needs no more.
     ChooseTarget {
@@ -93,6 +134,34 @@ pub enum DecisionKind {
         spell: ObjectId,
         steps: Vec<ManaStep>,
     },
+    /// CR 608.2d: a yes/no choice while `source`'s effect resolves; option
+    /// 0 declines, option 1 accepts.
+    Optional {
+        source: ObjectId,
+        kind: OptionalKind,
+    },
+    /// The next card for `purpose` while `source`'s effect resolves (H5):
+    /// one card per decision. `cards[0]` is `None` (stop) only when the
+    /// pick may stop; an ordered pick chooses the next card to place.
+    ChooseCard {
+        source: ObjectId,
+        purpose: Purpose,
+        cards: Vec<Option<ObjectId>>,
+    },
+    /// CR 201.4, CR 608.2d: a card name while `source`'s effect resolves.
+    /// Every definition of the pool in DefId order, then `None`, a card that
+    /// is not in this game (decided 11).
+    ChooseName {
+        source: ObjectId,
+        names: Vec<Option<DefId>>,
+    },
+    /// CR 106.4: the mana `source`'s effect adds, one outcome per option
+    /// (H12): every outcome in descending [W, U, B, R, G, C] order, so one
+    /// mana of any color comes out W, U, B, R, G.
+    ChooseMana {
+        source: ObjectId,
+        options: Vec<ManaBag>,
+    },
 }
 
 impl DecisionKind {
@@ -103,9 +172,14 @@ impl DecisionKind {
             DecisionKind::BottomCard { .. } => "BottomCard",
             DecisionKind::Priority { .. } => "Priority",
             DecisionKind::Discard { .. } => "Discard",
+            DecisionKind::ChooseMode { .. } => "ChooseMode",
             DecisionKind::ChooseTarget { .. } => "ChooseTarget",
             DecisionKind::PayMana { .. } => "PayMana",
             DecisionKind::ManaStep { .. } => "ManaStep",
+            DecisionKind::Optional { .. } => "Optional",
+            DecisionKind::ChooseCard { .. } => "ChooseCard",
+            DecisionKind::ChooseName { .. } => "ChooseName",
+            DecisionKind::ChooseMana { .. } => "ChooseMana",
         }
     }
 }
@@ -128,23 +202,34 @@ impl PendingDecision {
                 cards.len()
             }
             DecisionKind::Priority { actions } => actions.len(),
+            DecisionKind::ChooseMode { modes, .. } => modes.len(),
             DecisionKind::ChooseTarget { targets, .. } => targets.len(),
             // The last option pays by hand.
             DecisionKind::PayMana { plans, .. } => plans.len() + 1,
             DecisionKind::ManaStep { steps, .. } => steps.len(),
+            DecisionKind::Optional { .. } => 2,
+            DecisionKind::ChooseCard { cards, .. } => cards.len(),
+            DecisionKind::ChooseName { names, .. } => names.len(),
+            DecisionKind::ChooseMana { options, .. } => options.len(),
         }
     }
 
-    /// Whether option 0 declines: keeping a hand, passing priority, or
-    /// choosing no more targets.
+    /// Whether option 0 declines: keeping a hand, passing priority, choosing
+    /// no more modes, targets or cards, or saying no.
     pub fn has_decline(&self) -> bool {
         match &self.kind {
-            DecisionKind::Mulligan { .. } | DecisionKind::Priority { .. } => true,
+            DecisionKind::Mulligan { .. }
+            | DecisionKind::Priority { .. }
+            | DecisionKind::Optional { .. } => true,
+            DecisionKind::ChooseMode { modes, .. } => modes.first() == Some(&None),
             DecisionKind::ChooseTarget { targets, .. } => targets.first() == Some(&None),
+            DecisionKind::ChooseCard { cards, .. } => cards.first() == Some(&None),
             DecisionKind::BottomCard { .. }
             | DecisionKind::Discard { .. }
             | DecisionKind::PayMana { .. }
-            | DecisionKind::ManaStep { .. } => false,
+            | DecisionKind::ManaStep { .. }
+            | DecisionKind::ChooseName { .. }
+            | DecisionKind::ChooseMana { .. } => false,
         }
     }
 }
@@ -221,6 +306,24 @@ mod tests {
                 false,
             ),
             (
+                DecisionKind::ChooseMode {
+                    spell: id,
+                    modes: vec![Some(0), Some(2)],
+                },
+                "ChooseMode",
+                2,
+                false,
+            ),
+            (
+                DecisionKind::ChooseMode {
+                    spell: id,
+                    modes: vec![None, Some(1)],
+                },
+                "ChooseMode",
+                2,
+                true,
+            ),
+            (
                 DecisionKind::ChooseTarget {
                     spell: id,
                     slot: 0,
@@ -262,6 +365,53 @@ mod tests {
                 },
                 "ManaStep",
                 1,
+                false,
+            ),
+            (
+                DecisionKind::Optional {
+                    source: id,
+                    kind: OptionalKind::PayUnless,
+                },
+                "Optional",
+                2,
+                true,
+            ),
+            (
+                DecisionKind::ChooseCard {
+                    source: id,
+                    purpose: Purpose::Search,
+                    cards: vec![None, Some(id), Some(id)],
+                },
+                "ChooseCard",
+                3,
+                true,
+            ),
+            (
+                DecisionKind::ChooseCard {
+                    source: id,
+                    purpose: Purpose::Discard,
+                    cards: vec![Some(id); 2],
+                },
+                "ChooseCard",
+                2,
+                false,
+            ),
+            (
+                DecisionKind::ChooseName {
+                    source: id,
+                    names: vec![Some(DefId(0)), Some(DefId(1)), None],
+                },
+                "ChooseName",
+                3,
+                false,
+            ),
+            (
+                DecisionKind::ChooseMana {
+                    source: id,
+                    options: vec![[1, 0, 0, 0, 0, 0], [0, 0, 0, 0, 1, 0]],
+                },
+                "ChooseMana",
+                2,
                 false,
             ),
         ];

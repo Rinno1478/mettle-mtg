@@ -11,6 +11,7 @@ use crate::decision::{DecisionKind, PendingDecision};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
+use crate::procs::effect::EffectTask;
 use crate::state::{GameResult, PlayerState};
 
 type Players = SmallVec<[PlayerId; 8]>;
@@ -49,14 +50,27 @@ pub(crate) enum Task {
     },
     /// CR 601.2: casting a spell, from its targets to becoming cast.
     Cast(CastTask),
-    /// CR 601.2g: paying a spell's mana cost by hand.
+    /// CR 601.2g: paying a mana cost by hand, a spell's or one its effect
+    /// asks for (H12).
     ManualPay(ManualPayTask),
     /// CR 608.1: the top item of the stack resolves.
     Resolve,
+    /// CR 608.2c: a spell's effect, one frame at a time (decided 4). Boxed,
+    /// so the other tasks don't take its size (R7).
+    Effect(Box<EffectTask>),
+    /// CR 608.2n: once its effect is done, the spell goes to its owner's
+    /// graveyard (decided 5).
+    FinishSpell {
+        spell: ObjectId,
+    },
     /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
     /// rule that a procedure changes nothing before it asks.
     #[cfg(test)]
     TestBumpThenAsk,
+    /// Test only: logs an event, then asks. It breaks the rule that asking
+    /// records nothing.
+    #[cfg(test)]
+    TestLogThenAsk,
 }
 
 /// `caster` is casting `spell` (already on the stack, CR 601.2a); `stage` is
@@ -68,9 +82,12 @@ pub(crate) struct CastTask {
     pub(crate) stage: CastStage,
 }
 
-/// The stages of casting a spell, in order (CR 601.2c–i).
+/// The stages of casting a spell, in order (CR 601.2b–i).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum CastStage {
+    /// CR 601.2b, CR 700.2a: a modal spell's modes, one per decision until
+    /// no more are chosen (H13, decided 12); other spells skip it.
+    Modes,
     /// CR 601.2c: target slot `slot` and the slots after it.
     Targets { slot: u8 },
     /// CR 601.2f–h: the total cost is the mana cost; pay it.
@@ -79,7 +96,9 @@ pub(crate) enum CastStage {
     Done,
 }
 
-/// `payer` pays `remaining` of `spell`'s mana cost one step at a time (CR 601.2g).
+/// `payer` pays `remaining` one step at a time (CR 601.2g): what is left of
+/// `spell`'s mana cost, or of a cost `spell`'s effect asks for ("unless",
+/// H12), whose effect goes on under this task once it is paid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ManualPayTask {
     pub(crate) spell: ObjectId,
@@ -114,8 +133,12 @@ impl Game {
                 Task::Cast(t) => self.cast_step(t),
                 Task::ManualPay(t) => self.manual_pay_step(t),
                 Task::Resolve => self.resolve_top(),
+                Task::Effect(t) => self.effect_step(t),
+                Task::FinishSpell { spell } => self.finish_spell(spell),
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
+                #[cfg(test)]
+                Task::TestLogThenAsk => self.test_log_then_ask(),
             }
         }
     }
@@ -136,15 +159,17 @@ impl Game {
             }
             Task::Cast(t) => self.cast_answer(*t, decision, option),
             Task::ManualPay(t) => self.manual_pay_answer(*t, decision, option),
+            Task::Effect(t) => self.effect_answer(t.clone(), &decision, option),
             #[cfg(test)]
-            Task::TestBumpThenAsk => {}
+            Task::TestBumpThenAsk | Task::TestLogThenAsk => {}
             Task::OpeningHands
             | Task::MulliganRound
             | Task::BeginTurn
             | Task::BeginStep
             | Task::EndStep
             | Task::Sba
-            | Task::Resolve => {
+            | Task::Resolve
+            | Task::FinishSpell { .. } => {
                 unreachable!("{task:?} asks no decision")
             }
         }

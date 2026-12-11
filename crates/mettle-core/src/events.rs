@@ -101,6 +101,48 @@ pub enum Event {
     Destroyed {
         object: ObjectId,
     },
+    /// CR 701.9a: `player` discarded the card that is now `object` in their
+    /// graveyard (logged after its zone change, H10).
+    Discarded {
+        player: PlayerId,
+        object: ObjectId,
+    },
+    /// CR 701.21a: `object` was sacrificed (logged before its zone change, H9).
+    Sacrificed {
+        object: ObjectId,
+    },
+    /// CR 701.6a: the spell `object` was countered (logged before it moves
+    /// to its owner's graveyard, H9).
+    Countered {
+        object: ObjectId,
+    },
+    /// CR 104.2b: an effect said that `player` wins the game (logged before
+    /// the game ends, H9).
+    WonByEffect {
+        player: PlayerId,
+    },
+    /// CR 701.23a: `player` searched their library and found `found` cards
+    /// (logged even for 0, before the cards found move, H11).
+    Searched {
+        player: PlayerId,
+        found: u32,
+    },
+    /// CR 701.20a: `player` revealed these cards (their ids before they move).
+    Revealed {
+        player: PlayerId,
+        objects: Vec<ObjectId>,
+    },
+    /// CR 701.22a: `player` scried `count` cards; never 0 (CR 701.22b, decided 10).
+    Scried {
+        player: PlayerId,
+        count: u32,
+    },
+    /// CR 201.4: `player` chose the name of `name`; `None` is a card that is
+    /// not in this game (decided 11).
+    Chose {
+        player: PlayerId,
+        name: Option<DefId>,
+    },
     PlayerLost {
         player: PlayerId,
         reason: LossReason,

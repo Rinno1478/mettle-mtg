@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::cards::CardSets;
-use crate::decks::{land_deck, policy_seed, spell_deck};
+use crate::decks::{e3_deck, land_deck, policy_seed, spell_deck};
 use crate::known::explain;
 use crate::snapshot::{DecisionSnapshot, EndSnapshot, PublicSummary};
 
@@ -30,6 +30,9 @@ pub enum DeckKind {
     Lands,
     /// Lands and the seven other E2 cards ([`spell_deck`]).
     Spells { land_permille: u64 },
+    /// Lands and the 38 other E3a cards ([`e3_deck`]); needs
+    /// [`crate::cards::card_sets_e3`].
+    E3 { land_permille: u64 },
 }
 
 /// Who decides for the seats on the old engine's view.
@@ -139,7 +142,8 @@ fn calling<T>(at: &Cell<Owner>, owner: Owner, f: impl FnOnce() -> T) -> T {
 /// The first difference in a game: where (`decision` inputs applied, the old
 /// engine's turn and step), what each engine showed (for a state or an
 /// ending, the first place they differ), both states and last events at that
-/// point, and the known difference that explains it.
+/// point, the known difference that explains it, and what led to it: the
+/// last input and both engines' pending decisions (plan E3a, decided 16).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Divergence {
     pub kind: DivergenceKind,
@@ -153,6 +157,17 @@ pub struct Divergence {
     pub old_events: Vec<String>,
     pub new_events: Vec<String>,
     pub explained: Option<&'static str>,
+    /// The last input given to both engines; `None` before the first.
+    pub last_input: Option<Input>,
+    /// The old engine's decision that `last_input` answered or conceded at.
+    pub previous: Option<DecisionSnapshot>,
+    /// The old engine's state at `previous`, before `last_input` (equal to
+    /// mettle-core's then): what a concession took away.
+    pub previous_summary: Option<PublicSummary>,
+    /// Each engine's pending decision at the divergence; `None` when it has
+    /// none or its game could not be read.
+    pub old_decision: Option<DecisionSnapshot>,
+    pub new_decision: Option<DecisionSnapshot>,
 }
 
 /// One game's outcome. `seed`, `decks` and `inputs` replay it.
@@ -180,6 +195,9 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             DeckKind::Spells { land_permille } => {
                 spell_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
+            DeckKind::E3 { land_permille } => {
+                e3_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
         })
         .collect();
     let mut report = GameReport {
@@ -195,12 +213,20 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
         end: None,
         divergence: None,
     };
-    let mut games: Option<(kiln_engine::Game, mettle_core::Game)> = None;
+    let mut played = Played::default();
     let owner = Cell::new(Owner::MettleParity);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        lockstep(cards, spec, script, &decks, &mut report, &mut games, &owner)
+        lockstep(
+            cards,
+            spec,
+            script,
+            &decks,
+            &mut report,
+            &mut played,
+            &owner,
+        )
     }));
-    let (old, new) = match &games {
+    let (old, new) = match &played.games {
         Some((o, n)) => (Some(o), Some(n)),
         None => (None, None),
     };
@@ -227,19 +253,38 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             }))
         }
     };
+    // What led to it, then what explains it: one place for every kind,
+    // a panic in the middle of an input included.
+    if let Some(d) = report.divergence.as_mut() {
+        d.last_input = report.inputs.last().copied();
+        d.previous = played.previous;
+        d.previous_summary = played.previous_summary;
+        d.explained = explain(d);
+    }
     report
 }
 
-/// The loop of [`run_game`]; leaves the games in `games` for the panic report
-/// and who is running in `owner`. The decks are new DefIds; the old engine
-/// gets [`CardSets::old_ids`].
+/// What [`lockstep`] leaves for [`run_game`], even when it panics.
+#[derive(Default)]
+struct Played {
+    /// Both games, once both are set up.
+    games: Option<(kiln_engine::Game, mettle_core::Game)>,
+    /// The old engine's decision the last input was given at.
+    previous: Option<DecisionSnapshot>,
+    /// The old engine's state then.
+    previous_summary: Option<PublicSummary>,
+}
+
+/// The loop of [`run_game`]; leaves the games and the last input's decision
+/// and state in `played` for the divergence, and who is running in `owner`.
+/// The decks are new DefIds; the old engine gets [`CardSets::old_ids`].
 fn lockstep(
     cards: &CardSets,
     spec: &GameSpec,
     script: &[Input],
     decks: &[Vec<u32>],
     report: &mut GameReport,
-    games: &mut Option<(kiln_engine::Game, mettle_core::Game)>,
+    played: &mut Played,
     owner: &Cell<Owner>,
 ) -> Option<Divergence> {
     use Owner::{KilnEngine, MettleCore};
@@ -298,7 +343,7 @@ fn lockstep(
         )
     });
     let (old, new) = match (old, new) {
-        (Ok(o), Ok(n)) => games.insert((o, n)),
+        (Ok(o), Ok(n)) => played.games.insert((o, n)),
         // The same refusal from both is no divergence.
         (Err(o), Err(n)) => {
             let (o, n) = (old_setup_error(&o), new_setup_error(&n));
@@ -367,9 +412,10 @@ fn lockstep(
             ));
         }
         let Some(decision) = o else { break };
-        if let Some(d) = compare_summaries(report.decisions, old, new, owner) {
-            return Some(d);
-        }
+        let summary = match compare_summaries(report.decisions, old, new, owner) {
+            Ok(summary) => summary,
+            Err(d) => return Some(*d),
+        };
 
         let input = script.next().unwrap_or_else(|| {
             if spec.concede_permille > 0 && concede_rng.below(1000) < spec.concede_permille {
@@ -395,6 +441,8 @@ fn lockstep(
             Input::Choose(calling(owner, KilnEngine, || ai_choice(old, &mut policies)))
         });
         report.inputs.push(input);
+        played.previous = Some(decision.clone());
+        played.previous_summary = Some(summary);
         let (ro, rn) = match input {
             Input::Choose(option) => (
                 calling(owner, KilnEngine, || old.apply_option(option)),
@@ -441,8 +489,8 @@ fn lockstep(
 
     let end = calling(owner, KilnEngine, || EndSnapshot::of_old(old));
     report.end = Some(end.clone());
-    if let Some(d) = compare_summaries(report.decisions, old, new, owner) {
-        return Some(d);
+    if let Err(d) = compare_summaries(report.decisions, old, new, owner) {
+        return Some(*d);
     }
     let new_end = calling(owner, MettleCore, || EndSnapshot::of_new(new));
     (end != new_end).then(|| {
@@ -484,21 +532,21 @@ fn ai_choice(old: &kiln_engine::Game, policies: &mut [Box<dyn Policy>]) -> u32 {
         .map_or(0, |p| p.decide(&old.view(decider), d))
 }
 
-/// A [`DivergenceKind::Summary`] divergence if the states differ, naming the
-/// first place they do.
+/// The state both engines are in, or a [`DivergenceKind::Summary`]
+/// divergence if the states differ, naming the first place they do.
 fn compare_summaries(
     decision: u64,
     old: &kiln_engine::Game,
     new: &mettle_core::Game,
     owner: &Cell<Owner>,
-) -> Option<Divergence> {
+) -> Result<PublicSummary, Box<Divergence>> {
     let o = calling(owner, Owner::KilnEngine, || PublicSummary::of_old(old));
     let n = calling(owner, Owner::MettleCore, || PublicSummary::of_new(new));
     if o == n {
-        return None;
+        return Ok(o);
     }
     let (a, b) = difference_text(&o, &n);
-    Some(diverge(
+    Err(Box::new(diverge(
         DivergenceKind::Summary,
         decision,
         Some(old),
@@ -506,7 +554,7 @@ fn compare_summaries(
         a,
         b,
         owner,
-    ))
+    )))
 }
 
 /// Explains two unequal values: where they first differ, as `path: value`
@@ -559,8 +607,10 @@ fn first_difference(path: &str, a: &Value, b: &Value) -> Option<(String, String,
     }
 }
 
-/// Builds the divergence. Reading each engine's state counts as that engine
-/// (see [`Owner`]), so a panic while reading is its own.
+/// Builds the divergence from both games as they are now: states, last
+/// events and pending decisions; [`run_game`] adds the last input and the
+/// explanation. Reading each engine's state counts as that engine (see
+/// [`Owner`]), so a panic while reading is its own.
 fn diverge(
     kind: DivergenceKind,
     decision: u64,
@@ -570,23 +620,27 @@ fn diverge(
     new_text: String,
     owner: &Cell<Owner>,
 ) -> Divergence {
-    let (old_turn, old_step, old_summary, old_events) = calling(owner, Owner::KilnEngine, || {
-        (
-            old.map(|g| g.turn().number),
-            old.map(|g| format!("{:?}", g.turn().step)),
-            old.map(PublicSummary::of_old),
-            old.map(|g| last_events(g.events())).unwrap_or_default(),
-        )
-    });
-    let (new_turn, new_step, new_summary, new_events) = calling(owner, Owner::MettleCore, || {
-        (
-            new.map(|g| g.state().turn().number()),
-            new.map(|g| format!("{:?}", g.state().turn().step())),
-            new.map(PublicSummary::of_new),
-            new.map(|g| last_events(g.events())).unwrap_or_default(),
-        )
-    });
-    let mut d = Divergence {
+    let (old_turn, old_step, old_summary, old_events, old_decision) =
+        calling(owner, Owner::KilnEngine, || {
+            (
+                old.map(|g| g.turn().number),
+                old.map(|g| format!("{:?}", g.turn().step)),
+                old.map(PublicSummary::of_old),
+                old.map(|g| last_events(g.events())).unwrap_or_default(),
+                old.and_then(DecisionSnapshot::of_old),
+            )
+        });
+    let (new_turn, new_step, new_summary, new_events, new_decision) =
+        calling(owner, Owner::MettleCore, || {
+            (
+                new.map(|g| g.state().turn().number()),
+                new.map(|g| format!("{:?}", g.state().turn().step())),
+                new.map(PublicSummary::of_new),
+                new.map(|g| last_events(g.events())).unwrap_or_default(),
+                new.and_then(DecisionSnapshot::of_new),
+            )
+        });
+    Divergence {
         kind,
         decision,
         turn: old_turn.or(new_turn).unwrap_or(0),
@@ -597,10 +651,14 @@ fn diverge(
         new_summary,
         old_events,
         new_events,
+        // Set by `run_game`.
         explained: None,
-    };
-    d.explained = explain(&d);
-    d
+        last_input: None,
+        previous: None,
+        previous_summary: None,
+        old_decision,
+        new_decision,
+    }
 }
 
 fn last_events<E: Debug>(events: &[E]) -> Vec<String> {
@@ -753,6 +811,114 @@ mod tests {
         let (a, b) = decision_text(None, Some(&d(0, 0)));
         assert_eq!(a, "no decision");
         assert!(b.starts_with("decision 0: Mulligan"));
+    }
+
+    /// A 3-player spell game: everyone keeps, then P3 concedes while not
+    /// deciding (CR 104.3a), and the AI streams play on.
+    fn conceding_spec() -> GameSpec {
+        GameSpec {
+            players: 3,
+            deck_size: 40,
+            starting_life: 20,
+            max_turns: 30,
+            pass_permille: 300,
+            keep_permille: 700,
+            concede_permille: 0,
+            checks: true,
+            seed: 5,
+            deck: DeckKind::Spells { land_permille: 450 },
+            pilots: Pilots::Random,
+            concede_other_permille: 0,
+        }
+    }
+
+    #[test] // Q55
+    fn a_scripted_concede_seat_replays_to_the_same_report() {
+        let cards = crate::cards::card_sets().unwrap_or_else(|e| panic!("{e}"));
+        let spec = conceding_spec();
+        let script = [
+            Input::Choose(0),
+            Input::Choose(0),
+            Input::Choose(0),
+            Input::Choose(0),
+            Input::ConcedeSeat(2),
+        ];
+        let r = run_game(&cards, &spec, &script);
+        assert!(r.divergence.is_none(), "{:?}", r.divergence);
+        assert_eq!(r.inputs.get(..script.len()), Some(&script[..]));
+        assert!(r.inputs.len() > script.len(), "the AI played on");
+        let end = r.end.as_ref().unwrap_or_else(|| panic!("the game ends"));
+        assert!(
+            end.eliminations
+                .iter()
+                .any(|e| e.player == 2 && e.reason == "Conceded"),
+            "{end:?}"
+        );
+        // The same script again, then every input as the script.
+        assert_eq!(run_game(&cards, &spec, &script), r);
+        assert_eq!(run_game(&cards, &spec, &r.inputs), r);
+    }
+
+    #[test]
+    fn divergence_records_the_last_input_and_both_decisions() {
+        let cards = crate::cards::card_sets().unwrap_or_else(|e| panic!("{e}"));
+        // P3 concedes at the fifth decision, then the next decision gets an
+        // option both engines refuse.
+        let script = [
+            Input::Choose(0),
+            Input::Choose(0),
+            Input::Choose(0),
+            Input::Choose(0),
+            Input::ConcedeSeat(2),
+            Input::Choose(99),
+        ];
+        let r = run_game(&cards, &conceding_spec(), &script);
+        let d = r
+            .divergence
+            .unwrap_or_else(|| panic!("option 99 is refused"));
+        assert_eq!(
+            (d.kind, d.decision, d.explained),
+            (DivergenceKind::Decision, 4, None)
+        );
+        assert_eq!(d.last_input, Some(Input::Choose(99)));
+        // A refused input leaves the decision pending in both engines: the
+        // one it was given at.
+        let previous = d
+            .previous
+            .unwrap_or_else(|| panic!("the decision option 99 was given at"));
+        assert_eq!(d.old_decision.as_ref(), Some(&previous));
+        assert_eq!(d.new_decision.as_ref(), Some(&previous));
+        // Nor does it change the state: the state at `previous` is the one
+        // at the divergence.
+        assert!(d.previous_summary.is_some());
+        assert_eq!(d.previous_summary, d.old_summary);
+
+        // The starting player concedes at the first decision; the others'
+        // mulligans are answered, and turn 1 shows KD-1 (a state
+        // divergence): `previous` is the last mulligan, and both engines
+        // have asked the same next decision since.
+        let spec = GameSpec {
+            deck: DeckKind::Lands,
+            seed: 11,
+            ..conceding_spec()
+        };
+        let r = run_game(&cards, &spec, &[Input::Concede]);
+        let d = r.divergence.unwrap_or_else(|| panic!("KD-1"));
+        assert_eq!(
+            (d.kind, d.explained),
+            (DivergenceKind::Summary, Some("KD-1"))
+        );
+        assert_eq!(r.inputs.first(), Some(&Input::Concede));
+        assert!(matches!(d.last_input, Some(Input::Choose(_))));
+        assert_eq!(d.last_input, r.inputs.last().copied());
+        let previous = d.previous.unwrap_or_else(|| panic!("the last mulligan"));
+        assert_eq!(previous.tag, "Mulligan");
+        let old = d.old_decision.unwrap_or_else(|| panic!("an old decision"));
+        assert!(old.id > previous.id, "{old:?}");
+        // The state at the last mulligan, before turn 1 began.
+        let before = d.previous_summary.unwrap_or_else(|| panic!("a state"));
+        assert_eq!(before.turn, 0);
+        assert_eq!(d.new_decision, Some(old), "equal at a state divergence");
     }
 
     #[test]

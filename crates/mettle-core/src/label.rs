@@ -3,7 +3,7 @@
 //! from the old engine they are the old engine's texts.
 
 use crate::card::{ManaBag, ManaType};
-use crate::decision::{Action, DecisionKind, ManaStep, PendingDecision};
+use crate::decision::{Action, DecisionKind, ManaStep, OptionalKind, PendingDecision, Purpose};
 use crate::game::Game;
 use crate::ids::ObjectId;
 use crate::state::{Target, ZoneId};
@@ -57,6 +57,11 @@ impl Game {
                     format!("{verb} {} for {what}", self.name_of(source))
                 }
             },
+            // H16: modes count from 1.
+            DecisionKind::ChooseMode { modes, .. } => match modes[i] {
+                None => "No more modes".to_owned(),
+                Some(m) => format!("Mode {}", u16::from(m) + 1),
+            },
             DecisionKind::ChooseTarget { targets, .. } => match targets[i] {
                 None => "No more targets".to_owned(),
                 Some(Target::Player(p)) => format!("Target {p}"),
@@ -89,6 +94,40 @@ impl Game {
                 }
                 ManaStep::Spend(m) => format!("Spend {}", m.symbol()),
             },
+            // H16: option 0 declines.
+            DecisionKind::Optional { kind, .. } => match (kind, i) {
+                (OptionalKind::May | OptionalKind::IfDoes, 0) => "No",
+                (OptionalKind::May | OptionalKind::IfDoes, _) => "Yes",
+                (OptionalKind::PayUnless, 0) => "Don't pay",
+                (OptionalKind::PayUnless, _) => "Pay",
+            }
+            .to_owned(),
+            // H16: a permanent with its controller; `Stop` declines.
+            DecisionKind::ChooseCard { purpose, cards, .. } => match cards[i] {
+                None => "Stop".to_owned(),
+                Some(id) => {
+                    let verb = match purpose {
+                        Purpose::Search => "Find",
+                        Purpose::Discard => "Discard",
+                        Purpose::Sacrifice => "Sacrifice",
+                        Purpose::Exile => "Exile",
+                        Purpose::PutOnTop => "Put on top",
+                        Purpose::PutOnBottom => "Put on bottom",
+                        Purpose::Take => "Take",
+                        Purpose::ReturnToHand => "Return to hand",
+                        Purpose::PutOntoBattlefield => "Put onto the battlefield",
+                        Purpose::PutIntoGraveyard => "Put into graveyard",
+                    };
+                    format!("{verb} {}", self.name_and_controller(id))
+                }
+            },
+            // H16: decided 11.
+            DecisionKind::ChooseName { names, .. } => match names[i] {
+                Some(card) => format!("Name {}", self.pool().card_name(card)),
+                None => "Name a card not in this game".to_owned(),
+            },
+            // H16: `Add {G}`, `Add {B}{B}{B}`.
+            DecisionKind::ChooseMana { options, .. } => format!("Add {}", bag_text(&options[i])),
         }
     }
 
@@ -120,7 +159,7 @@ mod tests {
     use crate::ids::PlayerId;
     use crate::procs::MoveRequest;
     use crate::testing::{
-        BOLT, FOREST, MOUNTAIN, MURDER, SWAMP, WASTES, lands, main_phase, put, setup,
+        BOLT, FOREST, MOUNTAIN, MURDER, SWAMP, WALL, WASTES, lands, main_phase, put, setup,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -223,6 +262,104 @@ mod tests {
         );
         assert_eq!(g.option_label(1).as_deref(), Some("Play Test Wastes"));
         assert_eq!(g.option_label(4), None);
+    }
+
+    #[test] // H16, CR 608.2d
+    fn optional_labels_decline_first() {
+        let mut g = Game::setup(lands(), &setup(vec![vec![WASTES; 2]; 2], None))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let source = drawn(&mut g, P1);
+        for (kind, labels) in [
+            (OptionalKind::May, ["No", "Yes"]),
+            (OptionalKind::IfDoes, ["No", "Yes"]),
+            (OptionalKind::PayUnless, ["Don't pay", "Pay"]),
+        ] {
+            g.decide(
+                P1,
+                DecisionKind::Optional { source, kind },
+                cr::RESOLUTION_CHOICE,
+                Task::BeginTurn,
+            );
+            assert_eq!(g.option_labels(), labels, "{kind:?}");
+        }
+    }
+
+    #[test] // H16, CR 700.2a
+    fn mode_labels_count_from_one_and_decline_first() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Stack);
+        g.decide(
+            P1,
+            DecisionKind::ChooseMode {
+                spell: bolt,
+                modes: vec![None, Some(0), Some(2)],
+            },
+            cr::MODES,
+            Task::BeginTurn,
+        );
+        assert_eq!(g.option_labels(), ["No more modes", "Mode 1", "Mode 3"]);
+    }
+
+    #[test] // H16, CR 106.4
+    fn choose_mana_labels_say_the_mana_in_wubrgc_order() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        let options = vec![[0, 0, 3, 0, 0, 0], [1, 1, 0, 0, 0, 0], [0, 0, 0, 0, 1, 1]];
+        g.decide(
+            P1,
+            DecisionKind::ChooseMana {
+                source: bolt,
+                options,
+            },
+            cr::ADD_MANA,
+            Task::BeginTurn,
+        );
+        assert_eq!(
+            g.option_labels(),
+            ["Add {B}{B}{B}", "Add {W}{U}", "Add {G}{C}"]
+        );
+    }
+
+    #[test] // H16
+    fn choose_card_labels_say_the_purpose_and_stop_first() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        let mut ask = |purpose, cards: Vec<Option<ObjectId>>| {
+            g.decide(
+                P1,
+                DecisionKind::ChooseCard {
+                    source: bolt,
+                    purpose,
+                    cards,
+                },
+                cr::RESOLUTION_CHOICE,
+                Task::BeginTurn,
+            );
+            g.option_labels()
+        };
+        // A permanent shows its controller; a card elsewhere just its name.
+        assert_eq!(
+            ask(Purpose::Sacrifice, vec![None, Some(wall), Some(bolt)]),
+            ["Stop", "Sacrifice Test Wall (P2)", "Sacrifice Test Bolt"]
+        );
+        for (purpose, verb) in [
+            (Purpose::Search, "Find"),
+            (Purpose::Discard, "Discard"),
+            (Purpose::Exile, "Exile"),
+            (Purpose::PutOnTop, "Put on top"),
+            (Purpose::PutOnBottom, "Put on bottom"),
+            (Purpose::Take, "Take"),
+            (Purpose::ReturnToHand, "Return to hand"),
+            (Purpose::PutOntoBattlefield, "Put onto the battlefield"),
+            (Purpose::PutIntoGraveyard, "Put into graveyard"),
+        ] {
+            assert_eq!(
+                ask(purpose, vec![Some(bolt)]),
+                [format!("{verb} Test Bolt")],
+                "{purpose:?}"
+            );
+        }
     }
 
     #[test]

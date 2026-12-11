@@ -17,6 +17,7 @@ mettle-cards = { path = "crates/mettle-cards" }
 mettle-data = { path = "crates/mettle-data" }
 kiln-engine = { path = "crates/kiln-engine" }
 mettle-core = { path = "crates/mettle-core" }
+mettle-library = { path = "crates/mettle-library" }
 mettle-parity = { path = "crates/mettle-parity" }
 mettle-policy = { path = "crates/mettle-policy" }
 mettle-sim = { path = "crates/mettle-sim" }

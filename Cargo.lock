@@ -813,6 +813,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mettle-library"
+version = "0.1.0"
+dependencies = [
+ "mettle-cards",
+ "mettle-core",
+ "mettle-data",
+ "mettle-types",
+]
+
+[[package]]
 name = "mettle-mtg"
 version = "0.1.0"
 dependencies = [
@@ -839,6 +849,8 @@ dependencies = [
  "kiln-engine",
  "mettle-cards",
  "mettle-core",
+ "mettle-data",
+ "mettle-library",
  "mettle-policy",
  "mettle-types",
  "rayon",

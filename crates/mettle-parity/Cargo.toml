@@ -14,9 +14,14 @@ kiln-engine.workspace = true
 mettle-policy.workspace = true
 mettle-types.workspace = true
 mettle-cards.workspace = true
+mettle-library.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# tests/library.rs reads the local card database.
+mettle-data.workspace = true
 
 [lints]
 workspace = true

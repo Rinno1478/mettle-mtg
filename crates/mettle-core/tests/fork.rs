@@ -3,8 +3,10 @@
 mod common;
 
 use common::*;
+use mettle_cards::ir::{self, Ability};
 use mettle_core::{
-    DecisionKind, Game, GameLimits, GameObject, ManaPool, PlayerState, Step, ZoneId,
+    CardInput, DecisionKind, DefId, Game, GameLimits, GameObject, ManaPool, OptionalKind,
+    PlayerState, Step, ZoneId,
 };
 
 #[test]
@@ -50,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 11_752_195_933_368_693_104);
+    assert_eq!(g.state_hash(), 16_727_602_538_301_091_995);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -100,9 +102,163 @@ fn state_hash_with_mana_in_a_pool_and_a_tapped_land_is_pinned() {
     assert_eq!(g.state_hash(), PINNED_WITH_MANA);
 }
 
-const PINNED_AFTER_CONCESSION: u64 = 17_351_465_014_967_109_092;
-const PINNED_AT_DISCARD: u64 = 15_573_767_690_422_932_376;
-const PINNED_WITH_MANA: u64 = 22_567_617_054_925_266;
+#[test]
+fn state_hash_with_cast_and_tap_actions_pending_is_pinned() {
+    // P1 opens with exactly Test Mountain and Test Bolt (a two-card deck, a
+    // two-card hand), then plays the land in turn 1's main phase (CR 305.1):
+    // the pending Priority offers a cast (CR 601.2) and a mana ability
+    // (CR 605.3b), which the hash includes.
+    let mut g = spell_game(vec![vec![MOUNTAIN, BOLT], vec![PLAINS; 4]], 2);
+    until(&mut g, priority_in(Step::PrecombatMain, 1));
+    choose_label(&mut g, "Play Test Mountain");
+    assert_eq!(
+        labels(&g),
+        ["Pass", "Cast Test Bolt", "Tap Test Mountain for {R}"]
+    );
+    assert_eq!(g.state_hash(), PINNED_WITH_ACTIONS);
+}
+
+#[test]
+fn state_hash_with_a_bolt_on_the_stack_and_a_damaged_wall_is_pinned() {
+    // P1 (Mountain x3, Bolt x2) and P2 (Plains x3, Wall x3) have seen their
+    // whole decks by turn 4. P2 casts Test Wall (CR 601.2) and P1 bolts it for
+    // 3 (CR 120.3e: the damage stays marked, the Wall has toughness 4). Then
+    // P1 casts a second Bolt at P2 and P2's priority is pending: a spell with
+    // its chosen target on the stack (CR 405.1) and a damaged permanent are
+    // hashed.
+    let mut g = spell_game(
+        vec![
+            vec![MOUNTAIN, MOUNTAIN, MOUNTAIN, BOLT, BOLT],
+            vec![PLAINS, PLAINS, PLAINS, WALL, WALL, WALL],
+        ],
+        4,
+    );
+    passive_playing_lands(&mut g, |g| {
+        g.state().turn().number() == 4
+            && g.state().turn().step() == Step::PrecombatMain
+            && g.pending()
+                .is_some_and(|d| d.player == P2 && d.kind.tag() == "Priority")
+    });
+    choose_label(&mut g, "Play Test Plains");
+    choose_label(&mut g, "Cast Test Wall");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}")); // pay with the two Plains
+    // Everyone passes: the Wall resolves, and P1 gets priority with it in play.
+    let p1_with_an_empty_stack =
+        |g: &Game| g.state().stack().is_empty() && g.pending().is_some_and(|d| d.player == P1);
+    passive_playing_lands(&mut g, p1_with_an_empty_stack);
+    choose_label(&mut g, "Cast Test Bolt");
+    choose_label(&mut g, "Target Test Wall (P2)");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}")); // pay with a Mountain
+    passive_playing_lands(&mut g, p1_with_an_empty_stack);
+    let wall = g
+        .state()
+        .zone(ZoneId::Battlefield)
+        .iter()
+        .copied()
+        .find(|id| g.state().object(*id).is_some_and(|o| o.card() == WALL))
+        .unwrap_or_else(|| panic!("no Wall"));
+    assert_eq!(g.state().object(wall).map(GameObject::damage), Some(3));
+    choose_label(&mut g, "Cast Test Bolt");
+    choose_label(&mut g, "Target P2");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}")); // pay with the other Mountain
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}")); // P1 passes
+    let d = g.pending().unwrap_or_else(|| panic!("over"));
+    assert_eq!((d.kind.tag(), d.player), ("Priority", P2));
+    assert_eq!(g.state().stack().len(), 1);
+    assert_eq!(g.state_hash(), PINNED_WITH_STACK);
+}
+
+#[test]
+fn state_hash_in_the_middle_of_a_manual_payment_is_pinned() {
+    // P1 (Mountain x5, Blast) plays a Mountain in each of turns 1, 3 and 5,
+    // then in turn 5 casts Test Blast at P2 and pays manually (CR 601.2g):
+    // after one step (a Mountain is tapped, CR 605.3b) the pending ManaStep is
+    // hashed, with its mana in the pool and a payment half done.
+    let mut g = spell_game(
+        vec![
+            vec![MOUNTAIN, MOUNTAIN, MOUNTAIN, MOUNTAIN, MOUNTAIN, BLAST],
+            vec![PLAINS; 8],
+        ],
+        4,
+    );
+    passive_playing_lands(&mut g, |g| {
+        g.state().turn().number() == 5
+            && g.state().turn().step() == Step::PrecombatMain
+            && g.pending()
+                .is_some_and(|d| d.player == P1 && d.kind.tag() == "Priority")
+    });
+    choose_label(&mut g, "Play Test Mountain");
+    choose_label(&mut g, "Cast Test Blast");
+    choose_label(&mut g, "Target P2");
+    choose_label(&mut g, "Pay manually");
+    choose_label(&mut g, "Tap Test Mountain for {R}");
+    assert_eq!(g.pending().map(|d| d.kind.tag()), Some("ManaStep"));
+    assert_eq!(g.state_hash(), PINNED_MID_PAYMENT);
+}
+
+#[test]
+fn state_hash_with_an_effect_question_pending_is_pinned() {
+    // P1 opens with exactly Test Island and Test Maybe ("You may draw a
+    // card."), plays the land in turn 1's main phase and casts Maybe
+    // (CR 601.2); both players pass, and as it resolves P1 is asked whether
+    // to draw (CR 608.2d): the effect task, its frames and its context are
+    // hashed, with the spell still on the stack.
+    let mut s = setup(
+        vec![vec![ISLAND, MAYBE], vec![PLAINS; 4]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    s.rules.starting_hand_size = 2;
+    let mut g = Game::new(spells_with(vec![maybe()]), &s).unwrap_or_else(|e| panic!("{e}"));
+    until(&mut g, priority_in(Step::PrecombatMain, 1));
+    choose_label(&mut g, "Play Test Island");
+    choose_label(&mut g, "Cast Test Maybe");
+    choose_label(&mut g, "Pay with Test Island");
+    choose_label(&mut g, "Pass");
+    choose_label(&mut g, "Pass");
+    let d = g.pending().unwrap_or_else(|| panic!("over"));
+    assert_eq!(d.player, P1);
+    assert!(
+        matches!(
+            d.kind,
+            DecisionKind::Optional {
+                kind: OptionalKind::May,
+                ..
+            }
+        ),
+        "{d:?}"
+    );
+    assert_eq!(g.state().stack().len(), 1);
+    assert_eq!(g.state_hash(), PINNED_AT_MAY);
+}
+
+/// Test Maybe (`{U}` instant, "You may draw a card."), after the nine cards
+/// of `spells`.
+const MAYBE: DefId = DefId(9);
+
+fn maybe() -> CardInput {
+    let effect = ir::Effect::May(Box::new(ir::Effect::Draw {
+        who: ir::PlayerRef::You,
+        amount: ir::Quantity::Fixed(1),
+    }));
+    let spell = Ability::Spell(ir::SpellAbility {
+        targets: Vec::new(),
+        effect,
+        alternative_costs: Vec::new(),
+        additional_costs: Vec::new(),
+        per_extra_target: Vec::new(),
+        cost_reduction: None,
+    });
+    spell_card("Test Maybe", "{U}", "Instant", None, vec![spell])
+}
+
+const PINNED_AT_MAY: u64 = 14_186_607_559_629_149_450;
+const PINNED_WITH_ACTIONS: u64 = 4_327_565_109_375_815_584;
+const PINNED_WITH_STACK: u64 = 1_417_593_289_766_028_733;
+const PINNED_MID_PAYMENT: u64 = 2_483_467_048_936_466_476;
+const PINNED_AFTER_CONCESSION: u64 = 14_653_169_849_966_707_925;
+const PINNED_AT_DISCARD: u64 = 5_537_173_547_440_318_067;
+const PINNED_WITH_MANA: u64 = 5_780_668_186_273_530_907;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

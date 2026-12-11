@@ -2,7 +2,8 @@
 //! and the old engine does not. Each one is listed with its rule; a divergence
 //! that matches none of them is a bug to fix.
 
-use crate::run::{Divergence, DivergenceKind};
+use crate::run::{Divergence, DivergenceKind, Input, Owner};
+use crate::snapshot::{DecisionDetail, DecisionSnapshot, PublicSummary};
 
 /// One explained difference and how to recognise its divergence.
 #[derive(Debug, Clone, Copy)]
@@ -14,7 +15,7 @@ pub struct KnownDifference {
 }
 
 /// Every explained difference.
-pub const KNOWN: &[KnownDifference] = &[KD_1, KD_2];
+pub const KNOWN: &[KnownDifference] = &[KD_1, KD_2, KD_3, KD_4];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
 /// conceded before it, so nobody really takes that turn and every later turn
@@ -86,6 +87,202 @@ fn kd_2(d: &Divergence) -> bool {
     };
     player.hand.push(top.name);
     rewound == *new
+}
+
+/// KD-3. When another player concedes while an effect asks a player how to
+/// pay a mana cost ("unless" that player pays, CR 118.12a), mettle-core asks
+/// the same payment again: the payer is still in the game and has paid
+/// nothing (CR 601.2h). The old engine pushes the payment's next part before
+/// asking, so the concession runs that part and the effect goes on as if the
+/// cost were paid (plan E3a, decided 7). Recognised only as that: the last
+/// input is a concession by a seat other than the payer, given at a `PayMana`
+/// for a spell on the stack (the state at `previous` shows it at that
+/// place); mettle-core asks the payer that payment again, with the same
+/// options (labels), and the old engine asks the payer no payment. A cast's
+/// payment is asked again by both engines, so it never matches. "That
+/// payment" is for:
+/// - the same spell, by name and zone, when the conceding seat did not
+///   control it: one place lower for each of that seat's items below it,
+///   which leave the stack (CR 800.4a);
+/// - a spell that is gone, when the conceding seat controlled it (and only
+///   then: their spell must have left). The card left the game with its
+///   owner (CR 800.4a), but nothing ends the resolution: its instructions
+///   are still followed (CR 608.2c), as CR 800.4f and 800.4i expect of
+///   effects whose players left (ruling R23).
+///
+/// Then the state (ruling R25): compared with the state at `previous`,
+/// mettle-core's shows only the conceding seat leaving. Every other seat has
+/// the same life, hand, library and graveyard, and the stack is the one
+/// before without the conceding seat's items (CR 800.4a; by controller, as
+/// the summary shows no owner). Exile is not compared: its cards show no
+/// owner, so the conceding seat's cards leaving it cannot be told from
+/// another change. The battlefield, mana pools and lands played are not
+/// compared either. The old engine's state is not read: it has run the
+/// payment's next part.
+const KD_3: KnownDifference = KnownDifference {
+    id: "KD-3",
+    cr: "601.2h, 118.12a",
+    summary: "old engine skips an effect's payment when another player concedes while it is asked",
+    matches: kd_3,
+};
+
+fn kd_3(d: &Divergence) -> bool {
+    let (Some(Input::ConcedeSeat(seat)), Some(previous)) = (d.last_input, &d.previous) else {
+        return false;
+    };
+    let DecisionDetail::PayMana { spell, .. } = &previous.detail else {
+        return false;
+    };
+    let (Some(before), Some(new)) = (&d.previous_summary, &d.new_summary) else {
+        return false;
+    };
+    if d.kind != DivergenceKind::Decision || seat == previous.player || spell.zone != "Stack" {
+        return false;
+    }
+    // The spell as the stack showed it then (both are bottom first).
+    let Some(item) = before
+        .stack
+        .get(spell.index)
+        .filter(|item| item.name == spell.name)
+    else {
+        return false;
+    };
+    let seats_spell = item.controller == seat;
+    // Where the spell is once the conceding seat's items below it left.
+    let below = before.stack[..spell.index]
+        .iter()
+        .filter(|item| item.controller == seat)
+        .count();
+    // The same payment asked of the same player.
+    let asked_again = |x: &DecisionSnapshot| {
+        let DecisionDetail::PayMana { spell: s, .. } = &x.detail else {
+            return false;
+        };
+        let same_spell = !seats_spell
+            && s.name == spell.name
+            && s.zone == spell.zone
+            && s.index == spell.index - below;
+        let gone = seats_spell && s.zone == "gone";
+        x.player == previous.player && x.labels == previous.labels && (same_spell || gone)
+    };
+    // The old engine asks the payer no payment at all.
+    let old_asks_payer = d.old_decision.as_ref().is_some_and(|x| {
+        x.player == previous.player && matches!(x.detail, DecisionDetail::PayMana { .. })
+    });
+    d.new_decision.as_ref().is_some_and(asked_again)
+        && !old_asks_payer
+        && only_seat_left(before, new, seat)
+}
+
+/// Whether `after` shows only `seat` leaving `before` (CR 800.4a), as far as
+/// the summary can tell: every other seat's life, hand, library and
+/// graveyard are as they were, and the stack is the one before without
+/// `seat`'s items. Exile, the battlefield and mana are not compared.
+fn only_seat_left(before: &PublicSummary, after: &PublicSummary, seat: u8) -> bool {
+    let others_same = before.players.len() == after.players.len()
+        && before
+            .players
+            .iter()
+            .zip(&after.players)
+            .enumerate()
+            .filter(|(p, _)| *p != usize::from(seat))
+            .all(|(_, (b, a))| {
+                b.life == a.life
+                    && b.hand == a.hand
+                    && b.library == a.library
+                    && b.graveyard == a.graveyard
+            });
+    let stack = before.stack.iter().filter(|item| item.controller != seat);
+    others_same && stack.eq(after.stack.iter())
+}
+
+/// The message of the old engine's assertion that Tainted Pact's asked step
+/// is answered, never run again (kiln-engine `effects.rs`, debug builds).
+const PACT_ASSERTION: &str = "an asked Tainted Pact frame is answered, not run";
+
+/// KD-4. When another player concedes while Tainted Pact asks whether to put
+/// the card it exiled into its controller's hand, mettle-core asks the same
+/// question again: the instructions go on in order (CR 608.2c), and a player
+/// leaving takes only their own objects (CR 800.4a). The old engine runs the
+/// asked step again (plan E3a, decided 8). In a release build it exiles the
+/// next card of the library and asks about that one, or, when that card's
+/// name repeats one exiled before or the library is empty, ends the Pact,
+/// which goes to its owner's graveyard. In a debug build its assertion
+/// panics. Only Tainted Pact asks a "may" about a card in exile. Recognised
+/// only as that, after a concession given at an `Optional{May}` about a card
+/// in exile:
+/// - by a seat other than the asker, a decision divergence where mettle-core
+///   asks the same question again (same player, kind and card; the card's
+///   index moves when the conceding player's exiled cards leave) and undoing
+///   the old engine's step gives the new state exactly: the old exile's extra
+///   last card back on top of the asker's library, and, if the old engine
+///   ended the Pact, the Pact back from its owner's graveyard to the top of
+///   the stack (rulings R19, R22);
+/// - by anyone, the asker too, the old engine's panic with that assertion's
+///   message: the old step runs again whoever concedes. In release the
+///   asker's own concession shows nothing: their library left with them, so
+///   the old step ends without asking, and so does mettle-core's (R24).
+const KD_4: KnownDifference = KnownDifference {
+    id: "KD-4",
+    cr: "608.2c",
+    summary: "old engine exiles another card for Tainted Pact when another player concedes while it asks",
+    matches: kd_4,
+};
+
+fn kd_4(d: &Divergence) -> bool {
+    let Some(previous) = &d.previous else {
+        return false;
+    };
+    let DecisionDetail::Optional { source, kind } = &previous.detail else {
+        return false;
+    };
+    if kind != "May" || source.zone != "Exile" {
+        return false;
+    }
+    match (d.kind, d.last_input) {
+        (DivergenceKind::Panic, Some(Input::Concede | Input::ConcedeSeat(_))) => d
+            .old
+            .strip_prefix(&format!("panic in {}: ", Owner::KilnEngine.name()))
+            .is_some_and(|message| message.contains(PACT_ASSERTION)),
+        (DivergenceKind::Decision, Some(Input::ConcedeSeat(seat))) if seat != previous.player => {
+            let asked_again = d.new_decision.as_ref().is_some_and(|x| {
+                x.player == previous.player
+                    && matches!(&x.detail, DecisionDetail::Optional { source: s, kind: k }
+                        if k == kind && s.name == source.name && s.zone == source.zone)
+            });
+            let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+                return false;
+            };
+            asked_again && pact_undone(old, new, previous.player).as_ref() == Some(new)
+        }
+        _ => false,
+    }
+}
+
+/// The old state with the old engine's re-run Tainted Pact step undone, if
+/// it did anything: the card it exiled (the old exile's one extra last card)
+/// back on top of the asker's library, and an ended Pact (the new stack's top,
+/// the asker's, missing from the old stack) back from the last card of the
+/// asker's graveyard to the top of the stack.
+fn pact_undone(old: &PublicSummary, new: &PublicSummary, asker: u8) -> Option<PublicSummary> {
+    let mut undone = old.clone();
+    let player = usize::from(asker);
+    let exiled = undone.exile.len() == new.exile.len() + 1;
+    if exiled {
+        let card = undone.exile.pop()?;
+        // A library is bottom first: the top is last.
+        undone.players.get_mut(player)?.library.push(card);
+    }
+    let ended = new.stack.len() == undone.stack.len() + 1;
+    if ended {
+        let pact = new.stack.last().filter(|p| p.controller == asker)?;
+        let graveyard = &mut undone.players.get_mut(player)?.graveyard;
+        if graveyard.pop().as_ref() != Some(&pact.name) {
+            return None;
+        }
+        undone.stack.push(pact.clone());
+    }
+    (exiled || ended).then_some(undone)
 }
 
 /// The id of the first known difference that explains `d`.

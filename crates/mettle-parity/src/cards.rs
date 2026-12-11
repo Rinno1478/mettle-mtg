@@ -1,8 +1,10 @@
-//! The E2 cards for both engines: the old engine's synthetic definitions,
-//! compiled once more by mettle-core.
+//! The cards for both engines. E2: the old engine's synthetic definitions,
+//! compiled once more by mettle-core. E3a: those, then made-up IR cards from
+//! the synthetic YAML, built by each engine from the same YAML.
 
 use std::sync::Arc;
 
+use mettle_cards::defs::{SyntheticCard, parse_synthetic};
 use mettle_cards::ir::Ability;
 use mettle_core::{CardInput, FaceInput, Layout};
 use mettle_types::CardType;
@@ -56,6 +58,117 @@ pub fn card_sets() -> Result<CardSets, String> {
     })
 }
 
+/// The E3a cards (plan E3a, decided 2); new and old DefId i is E3_CARDS[i]:
+/// the E2 cards (0 to 12), 29 cards of `tests/fixtures/synthetic-ir-cards.yaml`
+/// in the file's order (13 to 41), and the two cards only parity uses, from
+/// `cards/escapes.yaml` (42 and 43).
+pub const E3_CARDS: [&str; 44] = [
+    "Test Plains",
+    "Test Island",
+    "Test Swamp",
+    "Test Mountain",
+    "Test Forest",
+    "Test Wastes",
+    "Test Wall",
+    "Test Bolt",
+    "Test Blast",
+    "Test Murder",
+    "Test Insight",
+    "Test Study",
+    "Test Renewal",
+    "Test Tutor",
+    "Test Land Seeker",
+    "Test Seal",
+    "Test Scry",
+    "Test Ponder",
+    "Test Brainstorm",
+    "Test Windfall",
+    "Test Exile",
+    "Test Ritual",
+    "Test Prism",
+    "Test Tax",
+    "Test Consult",
+    "Test Gamble",
+    "Test Purge",
+    "Test Mind Rot",
+    "Test Ascension",
+    "Test Reckoning",
+    "Test Bounce",
+    "Test Bargain",
+    "Test Seer",
+    "Test Sign",
+    "Test Charm",
+    "Test Command",
+    "Test Counterspell",
+    "Test Pierce",
+    "Test Enchantment",
+    "Test Blade",
+    "Test Reversal",
+    "Test Tuck",
+    "Parity Doomsday",
+    "Parity Pact",
+];
+
+/// Both E3a pools. The old one starts empty and gets E3_CARDS in order: the
+/// E2 cards as copies of the old test set's definitions, the others built by
+/// the old engine from the YAML (`card::synthetic`, `CardDef::new`). The new
+/// one gets the E2 cards from those same old definitions and the others from
+/// the YAML (`mettle_library::from_synthetic`). The E2 suites keep
+/// [`card_sets`].
+pub fn card_sets_e3() -> Result<CardSets, String> {
+    let e2 = kiln_engine::CardPool::test_set();
+    let mut old = kiln_engine::CardPool::new();
+    let mut old_ids = Vec::with_capacity(E3_CARDS.len());
+    let mut inputs = Vec::with_capacity(E3_CARDS.len());
+    for name in E2_CARDS {
+        let def = e2.get(
+            e2.by_name(name)
+                .ok_or_else(|| format!("the old test set has no {name:?}"))?,
+        );
+        inputs.push(new_input(def)?);
+        old_ids.push(old.try_add(def.clone()).map_err(|e| e.to_string())?);
+    }
+    for card in e3_synthetic_cards()? {
+        let ch = kiln_engine::card::synthetic(
+            &card.name,
+            card.cost.as_deref(),
+            &card.types,
+            card.pt.map(|[p, t]| (p, t)),
+        );
+        let def =
+            kiln_engine::CardDef::new(ch, card.abilities.clone()).map_err(|e| e.to_string())?;
+        old_ids.push(old.try_add(def).map_err(|e| e.to_string())?);
+        inputs.push(mettle_library::from_synthetic(&card));
+    }
+    let new = mettle_core::CardPool::from_inputs(&inputs).map_err(|e| e.to_string())?;
+    Ok(CardSets {
+        old: Arc::new(old),
+        new: Arc::new(new),
+        old_ids,
+    })
+}
+
+/// The made-up cards of E3_CARDS after the E2 ones (13 to 43), in that order:
+/// from the synthetic YAML and the parity-only `cards/escapes.yaml`.
+fn e3_synthetic_cards() -> Result<Vec<SyntheticCard>, String> {
+    let read = |text: &str, file: &str| parse_synthetic(text, file).map_err(|e| e.to_string());
+    let mut cards = read(
+        include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
+        "synthetic-ir-cards.yaml",
+    )?;
+    cards.extend(read(include_str!("../cards/escapes.yaml"), "escapes.yaml")?);
+    E3_CARDS[E2_CARDS.len()..]
+        .iter()
+        .map(|name| {
+            cards
+                .iter()
+                .find(|c| c.name == *name)
+                .cloned()
+                .ok_or_else(|| format!("no made-up card named {name:?}"))
+        })
+        .collect()
+}
+
 /// The new engine's input for an old definition.
 fn new_input(def: &kiln_engine::CardDef) -> Result<CardInput, String> {
     Ok(CardInput {
@@ -93,5 +206,46 @@ fn printed_abilities(def: &kiln_engine::CardDef) -> Result<Vec<Ability>, String>
             "{}: the old definition does not end with its basic land types' mana abilities",
             def.name
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn def_id(i: usize) -> u32 {
+        u32::try_from(i).expect("44 cards fit in a u32")
+    }
+
+    #[test] // decided 2
+    fn e3_card_sets_match_in_order() {
+        let c = card_sets_e3().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(&E3_CARDS[..13], &E2_CARDS[..]);
+        assert_eq!(&E3_CARDS[42..], &["Parity Doomsday", "Parity Pact"]);
+        assert_eq!((c.new.len(), c.old.len(), c.old_ids.len()), (44, 44, 44));
+        for (i, name) in E3_CARDS.iter().enumerate() {
+            assert_eq!(c.new.card_name(mettle_core::DefId(def_id(i))), *name);
+            // The same DefId in the old pool: no hidden definition or token
+            // was added before it.
+            assert_eq!(c.old_ids[i], kiln_engine::DefId(def_id(i)), "{name}");
+            assert_eq!(&c.old.get(c.old_ids[i]).name, name);
+        }
+    }
+
+    /// The old `CardDef::new` appends abilities for some keywords (storm,
+    /// equip, ward, cumulative upkeep) and a basic land type's mana ability
+    /// (CR 305.6); mettle-core gets the YAML's abilities as they are, so the
+    /// old definitions of the YAML cards must add nothing (Q55).
+    #[test]
+    fn old_definitions_add_nothing_to_the_yaml_abilities() {
+        let c = card_sets_e3().unwrap_or_else(|e| panic!("{e}"));
+        let yaml = e3_synthetic_cards().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(yaml.len(), 31);
+        for (i, card) in yaml.iter().enumerate() {
+            assert_eq!(card.name, E3_CARDS[13 + i]);
+            let old = c.old.get(c.old_ids[13 + i]);
+            assert_eq!(old.abilities, card.abilities, "{}", card.name);
+            assert_eq!(old.hidden_from, None, "{}", card.name);
+        }
     }
 }

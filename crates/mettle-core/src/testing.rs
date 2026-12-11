@@ -1,10 +1,12 @@
 //! Test fixtures: the six synthetic lands and the E2 spells (the old engine's
-//! `test_set`), ways to reach a game position (`main_phase`, `put`), and ways
-//! to play by option label (`choose`, `cast`, `pass_until_resolved`,
-//! `pass_until`, `zone_names`).
+//! `test_set`), the E3a pool (`e3`, decided 2) and the same with test-only
+//! cards after it (`extra`), ways to reach a game position (`main_phase`,
+//! `put`, `stack_library`), and ways to play by option label (`choose`,
+//! `cast`, `pass_until_resolved`, `pass_until`, `zone_names`).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use mettle_cards::defs::{SyntheticCard, parse_synthetic};
 use mettle_cards::ir::{self, Ability, ActivatedAbility, CostPart, ManaSpec};
 use mettle_types::{Colors, ManaCost};
 
@@ -172,6 +174,18 @@ pub(crate) const RENEWAL: DefId = DefId(12);
 
 /// The 13 E2 cards: the six lands, Test Wall, and six spells (DefId 0 to 12).
 pub(crate) fn spells() -> Arc<CardPool> {
+    spells_with(Vec::new())
+}
+
+/// The 13 E2 cards, then `extra` inputs (DefId 13 on): test-only cards.
+pub(crate) fn spells_with(extra: Vec<CardInput>) -> Arc<CardPool> {
+    let mut inputs = e2_inputs();
+    inputs.extend(extra);
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// The inputs of the 13 E2 cards (DefId 0 to 12).
+fn e2_inputs() -> Vec<CardInput> {
     let mut inputs: Vec<CardInput> = vec![
         land("Test Plains", "Basic Land — Plains", Vec::new()),
         land("Test Island", "Basic Land — Island", Vec::new()),
@@ -197,7 +211,249 @@ pub(crate) fn spells() -> Arc<CardPool> {
     ] {
         inputs.push(card(name, cost, types, None, vec![ability]));
     }
-    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+    inputs
+}
+
+/// Decided 2: the synthetic IR cards of the E3a pool (DefId 13 to 41), in
+/// the order of `tests/fixtures/synthetic-ir-cards.yaml`.
+const E3_SYNTHETIC: [&str; 29] = [
+    "Test Tutor",
+    "Test Land Seeker",
+    "Test Seal",
+    "Test Scry",
+    "Test Ponder",
+    "Test Brainstorm",
+    "Test Windfall",
+    "Test Exile",
+    "Test Ritual",
+    "Test Prism",
+    "Test Tax",
+    "Test Consult",
+    "Test Gamble",
+    "Test Purge",
+    "Test Mind Rot",
+    "Test Ascension",
+    "Test Reckoning",
+    "Test Bounce",
+    "Test Bargain",
+    "Test Seer",
+    "Test Sign",
+    "Test Charm",
+    "Test Command",
+    "Test Counterspell",
+    "Test Pierce",
+    "Test Enchantment",
+    "Test Blade",
+    "Test Reversal",
+    "Test Tuck",
+];
+
+/// Every card of the synthetic YAML (the old engine's `m3_test_set` reads it too).
+fn synthetic_cards() -> &'static [SyntheticCard] {
+    static CARDS: OnceLock<Vec<SyntheticCard>> = OnceLock::new();
+    CARDS.get_or_init(|| {
+        let text = include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml");
+        parse_synthetic(text, "synthetic-ir-cards.yaml").unwrap_or_else(|e| panic!("{e}"))
+    })
+}
+
+/// The input of a made-up card. It mirrors the old engine's `card::synthetic`
+/// (as `mettle_library::from_synthetic` does; mettle-core may not depend on
+/// that crate, design §5.1): the colors come from the cost (CR 202.2), and
+/// there is no Oracle id and no loyalty.
+pub(crate) fn synthetic_input(c: &SyntheticCard) -> CardInput {
+    let cost: Option<ManaCost> = c.cost.as_deref().map(|s| s.parse().unwrap_or_default());
+    CardInput {
+        oracle_id: None,
+        layout: Layout::Normal,
+        faces: vec![FaceInput {
+            name: c.name.clone(),
+            colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
+            mana_cost: cost,
+            type_line: c.types.parse().unwrap_or_default(),
+            power: c.pt.map(|[p, _]| p),
+            toughness: c.pt.map(|[_, t]| t),
+            loyalty: None,
+            abilities: c.abilities.clone(),
+        }],
+    }
+}
+
+/// The input of the synthetic YAML's card `name`; panics if there is none.
+pub(crate) fn synthetic(name: &str) -> CardInput {
+    let card = synthetic_cards().iter().find(|c| c.name == name);
+    synthetic_input(card.unwrap_or_else(|| panic!("no {name:?} in the synthetic YAML")))
+}
+
+/// Decided 2: the two cards only parity uses (DefId 42 and 43), which run
+/// the card-specific procedures (decided 13). The `text` of an escape is
+/// our own summary; nothing reads it. A copy of
+/// `crates/mettle-parity/cards/escapes.yaml`, which both engines read in
+/// parity (mettle-core may not read another crate's file); the two must
+/// stay equal.
+const PARITY_ESCAPES_YAML: &str = r#"
+- name: Parity Doomsday
+  cost: "{B}{B}{B}"
+  types: Instant
+  abilities:
+    - spell:
+        effect:
+          seq:
+            - escape:
+                function: doomsday
+                text: keep five cards from library and graveyard on top in any order, exile the rest
+            - lose_life: { who: you, amount: { half_rounded_up: { life_of: you } } }
+
+- name: Parity Pact
+  cost: "{1}{B}"
+  types: Instant
+  abilities:
+    - spell:
+        effect:
+          escape:
+            function: tainted_pact
+            text: exile the top card repeatedly; take one, or stop at a repeated name
+"#;
+
+/// The inputs of the E3a pool (decided 2): the E2 cards, the synthetic
+/// ones, then Parity Doomsday and Parity Pact.
+fn e3_inputs() -> Vec<CardInput> {
+    let mut inputs = e2_inputs();
+    inputs.extend(E3_SYNTHETIC.iter().map(|name| synthetic(name)));
+    let parity = parse_synthetic(PARITY_ESCAPES_YAML, "testing.rs (parity escapes)")
+        .unwrap_or_else(|e| panic!("{e}"));
+    inputs.extend(parity.iter().map(synthetic_input));
+    inputs
+}
+
+/// The E3a pool (decided 2), built once.
+pub(crate) fn e3() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e3_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// The DefId of `name` in [`e3`]; panics if absent.
+pub(crate) fn def(name: &str) -> DefId {
+    e3().by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E3a pool"))
+}
+
+/// Test-only cards after the E3a pool's, in the synthetic YAML's form; Tasks
+/// 3 to 9 add theirs here. Not in the parity pool.
+const TEST_ONLY_YAML: &str = r#"
+- name: Test Maybe
+  cost: "{U}"
+  types: Instant
+  abilities:
+    - spell:
+        effect: { may: { draw: { who: you, amount: 1 } } }
+
+- name: Test Offer
+  cost: "{B}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          if_does:
+            who: you
+            action: { lose_life: { who: you, amount: 2 } }
+            then: { draw: { who: you, amount: 2 } }
+
+- name: Test Round
+  cost: "{G}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect: { for_each_player: { players: any, effect: { draw: { who: each, amount: 1 } } } }
+
+- name: Test Ransack
+  cost: "{B}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect: { discard: { who: you, what: { random: 2 } } }
+
+- name: Test Ogre
+  cost: "{2}{R}"
+  types: Creature — Ogre
+  pt: [3, 3]
+
+- name: Test Sift
+  cost: "{B}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          seq:
+            - exile: { what: { chosen_from: { who: you, zone: graveyard, filter: { types: [creature] }, count: 1 } } }
+            - move: { what: { chosen_from: { who: you, zone: graveyard, filter: {}, count: 1 } }, to: hand }
+
+- name: Test Toll
+  cost: "{1}{U}"
+  types: Instant
+  abilities:
+    - spell:
+        targets: [{ what: { player: any } }]
+        effect:
+          unless:
+            payer: { target: 0 }
+            cost: [{ mana: "{1}" }]
+            effect: { draw: { who: you, amount: 2 } }
+
+- name: Test Duo
+  cost: "{B}"
+  types: Instant
+  abilities:
+    - spell:
+        targets: [{ what: { object: { types: [creature] } } }, { what: { object: { types: [creature] } } }]
+        effect:
+          modal:
+            min: 2
+            max: 2
+            modes:
+              - destroy: { one: { target: 0 } }
+              - deal_damage: { to: { target: 1 }, amount: 2 }
+              - gain_life: { who: you, amount: 3 }
+
+- name: Test Split
+  cost: "{R}"
+  types: Instant
+  abilities:
+    - spell:
+        targets: [{ what: { object: { types: [creature] } } }, { what: { player: any } }]
+        effect:
+          modal:
+            min: 2
+            max: 2
+            modes:
+              - destroy: { one: { target: 0 } }
+              - deal_damage: { to: { target: 1 }, amount: 1 }
+"#;
+
+fn test_only_cards() -> Vec<CardInput> {
+    let cards = parse_synthetic(TEST_ONLY_YAML, "testing.rs").unwrap_or_else(|e| panic!("{e}"));
+    cards.iter().map(synthetic_input).collect()
+}
+
+/// [`e3`]'s cards, then the test-only cards (after the last E3a DefId), built once.
+pub(crate) fn extra() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let mut inputs = e3_inputs();
+        inputs.extend(test_only_cards());
+        Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// The DefId of `name` in [`extra`]; panics if absent.
+pub(crate) fn extra_def(name: &str) -> DefId {
+    extra()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the extra pool"))
 }
 
 /// A setup with the default rules, logging on, no limits and seed 7.
@@ -222,9 +478,14 @@ pub(crate) fn mixed(n: u32) -> Vec<DefId> {
 /// P1 first with `players` copies of `deck`; everyone keeps; runs to P1's
 /// first priority in turn 1's precombat main phase.
 pub(crate) fn main_phase(players: usize, deck: Vec<DefId>) -> Game {
+    main_phase_in(spells(), players, deck)
+}
+
+/// [`main_phase`] with a pool of the caller's (see [`spells_with`]).
+pub(crate) fn main_phase_in(pool: Arc<CardPool>, players: usize, deck: Vec<DefId>) -> Game {
     let p1 = PlayerId(0);
-    let mut g = Game::new(spells(), &setup(vec![deck; players], Some(p1)))
-        .unwrap_or_else(|e| panic!("{e}"));
+    let mut g =
+        Game::new(pool, &setup(vec![deck; players], Some(p1))).unwrap_or_else(|e| panic!("{e}"));
     let there = |g: &Game| {
         let turn = g.state().turn();
         turn.number() == 1
@@ -266,6 +527,17 @@ pub(crate) fn put(g: &mut Game, card: DefId, owner: PlayerId, zone: ZoneId) -> O
     };
     g.ask_again();
     id
+}
+
+/// Puts cards of these names on top of `p`'s library, the first one on top.
+pub(crate) fn stack_library(g: &mut Game, p: PlayerId, top_first: &[&str]) {
+    for name in top_first.iter().rev() {
+        let card = g
+            .pool()
+            .by_name(name)
+            .unwrap_or_else(|| panic!("no {name:?} in the game's pool"));
+        put(g, card, p, ZoneId::Library(p));
+    }
 }
 
 /// Applies the first option with this label; panics if there is none.
@@ -336,6 +608,15 @@ mod tests {
         pass_until(&mut g, |g| g.state().turn().number() == 2);
         assert_eq!(g.state().turn().number(), 2);
         assert!(g.pending().is_some());
+    }
+
+    #[test]
+    fn extra_starts_with_the_e3_cards() {
+        let (e3, extra) = (e3(), extra());
+        assert!(extra.len() >= e3.len());
+        for i in 0..u32::try_from(e3.len()).unwrap_or_else(|e| panic!("{e}")) {
+            assert_eq!(extra.card_name(DefId(i)), e3.card_name(DefId(i)));
+        }
     }
 
     #[test]

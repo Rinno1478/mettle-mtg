@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::decision::PendingDecision;
+use crate::decision::{Action, DecisionKind, ManaStep, PendingDecision};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::state::{GameResult, StackItem, Step, Target, TurnState, ZoneId};
@@ -304,13 +304,25 @@ impl Game {
         Game::from_state_and_runtime(self.state().clone(), self.runtime().fork())
     }
 
+    /// Decided 18: the objects the options of the pending decision show
+    /// `me` when `me` decides it, as a search (CR 701.23a), a scry
+    /// (CR 701.22a) or a look (CR 701.20e) shows cards of a library. Until
+    /// knowledge comes (plan E4), `me` counts as knowing them.
+    fn shown_to(&self, me: PlayerId) -> Vec<ObjectId> {
+        self.view(me)
+            .pending()
+            .map_or_else(Vec::new, |d| option_objects(&d.kind))
+    }
+
     /// Checks that everything `me`'s view shows, the player may know.
     pub fn audit_view(&self, me: PlayerId) -> Result<(), String> {
         let v = self.view(me);
         let state = self.state();
+        let shown = self.shown_to(me);
         let allowed = |id: ObjectId| -> bool {
             let public = state.zone_of(id).is_some_and(ZoneId::is_public);
             public
+                || shown.contains(&id)
                 || state
                     .object(id)
                     .is_some_and(|o| o.knowledge().identity.contains(me))
@@ -346,46 +358,139 @@ impl Game {
         self.audit_differential(me, |g| g.view(me).snapshot())
     }
 
-    /// Q52 (3): `snapshot` must not change when two cards `me` does not know
-    /// swap. Takes the first object `me` does not know (arena order) and the
-    /// first later one with another card, swaps their cards in a fork and
-    /// compares; does nothing if there are no two such objects.
+    /// Q52 (3), Q55: `snapshot` must not change when two cards `me` does
+    /// not know swap. `me` knows the objects their knowledge names and those
+    /// their pending decision shows them (decided 18). Up to three pairs of
+    /// such objects (see [`differential_pairs`]) swap their cards, one pair at a
+    /// time in one fork (swapped back after each); the first pair that changes the snapshot is the error.
     pub(crate) fn audit_differential<S: PartialEq + fmt::Debug>(
         &self,
         me: PlayerId,
         snapshot: impl Fn(&Game) -> S,
     ) -> Result<(), String> {
-        let mut unknown = self
+        let shown = self.shown_to(me);
+        let unknown: Vec<(ObjectId, DefId)> = self
             .state()
             .objects()
-            .filter(|(_, o)| !o.knowledge().identity.contains(me));
-        let Some((a, first)) = unknown.next() else {
+            .filter(|(id, o)| !o.knowledge().identity.contains(me) && !shown.contains(id))
+            .map(|(id, o)| (id, o.card()))
+            .collect();
+        let pairs = differential_pairs(&unknown);
+        if pairs.is_empty() {
             return Ok(());
-        };
-        let Some((b, _)) = unknown.find(|(_, o)| o.card() != first.card()) else {
-            return Ok(());
-        };
+        }
+        let before = snapshot(self);
+        // One fork for the whole audit. `swap_cards` only exchanges the
+        // `card` of two objects, so a second swap restores them exactly, and
+        // nothing caches card characteristics (`Caches` is empty; `chars()`
+        // reads the pool directly).
         let mut swapped = self.fork();
-        swapped.state_mut().swap_cards(a, b);
-        let (before, after) = (snapshot(self), snapshot(&swapped));
-        if before == after {
-            Ok(())
-        } else {
-            Err(format!(
-                "{me}'s snapshot depends on the cards of {a} and {b}, which they do not know: {before:?} became {after:?}"
-            ))
+        for (a, b) in pairs {
+            swapped.state_mut().swap_cards(a, b);
+            let after = snapshot(&swapped);
+            if before != after {
+                return Err(format!(
+                    "{me}'s snapshot depends on the cards of {a} and {b}, which they do not know: {before:?} became {after:?}"
+                ));
+            }
+            swapped.state_mut().swap_cards(a, b);
+        }
+        Ok(())
+    }
+}
+
+/// The objects the options of a decision show: the cards to choose among,
+/// the cards and sources of the actions, the objects targeted (decided 18).
+fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
+    match kind {
+        // No object among the options (a mode is a number; its spell is on
+        // the stack, in public view).
+        DecisionKind::Mulligan { .. }
+        | DecisionKind::ChooseMode { .. }
+        | DecisionKind::Optional { .. }
+        | DecisionKind::ChooseName { .. }
+        | DecisionKind::ChooseMana { .. } => Vec::new(),
+        DecisionKind::BottomCard { cards, .. } | DecisionKind::Discard { cards, .. } => {
+            cards.clone()
+        }
+        DecisionKind::Priority { actions } => actions
+            .iter()
+            .filter_map(|a| match *a {
+                Action::Pass => None,
+                Action::PlayLand(id)
+                | Action::Cast { card: id, .. }
+                | Action::ActivateMana { source: id, .. } => Some(id),
+            })
+            .collect(),
+        DecisionKind::ChooseTarget { targets, .. } => targets
+            .iter()
+            .filter_map(|t| match t {
+                Some(Target::Object(id)) => Some(*id),
+                _ => None,
+            })
+            .collect(),
+        DecisionKind::PayMana { plans, .. } => plans
+            .iter()
+            .flat_map(|p| p.activations.iter().map(|(id, _, _)| *id))
+            .collect(),
+        DecisionKind::ManaStep { steps, .. } => steps
+            .iter()
+            .filter_map(|s| match *s {
+                ManaStep::Activate { source, .. } => Some(source),
+                ManaStep::Spend(_) => None,
+            })
+            .collect(),
+        DecisionKind::ChooseCard { cards, .. } => cards.iter().flatten().copied().collect(),
+    }
+}
+
+/// Q55: the pairs of objects the differential audit swaps, from those the
+/// viewer does not know, in arena order: the first with the first later one
+/// that is another card; the first with the first one, counting from the
+/// last, that is another card; the last with the first earlier one that is
+/// another card. A pair already listed (either way round) is left out.
+fn differential_pairs(unknown: &[(ObjectId, DefId)]) -> Vec<(ObjectId, ObjectId)> {
+    let (Some(&(first, first_card)), Some(&(last, last_card))) = (unknown.first(), unknown.last())
+    else {
+        return Vec::new();
+    };
+    let other = |card: DefId| move |&&(_, c): &&(ObjectId, DefId)| c != card;
+    let candidates = [
+        unknown
+            .iter()
+            .skip(1)
+            .find(other(first_card))
+            .map(|&(b, _)| (first, b)),
+        unknown
+            .iter()
+            .rev()
+            .find(other(first_card))
+            .map(|&(b, _)| (first, b)),
+        unknown
+            .iter()
+            .rev()
+            .skip(1)
+            .find(other(last_card))
+            .map(|&(b, _)| (last, b)),
+    ];
+    let mut pairs: Vec<(ObjectId, ObjectId)> = Vec::new();
+    for (a, b) in candidates.into_iter().flatten() {
+        if !pairs.contains(&(a, b)) && !pairs.contains(&(b, a)) {
+            pairs.push((a, b));
         }
     }
+    pairs
 }
 
 #[cfg(test)]
 mod tests {
+    use super::differential_pairs;
     use crate::game::Game;
-    use crate::ids::PlayerId;
+    use crate::ids::{ObjectId, PlayerId};
     use crate::state::{Target, ZoneId};
     use crate::testing::{
-        BOLT, MOUNTAIN, MURDER, WALL, cast, lands, main_phase, mixed, pass_until_resolved, put,
-        setup, zone_names,
+        BOLT, MOUNTAIN, MURDER, SWAMP, WALL, cast, def, e3, lands, main_phase, main_phase_in,
+        mixed, pass_until_resolved, put, setup, stack_library, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -425,6 +530,79 @@ mod tests {
         // A snapshot that also names P1's hand depends on cards P2 does not know.
         let leaky = |g: &Game| (g.view(P2).snapshot(), zone_names(g, ZoneId::Hand(P1)));
         assert!(g.audit_differential(P2, leaky).is_err());
+    }
+
+    #[test] // Q55
+    fn the_differential_audit_tries_three_pairs() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        let wall = put(&mut g, WALL, P1, ZoneId::Hand(P1));
+        assert_eq!(g.state().objects().last().map(|(id, _)| id), Some(wall));
+        g.audit_differential(P2, |g| g.view(P2).snapshot())
+            .unwrap_or_else(|e| panic!("{e}"));
+        // Swapping the first Murder with the Bolt leaves the Wall alone; the
+        // second pair (the first Murder and the Wall) moves it.
+        let leaky = |g: &Game| {
+            let last = g
+                .state()
+                .objects()
+                .filter(|(_, o)| !o.knowledge().identity.contains(P2))
+                .last()
+                .map(|(_, o)| g.pool().card_name(o.card()).to_owned());
+            (g.view(P2).snapshot(), last)
+        };
+        assert!(g.audit_differential(P2, leaky).is_err());
+    }
+
+    #[test] // Q55
+    fn the_pairs_come_in_their_order_without_repeats() {
+        let o = |index| ObjectId {
+            index,
+            generation: 0,
+        };
+        let (m, b, w) = (MURDER, BOLT, WALL);
+        let cases = [
+            (
+                vec![(o(0), m), (o(1), m), (o(2), b), (o(3), w)],
+                vec![(o(0), o(2)), (o(0), o(3)), (o(3), o(2))],
+            ),
+            // One pair, found three times.
+            (vec![(o(0), m), (o(1), b)], vec![(o(0), o(1))]),
+            (
+                vec![(o(0), m), (o(1), b), (o(2), m)],
+                vec![(o(0), o(1)), (o(2), o(1))],
+            ),
+            (vec![(o(0), m), (o(1), m)], vec![]),
+            (vec![], vec![]),
+        ];
+        for (unknown, pairs) in cases {
+            assert_eq!(differential_pairs(&unknown), pairs, "{unknown:?}");
+        }
+    }
+
+    #[test] // decided 18, CR 701.23a
+    fn a_library_choice_is_seen_only_by_its_decider() {
+        let mut g = main_phase_in(e3(), 2, vec![MURDER; 7]);
+        stack_library(&mut g, P1, &["Test Bolt", "Test Wall", "Test Island"]);
+        put(&mut g, def("Test Tutor"), P1, ZoneId::Hand(P1));
+        for _ in 0..2 {
+            put(&mut g, SWAMP, P1, ZoneId::Battlefield);
+        }
+        cast(&mut g, "Test Tutor", &[]);
+        pass_until_resolved(&mut g);
+        assert_eq!(g.decider(), Some(P1));
+        let shown = g.view(P1).snapshot().decision.map(|d| d.labels);
+        assert_eq!(
+            shown.as_deref(),
+            Some(&["Find Test Bolt", "Find Test Wall", "Find Test Island"].map(String::from)[..])
+        );
+        assert!(g.view(P2).pending().is_none());
+        assert!(g.view(P2).snapshot().decision.is_none());
+        for p in [P1, P2] {
+            g.audit_view(p).unwrap_or_else(|e| panic!("{e}"));
+            g.audit_differential(p, |g| g.view(p).snapshot())
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
     }
 
     #[test]

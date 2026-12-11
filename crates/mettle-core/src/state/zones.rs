@@ -83,6 +83,15 @@ impl Zones {
         self.location.insert(id, zone);
     }
 
+    /// Puts an object on top or bottom of the zone it is in, as when a card
+    /// goes to the top or bottom of the library it is in (H9). Returns the
+    /// zone, or `None` if the object is in none.
+    pub(crate) fn reorder(&mut self, id: ObjectId, place: Place) -> Option<ZoneId> {
+        let zone = self.zone_of(id)?;
+        self.insert(id, zone, place);
+        Some(zone)
+    }
+
     pub(crate) fn remove(&mut self, id: ObjectId) -> Option<ZoneId> {
         let zone = self.location.remove(&id)?;
         self.vec_mut(zone).retain(|x| *x != id);
@@ -109,6 +118,28 @@ impl Zones {
     /// Shuffles a library into a random order (CR 701.24a).
     pub(crate) fn shuffle_library(&mut self, p: PlayerId, rng: &mut GameRng) {
         rng.shuffle(&mut self.libraries[usize::from(p.0)]);
+    }
+
+    /// CR 701.24b: shuffles `p`'s library except the objects of `top` in
+    /// it, which stay in the library and then go on top in this order, the
+    /// last one on top. Returns the objects shuffled.
+    pub(crate) fn shuffle_library_under(
+        &mut self,
+        p: PlayerId,
+        top: &[ObjectId],
+        rng: &mut GameRng,
+    ) -> Vec<ObjectId> {
+        let library = &mut self.libraries[usize::from(p.0)];
+        let kept: Vec<ObjectId> = top
+            .iter()
+            .copied()
+            .filter(|id| library.contains(id))
+            .collect();
+        library.retain(|id| !kept.contains(id));
+        rng.shuffle(library);
+        let shuffled = library.clone();
+        library.extend(kept);
+        shuffled
     }
 }
 
@@ -139,6 +170,21 @@ mod tests {
         assert_eq!(z.list(ZoneId::Hand(P1)), &[c, b]);
     }
 
+    #[test] // H9
+    fn reorder_moves_an_object_within_its_zone() {
+        let mut z = Zones::new(2);
+        let (a, b, c) = (id(0), id(1), id(2));
+        for x in [a, b, c] {
+            z.insert(x, ZoneId::Library(P1), Place::Top);
+        }
+        assert_eq!(z.reorder(a, Place::Top), Some(ZoneId::Library(P1)));
+        assert_eq!(z.list(ZoneId::Library(P1)), &[b, c, a]);
+        assert_eq!(z.reorder(c, Place::Bottom), Some(ZoneId::Library(P1)));
+        assert_eq!(z.list(ZoneId::Library(P1)), &[c, b, a]);
+        assert_eq!(z.zone_of(c), Some(ZoneId::Library(P1)));
+        assert_eq!(z.reorder(id(9), Place::Top), None);
+    }
+
     #[test]
     fn public_zones_are_all_but_library_and_hand() {
         assert!(!ZoneId::Library(P1).is_public() && !ZoneId::Hand(P1).is_public());
@@ -160,5 +206,27 @@ mod tests {
         v.sort();
         assert_eq!(v, (0..10).map(id).collect::<Vec<_>>());
         assert_eq!(rng.draws(), 9);
+    }
+
+    #[test] // CR 701.24b, H11
+    fn shuffle_under_keeps_the_found_cards_on_top_in_order() {
+        let mut z = Zones::new(1);
+        for i in 0..6 {
+            z.insert(id(i), ZoneId::Library(P1), Place::Top);
+        }
+        let mut rng = GameRng::new(3);
+        let mut expected = vec![id(0), id(2), id(3), id(5)];
+        let mut copy = rng.clone();
+        // id(9) is in no library: it is not put anywhere.
+        let shuffled = z.shuffle_library_under(P1, &[id(4), id(1), id(9)], &mut rng);
+        copy.shuffle(&mut expected);
+        assert_eq!(shuffled, expected);
+        expected.extend([id(4), id(1)]);
+        assert_eq!(z.list(ZoneId::Library(P1)), expected.as_slice());
+        assert_eq!(
+            (rng.draws(), z.zone_of(id(1))),
+            (3, Some(ZoneId::Library(P1)))
+        );
+        assert_eq!(z.zone_of(id(9)), None);
     }
 }

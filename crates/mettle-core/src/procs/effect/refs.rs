@@ -1,0 +1,538 @@
+//! What an effect refers to while it resolves (H4): numbers, players,
+//! objects, sets of objects, conditions, what it knows of objects it moved
+//! (CR 608.2h), and the one filter judge (decided 19).
+
+use smallvec::{SmallVec, smallvec};
+
+use super::{EffectCtx, Known};
+use crate::card::effect::{Cond, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
+use crate::card::filter::{Filter, FilterZone};
+use crate::game::Game;
+use crate::ids::{ObjectId, PlayerId};
+use crate::state::{PlayerState, Target, ZoneId};
+
+impl Game {
+    /// A number (CR 107.1). It can be below 0; [`Game::amount`] clamps.
+    pub(crate) fn quantity(&self, ctx: &EffectCtx, q: &Qty) -> i64 {
+        match q {
+            Qty::Fixed(n) => *n,
+            Qty::X => i64::from(ctx.x),
+            Qty::PowerOf(r) => self
+                .object_refs(ctx, r)
+                .first()
+                .and_then(|id| self.known(ctx, *id))
+                .map_or(0, |k| i64::from(k.power)),
+            Qty::Count(f) => {
+                let n = self
+                    .filter_zone_objects(f.zone)
+                    .into_iter()
+                    .filter(|id| self.matches(f, *id, ctx.controller, Some(ctx)))
+                    .count();
+                i64::try_from(n).unwrap_or(i64::MAX)
+            }
+            Qty::MostDiscarded => ctx.discarded.iter().copied().max().map_or(0, i64::from),
+            Qty::LifeOf(p) => self
+                .player_ref(ctx, p)
+                .and_then(|p| self.state().player(p))
+                .map_or(0, PlayerState::life),
+            // The old engine's rounding, which matters only below 0.
+            Qty::HalfRoundedUp(q) => {
+                let n = self.quantity(ctx, q);
+                n / 2 + n % 2
+            }
+        }
+    }
+
+    /// CR 107.1b: an amount of cards, life or damage below 0 is 0.
+    pub(crate) fn amount(&self, ctx: &EffectCtx, q: &Qty) -> u32 {
+        u32::try_from(self.quantity(ctx, q).max(0)).unwrap_or(u32::MAX)
+    }
+
+    /// The player `p` names; `None` for nobody (an illegal target, CR
+    /// 608.2b) or a player who left the game (CR 800.4a).
+    pub(crate) fn player_ref(&self, ctx: &EffectCtx, p: &PlayerSel) -> Option<PlayerId> {
+        let who = match p {
+            PlayerSel::You => Some(ctx.controller),
+            PlayerSel::Each => ctx.each,
+            PlayerSel::Target(n) => ctx.targets.iter().find_map(|&(slot, t)| match t {
+                Target::Player(p) if slot == *n => Some(p),
+                _ => None,
+            }),
+            // From what the effect knows of it (CR 608.2h).
+            PlayerSel::ControllerOf(r) => self
+                .object_refs(ctx, r)
+                .first()
+                .and_then(|id| self.known(ctx, *id))
+                .map(|k| k.controller),
+        };
+        who.filter(|p| self.in_game(*p))
+    }
+
+    /// The objects `r` names: the source, or a slot's legal object targets.
+    pub(crate) fn object_refs(&self, ctx: &EffectCtx, r: &ObjRef) -> SmallVec<[ObjectId; 2]> {
+        match r {
+            ObjRef::This => smallvec![ctx.source],
+            ObjRef::Target(n) => ctx
+                .targets
+                .iter()
+                .filter_map(|&(slot, t)| match t {
+                    Target::Object(id) if slot == *n => Some(id),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// Who or what `r` names to be dealt damage: a whole target slot,
+    /// players and objects, in the order chosen.
+    pub(crate) fn recipients(&self, ctx: &EffectCtx, r: &Recipient) -> SmallVec<[Target; 2]> {
+        match r {
+            Recipient::Target(n) => ctx
+                .targets
+                .iter()
+                .filter(|(slot, _)| slot == n)
+                .map(|&(_, t)| t)
+                .collect(),
+            Recipient::Player(p) => self
+                .player_ref(ctx, p)
+                .map(Target::Player)
+                .into_iter()
+                .collect(),
+            Recipient::Object(r) => self
+                .object_refs(ctx, r)
+                .into_iter()
+                .map(Target::Object)
+                .collect(),
+        }
+    }
+
+    /// The objects `s` names now (CR 608.2h). A chosen set names none here:
+    /// its members are picked (H5).
+    pub(crate) fn set_now(&self, ctx: &EffectCtx, s: &ObjSet) -> Vec<ObjectId> {
+        match s {
+            ObjSet::One(r) => self.object_refs(ctx, r).into_vec(),
+            ObjSet::All(f) => self
+                .filter_zone_objects(f.zone)
+                .into_iter()
+                .filter(|id| self.matches(f, *id, ctx.controller, Some(ctx)))
+                .collect(),
+            // Top first.
+            ObjSet::TopOfLibrary { owner, count } => match self.player_ref(ctx, owner) {
+                Some(p) => {
+                    let n = usize::try_from(self.amount(ctx, count)).unwrap_or(usize::MAX);
+                    let library = self.state().zone(ZoneId::Library(p));
+                    library.iter().rev().take(n).copied().collect()
+                }
+                None => Vec::new(),
+            },
+            ObjSet::ChosenFrom { .. } => Vec::new(),
+        }
+    }
+
+    pub(crate) fn condition(&self, ctx: &EffectCtx, c: &Cond) -> bool {
+        match c {
+            Cond::AtLeast(a, b) => self.quantity(ctx, a) >= self.quantity(ctx, b),
+        }
+    }
+
+    /// What the effect knows of `id` (CR 608.2h): its values now while it
+    /// exists, else what was recorded as the effect moved it, else nothing.
+    pub(crate) fn known(&self, ctx: &EffectCtx, id: ObjectId) -> Option<Known> {
+        let Some(o) = self.state().object(id) else {
+            return ctx.lki.iter().find(|(k, _)| *k == id).map(|&(_, k)| k);
+        };
+        let c = self.chars(id);
+        Some(Known {
+            power: c.and_then(|c| c.power()).unwrap_or(0),
+            toughness: c.and_then(|c| c.toughness()).unwrap_or(0),
+            controller: o.controller(),
+            owner: o.owner(),
+            card: o.card(),
+        })
+    }
+
+    /// Records what the effect knows of `id` before it moves it (CR 608.2h).
+    pub(crate) fn record_known(&self, ctx: &mut EffectCtx, id: ObjectId) {
+        if let Some(k) = self.known(ctx, id) {
+            ctx.lki.push((id, k));
+        }
+    }
+
+    /// The one filter judge (decided 19): whether object `id` matches `f`
+    /// for a spell or ability controlled by `you`. Types, supertypes and
+    /// subtypes match any one listed, and "not" fields none of theirs (the old
+    /// `matches_filter`). The zone is checked only when the filter names one
+    /// (R6). A name store needs the effect's context: without it, or with no
+    /// name in the store, nothing matches.
+    pub(crate) fn matches(
+        &self,
+        f: &Filter,
+        id: ObjectId,
+        you: PlayerId,
+        ctx: Option<&EffectCtx>,
+    ) -> bool {
+        let (Some(o), Some(c)) = (self.state().object(id), self.chars(id)) else {
+            return false;
+        };
+        let (types, supertypes) = (c.types(), c.supertypes());
+        if (f.types != 0 && types & f.types == 0) || types & f.not_types != 0 {
+            return false;
+        }
+        if (f.supertypes != 0 && supertypes & f.supertypes == 0)
+            || supertypes & f.not_supertypes != 0
+        {
+            return false;
+        }
+        if !f.subtypes.is_empty() && !f.subtypes.iter().any(|s| c.has_subtype(*s)) {
+            return false;
+        }
+        // CR 109.5
+        if f.controller.is_some_and(|r| !r.holds(you, o.controller()))
+            || f.owner.is_some_and(|r| !r.holds(you, o.owner()))
+        {
+            return false;
+        }
+        if let Some(z) = f.zone
+            && !in_filter_zone(z, self.state().zone_of(id))
+        {
+            return false;
+        }
+        if let Some(store) = f.named {
+            let chosen = ctx
+                .and_then(|ctx| ctx.names.iter().find(|(s, _)| *s == store))
+                .and_then(|&(_, name)| name);
+            if chosen != Some(o.card()) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The objects of `ids` matching `f` for the effect's controller, in order.
+    pub(super) fn matching<'a>(
+        &'a self,
+        ctx: &'a EffectCtx,
+        ids: &'a [ObjectId],
+        f: &'a Filter,
+    ) -> impl Iterator<Item = ObjectId> + 'a {
+        ids.iter()
+            .copied()
+            .filter(move |id| self.matches(f, *id, ctx.controller, Some(ctx)))
+    }
+
+    /// The objects a filter looks among (R6): those of its zone, every
+    /// player's in seat order, or the battlefield's when it names none.
+    fn filter_zone_objects(&self, zone: Option<FilterZone>) -> Vec<ObjectId> {
+        let each_player = |z: fn(PlayerId) -> ZoneId| -> Vec<ObjectId> {
+            self.state()
+                .seats()
+                .flat_map(|p| self.state().zone(z(p)).iter().copied())
+                .collect()
+        };
+        match zone {
+            None | Some(FilterZone::Battlefield) => self.state().zone(ZoneId::Battlefield).to_vec(),
+            Some(FilterZone::Library) => each_player(ZoneId::Library),
+            Some(FilterZone::Graveyard) => each_player(ZoneId::Graveyard),
+            Some(FilterZone::Hand) => each_player(ZoneId::Hand),
+        }
+    }
+}
+
+/// Whether `at` is a zone of the kind `z` names.
+fn in_filter_zone(z: FilterZone, at: Option<ZoneId>) -> bool {
+    matches!(
+        (z, at),
+        (FilterZone::Battlefield, Some(ZoneId::Battlefield))
+            | (FilterZone::Library, Some(ZoneId::Library(_)))
+            | (FilterZone::Graveyard, Some(ZoneId::Graveyard(_)))
+            | (FilterZone::Hand, Some(ZoneId::Hand(_)))
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use mettle_types::{CardType, Supertype};
+    use smallvec::smallvec;
+
+    use super::super::{EffectCtx, Known};
+    use crate::card::effect::{Cond, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
+    use crate::card::filter::{Filter, FilterZone, Rel};
+    use crate::card::{AbilityRef, AbilitySlot, supertype_bit, type_bit};
+    use crate::game::Game;
+    use crate::ids::{ObjectId, PlayerId};
+    use crate::procs::MoveRequest;
+    use crate::state::{Target, ZoneId};
+    use crate::testing::{BOLT, MURDER, PLAINS, WALL, main_phase, put};
+
+    const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
+
+    fn ctx(g: &Game, you: PlayerId) -> EffectCtx {
+        let source = g.state().zone(ZoneId::Library(you))[0];
+        let ability = AbilityRef {
+            card: BOLT,
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        EffectCtx::new(source, you, ability)
+    }
+
+    fn creatures() -> Filter {
+        Filter {
+            types: type_bit(CardType::Creature),
+            ..Filter::default()
+        }
+    }
+
+    #[test] // decided 19, R6, CR 109.5
+    fn matches_judges_the_whole_filter() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        let plains = put(&mut g, PLAINS, P1, ZoneId::Battlefield);
+        let buried = put(&mut g, WALL, P1, ZoneId::Graveyard(P1));
+        let wall_type = g.pool().get(WALL).front().subtypes[0];
+        let land = type_bit(CardType::Land);
+        let basic = supertype_bit(Supertype::Basic);
+        let cases = [
+            // Any of the types; none of the "not" types.
+            (creatures(), wall, true),
+            (creatures(), plains, false),
+            (
+                Filter {
+                    types: land | type_bit(CardType::Creature),
+                    ..Filter::default()
+                },
+                plains,
+                true,
+            ),
+            (
+                Filter {
+                    not_types: land,
+                    ..Filter::default()
+                },
+                plains,
+                false,
+            ),
+            (
+                Filter {
+                    supertypes: basic,
+                    ..Filter::default()
+                },
+                plains,
+                true,
+            ),
+            (
+                Filter {
+                    supertypes: basic,
+                    ..Filter::default()
+                },
+                wall,
+                false,
+            ),
+            (
+                Filter {
+                    not_supertypes: basic,
+                    ..Filter::default()
+                },
+                wall,
+                true,
+            ),
+            (
+                Filter {
+                    subtypes: smallvec![wall_type],
+                    ..Filter::default()
+                },
+                wall,
+                true,
+            ),
+            (
+                Filter {
+                    subtypes: smallvec![wall_type],
+                    ..Filter::default()
+                },
+                plains,
+                false,
+            ),
+            // Relations to P1, the controller of the spell.
+            (
+                Filter {
+                    controller: Some(Rel::Opponent),
+                    ..creatures()
+                },
+                wall,
+                true,
+            ),
+            (
+                Filter {
+                    controller: Some(Rel::You),
+                    ..creatures()
+                },
+                wall,
+                false,
+            ),
+            (
+                Filter {
+                    owner: Some(Rel::You),
+                    ..Filter::default()
+                },
+                plains,
+                true,
+            ),
+            // The zone only when the filter names one (R6).
+            (creatures(), buried, true),
+            (
+                Filter {
+                    zone: Some(FilterZone::Graveyard),
+                    ..creatures()
+                },
+                buried,
+                true,
+            ),
+            (
+                Filter {
+                    zone: Some(FilterZone::Battlefield),
+                    ..creatures()
+                },
+                buried,
+                false,
+            ),
+            (
+                Filter {
+                    zone: Some(FilterZone::Battlefield),
+                    ..creatures()
+                },
+                wall,
+                true,
+            ),
+        ];
+        for (i, (f, id, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(g.matches(&f, id, P1, None), expected, "case {i}: {f:?}");
+        }
+        // A name store needs the effect's context and a name in it.
+        let named = Filter {
+            named: Some(0),
+            ..Filter::default()
+        };
+        let mut c = ctx(&g, P1);
+        assert!(!g.matches(&named, wall, P1, None));
+        assert!(!g.matches(&named, wall, P1, Some(&c)));
+        c.names.push((0, Some(WALL)));
+        assert!(g.matches(&named, wall, P1, Some(&c)));
+        assert!(!g.matches(&named, plains, P1, Some(&c)));
+        c.names[0].1 = None;
+        assert!(!g.matches(&named, wall, P1, Some(&c)));
+        let gone = ObjectId {
+            index: 9999,
+            generation: 0,
+        };
+        assert!(!g.matches(&Filter::default(), gone, P1, None));
+    }
+
+    #[test] // H4, CR 608.2h
+    fn count_and_at_least_read_the_filter_zone() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        put(&mut g, WALL, P1, ZoneId::Battlefield);
+        put(&mut g, WALL, P1, ZoneId::Battlefield);
+        put(&mut g, WALL, P2, ZoneId::Battlefield);
+        put(&mut g, WALL, P1, ZoneId::Graveyard(P1));
+        let c = ctx(&g, P1);
+        let count = |f: Filter| g.quantity(&c, &Qty::Count(f));
+        assert_eq!(count(creatures()), 3);
+        assert_eq!(
+            count(Filter {
+                controller: Some(Rel::You),
+                ..creatures()
+            }),
+            2
+        );
+        assert_eq!(
+            count(Filter {
+                zone: Some(FilterZone::Graveyard),
+                ..creatures()
+            }),
+            1
+        );
+        let mine = Qty::Count(Filter {
+            controller: Some(Rel::You),
+            ..creatures()
+        });
+        assert!(g.condition(&c, &Cond::AtLeast(mine.clone(), Qty::Fixed(2))));
+        assert!(!g.condition(&c, &Cond::AtLeast(mine, Qty::Fixed(3))));
+    }
+
+    #[test] // H4, CR 107.1b, CR 608.2b, CR 800.4a
+    fn references_name_legal_targets_and_players_in_the_game() {
+        let mut g = main_phase(3, vec![MURDER; 20]);
+        let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        let mut c = ctx(&g, P1);
+        c.targets = smallvec![
+            (0, Target::Player(P3)),
+            (1, Target::Object(wall)),
+            (0, Target::Object(wall))
+        ];
+        assert_eq!(g.player_ref(&c, &PlayerSel::You), Some(P1));
+        assert_eq!(g.player_ref(&c, &PlayerSel::Target(0)), Some(P3));
+        assert_eq!(g.player_ref(&c, &PlayerSel::Target(1)), None);
+        assert_eq!(g.player_ref(&c, &PlayerSel::Each), None);
+        let controller = PlayerSel::ControllerOf(ObjRef::Target(1));
+        assert_eq!(g.player_ref(&c, &controller), Some(P2));
+        assert_eq!(g.object_refs(&c, &ObjRef::Target(1)).as_slice(), [wall]);
+        assert_eq!(g.object_refs(&c, &ObjRef::This).as_slice(), [c.source]);
+        assert_eq!(
+            g.recipients(&c, &Recipient::Target(0)).as_slice(),
+            [Target::Player(P3), Target::Object(wall)]
+        );
+        assert_eq!(
+            g.recipients(&c, &Recipient::Player(PlayerSel::You))
+                .as_slice(),
+            [Target::Player(P1)]
+        );
+        // Top first.
+        let top = ObjSet::TopOfLibrary {
+            owner: PlayerSel::You,
+            count: Qty::Fixed(2),
+        };
+        let library = g.state().zone(ZoneId::Library(P1));
+        let expected = [library[library.len() - 1], library[library.len() - 2]];
+        assert_eq!(g.set_now(&c, &top), expected);
+        assert_eq!(g.set_now(&c, &ObjSet::All(creatures())), [wall]);
+        // Numbers: an amount below 0 is 0.
+        assert_eq!(g.quantity(&c, &Qty::LifeOf(PlayerSel::Target(0))), 20);
+        let half = |n| Qty::HalfRoundedUp(Box::new(Qty::Fixed(n)));
+        assert_eq!((g.quantity(&c, &half(5)), g.quantity(&c, &half(4))), (3, 2));
+        assert_eq!(g.amount(&c, &Qty::Fixed(-3)), 0);
+        c.discarded = smallvec![2, 5, 1];
+        assert_eq!(g.quantity(&c, &Qty::MostDiscarded), 5);
+        c.each = Some(P2);
+        assert_eq!(g.player_ref(&c, &PlayerSel::Each), Some(P2));
+        // A player who left is nobody.
+        assert!(g.concede(P3));
+        assert_eq!(g.player_ref(&c, &PlayerSel::Target(0)), None);
+        assert_eq!(g.quantity(&c, &Qty::LifeOf(PlayerSel::Target(0))), 0);
+    }
+
+    #[test] // CR 608.2h
+    fn known_falls_back_to_what_was_recorded() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        let mut c = ctx(&g, P1);
+        let now = Known {
+            power: 0,
+            toughness: 4,
+            controller: P2,
+            owner: P2,
+            card: WALL,
+        };
+        assert_eq!(g.known(&c, wall), Some(now));
+        g.record_known(&mut c, wall);
+        let moved = g.move_object(MoveRequest::new(wall, ZoneId::Graveyard(P2)));
+        assert!(moved.is_some_and(|m| m != wall));
+        assert_eq!(g.known(&c, wall), Some(now));
+        c.targets = smallvec![(0, Target::Object(wall))];
+        let controller = PlayerSel::ControllerOf(ObjRef::Target(0));
+        assert_eq!(g.player_ref(&c, &controller), Some(P2));
+        // Nothing recorded, nothing known.
+        assert_eq!(g.known(&ctx(&g, P1), wall), None);
+    }
+}

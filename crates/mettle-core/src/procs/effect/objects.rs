@@ -1,0 +1,660 @@
+//! Effects on objects (H9): damage, destroying, exiling, moving,
+//! sacrificing, countering, untapping and winning the game, as the old
+//! engine does. What the effect knows of an object is recorded before the
+//! effect moves it (CR 608.2h). Chosen objects are picked (H5): exiling acts
+//! once the pick is done, moving as each one is picked.
+
+use smallvec::SmallVec;
+
+use super::pick::{AfterPick, Pick, purpose_for};
+use super::{EffectCtx, EffectTask, Frame};
+use crate::card::effect::{Dest, ObjSet, PlayerSel, Qty, Recipient};
+use crate::card::filter::{Filter, FilterZone};
+use crate::decision::Purpose;
+use crate::events::Event;
+use crate::game::Game;
+use crate::ids::{ObjectId, PlayerId};
+use crate::procs::MoveRequest;
+use crate::state::{GameObject, GameResult, PlayerStatus, ZoneId};
+
+impl Game {
+    /// G6: the source is the spell (CR 120.2).
+    pub(super) fn damage_effect(&mut self, ctx: &EffectCtx, to: &Recipient, amount: &Qty) {
+        let amount = self.amount(ctx, amount);
+        for target in self.recipients(ctx, to) {
+            self.deal_damage(ctx.source, target, amount);
+        }
+    }
+
+    /// CR 701.8a: each object of the set that is on the battlefield, in the
+    /// set's order (battlefield order for "all", H9).
+    pub(super) fn destroy_set(&mut self, ctx: &mut EffectCtx, set: &ObjSet) {
+        for id in self.set_now(ctx, set) {
+            if self.state().zone_of(id) == Some(ZoneId::Battlefield) {
+                self.record_known(ctx, id);
+                self.destroy(id);
+            }
+        }
+    }
+
+    /// CR 701.13a: chosen objects are picked and exiled once the pick is
+    /// done (H5); any other set's objects that are not in exile yet go
+    /// there in order. The top of a library is exiled top first (H11).
+    pub(super) fn exile(&mut self, t: &mut EffectTask, set: &ObjSet) {
+        if let Some(p) = self.chosen_pick(&t.ctx, set, Purpose::Exile, AfterPick::Exile) {
+            t.frames.push(Frame::Pick(p));
+            return;
+        }
+        let ids = self.set_now(&t.ctx, set);
+        self.exile_all(&mut t.ctx, &ids);
+    }
+
+    /// CR 701.13a: each object still somewhere but exile goes to exile, in
+    /// this order (H9).
+    pub(super) fn exile_all(&mut self, ctx: &mut EffectCtx, ids: &[ObjectId]) {
+        let who = ctx.controller;
+        for &id in ids {
+            if self.state().zone_of(id).is_some_and(|z| z != ZoneId::Exile) {
+                self.place(ctx, id, Dest::Exile, who);
+            }
+        }
+    }
+
+    /// H9: the objects go to `to` in order: to their owner's hand,
+    /// graveyard or library (to the top without a shuffle), to exile, or
+    /// onto the battlefield under the control of the player "each player"
+    /// is at, else the controller (CR 110.2). Chosen objects are picked and
+    /// each goes as it is picked (H5).
+    pub(super) fn move_set(&mut self, t: &mut EffectTask, what: &ObjSet, to: Dest) {
+        if let Some(p) = self.chosen_pick(&t.ctx, what, purpose_for(to), AfterPick::Place(to)) {
+            t.frames.push(Frame::Pick(p));
+            return;
+        }
+        let who = t.ctx.each.unwrap_or(t.ctx.controller);
+        for id in self.set_now(&t.ctx, what) {
+            self.place(&mut t.ctx, id, to, who);
+        }
+    }
+
+    /// H9: `who` sacrifices (CR 701.21a). Chosen permanents come from those
+    /// they control matching the filter, in battlefield order, as many as
+    /// asked or all there are (H5); as in the old engine, the effect's
+    /// `who` chooses. Any other set: its permanents that `who` controls.
+    pub(super) fn sacrifice(&mut self, t: &mut EffectTask, who: &PlayerSel, what: &ObjSet) {
+        let Some(p) = self.player_ref(&t.ctx, who) else {
+            return;
+        };
+        if let ObjSet::ChosenFrom { filter, count, .. } = what {
+            let candidates = self.own_permanents(&t.ctx, p, filter);
+            t.frames.push(Frame::Pick(Pick::exact(
+                p,
+                Purpose::Sacrifice,
+                candidates,
+                u32::from(*count),
+                AfterPick::Sacrifice,
+            )));
+            return;
+        }
+        let ids: Vec<ObjectId> = self
+            .set_now(&t.ctx, what)
+            .into_iter()
+            .filter(|id| {
+                self.state().zone_of(*id) == Some(ZoneId::Battlefield)
+                    && self
+                        .state()
+                        .object(*id)
+                        .is_some_and(|o| o.controller() == p)
+            })
+            .collect();
+        self.sacrifice_all(&mut t.ctx, &ids);
+    }
+
+    /// CR 701.21a: each permanent still on the battlefield goes to its
+    /// owner's graveyard, in this order, with `Sacrificed` before its move (H9).
+    pub(super) fn sacrifice_all(&mut self, ctx: &mut EffectCtx, ids: &[ObjectId]) {
+        for &id in ids {
+            if self.state().zone_of(id) != Some(ZoneId::Battlefield) {
+                continue;
+            }
+            let Some(owner) = self.state().object(id).map(GameObject::owner) else {
+                continue;
+            };
+            self.log(Event::Sacrificed { object: id });
+            self.record_known(ctx, id);
+            self.move_object(MoveRequest::new(id, ZoneId::Graveyard(owner)));
+        }
+    }
+
+    /// H7: whether `who` can sacrifice `what` for an "if they do" action
+    /// (CR 118.12): that many chosen permanents of theirs, or any object of
+    /// another set.
+    pub(super) fn can_sacrifice(&self, ctx: &EffectCtx, who: PlayerId, what: &ObjSet) -> bool {
+        match what {
+            ObjSet::ChosenFrom { filter, count, .. } => {
+                self.own_permanents(ctx, who, filter).len() >= usize::from(*count)
+            }
+            _ => !self.set_now(ctx, what).is_empty(),
+        }
+    }
+
+    /// CR 701.6a: each spell of the set still on the stack is countered: it
+    /// goes to its owner's graveyard, with `Countered` first (H9).
+    pub(super) fn counter(&mut self, ctx: &mut EffectCtx, set: &ObjSet) {
+        let who = ctx.controller;
+        for id in self.set_now(ctx, set) {
+            if self.state().zone_of(id) == Some(ZoneId::Stack) {
+                self.log(Event::Countered { object: id });
+                self.place(ctx, id, Dest::Graveyard, who);
+            }
+        }
+    }
+
+    /// CR 701.26b: each tapped permanent of the set untaps, in order;
+    /// `Untapped` only for those that change (H9).
+    pub(super) fn untap_set(&mut self, ctx: &EffectCtx, set: &ObjSet) {
+        for id in self.set_now(ctx, set) {
+            let tapped = self.state().object(id).is_some_and(GameObject::tapped);
+            if tapped && self.state().zone_of(id) == Some(ZoneId::Battlefield) {
+                self.state_mut().set_tapped(id, false);
+                self.log(Event::Untapped { object: id });
+            }
+        }
+    }
+
+    /// CR 104.2b: the player wins and the game ends at once. The others are
+    /// not recorded as losing (H9).
+    pub(super) fn win_game(&mut self, ctx: &EffectCtx, who: &PlayerSel) {
+        let Some(winner) = self.player_ref(ctx, who) else {
+            return;
+        };
+        self.log(Event::WonByEffect { player: winner });
+        self.state_mut()
+            .player_mut(winner)
+            .set_status(PlayerStatus::Won);
+        let turn = self.state().turn().number();
+        self.end_game(GameResult::Win { winner, turn });
+    }
+
+    /// The pick of a chosen set (the old engine's `pick_for`): the chooser's
+    /// cards of the filter's zone in its order, or the permanents they
+    /// control in battlefield order, matching the filter; as many as asked
+    /// or all there are (H5). `None` for any other set, or when the chooser
+    /// is nobody.
+    fn chosen_pick(
+        &self,
+        ctx: &EffectCtx,
+        set: &ObjSet,
+        purpose: Purpose,
+        then: AfterPick,
+    ) -> Option<Pick> {
+        let ObjSet::ChosenFrom { who, filter, count } = set else {
+            return None;
+        };
+        let who = self.player_ref(ctx, who)?;
+        let from = |z: ZoneId| self.matching(ctx, self.state().zone(z), filter).collect();
+        let candidates = match filter.zone {
+            None | Some(FilterZone::Battlefield) => self.own_permanents(ctx, who, filter),
+            Some(FilterZone::Hand) => from(ZoneId::Hand(who)),
+            Some(FilterZone::Graveyard) => from(ZoneId::Graveyard(who)),
+            Some(FilterZone::Library) => from(ZoneId::Library(who)),
+        };
+        Some(Pick::exact(
+            who,
+            purpose,
+            candidates,
+            u32::from(*count),
+            then,
+        ))
+    }
+
+    /// The permanents `who` controls matching `f`, in battlefield order.
+    fn own_permanents(
+        &self,
+        ctx: &EffectCtx,
+        who: PlayerId,
+        f: &Filter,
+    ) -> SmallVec<[ObjectId; 8]> {
+        let mine = |id: &ObjectId| {
+            self.state()
+                .object(*id)
+                .is_some_and(|o| o.controller() == who)
+        };
+        self.matching(ctx, self.state().zone(ZoneId::Battlefield), f)
+            .filter(mine)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{answer, from_resolved, hand, library, life, pending_tag};
+    use crate::decision::Action;
+    use crate::events::Event;
+    use crate::game::Game;
+    use crate::ids::{DefId, ObjectId, PlayerId};
+    use crate::procs::priority::Refusal;
+    use crate::state::{GameObject, GameResult, ZoneId};
+    use crate::testing::{
+        BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, def, extra, extra_def,
+        main_phase_in, pass_until_resolved, put, zone_names,
+    };
+
+    const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+
+    /// `players` players with 20 Murders each, in P1's first main phase.
+    fn game(players: usize) -> Game {
+        main_phase_in(extra(), players, vec![MURDER; 20])
+    }
+
+    /// P1 casts `card` (put into their hand) with `lands` put onto the
+    /// battlefield, choosing `targets`; everyone passes until the stack is
+    /// empty or the game is over.
+    fn cast_resolve(g: &mut Game, card: &str, lands: &[DefId], targets: &[&str]) {
+        put(g, extra_def(card), P1, ZoneId::Hand(P1));
+        for land in lands {
+            put(g, *land, P1, ZoneId::Battlefield);
+        }
+        cast(g, card, targets);
+        pass_until_resolved(g);
+    }
+
+    /// The events after the first `Resolved` of `card`.
+    fn after_resolved(g: &Game, card: DefId) -> &[Event] {
+        &from_resolved(g, card)[1..]
+    }
+
+    /// The battlefield's objects of `card`, in its order.
+    fn on_battlefield(g: &Game, card: DefId) -> Vec<ObjectId> {
+        g.state()
+            .zone(ZoneId::Battlefield)
+            .iter()
+            .copied()
+            .filter(|id| g.state().object(*id).is_some_and(|o| o.card() == card))
+            .collect()
+    }
+
+    #[test] // H9, CR 701.8a
+    fn reckoning_destroys_every_creature_in_battlefield_order() {
+        let reckoning = def("Test Reckoning");
+        let mut g = game(2);
+        let theirs = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        let mine = put(&mut g, WALL, P1, ZoneId::Battlefield);
+        cast_resolve(&mut g, "Test Reckoning", &[PLAINS; 4], &[]);
+        let events = after_resolved(&g, reckoning);
+        assert!(
+            matches!(
+                events,
+                [
+                    Event::Destroyed { object: a },
+                    Event::ZoneChange {
+                        old: b,
+                        from: ZoneId::Battlefield,
+                        to: ZoneId::Graveyard(P2),
+                        ..
+                    },
+                    Event::Destroyed { object: c },
+                    Event::ZoneChange {
+                        old: d,
+                        from: ZoneId::Battlefield,
+                        to: ZoneId::Graveyard(P1),
+                        ..
+                    },
+                    Event::ZoneChange {
+                        card,
+                        from: ZoneId::Stack,
+                        to: ZoneId::Graveyard(P1),
+                        ..
+                    },
+                ] if (*a, *b, *c, *d, *card) == (theirs, theirs, mine, mine, reckoning)
+            ),
+            "{events:?}"
+        );
+        // The lands are not creatures.
+        assert_eq!(on_battlefield(&g, PLAINS).len(), 4);
+    }
+
+    #[test] // Review Focus, H4, CR 608.2h, CR 701.13a
+    fn exile_gains_life_from_the_power_the_creature_had() {
+        let exile = def("Test Exile");
+        let mut g = game(2);
+        let ogre = put(&mut g, extra_def("Test Ogre"), P2, ZoneId::Battlefield);
+        cast_resolve(&mut g, "Test Exile", &[PLAINS], &["Target Test Ogre (P2)"]);
+        assert_eq!(zone_names(&g, ZoneId::Exile), ["Test Ogre"]);
+        assert_eq!(life(&g, P2), 23);
+        let events = after_resolved(&g, exile);
+        assert!(
+            matches!(
+                events,
+                [
+                    Event::ZoneChange {
+                        old,
+                        from: ZoneId::Battlefield,
+                        to: ZoneId::Exile,
+                        ..
+                    },
+                    Event::LifeGained {
+                        player: P2,
+                        amount: 3
+                    },
+                    Event::ZoneChange {
+                        from: ZoneId::Stack,
+                        to: ZoneId::Graveyard(P1),
+                        ..
+                    },
+                ] if *old == ogre
+            ),
+            "{events:?}"
+        );
+    }
+
+    #[test] // H9, CR 400.7
+    fn bounce_returns_and_tuck_puts_on_top_without_shuffling() {
+        let mut g = game(2);
+        let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        let cards = hand(&g, P2);
+        cast_resolve(
+            &mut g,
+            "Test Bounce",
+            &[ISLAND; 2],
+            &["Target Test Wall (P2)"],
+        );
+        assert_eq!(hand(&g, P2), cards + 1);
+        assert_eq!(
+            zone_names(&g, ZoneId::Hand(P2)).last().map(String::as_str),
+            Some("Test Wall")
+        );
+        let events = after_resolved(&g, def("Test Bounce"));
+        assert!(
+            matches!(
+                events,
+                [
+                    Event::ZoneChange {
+                        old,
+                        from: ZoneId::Battlefield,
+                        to: ZoneId::Hand(P2),
+                        ..
+                    },
+                    Event::ZoneChange {
+                        from: ZoneId::Stack,
+                        ..
+                    },
+                ] if *old == wall
+            ),
+            "{events:?}"
+        );
+
+        let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        let deck = library(&g, P2).len();
+        cast_resolve(&mut g, "Test Tuck", &[ISLAND], &["Target Test Wall (P2)"]);
+        let top = library(&g, P2).last().copied();
+        assert_eq!(library(&g, P2).len(), deck + 1);
+        assert_eq!(
+            top.and_then(|id| g.state().object(id))
+                .map(GameObject::card),
+            Some(WALL)
+        );
+        let events = after_resolved(&g, def("Test Tuck"));
+        assert!(
+            matches!(
+                events,
+                [
+                    Event::ZoneChange {
+                        old,
+                        from: ZoneId::Battlefield,
+                        to: ZoneId::Library(P2),
+                        new,
+                        ..
+                    },
+                    Event::ZoneChange {
+                        from: ZoneId::Stack,
+                        ..
+                    },
+                ] if *old == wall && Some(*new) == top
+            ),
+            "{events:?}"
+        );
+        assert!(!events.iter().any(|e| matches!(e, Event::Shuffled { .. })));
+    }
+
+    #[test] // H9, CR 701.26b
+    fn reversal_untaps_your_nonland_permanents_only() {
+        let mut g = game(2);
+        let mine =
+            [WALL, def("Test Blade"), MOUNTAIN].map(|c| put(&mut g, c, P1, ZoneId::Battlefield));
+        let theirs = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        for id in mine.into_iter().chain([theirs]) {
+            g.state_mut().set_tapped(id, true);
+        }
+        cast_resolve(&mut g, "Test Reversal", &[ISLAND; 2], &[]);
+        let tapped = |id| g.state().object(id).is_some_and(GameObject::tapped);
+        assert_eq!(
+            [mine[0], mine[1], mine[2], theirs].map(tapped),
+            [false, false, true, true]
+        );
+        let untapped: Vec<ObjectId> = after_resolved(&g, def("Test Reversal"))
+            .iter()
+            .filter_map(|e| match e {
+                Event::Untapped { object } => Some(*object),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(untapped, [mine[0], mine[1]]);
+    }
+
+    #[test] // Review Focus, H14, CR 115.5, CR 701.6a
+    fn counterspell_targets_spells_top_first_but_not_itself() {
+        let counterspell = def("Test Counterspell");
+        let mut g = game(2);
+        for (card, p) in [(BOLT, P1), (INSIGHT, P1), (counterspell, P2)] {
+            put(&mut g, card, p, ZoneId::Hand(p));
+        }
+        for (land, p) in [
+            (MOUNTAIN, P1),
+            (ISLAND, P1),
+            (ISLAND, P1),
+            (ISLAND, P2),
+            (ISLAND, P2),
+        ] {
+            put(&mut g, land, p, ZoneId::Battlefield);
+        }
+        // P1 keeps priority after casting (CR 117.3c).
+        cast(&mut g, "Test Bolt", &["Target P2"]);
+        cast(&mut g, "Test Insight", &[]);
+        let insight = g.state().zone(ZoneId::Stack)[1];
+        answer(&mut g, "Pass");
+        assert_eq!(pending_tag(&g), Some(("Priority", P2)));
+        answer(&mut g, "Cast Test Counterspell");
+        assert_eq!(pending_tag(&g), Some(("ChooseTarget", P2)));
+        assert_eq!(
+            g.option_labels(),
+            ["Target Test Insight", "Target Test Bolt"]
+        );
+        answer(&mut g, "Target Test Insight");
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        let events = after_resolved(&g, counterspell);
+        assert!(
+            matches!(
+                events,
+                [
+                    Event::Countered { object },
+                    Event::ZoneChange {
+                        old,
+                        card: INSIGHT,
+                        from: ZoneId::Stack,
+                        to: ZoneId::Graveyard(P1),
+                        ..
+                    },
+                    Event::ZoneChange {
+                        card,
+                        from: ZoneId::Stack,
+                        to: ZoneId::Graveyard(P2),
+                        ..
+                    },
+                    ..
+                ] if *object == insight && *old == insight && *card == counterspell
+            ),
+            "{events:?}"
+        );
+        // Insight never resolved; Bolt did.
+        assert!(
+            !g.events()
+                .iter()
+                .any(|e| matches!(e, Event::Resolved { card: INSIGHT, .. }))
+        );
+        assert_eq!(life(&g, P2), 17);
+    }
+
+    #[test] // H14, CR 115.1, CR 601.2c
+    fn pierce_cannot_target_a_creature_spell() {
+        let mut g = game(2);
+        let pierce = put(&mut g, def("Test Pierce"), P1, ZoneId::Hand(P1));
+        put(&mut g, ISLAND, P1, ZoneId::Battlefield);
+        put(&mut g, WALL, P2, ZoneId::Stack);
+        let cast_pierce = Action::Cast {
+            card: pierce,
+            face: 0,
+        };
+        assert_eq!(
+            g.check_action(P1, &cast_pierce),
+            [Refusal::NoLegalTarget { slot: 0 }]
+        );
+        // A noncreature spell can be its target, and only that one.
+        put(&mut g, BOLT, P2, ZoneId::Stack);
+        assert_eq!(g.check_action(P1, &cast_pierce), []);
+        answer(&mut g, "Cast Test Pierce");
+        assert_eq!(g.option_labels(), ["Target Test Bolt"]);
+    }
+
+    #[test] // Review Focus, CR 608.2b, CR 800.4a
+    fn a_counterspell_whose_spell_left_does_not_resolve() {
+        let counterspell = def("Test Counterspell");
+        let mut g = game(3);
+        put(&mut g, BOLT, P2, ZoneId::Stack);
+        put(&mut g, counterspell, P1, ZoneId::Hand(P1));
+        for _ in 0..2 {
+            put(&mut g, ISLAND, P1, ZoneId::Battlefield);
+        }
+        cast(&mut g, "Test Counterspell", &["Target Test Bolt"]);
+        assert!(g.concede(P2));
+        pass_until_resolved(&mut g);
+        let events = g.events();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::DidNotResolve { card, .. } if *card == counterspell)),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::Countered { .. } | Event::Resolved { .. }))
+        );
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Counterspell"]);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // H4, H9, CR 104.2b
+    fn ascension_wins_with_three_creatures() {
+        let ascension = def("Test Ascension");
+        let mut g = game(3);
+        for _ in 0..3 {
+            put(&mut g, WALL, P1, ZoneId::Battlefield);
+        }
+        cast_resolve(&mut g, "Test Ascension", &[PLAINS; 5], &[]);
+        assert_eq!(
+            g.result(),
+            Some(&GameResult::Win {
+                winner: P1,
+                turn: 1
+            })
+        );
+        assert!(g.eliminations().is_empty());
+        assert_eq!(
+            after_resolved(&g, ascension),
+            [Event::WonByEffect { player: P1 }, Event::GameOver]
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+
+        // Two creatures of yours (an opponent's doesn't count): nothing happens.
+        let mut g = game(3);
+        for p in [P1, P1, P2] {
+            put(&mut g, WALL, p, ZoneId::Battlefield);
+        }
+        cast_resolve(&mut g, "Test Ascension", &[PLAINS; 5], &[]);
+        assert!(g.result().is_none());
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+        assert!(
+            matches!(
+                after_resolved(&g, ascension),
+                [Event::ZoneChange {
+                    from: ZoneId::Stack,
+                    to: ZoneId::Graveyard(P1),
+                    ..
+                }]
+            ),
+            "{:?}",
+            after_resolved(&g, ascension)
+        );
+    }
+
+    #[test] // CR 608.3a, CR 110.2
+    fn enchantment_and_blade_are_permanents() {
+        let mut g = game(2);
+        for name in ["Test Enchantment", "Test Blade"] {
+            let card = def(name);
+            cast_resolve(&mut g, name, &[PLAINS; 2], &[]);
+            let permanents = on_battlefield(&g, card);
+            assert_eq!(permanents.len(), 1, "{name}");
+            let o = g.state().object(permanents[0]);
+            assert_eq!(o.map(GameObject::controller), Some(P1), "{name}");
+            assert!(
+                matches!(
+                    after_resolved(&g, card),
+                    [Event::ZoneChange {
+                        from: ZoneId::Stack,
+                        to: ZoneId::Battlefield,
+                        ..
+                    }]
+                ),
+                "{:?}",
+                after_resolved(&g, card)
+            );
+        }
+    }
+
+    #[test] // H5, H9, CR 701.13a, CR 608.2d
+    fn chosen_cards_are_exiled_when_the_pick_ends_and_moved_as_they_are_picked() {
+        let sift = extra_def("Test Sift");
+        let mut g = game(2);
+        let walls = [WALL, BOLT, WALL].map(|c| put(&mut g, c, P1, ZoneId::Graveyard(P1)));
+        put(&mut g, sift, P1, ZoneId::Hand(P1));
+        put(&mut g, SWAMP, P1, ZoneId::Battlefield);
+        cast(&mut g, "Test Sift", &[]);
+        pass_until_resolved(&mut g);
+        // Only creature cards, in graveyard order; no `Stop`.
+        let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!((d.player, d.cr.to_string()), (P1, "608.2d".to_owned()));
+        assert!(!d.has_decline());
+        assert_eq!(g.option_labels(), ["Exile Test Wall", "Exile Test Wall"]);
+        answer(&mut g, "Exile Test Wall");
+        assert_eq!(zone_names(&g, ZoneId::Exile), ["Test Wall"]);
+        assert!(g.state().object(walls[0]).is_none());
+        // Any card of what is left, as it is picked.
+        assert_eq!(
+            g.option_labels(),
+            ["Return to hand Test Bolt", "Return to hand Test Wall"]
+        );
+        answer(&mut g, "Return to hand Test Bolt");
+        assert_eq!(
+            zone_names(&g, ZoneId::Graveyard(P1)),
+            ["Test Wall", "Test Sift"]
+        );
+        assert_eq!(
+            zone_names(&g, ZoneId::Hand(P1)).last().map(String::as_str),
+            Some("Test Bolt")
+        );
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+    }
+}

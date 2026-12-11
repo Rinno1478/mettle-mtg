@@ -54,6 +54,12 @@ impl Runtime {
         &self.pool
     }
 
+    /// The pool itself, shared: code that changes the game while it reads a
+    /// definition (an effect walking its tree) holds this copy.
+    pub(crate) fn shared_pool(&self) -> Arc<CardPool> {
+        Arc::clone(&self.pool)
+    }
+
     pub(crate) fn cards(&self) -> &GameCards {
         &self.cards
     }
@@ -80,6 +86,11 @@ impl Runtime {
         if let Some(log) = &mut self.events {
             log.push(event);
         }
+    }
+
+    /// Turns logging on with an empty log (`Game::check_rerun`'s fork only).
+    pub(crate) fn start_log(&mut self) {
+        self.events = Some(Vec::new());
     }
 
     /// The events logged so far (empty when logging is off).

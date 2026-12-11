@@ -141,7 +141,9 @@ impl Game {
 
     /// Runs the pending decision's task again on a fork: it must ask the same
     /// decision (player, kind, options, rule) and leave the same state, apart
-    /// from decision ids. Ok when no decision is pending (Q48).
+    /// from decision ids, and log no event (an event logged before asking
+    /// would be logged again by every rerun). Ok when no decision is pending
+    /// (Q48).
     pub fn check_rerun(&self) -> Result<(), String> {
         let Some(original) = self.pending().cloned() else {
             return Ok(());
@@ -152,6 +154,8 @@ impl Game {
         let next = procedure.next_decision();
         // The task that asked is on top; running it again asks again.
         procedure.take_pending();
+        // A fork keeps no log; give it an empty one to see what the rerun logs.
+        fork.runtime_mut().start_log();
         fork.run();
         let Some(again) = fork.pending().cloned() else {
             return Err(format!("{tag}: asked again, nothing is pending"));
@@ -159,6 +163,11 @@ impl Game {
         if (again.player, &again.kind, again.cr) != (original.player, &original.kind, original.cr) {
             return Err(format!(
                 "{tag}: asked again, a different decision: {again:?} instead of {original:?}"
+            ));
+        }
+        if let Some(event) = fork.events().first() {
+            return Err(format!(
+                "{tag}: asking again logged an event before asking: {event:?}"
             ));
         }
         fork.state_mut()
@@ -188,6 +197,24 @@ impl Game {
             },
             crate::cr::PRIORITY,
             crate::engine::Task::TestBumpThenAsk,
+        );
+    }
+}
+
+#[cfg(test)]
+impl Game {
+    /// The test task `Task::TestLogThenAsk`: logs an event, then asks.
+    pub(crate) fn test_log_then_ask(&mut self) {
+        self.log(crate::events::Event::Shuffled {
+            player: PlayerId(0),
+        });
+        self.decide(
+            PlayerId(0),
+            crate::decision::DecisionKind::Priority {
+                actions: vec![crate::decision::Action::Pass],
+            },
+            crate::cr::PRIORITY,
+            crate::engine::Task::TestLogThenAsk,
         );
     }
 }
@@ -389,6 +416,16 @@ mod tests {
         for tag in ["Mulligan", "BottomCard", "Priority", "Discard"] {
             assert!(seen.contains(tag), "{tag} not reached: {seen:?}");
         }
+    }
+
+    #[test] // Q55: asking must not log events either
+    fn rerun_catches_a_procedure_that_logs_before_asking() {
+        let mut g = Game::setup(lands(), &setup(vec![mixed(9); 2], Some(P1)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        g.push_task(Task::TestLogThenAsk);
+        g.run();
+        let e = g.check_rerun().err().unwrap_or_default();
+        assert!(e.contains("event"), "{e}");
     }
 
     #[test]

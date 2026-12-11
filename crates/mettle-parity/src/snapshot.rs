@@ -1,7 +1,8 @@
 //! What the two engines are compared on, in the same plain form for both: the
 //! pending decision, the state (hidden zones included), and how the game
 //! ended. Objects are named by their cards' names and their places (zone and
-//! position, [`ObjRef`]), never by their ids.
+//! position, [`ObjRef`]), never by their ids; so are the spells a decision is
+//! about (plan E3a, decided 16).
 
 use std::collections::BTreeMap;
 
@@ -41,22 +42,61 @@ pub enum DecisionDetail {
     Priority {
         actions: Vec<ActionSnapshot>,
     },
+    /// The next mode of modal `spell` (CR 700.2a); `None` is "no more modes".
+    ChooseMode {
+        spell: ObjRef,
+        modes: Vec<Option<u8>>,
+    },
+    /// A target for slot `slot` of `spell`, which is on the stack while it
+    /// is cast (CR 601.2a, 601.2c).
     ChooseTarget {
+        spell: ObjRef,
         slot: u8,
         targets: Vec<Option<TargetRef>>,
     },
+    /// How to pay for `spell`: the one being cast (CR 601.2h), or the one
+    /// resolving when its effect asks for a payment (CR 118.12a).
     PayMana {
+        spell: ObjRef,
         plans: Vec<PlanSnapshot>,
     },
+    /// One step of paying for `spell` by hand (CR 601.2g).
     ManaStep {
+        spell: ObjRef,
         steps: Vec<StepSnapshot>,
     },
-    /// A kind mettle-core does not have yet (the tag says which).
+    /// A yes/no question while `source`'s effect resolves (CR 608.2d);
+    /// `kind` is the variant's name: `May`, `IfDoes` or `PayUnless`.
+    Optional {
+        source: ObjRef,
+        kind: String,
+    },
+    /// The next card for `purpose` (the variant's name: `Search`,
+    /// `PutOnTop`, …) while `source`'s effect resolves; `None` stops.
+    ChooseCard {
+        source: ObjRef,
+        purpose: String,
+        cards: Vec<Option<ObjRef>>,
+    },
+    /// The mana `source`'s effect adds (CR 106.4): one outcome per option,
+    /// W U B R G C.
+    ChooseMana {
+        source: ObjRef,
+        options: Vec<[u8; 6]>,
+    },
+    /// A card name while `source`'s effect resolves (CR 201.4): card names,
+    /// then `None`, a card not in this game.
+    ChooseName {
+        source: ObjRef,
+        names: Vec<Option<String>>,
+    },
+    /// An old-engine kind mettle-core does not have yet (the tag says which).
     Other,
 }
 
-/// An object by name and place: its zone and its index in that zone's order
-/// (`gone` and 0 when it no longer exists). Two same-named cards differ.
+/// An object by name and place: its zone and its index in that zone's order,
+/// a library counted from the top (0 is the top card); `gone` and 0 when it
+/// no longer exists. Two same-named cards differ.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ObjRef {
     pub name: String,
@@ -137,14 +177,24 @@ impl DecisionSnapshot {
                     })
                     .collect(),
             },
-            K::ChooseTarget { slot, targets, .. } => DecisionDetail::ChooseTarget {
+            K::ChooseMode { spell, modes } => DecisionDetail::ChooseMode {
+                spell: old_ref(g, *spell),
+                modes: modes.clone(),
+            },
+            K::ChooseTarget {
+                spell,
+                slot,
+                targets,
+            } => DecisionDetail::ChooseTarget {
+                spell: old_ref(g, *spell),
                 slot: *slot,
                 targets: targets
                     .iter()
                     .map(|t| t.map(|t| old_target(g, t)))
                     .collect(),
             },
-            K::PayMana { plans, .. } => DecisionDetail::PayMana {
+            K::PayMana { spell, plans } => DecisionDetail::PayMana {
+                spell: old_ref(g, *spell),
                 plans: plans
                     .iter()
                     .map(|plan| PlanSnapshot {
@@ -157,7 +207,8 @@ impl DecisionSnapshot {
                     })
                     .collect(),
             },
-            K::ManaStep { steps, .. } => DecisionDetail::ManaStep {
+            K::ManaStep { spell, steps } => DecisionDetail::ManaStep {
+                spell: old_ref(g, *spell),
                 steps: steps
                     .iter()
                     .map(|s| match *s {
@@ -172,6 +223,30 @@ impl DecisionSnapshot {
                         },
                         M::Spend(m) => StepSnapshot::Spend(m.symbol().to_owned()),
                     })
+                    .collect(),
+            },
+            K::Optional { source, kind } => DecisionDetail::Optional {
+                source: old_ref(g, *source),
+                kind: format!("{kind:?}"),
+            },
+            K::ChooseCard {
+                source,
+                purpose,
+                cards,
+            } => DecisionDetail::ChooseCard {
+                source: old_ref(g, *source),
+                purpose: format!("{purpose:?}"),
+                cards: cards.iter().map(|c| c.map(|id| old_ref(g, id))).collect(),
+            },
+            K::ChooseMana { source, options } => DecisionDetail::ChooseMana {
+                source: old_ref(g, *source),
+                options: options.clone(),
+            },
+            K::ChooseName { source, names } => DecisionDetail::ChooseName {
+                source: old_ref(g, *source),
+                names: names
+                    .iter()
+                    .map(|n| n.map(|d| g.card_pool().get(d).name.clone()))
                     .collect(),
             },
             _ => DecisionDetail::Other,
@@ -219,14 +294,24 @@ impl DecisionSnapshot {
                     })
                     .collect(),
             },
-            K::ChooseTarget { slot, targets, .. } => DecisionDetail::ChooseTarget {
+            K::ChooseMode { spell, modes } => DecisionDetail::ChooseMode {
+                spell: new_ref(g, *spell),
+                modes: modes.clone(),
+            },
+            K::ChooseTarget {
+                spell,
+                slot,
+                targets,
+            } => DecisionDetail::ChooseTarget {
+                spell: new_ref(g, *spell),
                 slot: *slot,
                 targets: targets
                     .iter()
                     .map(|t| t.map(|t| new_target(g, t)))
                     .collect(),
             },
-            K::PayMana { plans, .. } => DecisionDetail::PayMana {
+            K::PayMana { spell, plans } => DecisionDetail::PayMana {
+                spell: new_ref(g, *spell),
                 plans: plans
                     .iter()
                     .map(|plan| PlanSnapshot {
@@ -245,7 +330,8 @@ impl DecisionSnapshot {
                     })
                     .collect(),
             },
-            K::ManaStep { steps, .. } => DecisionDetail::ManaStep {
+            K::ManaStep { spell, steps } => DecisionDetail::ManaStep {
+                spell: new_ref(g, *spell),
                 steps: steps
                     .iter()
                     .map(|s| match *s {
@@ -260,6 +346,30 @@ impl DecisionSnapshot {
                         },
                         M::Spend(m) => StepSnapshot::Spend(m.symbol().to_owned()),
                     })
+                    .collect(),
+            },
+            K::Optional { source, kind } => DecisionDetail::Optional {
+                source: new_ref(g, *source),
+                kind: format!("{kind:?}"),
+            },
+            K::ChooseCard {
+                source,
+                purpose,
+                cards,
+            } => DecisionDetail::ChooseCard {
+                source: new_ref(g, *source),
+                purpose: format!("{purpose:?}"),
+                cards: cards.iter().map(|c| c.map(|id| new_ref(g, id))).collect(),
+            },
+            K::ChooseMana { source, options } => DecisionDetail::ChooseMana {
+                source: new_ref(g, *source),
+                options: options.clone(),
+            },
+            K::ChooseName { source, names } => DecisionDetail::ChooseName {
+                source: new_ref(g, *source),
+                names: names
+                    .iter()
+                    .map(|n| n.map(|d| g.pool().card_name(d).to_owned()))
                     .collect(),
             },
         };
@@ -332,11 +442,19 @@ fn gone(name: String) -> ObjRef {
     }
 }
 
+/// `id`'s index among `order` (a zone's objects, bottom first) as [`ObjRef`]
+/// counts it: from the top in a library, else in zone order.
+fn place_index<T: PartialEq>(order: &[T], id: &T, library: bool) -> Option<usize> {
+    let i = order.iter().position(|x| x == id)?;
+    Some(if library { order.len() - 1 - i } else { i })
+}
+
 /// An old-engine object by name and place.
 fn old_ref(g: &kiln_engine::Game, id: mettle_types::ObjectId) -> ObjRef {
-    let place = g
-        .object(id)
-        .and_then(|o| Some((o.zone, g.objects_in(o.zone).iter().position(|x| *x == id)?)));
+    let place = g.object(id).and_then(|o| {
+        let library = matches!(o.zone, kiln_engine::ZoneId::Library(_));
+        Some((o.zone, place_index(&g.objects_in(o.zone), &id, library)?))
+    });
     match place {
         Some((zone, index)) => ObjRef {
             name: old_name(g, id),
@@ -350,9 +468,10 @@ fn old_ref(g: &kiln_engine::Game, id: mettle_types::ObjectId) -> ObjRef {
 /// A mettle-core object by name and place.
 fn new_ref(g: &mettle_core::Game, id: mettle_core::ObjectId) -> ObjRef {
     let s = g.state();
-    let place = s
-        .zone_of(id)
-        .and_then(|z| Some((z, s.zone(z).iter().position(|x| *x == id)?)));
+    let place = s.zone_of(id).and_then(|z| {
+        let library = matches!(z, mettle_core::ZoneId::Library(_));
+        Some((z, place_index(s.zone(z), &id, library)?))
+    });
     match place {
         Some((zone, index)) => ObjRef {
             name: new_name(g, id),
@@ -453,8 +572,8 @@ pub struct PermanentSummary {
     pub damage: u32,
 }
 
-/// An item on the stack (CR 405.1): its name, its controller and its targets
-/// (CR 115.1), each by name and place as it is now.
+/// An item on the stack (CR 405.1): its name, its controller, its targets
+/// (CR 115.1), each by name and place as it is now, and its modes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StackSummary {
     pub name: String,
@@ -462,6 +581,8 @@ pub struct StackSummary {
     pub targets: Vec<TargetRef>,
     /// `Some(i)`: activated ability `i` of the source; `None`: a spell.
     pub ability: Option<u8>,
+    /// The chosen modes (CR 700.2a), ascending.
+    pub modes: Vec<u8>,
 }
 
 /// What both engines show of a game: the public zones (CR 400.2) and, since
@@ -525,6 +646,7 @@ impl PublicSummary {
                 controller: item.controller.0,
                 targets: item.targets.iter().map(|t| old_target(g, *t)).collect(),
                 ability: item.ability,
+                modes: item.modes.to_vec(),
             })
             .collect();
         let turn = g.turn();
@@ -586,8 +708,9 @@ impl PublicSummary {
                     .iter()
                     .map(|t| new_target(g, *t))
                     .collect(),
-                // mettle-core's stack holds only spells in E2.
+                // mettle-core's stack holds only spells until plan E3b.
                 ability: None,
+                modes: item.cast().modes().to_vec(),
             })
             .collect();
         let turn = s.turn();
@@ -700,7 +823,9 @@ impl EndSnapshot {
 }
 
 /// The old engine names a mana ability by its position among the face's mana
-/// abilities; the new core names it by reference (Q50).
+/// abilities; the new core names it by reference (Q50). `u8::MAX` if the
+/// reference is not to the definition and face `source` has now (Q55), so
+/// it matches no old index.
 fn new_ability_index(
     g: &mettle_core::Game,
     source: mettle_core::ObjectId,
@@ -708,12 +833,277 @@ fn new_ability_index(
 ) -> u8 {
     g.state()
         .object(source)
-        .and_then(|o| {
-            g.pool()
-                .get(o.card())
-                .faces()
-                .get(usize::from(o.face().face))
-        })
+        .filter(|o| o.card() == r.card && o.face().face == r.face)
+        .and_then(|o| g.pool().get(o.card()).faces().get(usize::from(r.face)))
         .and_then(|f| f.mana_abilities().iter().position(|m| m.slot == r.slot))
         .map_or(u8::MAX, |i| u8::try_from(i).unwrap_or(u8::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::cards::{CardSets, E3_CARDS, card_sets_e3};
+
+    /// A two-player game in both engines with these decks (new DefIds).
+    fn games(
+        cards: &CardSets,
+        decks: &[Vec<u32>],
+        seed: u64,
+    ) -> (kiln_engine::Game, mettle_core::Game) {
+        let old = kiln_engine::Game::new(
+            Arc::clone(&cards.old),
+            &kiln_engine::GameSetup {
+                rules: kiln_engine::GameRules {
+                    starting_life: 20,
+                    starting_hand_size: 7,
+                    max_hand_size: 7,
+                    turn_limit: Some(30),
+                    log_events: true,
+                },
+                decks: decks
+                    .iter()
+                    .map(|d| d.iter().map(|i| cards.old_ids[*i as usize]).collect())
+                    .collect(),
+                seed,
+                first_player: None,
+                commanders: Vec::new(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let new = mettle_core::Game::new(
+            Arc::clone(&cards.new),
+            &mettle_core::GameSetup {
+                rules: mettle_core::GameRules::default(),
+                options: mettle_core::GameOptions {
+                    log_events: true,
+                    limits: mettle_core::GameLimits {
+                        max_turns: Some(30),
+                        ..mettle_core::GameLimits::default()
+                    },
+                },
+                decks: decks
+                    .iter()
+                    .map(|d| d.iter().map(|i| mettle_core::DefId(*i)).collect())
+                    .collect(),
+                seed,
+                first_player: None,
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        (old, new)
+    }
+
+    /// Both engines' snapshots, which must agree.
+    fn snapshot(old: &kiln_engine::Game, new: &mettle_core::Game) -> DecisionSnapshot {
+        let n = DecisionSnapshot::of_new(new).expect("mettle-core asks something");
+        assert_eq!(DecisionSnapshot::of_old(old).as_ref(), Some(&n));
+        n
+    }
+
+    fn apply(old: &mut kiln_engine::Game, new: &mut mettle_core::Game, option: u32) {
+        old.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
+        new.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// The first option whose label starts with `prefix`.
+    fn option(d: &DecisionSnapshot, prefix: &str) -> Option<u32> {
+        let i = d.labels.iter().position(|l| l.starts_with(prefix))?;
+        u32::try_from(i).ok()
+    }
+
+    fn obj(name: &str, zone: &str, index: usize) -> ObjRef {
+        ObjRef {
+            name: name.to_owned(),
+            zone: zone.to_owned(),
+            index,
+        }
+    }
+
+    fn def(cards: &CardSets, name: &str) -> u32 {
+        cards
+            .new
+            .by_name(name)
+            .map_or_else(|| panic!("no {name:?} in the E3a pool"), |d| d.0)
+    }
+
+    /// Five spells, each asking one of the new kinds while it is cast or
+    /// resolves: modes (CR 700.2a), a search (CR 701.23a), an "unless" payment
+    /// (CR 118.12a), mana of any color (CR 106.4) and a card name (CR 201.4).
+    /// The pilot casts on its own turn, with an empty stack, a spell whose kind
+    /// has not come up yet; targets the other player (whose untapped lands let
+    /// Test Tax ask whether to pay); names a card of the deck.
+    #[test]
+    fn new_decision_kinds_are_compared_by_place() {
+        let cards = card_sets_e3().unwrap_or_else(|e| panic!("{e}"));
+        let spells = [
+            ("Test Command", "ChooseMode"),
+            ("Test Tutor", "ChooseCard"),
+            ("Test Tax", "Optional"),
+            ("Test Prism", "ChooseMana"),
+            ("Test Consult", "ChooseName"),
+        ];
+        let cycle = [
+            "Test Swamp",
+            "Test Island",
+            "Test Swamp",
+            "Test Command",
+            "Test Island",
+            "Test Tutor",
+            "Test Tax",
+            "Test Prism",
+            "Test Swamp",
+            "Test Consult",
+        ]
+        .map(|n| def(&cards, n));
+        let deck: Vec<u32> = (0..40).map(|i| cycle[i % cycle.len()]).collect();
+        let (mut old, mut new) = games(&cards, &[deck.clone(), deck], 7);
+        // The first decision of each new kind, with the state it was asked in.
+        let mut seen: BTreeMap<String, (DecisionSnapshot, PublicSummary)> = BTreeMap::new();
+        while seen.len() < spells.len() {
+            assert!(
+                new.result().is_none(),
+                "the game ended before every kind came up: {:?}",
+                seen.keys().collect::<Vec<_>>()
+            );
+            let d = snapshot(&old, &new);
+            if let DecisionDetail::ChooseTarget { spell, .. }
+            | DecisionDetail::PayMana { spell, .. }
+            | DecisionDetail::ManaStep { spell, .. } = &d.detail
+            {
+                // The spell being cast or resolving, on the stack (CR 601.2a).
+                assert_eq!(spell.zone, "Stack", "{d:?}");
+            }
+            if spells.iter().any(|(_, tag)| *tag == d.tag) {
+                seen.entry(d.tag.clone())
+                    .or_insert_with(|| (d.clone(), PublicSummary::of_new(&new)));
+            }
+            let s = new.state();
+            let mine = s.turn().active().0 == d.player && s.stack().is_empty();
+            let choice = match d.tag.as_str() {
+                "Priority" if mine => spells
+                    .iter()
+                    .filter(|(_, tag)| !seen.contains_key(*tag))
+                    .find_map(|(name, _)| option(&d, &format!("Cast {name}")))
+                    .or_else(|| option(&d, "Play "))
+                    .unwrap_or(0),
+                "ChooseTarget" => {
+                    option(&d, &format!("Target {}", PlayerId(1 - d.player))).unwrap_or(0)
+                }
+                // A name in the deck: Test Consult reveals only down to it.
+                "ChooseName" => option(&d, "Name Test Swamp").unwrap_or(0),
+                _ => 0,
+            };
+            apply(&mut old, &mut new, choice);
+        }
+        let first = |tag: &str| seen.get(tag).unwrap_or_else(|| panic!("no {tag}")).clone();
+
+        // Modes: the spell by name and place; Test Command's two modes
+        // without a creature to destroy (CR 700.2a), in ascending order.
+        let (mode, _) = first("ChooseMode");
+        assert_eq!(
+            mode.detail,
+            DecisionDetail::ChooseMode {
+                spell: obj("Test Command", "Stack", 0),
+                modes: vec![Some(1), Some(2)],
+            }
+        );
+
+        // The search: every card of the library, top first, the top one at
+        // index 0 (CR 701.23a).
+        let (search, at) = first("ChooseCard");
+        let me = usize::from(search.player);
+        let zone = format!("Library({})", PlayerId(search.player));
+        let library: Vec<Option<ObjRef>> = at.players[me]
+            .library
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, name)| Some(obj(name, &zone, i)))
+            .collect();
+        assert!(!library.is_empty());
+        assert_eq!(
+            search.detail,
+            DecisionDetail::ChooseCard {
+                source: obj("Test Tutor", "Stack", 0),
+                purpose: "Search".to_owned(),
+                cards: library,
+            }
+        );
+
+        // Whether to pay for Test Tax (CR 118.12a): asked of its target.
+        let (unless, _) = first("Optional");
+        assert_eq!(unless.labels, ["Don't pay", "Pay"]);
+        assert_eq!(
+            unless.detail,
+            DecisionDetail::Optional {
+                source: obj("Test Tax", "Stack", 0),
+                kind: "PayUnless".to_owned(),
+            }
+        );
+
+        // One mana of any color from the resolving Test Prism: W, U, B, R,
+        // G (CR 106.4).
+        let (mana, _) = first("ChooseMana");
+        assert_eq!(
+            mana.detail,
+            DecisionDetail::ChooseMana {
+                source: obj("Test Prism", "Stack", 0),
+                options: (0..5)
+                    .map(|c| {
+                        let mut bag = [0; 6];
+                        bag[c] = 1;
+                        bag
+                    })
+                    .collect(),
+            }
+        );
+
+        // Every card of the pool by name, then a card not in this game,
+        // asked by the resolving Test Consult (CR 201.4).
+        let (name, _) = first("ChooseName");
+        let mut names: Vec<Option<String>> =
+            E3_CARDS.iter().map(|n| Some((*n).to_owned())).collect();
+        names.push(None);
+        assert_eq!(
+            name.detail,
+            DecisionDetail::ChooseName {
+                source: obj("Test Consult", "Stack", 0),
+                names,
+            }
+        );
+    }
+
+    /// Q55: an ability reference names its definition and face; one of
+    /// another definition or face is not the source's, even with the same slot.
+    #[test]
+    fn new_ability_index_checks_the_card_and_face() {
+        let cards = card_sets_e3().unwrap_or_else(|e| panic!("{e}"));
+        let swamp = def(&cards, "Test Swamp");
+        let (_, new) = games(&cards, &[vec![swamp; 40], vec![swamp; 40]], 7);
+        let s = new.state();
+        let source = *s
+            .zone(mettle_core::ZoneId::Hand(PlayerId(0)))
+            .first()
+            .expect("an opening hand");
+        let card = s.object(source).expect("a card in hand").card();
+        let slot = new.pool().get(card).front().mana_abilities()[0].slot;
+        let r = mettle_core::AbilityRef {
+            card,
+            face: 0,
+            slot,
+        };
+        assert_eq!(new_ability_index(&new, source, r), 0);
+        let plains = mettle_core::DefId(def(&cards, "Test Plains"));
+        assert_eq!(
+            new_ability_index(&new, source, mettle_core::AbilityRef { card: plains, ..r }),
+            u8::MAX
+        );
+        assert_eq!(
+            new_ability_index(&new, source, mettle_core::AbilityRef { face: 1, ..r }),
+            u8::MAX
+        );
+    }
 }

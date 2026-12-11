@@ -14,7 +14,7 @@ use mettle_core::{
     CardInput, CardPool, DefId, FaceInput, Game, GameLimits, GameOptions, GameRules, GameSetup,
     Layout, PlayerId, Step, ZoneId,
 };
-use mettle_types::Colors;
+use mettle_types::{Colors, ManaCost};
 
 pub const P1: PlayerId = PlayerId(0);
 pub const P2: PlayerId = PlayerId(1);
@@ -28,6 +28,9 @@ pub const SWAMP: DefId = DefId(2);
 pub const MOUNTAIN: DefId = DefId(3);
 pub const FOREST: DefId = DefId(4);
 pub const WASTES: DefId = DefId(5);
+pub const WALL: DefId = DefId(6);
+pub const BOLT: DefId = DefId(7);
+pub const BLAST: DefId = DefId(8);
 
 /// `{T}: Add <symbol>.`
 fn tap_for(symbol: &str) -> Ability {
@@ -148,4 +151,126 @@ pub fn priority_in(step: Step, turn: u32) -> impl Fn(&Game) -> bool {
             && g.state().turn().step() == step
             && g.state().turn().number() == turn
     }
+}
+
+/// A spell or creature face with a mana cost (colors from the cost, CR 202.2).
+pub fn spell_card(
+    name: &str,
+    cost: &str,
+    type_line: &str,
+    pt: Option<(i32, i32)>,
+    abilities: Vec<Ability>,
+) -> CardInput {
+    let cost: ManaCost = cost.parse().unwrap_or_default();
+    CardInput {
+        oracle_id: None,
+        layout: Layout::Normal,
+        faces: vec![FaceInput {
+            name: name.into(),
+            colors: cost.colors(),
+            mana_cost: Some(cost),
+            type_line: type_line.parse().unwrap_or_default(),
+            power: pt.map(|(p, _)| p),
+            toughness: pt.map(|(_, t)| t),
+            loyalty: None,
+            abilities,
+        }],
+    }
+}
+
+/// "~ deals N damage to any target."
+fn damage_any(n: i64) -> Ability {
+    Ability::Spell(ir::SpellAbility {
+        targets: vec![ir::TargetSpec {
+            what: ir::TargetKind::Any,
+            up_to: None,
+        }],
+        effect: ir::Effect::DealDamage {
+            to: ir::Recipient::Target(0),
+            amount: ir::Quantity::Fixed(n),
+        },
+        alternative_costs: Vec::new(),
+        additional_costs: Vec::new(),
+        per_extra_target: Vec::new(),
+        cost_reduction: None,
+    })
+}
+
+/// The six lands, then Test Wall (`{1}{W}`, 0/4, Defender), Test Bolt (`{R}`
+/// instant, 3 damage to any target) and Test Blast (`{2}{R}` sorcery, 5
+/// damage to any target): DefId 0 to 8, the old engine's `test_set` prefix.
+pub fn spells() -> Arc<CardPool> {
+    spells_with(Vec::new())
+}
+
+/// [`spells`], then `extra` (DefId 9 on).
+pub fn spells_with(extra: Vec<CardInput>) -> Arc<CardPool> {
+    let mut inputs: Vec<CardInput> = ["Plains", "Island", "Swamp", "Mountain", "Forest"]
+        .iter()
+        .map(|s| {
+            land(
+                &format!("Test {s}"),
+                &format!("Basic Land — {s}"),
+                Vec::new(),
+            )
+        })
+        .collect();
+    inputs.push(land("Test Wastes", "Land", vec![tap_for("{C}")]));
+    inputs.push(spell_card(
+        "Test Wall",
+        "{1}{W}",
+        "Creature — Wall",
+        Some((0, 4)),
+        vec![Ability::Keyword(ir::Keyword::Defender)],
+    ));
+    inputs.push(spell_card(
+        "Test Bolt",
+        "{R}",
+        "Instant",
+        None,
+        vec![damage_any(3)],
+    ));
+    inputs.push(spell_card(
+        "Test Blast",
+        "{2}{R}",
+        "Sorcery",
+        None,
+        vec![damage_any(5)],
+    ));
+    inputs.extend(extra);
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// A two-player game over [`spells`] with the given decks, P1 first, seed 7,
+/// and `hand` cards in each opening hand (a deck of `hand` cards opens with
+/// all of them, in no known order).
+pub fn spell_game(decks: Vec<Vec<DefId>>, hand: u32) -> Game {
+    let mut s = setup(decks, Some(P1), GameLimits::default());
+    s.rules.starting_hand_size = hand;
+    Game::new(spells(), &s).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Option 0 for every decision, except that a land is played whenever one can
+/// be, until `stop` holds or the game ends. Every decision is first checked to
+/// be askable again (Q48).
+pub fn passive_playing_lands(g: &mut Game, stop: impl Fn(&Game) -> bool) {
+    while g.pending().is_some() && !stop(g) {
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let play = g
+            .option_labels()
+            .iter()
+            .position(|l| l.starts_with("Play "));
+        let option = play.map_or(0, |i| u32::try_from(i).unwrap_or(0));
+        g.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+/// Answers the pending decision with the option labelled exactly `label`.
+pub fn choose_label(g: &mut Game, label: &str) {
+    let labels = g.option_labels();
+    let Some(i) = labels.iter().position(|l| l == label) else {
+        panic!("no option {label:?} among {labels:?}");
+    };
+    g.apply_option(u32::try_from(i).unwrap_or(u32::MAX))
+        .unwrap_or_else(|e| panic!("{e}"));
 }

@@ -133,6 +133,18 @@ impl GameState {
         self.stack.top()
     }
 
+    /// Q50: drops the stack item of `object` when the stack zone no longer
+    /// holds the object (a resolution that finds its object gone).
+    pub(crate) fn forget_stack_item(&mut self, object: ObjectId) -> Option<StackItem> {
+        self.stack.forget(object)
+    }
+
+    /// The stack part, for tests that need an item without its object.
+    #[cfg(test)]
+    pub(crate) fn stack_part_mut(&mut self) -> &mut Stack {
+        &mut self.stack
+    }
+
     pub(crate) fn stack_item_mut(&mut self, object: ObjectId) -> Option<&mut StackItem> {
         self.stack.item_mut(object)
     }
@@ -168,6 +180,11 @@ impl GameState {
 
     pub(crate) fn pending(&self) -> Option<&PendingDecision> {
         self.procedure.pending()
+    }
+
+    /// Whether `spell` is resolving (see [`Procedure::is_finishing`]).
+    pub(crate) fn is_resolving(&self, spell: ObjectId) -> bool {
+        self.procedure.is_finishing(spell)
     }
 
     pub(crate) fn procedure_mut(&mut self) -> &mut Procedure {
@@ -230,6 +247,12 @@ impl GameState {
         id
     }
 
+    /// Puts an object on top or bottom of the zone it is in: the same object,
+    /// with the same knowledge (H9). Only the zone-change pipeline can call it.
+    pub(crate) fn reorder(&mut self, _: Pipeline, id: ObjectId, place: Place) -> Option<ZoneId> {
+        self.zones.reorder(id, place)
+    }
+
     /// Puts a spell on top of the stack; its object is already on top of the
     /// stack zone (CR 405.2). Only the zone-change pipeline can call it.
     pub(crate) fn push_stack_item(&mut self, _: Pipeline, item: StackItem) {
@@ -265,8 +288,23 @@ impl GameState {
     pub(crate) fn shuffle_library(&mut self, p: PlayerId) {
         self.zones.shuffle_library(p, self.procedure.rng_mut());
         let ids: Vec<ObjectId> = self.zones.list(ZoneId::Library(p)).to_vec();
+        self.forget(&ids);
+    }
+
+    /// CR 701.24b: shuffles `p`'s library except the cards of `top`, which
+    /// then go on top in this order (the last on top), the same objects
+    /// with the same knowledge; nobody knows the shuffled ones.
+    pub(crate) fn shuffle_library_under(&mut self, p: PlayerId, top: &[ObjectId]) {
+        let shuffled = self
+            .zones
+            .shuffle_library_under(p, top, self.procedure.rng_mut());
+        self.forget(&shuffled);
+    }
+
+    /// Nobody knows what these objects are any more.
+    fn forget(&mut self, ids: &[ObjectId]) {
         for id in ids {
-            if let Some(o) = self.objects.get_mut(id) {
+            if let Some(o) = self.objects.get_mut(*id) {
                 o.set_knowledge(Knowledge::default());
             }
         }

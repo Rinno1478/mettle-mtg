@@ -4,6 +4,8 @@ use mettle_types::cr::CrRef;
 
 /// CR 103.5: mulligans.
 pub(crate) const MULLIGAN: CrRef = CrRef::from_parts(103, Some(5), None);
+/// CR 106.4: an effect instructs a player to add mana.
+pub(crate) const ADD_MANA: CrRef = CrRef::from_parts(106, Some(4), None);
 /// CR 117.1: priority.
 pub(crate) const PRIORITY: CrRef = CrRef::from_parts(117, Some(1), None);
 /// CR 514.1: cleanup-step discard to maximum hand size.
@@ -14,6 +16,18 @@ pub(crate) const TARGETS: CrRef = CrRef::from_parts(601, Some(2), Some('c'));
 pub(crate) const PAY_MANA: CrRef = CrRef::from_parts(601, Some(2), Some('h'));
 /// CR 601.2g: activating mana abilities while paying by hand.
 pub(crate) const MANA_STEP: CrRef = CrRef::from_parts(601, Some(2), Some('g'));
+/// CR 608.2d: a choice an effect offers while it resolves.
+pub(crate) const RESOLUTION_CHOICE: CrRef = CrRef::from_parts(608, Some(2), Some('d'));
+/// CR 700.2a: choosing the modes of a modal spell as it is cast.
+pub(crate) const MODES: CrRef = CrRef::from_parts(700, Some(2), Some('a'));
+/// CR 701.23a: finding a card while searching.
+pub(crate) const SEARCH: CrRef = CrRef::from_parts(701, Some(23), Some('a'));
+/// CR 701.9a: choosing a card to discard.
+pub(crate) const DISCARD: CrRef = CrRef::from_parts(701, Some(9), Some('a'));
+/// CR 701.21a: choosing a permanent to sacrifice.
+pub(crate) const SACRIFICE: CrRef = CrRef::from_parts(701, Some(21), Some('a'));
+/// CR 701.22a: choosing a card to put on the bottom while scrying.
+pub(crate) const SCRY_BOTTOM: CrRef = CrRef::from_parts(701, Some(22), Some('a'));
 
 #[cfg(test)]
 mod tests {
@@ -23,11 +37,18 @@ mod tests {
     fn cr_constants_are_real_references() {
         for (c, text) in [
             (MULLIGAN, "103.5"),
+            (ADD_MANA, "106.4"),
             (PRIORITY, "117.1"),
             (CLEANUP_DISCARD, "514.1"),
             (TARGETS, "601.2c"),
             (PAY_MANA, "601.2h"),
             (MANA_STEP, "601.2g"),
+            (RESOLUTION_CHOICE, "608.2d"),
+            (MODES, "700.2a"),
+            (SEARCH, "701.23a"),
+            (DISCARD, "701.9a"),
+            (SACRIFICE, "701.21a"),
+            (SCRY_BOTTOM, "701.22a"),
         ] {
             assert_eq!(text.parse::<CrRef>().ok(), Some(c));
             assert_eq!(c.to_string(), text);

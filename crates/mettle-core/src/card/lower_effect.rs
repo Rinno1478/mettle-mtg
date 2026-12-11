@@ -1,0 +1,688 @@
+//! Compiles a spell ability's IR (`mettle_cards::ir`) into an effect tree,
+//! filters and target slots with no strings left (decided 3, design §5.3).
+//! Only the IR the E3a cards use lowers; anything else is refused with the
+//! plan that brings it.
+
+use mettle_cards::ir::{
+    self, ChoiceSpec, Condition, CostPart, Destination, DiscardSpec, Effect, ManaSpec,
+    ObjectFilter, ObjectRef, ObjectSet, PlayerRef, PlayerRel, Quantity, QuantityExpr, SpellAbility,
+    TakeSpec, ZoneName,
+};
+use mettle_types::{CardType, ManaCost, ManaSymbol, Supertype};
+use smallvec::SmallVec;
+
+use super::effect::{
+    Cond, Dest, DiscardSel, Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient, RestOrder, Take,
+};
+use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
+use super::lower::{Plan, cost_req, words};
+use super::{AbilitySlot, ManaBag, ManaType, Names, SpellDef, supertype_bit, type_bit};
+use crate::cost::CostReq;
+use crate::procs::escapes;
+
+/// Compiles spell ability `ability` (its index on the face), or says why it
+/// can't yet.
+pub(super) fn spell_def(
+    ability: usize,
+    s: &SpellAbility,
+    names: &mut Names,
+) -> Result<SpellDef, String> {
+    Lowering {
+        ability,
+        names,
+        stores: Vec::new(),
+    }
+    .spell(s)
+}
+
+type Lowered<T> = Result<T, String>;
+
+/// The lowering of one ability: its index names it in refusals, and its name
+/// stores are numbered in the order they first appear (decided 3).
+struct Lowering<'a> {
+    ability: usize,
+    names: &'a mut Names,
+    stores: Vec<String>,
+}
+
+impl Lowering<'_> {
+    /// Something a later plan brings.
+    fn refuse<T>(&self, what: &str, plan: Plan) -> Lowered<T> {
+        Err(format!("ability {}: {what} (plan {plan})", self.ability))
+    }
+
+    /// Something no plan brings: the IR itself is wrong.
+    fn invalid<T>(&self, what: &str) -> Lowered<T> {
+        Err(format!("ability {}: {what}", self.ability))
+    }
+
+    fn spell(&mut self, s: &SpellAbility) -> Lowered<SpellDef> {
+        let SpellAbility {
+            targets,
+            effect,
+            alternative_costs,
+            additional_costs,
+            per_extra_target,
+            cost_reduction,
+        } = s;
+        if !alternative_costs.is_empty() {
+            return self.refuse("alternative cost", Plan::E3b);
+        }
+        if !additional_costs.is_empty() {
+            return self.refuse("additional cost", Plan::E3b);
+        }
+        if !per_extra_target.is_empty() {
+            return self.refuse("a cost for each target beyond the first", Plan::E3b);
+        }
+        if cost_reduction.is_some() {
+            return self.refuse("cost reduction", Plan::E3b);
+        }
+        if targets.len() > 32 {
+            return self.invalid("more than 32 target slots");
+        }
+        let targets = targets
+            .iter()
+            .map(|t| self.target(t))
+            .collect::<Lowered<SmallVec<[TargetSpec; 1]>>>()?;
+        // CR 700.2a: a spell's modes are chosen as it is cast, so a modal
+        // effect is the whole effect.
+        let (effect, mode_masks) = match effect {
+            Effect::Modal { min, max, modes } => {
+                let (Ok(min), Ok(max)) = (u8::try_from(*min), u8::try_from(*max)) else {
+                    return self.invalid("modal spell with impossible mode counts");
+                };
+                if min > max || usize::from(max) > modes.len() {
+                    return self.invalid("modal spell with impossible mode counts");
+                }
+                let modes = self.effects(modes)?;
+                let masks = modes.iter().map(Eff::target_mask).collect();
+                (Eff::Modal { min, max, modes }, masks)
+            }
+            e => (self.effect(e)?, SmallVec::new()),
+        };
+        // At most 32 slots (checked above), so the mask of declared slots fits.
+        let declared = (1u64 << targets.len()) - 1;
+        let undeclared = u64::from(effect.target_mask()) & !declared;
+        if undeclared != 0 {
+            let n = undeclared.trailing_zeros();
+            return self.invalid(&format!(
+                "refers to target slot {n} but declares {} target slot(s)",
+                targets.len()
+            ));
+        }
+        Ok(SpellDef {
+            slot: AbilitySlot::Printed(u16::try_from(self.ability).unwrap_or(u16::MAX)),
+            targets,
+            effect,
+            mode_masks,
+        })
+    }
+
+    fn target(&mut self, t: &ir::TargetSpec) -> Lowered<TargetSpec> {
+        if let Some(n) = t.up_to {
+            return self.refuse(&format!("up to {n} targets"), Plan::E3b);
+        }
+        let kind = match &t.what {
+            ir::TargetKind::Any => TargetKind::Any,
+            ir::TargetKind::Player(r) => TargetKind::Player(rel(*r)),
+            ir::TargetKind::Object(f) => {
+                let f = self.filter(f)?;
+                if f.zone.is_some() {
+                    return self.refuse("a target card outside the battlefield", Plan::E4);
+                }
+                TargetKind::Object(f)
+            }
+            // H14: a spell is on the stack; the old engine ignores the
+            // filter's zone (`targets.rs` `is_spell_matching`).
+            ir::TargetKind::Spell(f) => TargetKind::Spell(Filter {
+                zone: None,
+                ..self.filter(f)?
+            }),
+            ir::TargetKind::Ability | ir::TargetKind::SpellOrAbility(_) => {
+                return self.refuse("a target ability on the stack", Plan::E3b);
+            }
+        };
+        Ok(TargetSpec { kind })
+    }
+
+    /// A sequence or the modes: a child number is a u8 (decided 3).
+    fn effects(&mut self, v: &[Effect]) -> Lowered<Box<[Eff]>> {
+        if v.len() > 256 {
+            return self.invalid("more than 256 effects in one sequence");
+        }
+        v.iter().map(|e| self.effect(e)).collect()
+    }
+
+    fn boxed(&mut self, e: &Effect) -> Lowered<Box<Eff>> {
+        self.effect(e).map(Box::new)
+    }
+
+    fn effect(&mut self, e: &Effect) -> Lowered<Eff> {
+        Ok(match e {
+            Effect::Seq(v) => Eff::Seq(self.effects(v)?),
+            Effect::Modal { .. } => return self.invalid("a modal effect inside another effect"),
+            Effect::May(x) => Eff::May(self.boxed(x)?),
+            Effect::IfDoes {
+                who,
+                action,
+                then,
+                otherwise,
+            } => Eff::IfDoes {
+                who: self.player(who)?,
+                action: self.boxed(action)?,
+                then: self.boxed(then)?,
+                otherwise: otherwise.as_deref().map(|x| self.boxed(x)).transpose()?,
+            },
+            Effect::If {
+                condition,
+                then,
+                otherwise,
+            } => Eff::If {
+                cond: self.cond(condition)?,
+                then: self.boxed(then)?,
+                otherwise: otherwise.as_deref().map(|x| self.boxed(x)).transpose()?,
+            },
+            Effect::Unless {
+                payer,
+                cost,
+                effect,
+            } => Eff::Unless {
+                payer: self.player(payer)?,
+                cost: self.unless_cost(cost)?,
+                effect: self.boxed(effect)?,
+            },
+            Effect::ForEachPlayer { players, effect } => Eff::ForEachPlayer {
+                players: rel(*players),
+                effect: self.boxed(effect)?,
+            },
+            Effect::DealDamage { to, amount } => Eff::DealDamage {
+                to: self.recipient(to)?,
+                amount: self.qty(amount)?,
+            },
+            // As in the old engine (`support.rs`): no destroying chosen objects.
+            Effect::Destroy(ObjectSet::ChosenFrom { .. }) => {
+                return self.refuse("destroying chosen objects", Plan::E4);
+            }
+            Effect::Destroy(s) => Eff::Destroy(self.set(s)?),
+            Effect::Exile {
+                what,
+                face_down: false,
+                remember: None,
+            } => Eff::Exile(self.set(what)?),
+            Effect::Exile {
+                face_down: true, ..
+            } => return self.refuse("exiling face down", Plan::E4),
+            Effect::Exile { .. } => return self.refuse("remembering exiled cards", Plan::E4),
+            Effect::Untap(s) => Eff::Untap(self.set(s)?),
+            // CR 701.6a: a target spell, as in the old engine ("that spell"
+            // of a trigger is plan E4).
+            Effect::Counter(s @ ObjectSet::One(ObjectRef::Target(_))) => Eff::Counter(self.set(s)?),
+            Effect::Counter(_) => {
+                return self.refuse("countering anything but a target spell", Plan::E4);
+            }
+            Effect::Move {
+                what,
+                to,
+                under_owners: false,
+            } => Eff::Move {
+                what: self.set(what)?,
+                to: self.dest(*to)?,
+            },
+            Effect::Move { .. } => {
+                return self.refuse("moving under the owners' control", Plan::E4);
+            }
+            Effect::Sacrifice { who, what } => Eff::Sacrifice {
+                who: self.player(who)?,
+                what: self.set(what)?,
+            },
+            Effect::Draw { who, amount } => Eff::Draw {
+                who: self.player(who)?,
+                amount: self.qty(amount)?,
+            },
+            Effect::Discard { who, what } => Eff::Discard {
+                who: self.player(who)?,
+                what: self.discard(what)?,
+            },
+            Effect::GainLife { who, amount } => Eff::GainLife {
+                who: self.player(who)?,
+                amount: self.qty(amount)?,
+            },
+            Effect::LoseLife { who, amount } => Eff::LoseLife {
+                who: self.player(who)?,
+                amount: self.qty(amount)?,
+            },
+            Effect::AddMana {
+                mana,
+                spend_only_on: None,
+                uncounterable: false,
+                to,
+            } => Eff::AddMana {
+                to: to.as_ref().map(|p| self.player(p)).transpose()?,
+                bags: self.bags(mana)?,
+            },
+            // CR 106.6: what the mana may pay for.
+            Effect::AddMana { .. } => return self.refuse("restricted mana", Plan::E3b),
+            Effect::Search {
+                who,
+                filter,
+                count,
+                to,
+                reveal,
+                max_mana_value: None,
+                graveyard: false,
+                rest_to: None,
+                remember: None,
+                up_to: false,
+                different_names: false,
+                split: None,
+            } => Eff::Search {
+                who: self.player(who)?,
+                filter: self.filter(filter)?,
+                count: self.count(count)?,
+                to: self.dest(*to)?,
+                reveal: *reveal,
+            },
+            Effect::Search { .. } => return self.refuse("a search with extra terms", Plan::E4),
+            Effect::Shuffle(p) => Eff::Shuffle(self.player(p)?),
+            Effect::Scry { who, amount } => Eff::Scry {
+                who: self.player(who)?,
+                amount: self.qty(amount)?,
+            },
+            Effect::LookAtTop {
+                who,
+                count,
+                take,
+                rest,
+            } => Eff::LookAtTop {
+                who: self.player(who)?,
+                count: self.qty(count)?,
+                take: take.as_ref().map(|t| self.take(t)).transpose()?,
+                rest: match rest {
+                    ir::RestOrder::TopAnyOrder => RestOrder::TopAnyOrder,
+                    ir::RestOrder::BottomAnyOrder => RestOrder::BottomAnyOrder,
+                    ir::RestOrder::BottomRandom => RestOrder::BottomRandom,
+                },
+            },
+            Effect::MoveCards {
+                who,
+                from,
+                count,
+                to,
+            } => Eff::MoveCards {
+                who: self.player(who)?,
+                from: self.zone(*from)?,
+                count: self.qty(count)?,
+                to: self.dest(*to)?,
+            },
+            Effect::RevealUntil {
+                who,
+                filter,
+                found_to,
+                rest_to,
+            } => Eff::RevealUntil {
+                who: self.player(who)?,
+                filter: self.filter(filter)?,
+                found_to: self.dest(*found_to)?,
+                rest_to: self.dest(*rest_to)?,
+            },
+            Effect::Choose {
+                what: ChoiceSpec::CardName,
+                store,
+            } => Eff::ChooseName {
+                store: self.store(store)?,
+            },
+            Effect::Choose { what, .. } => {
+                return self.refuse(&format!("choosing a {}", words(what)), Plan::E4);
+            }
+            Effect::WinGame(p) => Eff::WinGame(self.player(p)?),
+            // Decided 13: the name is looked up once, here.
+            Effect::Escape(x) => match escapes::lookup(&x.function) {
+                Some(id) => Eff::Escape(id),
+                None if escapes::PLAN_E4.contains(&x.function.as_str()) => {
+                    return self.refuse(&format!("escape {}", x.function), Plan::E4);
+                }
+                None => {
+                    return self.invalid(&format!("escape {} (not registered)", x.function));
+                }
+            },
+            Effect::Pay { .. } => return self.refuse("paying a cost in an effect", Plan::E3b),
+            other => return self.refuse(&format!("effect {}", words(other)), Plan::E4),
+        })
+    }
+
+    fn cond(&mut self, c: &Condition) -> Lowered<Cond> {
+        match c {
+            Condition::AtLeast(a, b) => Ok(Cond::AtLeast(self.qty(a)?, self.qty(b)?)),
+            Condition::Kicked | Condition::UnusedThisTurn => {
+                self.refuse(&format!("condition {}", words(c)), Plan::E3b)
+            }
+            other => self.refuse(&format!("condition {}", words(other)), Plan::E4),
+        }
+    }
+
+    /// The mana an "unless" asks for (CR 118.12a), parsed once.
+    fn unless_cost(&self, parts: &[CostPart]) -> Lowered<CostReq> {
+        let [CostPart::Mana(s)] = parts else {
+            return self.refuse("a cost other than one mana cost in an effect", Plan::E3b);
+        };
+        let cost: ManaCost = s
+            .parse()
+            .or_else(|e| self.invalid(&format!("mana cost {s:?}: {e}")))?;
+        // The reason names its plan (hybrid, X…) or none.
+        cost_req(&cost).map_err(|why| format!("ability {}: {why}", self.ability))
+    }
+
+    fn qty(&mut self, q: &Quantity) -> Lowered<Qty> {
+        let e = match q {
+            Quantity::Fixed(n) => return Ok(Qty::Fixed(*n)),
+            Quantity::Expr(e) => e,
+        };
+        Ok(match e {
+            QuantityExpr::X => Qty::X,
+            QuantityExpr::PowerOf(r) => Qty::PowerOf(self.obj(r)?),
+            QuantityExpr::Count(f) => Qty::Count(self.filter(f)?),
+            QuantityExpr::MostDiscardedThisWay => Qty::MostDiscarded,
+            QuantityExpr::LifeOf(p) => Qty::LifeOf(self.player(p)?),
+            QuantityExpr::HalfRoundedUp(q) => Qty::HalfRoundedUp(Box::new(self.qty(q)?)),
+            other => return self.refuse(&format!("quantity {}", words(other)), Plan::E4),
+        })
+    }
+
+    /// A fixed number of cards or objects (CR 107.1b: never below 0).
+    fn count(&self, q: &Quantity) -> Lowered<u8> {
+        match q {
+            Quantity::Fixed(n) => {
+                u8::try_from((*n).max(0)).or_else(|_| self.invalid(&format!("a count of {n}")))
+            }
+            Quantity::Expr(QuantityExpr::X) => self.refuse("a count of X", Plan::E3b),
+            Quantity::Expr(_) => self.refuse("a count that varies", Plan::E4),
+        }
+    }
+
+    fn player(&self, p: &PlayerRef) -> Lowered<PlayerSel> {
+        Ok(match p {
+            PlayerRef::You => PlayerSel::You,
+            PlayerRef::Each => PlayerSel::Each,
+            PlayerRef::Target(n) => PlayerSel::Target(*n),
+            PlayerRef::ControllerOf(r) => PlayerSel::ControllerOf(self.obj(r)?),
+            other => return self.refuse(&format!("player {}", words(other)), Plan::E4),
+        })
+    }
+
+    fn obj(&self, r: &ObjectRef) -> Lowered<ObjRef> {
+        match r {
+            ObjectRef::This => Ok(ObjRef::This),
+            ObjectRef::Target(n) => Ok(ObjRef::Target(*n)),
+            other => self.refuse(&format!("object {}", words(other)), Plan::E4),
+        }
+    }
+
+    fn recipient(&mut self, r: &ir::Recipient) -> Lowered<Recipient> {
+        Ok(match r {
+            ir::Recipient::Target(n) => Recipient::Target(*n),
+            ir::Recipient::Player(p) => Recipient::Player(self.player(p)?),
+            ir::Recipient::Object(o) => Recipient::Object(self.obj(o)?),
+            ir::Recipient::Each(_) => return self.refuse("damage to each object", Plan::E4),
+        })
+    }
+
+    fn set(&mut self, s: &ObjectSet) -> Lowered<ObjSet> {
+        Ok(match s {
+            ObjectSet::One(r) => ObjSet::One(self.obj(r)?),
+            ObjectSet::All(f) => ObjSet::All(self.filter(f)?),
+            ObjectSet::TopOfLibrary { owner, count } => ObjSet::TopOfLibrary {
+                owner: self.player(owner)?,
+                count: self.qty(count)?,
+            },
+            ObjectSet::ChosenFrom {
+                who,
+                zone,
+                filter,
+                count,
+            } => {
+                // The zone chosen from becomes the filter's.
+                let zone = self.filter_zone(*zone)?;
+                let mut filter = self.filter(filter)?;
+                if filter.zone.is_some() && filter.zone != zone {
+                    return self.invalid("a choice from one zone with a filter of another");
+                }
+                filter.zone = zone;
+                ObjSet::ChosenFrom {
+                    who: self.player(who)?,
+                    filter,
+                    count: self.count(count)?,
+                }
+            }
+            ObjectSet::Zone { .. } => return self.refuse("every card in a zone", Plan::E4),
+        })
+    }
+
+    fn discard(&mut self, d: &DiscardSpec) -> Lowered<DiscardSel> {
+        Ok(match d {
+            DiscardSpec::Hand => DiscardSel::Hand,
+            DiscardSpec::Chosen { count, filter } => DiscardSel::Chosen {
+                count: self.qty(count)?,
+                filter: self.filter(filter)?,
+            },
+            DiscardSpec::Random(q) => DiscardSel::Random(self.qty(q)?),
+        })
+    }
+
+    fn take(&mut self, t: &TakeSpec) -> Lowered<Take> {
+        // The old engine puts cards taken for the top of the library there
+        // after the rest (H11 places them first); no E3a card does it.
+        if t.to == Destination::TopOfLibrary {
+            return self.refuse("taking cards to the top of the library", Plan::E4);
+        }
+        Ok(Take {
+            filter: self.filter(&t.filter)?,
+            up_to: u8::try_from(t.up_to)
+                .or_else(|_| self.invalid(&format!("taking up to {}", t.up_to)))?,
+            to: self.dest(t.to)?,
+        })
+    }
+
+    fn dest(&self, d: Destination) -> Lowered<Dest> {
+        Ok(match d {
+            Destination::Hand => Dest::Hand,
+            Destination::Battlefield => Dest::Battlefield,
+            Destination::Graveyard => Dest::Graveyard,
+            Destination::Exile => Dest::Exile,
+            Destination::TopOfLibrary => Dest::LibraryTop,
+            Destination::BottomOfLibrary => Dest::LibraryBottom,
+            Destination::BattlefieldTapped => {
+                return self.refuse("onto the battlefield tapped", Plan::E4);
+            }
+        })
+    }
+
+    fn zone(&self, z: ZoneName) -> Lowered<FilterZone> {
+        Ok(match z {
+            ZoneName::Battlefield => FilterZone::Battlefield,
+            ZoneName::Library => FilterZone::Library,
+            ZoneName::Graveyard => FilterZone::Graveyard,
+            ZoneName::Hand => FilterZone::Hand,
+            other => return self.refuse(&format!("the {} zone", words(&other)), Plan::E4),
+        })
+    }
+
+    /// A filter's zone: None for the battlefield, its default.
+    fn filter_zone(&self, z: ZoneName) -> Lowered<Option<FilterZone>> {
+        Ok(Some(self.zone(z)?).filter(|z| *z != FilterZone::Battlefield))
+    }
+
+    fn filter(&mut self, f: &ObjectFilter) -> Lowered<Filter> {
+        let ObjectFilter {
+            this,
+            attached,
+            other,
+            types,
+            not_types,
+            subtypes,
+            not_subtypes,
+            supertypes,
+            not_supertypes,
+            color,
+            controller,
+            zone,
+            token,
+            named,
+            owner,
+            not_color,
+            number_is,
+            same_name,
+            min_mana_value,
+            max_mana_value,
+            attacking,
+        } = f;
+        for (unused, what) in [
+            (*this, "this"),
+            (*attached, "attached"),
+            (*other, "other"),
+            (!not_subtypes.is_empty(), "not_subtypes"),
+            (color.is_some(), "color"),
+            (token.is_some(), "token"),
+            (not_color.is_some(), "not_color"),
+            (number_is.is_some(), "number_is"),
+            (*same_name, "same_name"),
+            (min_mana_value.is_some(), "min_mana_value"),
+            (max_mana_value.is_some(), "max_mana_value"),
+            (*attacking, "attacking"),
+        ] {
+            if unused {
+                return self.refuse(&format!("filter {what}"), Plan::E4);
+            }
+        }
+        // Interned as written: IR subtypes are spelled as on type lines.
+        let mut subtypes: SmallVec<[u32; 2]> =
+            subtypes.iter().map(|s| self.names.subtype(s)).collect();
+        subtypes.sort_unstable();
+        subtypes.dedup();
+        Ok(Filter {
+            types: self.card_types(types)?,
+            not_types: self.card_types(not_types)?,
+            supertypes: self.supertypes(supertypes)?,
+            not_supertypes: self.supertypes(not_supertypes)?,
+            subtypes,
+            controller: filter_rel(*controller),
+            owner: filter_rel(*owner),
+            zone: zone.map(|z| self.filter_zone(z)).transpose()?.flatten(),
+            named: named.as_deref().map(|n| self.store(n)).transpose()?,
+        })
+    }
+
+    /// Card type words, any case (as the old `matches_filter` compares them).
+    fn card_types(&self, words: &[String]) -> Lowered<u16> {
+        words.iter().try_fold(0, |m, w| {
+            match CardType::ALL
+                .iter()
+                .find(|t| t.word().eq_ignore_ascii_case(w))
+            {
+                Some(t) => Ok(m | type_bit(*t)),
+                None => self.invalid(&format!("unknown card type {w:?}")),
+            }
+        })
+    }
+
+    fn supertypes(&self, words: &[String]) -> Lowered<u8> {
+        words.iter().try_fold(0, |m, w| {
+            match Supertype::ALL
+                .iter()
+                .find(|t| t.word().eq_ignore_ascii_case(w))
+            {
+                Some(t) => Ok(m | supertype_bit(*t)),
+                None => self.invalid(&format!("unknown supertype {w:?}")),
+            }
+        })
+    }
+
+    /// The number of name store `name` in this ability (decided 3).
+    fn store(&mut self, name: &str) -> Lowered<u8> {
+        let i = match self.stores.iter().position(|s| s == name) {
+            Some(i) => i,
+            None => {
+                self.stores.push(name.to_owned());
+                self.stores.len() - 1
+            }
+        };
+        u8::try_from(i).or_else(|_| self.invalid("more than 256 name stores"))
+    }
+
+    /// H12: every outcome of adding the mana, in descending [W, U, B, R, G, C]
+    /// order (so one mana of any color comes out W, U, B, R, G), as the old
+    /// engine's `mana_output` and `expand_bags`.
+    fn bags(&self, mana: &ManaSpec) -> Lowered<SmallVec<[ManaBag; 1]>> {
+        /// A unit any of the five colors of mana can fill (CR 106.1a).
+        const ANY_COLOR: u8 = 0b1_1111;
+        let amount = |q: &Quantity| match q {
+            Quantity::Fixed(n) if (1..=16).contains(n) => {
+                usize::try_from(*n).or_else(|_| self.invalid(&format!("{n} mana")))
+            }
+            Quantity::Expr(QuantityExpr::X) => self.refuse("X mana", Plan::E3b),
+            _ => self.refuse("an amount of mana that varies", Plan::E4),
+        };
+        let alternatives: Vec<Vec<u8>> = match mana {
+            ManaSpec::Fixed(s) => vec![self.units(s)?],
+            ManaSpec::OneOf(v) => v.iter().map(|s| self.units(s)).collect::<Lowered<_>>()?,
+            ManaSpec::AnyColor(q) => vec![vec![ANY_COLOR; amount(q)?]],
+            ManaSpec::AnyOneColor(q) => {
+                let n = amount(q)?;
+                (0..5).map(|i| vec![1 << i; n]).collect()
+            }
+            ManaSpec::Colorless(q) => vec![vec![1 << ManaType::Colorless.index(); amount(q)?]],
+            other => return self.refuse(&format!("mana {}", words(other)), Plan::E4),
+        };
+        let mut out: Vec<ManaBag> = Vec::new();
+        for units in &alternatives {
+            let mut bags: Vec<ManaBag> = vec![[0; 6]];
+            for unit in units {
+                let mut next = Vec::new();
+                for bag in &bags {
+                    for t in ManaType::ALL
+                        .iter()
+                        .filter(|t| unit & (1 << t.index()) != 0)
+                    {
+                        let mut b = *bag;
+                        b[t.index()] += 1;
+                        next.push(b);
+                    }
+                }
+                next.sort_unstable();
+                next.dedup();
+                bags = next;
+            }
+            out.extend(bags);
+        }
+        out.sort_unstable_by(|a, b| b.cmp(a));
+        out.dedup();
+        Ok(out.into_iter().collect())
+    }
+
+    /// One unit per symbol of mana such as `{B}{B}{B}`: bit i is `ManaType::ALL[i]`.
+    fn units(&self, s: &str) -> Lowered<Vec<u8>> {
+        let cost: ManaCost = s
+            .parse()
+            .or_else(|e| self.invalid(&format!("mana {s:?}: {e}")))?;
+        cost.symbols()
+            .iter()
+            .map(|sym| match sym {
+                ManaSymbol::Colored(c) => Ok(1 << ManaType::of_color(*c).index()),
+                ManaSymbol::Colorless => Ok(1 << ManaType::Colorless.index()),
+                other => self.invalid(&format!("mana {s:?}: an effect can't add {other:?}")),
+            })
+            .collect()
+    }
+}
+
+fn rel(r: PlayerRel) -> Rel {
+    match r {
+        PlayerRel::Any => Rel::Any,
+        PlayerRel::You => Rel::You,
+        PlayerRel::Opponent => Rel::Opponent,
+    }
+}
+
+/// A filter's relation: None when any player will do.
+fn filter_rel(r: PlayerRel) -> Option<Rel> {
+    Some(rel(r)).filter(|r| *r != Rel::Any)
+}
