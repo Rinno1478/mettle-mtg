@@ -7,12 +7,15 @@
 //! So running the task again after a concession asks only that step again
 //! (Q55), and `Game::check_rerun` proves it at every decision.
 
+mod costs;
 mod hands;
 mod library;
 mod mana;
 mod objects;
 mod pick;
 mod refs;
+
+use std::sync::Arc;
 
 use mettle_types::CrRef;
 use smallvec::{SmallVec, smallvec};
@@ -21,10 +24,10 @@ pub(crate) use pick::{AfterPick, Pick};
 
 use crate::card::effect::{Eff, Path};
 use crate::card::{AbilityRef, CardPool, ManaBag};
-use crate::cost::CostReq;
+use crate::cost::{CostReq, CostShape};
 use crate::cr;
 use crate::decision::{DecisionKind, OptionalKind, PendingDecision};
-use crate::engine::Task;
+use crate::engine::{ManualPayTask, Task};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::escapes::{self, EscapeFrame};
@@ -43,6 +46,27 @@ impl EffectTask {
         EffectTask {
             ctx,
             frames: smallvec![Frame::Run(Path::new())],
+        }
+    }
+
+    /// A task that pays `shape` for `payer` (J7): mana first, then the other
+    /// parts in printed order. Casting's PayOther, activation and mana
+    /// abilities push it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by plan E3b: casting's PayOther, activation and mana abilities"
+        )
+    )]
+    pub(crate) fn paying(ctx: EffectCtx, payer: PlayerId, shape: &CostShape) -> EffectTask {
+        EffectTask {
+            ctx,
+            frames: smallvec![Frame::Pay {
+                who: payer,
+                shape: Arc::new(shape.clone()),
+                next: 0,
+            }],
         }
     }
 }
@@ -134,11 +158,21 @@ pub(crate) enum Frame {
         who: PlayerId,
         options: SmallVec<[ManaBag; 5]>,
     },
-    /// Asks PayMana for an Unless cost; asked again after a concession (decided 7).
-    PayUnless {
-        path: Path,
+    /// `who` pays `shape` part by part (J7, CR 601.2h): `next` 0 is the mana,
+    /// `next` i + 1 the part i. The frame of the next part is pushed before
+    /// this one's part is paid, so what asks does so from the top and a
+    /// concession asks it again (decided 7, KD-3).
+    Pay {
         who: PlayerId,
-        cost: CostReq,
+        shape: Arc<CostShape>,
+        next: u8,
+    },
+    /// Asks `who` how to pay the mana `req`; asked again after a concession
+    /// (decided 7). `except` is the source whose {T} is part of the cost.
+    PayMana {
+        who: PlayerId,
+        req: CostReq,
+        except: Option<ObjectId>,
     },
     /// After paying: if `payer` left before paying in full, the cost was
     /// not paid (CR 800.4f) and child 0 runs.
@@ -236,7 +270,8 @@ impl Game {
             Frame::Pick(p) => self.pick_step(t, p),
             Frame::ChooseName { who, store } => self.ask_name(t, who, store),
             Frame::Mana { who, options } => self.ask_mana(t, who, options),
-            Frame::PayUnless { path, who, cost } => self.ask_payment(t, path, who, cost),
+            Frame::Pay { who, shape, next } => self.pay_step(t, who, &shape, next),
+            Frame::PayMana { who, req, except } => self.ask_payment(t, who, req, except),
             Frame::UnlessPaid { path, payer } => {
                 self.unless_paid(t, &path, payer);
                 Flow::Continue
@@ -332,6 +367,8 @@ impl Game {
             Eff::Untap(set) => self.untap_set(&t.ctx, set),
             Eff::WinGame(who) => self.win_game(&t.ctx, who),
             Eff::Unless { payer, cost, .. } => self.unless(t, path, payer, cost),
+            // CR 118.12: the payer pays what they can (J7).
+            Eff::Pay { who, cost } => self.pay_effect(t, who, cost),
             Eff::AddMana { to, bags } => self.add_mana(t, to.as_ref(), bags),
             Eff::Draw { who, amount } => {
                 let n = self.amount(&t.ctx, amount);
@@ -446,11 +483,18 @@ impl Game {
             // The effect goes back first, so a payment by hand runs above
             // it and the effect goes on once it is done (the old engine's
             // order, E:622-645).
-            (Some(Frame::PayUnless { who, cost, .. }), DecisionKind::PayMana { spell, plans }) => {
+            (Some(Frame::PayMana { who, req, except }), DecisionKind::PayMana { spell, plans }) => {
                 if !t.frames.is_empty() {
                     self.push_task(Task::Effect(t));
                 }
-                return self.pay_mana_answer(who, *spell, plans, option, cost);
+                let pay = ManualPayTask {
+                    spell: *spell,
+                    payer: who,
+                    remaining: req,
+                    for_cast: false,
+                    except,
+                };
+                return self.pay_mana_answer(plans, option, pay);
             }
             // A card-specific procedure answers its own questions (decided 13).
             (Some(Frame::Escape(f)), _) => {

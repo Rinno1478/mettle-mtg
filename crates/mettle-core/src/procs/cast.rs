@@ -288,7 +288,14 @@ impl Game {
                 let Some(remaining) = self.mana_cost(t.spell) else {
                     return self.rewind_cast(t.spell, t.caster);
                 };
-                self.pay_mana_answer(t.caster, t.spell, &plans, option, remaining);
+                let pay = ManualPayTask {
+                    spell: t.spell,
+                    payer: t.caster,
+                    remaining,
+                    for_cast: true,
+                    except: None,
+                };
+                self.pay_mana_answer(&plans, option, pay);
             }
             other => unreachable!("the cast procedure asked {other:?}"),
         }
@@ -309,15 +316,20 @@ impl Game {
         // conceded, the old engine's `manual_pay_step` (kiln `cast.rs`) asks
         // the departed payer an empty ManaStep and `concede` discards the ask.
         // Asking too keeps decision ids equal (CR 800.4a).
-        let steps = self.manual_steps(t.payer, &t.remaining);
+        let steps = self.manual_steps(t.payer, &t.remaining, t.except);
         if steps.is_empty() && self.in_game(t.payer) {
-            // Only a cast's payment may rewind (CR 601.2). An effect's
-            // payment for a resolving spell must not (CF10, Q55: E3b).
+            // Only a cast's payment may rewind (CR 601.2); an effect's or a
+            // mana ability's has no cast to rewind and is out of reach, as
+            // "Pay manually" is offered only for a payable cost (decided 10,
+            // CF10, Q55).
             debug_assert!(
-                !self.state().is_resolving(t.spell),
-                "an effect's manual payment has no next step; it must not rewind a resolving spell"
+                t.for_cast,
+                "an effect's manual payment has no next step; it must not rewind"
             );
-            return self.rewind_cast(t.spell, t.payer);
+            if t.for_cast {
+                self.rewind_cast(t.spell, t.payer);
+            }
+            return;
         }
         self.decide(
             t.payer,
@@ -742,6 +754,8 @@ mod tests {
                 generic: 5,
                 ..CostReq::default()
             },
+            for_cast: true,
+            except: None,
         }));
         g.run();
         assert!(rewound(&g));

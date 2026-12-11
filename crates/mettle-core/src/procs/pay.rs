@@ -73,35 +73,34 @@ impl Game {
         self.state_mut().player_mut(p).spend_mana(plan.spend);
     }
 
-    /// The answer `option` to a PayMana that asked `payer` to pay
-    /// `remaining` for `spell` with `plans` (CR 601.2h): a plan pays now;
-    /// the last option, "Pay manually", pushes the payment by hand (CR
-    /// 601.2g). Casting and effects both answer through here; the caller has
-    /// already pushed what comes after the payment.
+    /// The answer `option` to a PayMana that asked `pay.payer` to pay
+    /// `pay.remaining` for `pay.spell` with `plans` (CR 601.2h): a plan pays
+    /// now; the last option, "Pay manually", pushes `pay` to be paid by hand
+    /// (CR 601.2g). Casting and effects both answer through here; the caller
+    /// has already pushed what comes after the payment.
     pub(crate) fn pay_mana_answer(
         &mut self,
-        payer: PlayerId,
-        spell: ObjectId,
         plans: &[PaymentPlan],
         option: usize,
-        remaining: CostReq,
+        pay: ManualPayTask,
     ) {
         match plans.get(option) {
-            Some(plan) => self.pay_with_plan(payer, plan),
-            None => self.push_task(Task::ManualPay(ManualPayTask {
-                spell,
-                payer,
-                remaining,
-            })),
+            Some(plan) => self.pay_with_plan(pay.payer, plan),
+            None => self.push_task(Task::ManualPay(pay)),
         }
     }
 
     /// Manual steps that keep `remaining` payable (cast.rs:1410-1453): Spend for
     /// each type in the pool, W U B R G C order, then Activate for each source,
     /// ability and outcome.
-    pub(crate) fn manual_steps(&self, p: PlayerId, remaining: &CostReq) -> Vec<ManaStep> {
+    pub(crate) fn manual_steps(
+        &self,
+        p: PlayerId,
+        remaining: &CostReq,
+        except: Option<ObjectId>,
+    ) -> Vec<ManaStep> {
         let pool = self.pool_of(p);
-        let sources = self.mana_sources(p);
+        let sources = self.mana_sources_except(p, except);
         let mut steps = Vec::new();
         for m in ManaType::ALL {
             if pool.get(m) == 0 {
@@ -243,7 +242,7 @@ mod tests {
         }
         g.state_mut().player_mut(P1).add_mana([0, 0, 0, 0, 1, 0]);
         let mut left = cost_1bb();
-        let steps = g.manual_steps(P1, &left);
+        let steps = g.manual_steps(P1, &left, None);
         assert_eq!(
             names(&g, &steps),
             [
@@ -255,12 +254,12 @@ mod tests {
         );
         left.pay_one(ManaType::Green);
         g.state_mut().player_mut(P1).spend_mana([0, 0, 0, 0, 1, 0]);
-        assert_eq!(names(&g, &g.manual_steps(P1, &left)).len(), 3);
+        assert_eq!(names(&g, &g.manual_steps(P1, &left, None)).len(), 3);
         let mountain = g.mana_sources(P1)[2].clone();
         g.activate_mana(mountain.object, mountain.abilities[0].0, None);
         // {R} can pay neither {B}: no Spend step; the two Swamps remain.
         assert_eq!(
-            names(&g, &g.manual_steps(P1, &left)),
+            names(&g, &g.manual_steps(P1, &left, None)),
             ["Tap Test Swamp for {B}", "Tap Test Swamp for {B}"]
         );
     }

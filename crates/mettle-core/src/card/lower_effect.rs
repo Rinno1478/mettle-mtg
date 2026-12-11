@@ -17,7 +17,7 @@ use super::effect::{
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
 use super::lower::{Plan, cost_req, mana_shape, words};
 use super::{AbilitySlot, ManaBag, ManaType, Names, SpellDef, supertype_bit, type_bit};
-use crate::cost::{CostPart as Part, CostReq, CostShape};
+use crate::cost::{CostPart as Part, CostShape};
 use crate::procs::escapes;
 
 /// Compiles spell ability `ability` (its index on the face), or says why it
@@ -261,7 +261,7 @@ impl Lowering<'_> {
                 effect,
             } => Eff::Unless {
                 payer: self.player(payer)?,
-                cost: self.unless_cost(cost)?,
+                cost: self.effect_cost(cost)?,
                 effect: self.boxed(effect)?,
             },
             Effect::ForEachPlayer { players, effect } => Eff::ForEachPlayer {
@@ -418,7 +418,10 @@ impl Lowering<'_> {
                     return self.invalid(&format!("escape {} (not registered)", x.function));
                 }
             },
-            Effect::Pay { .. } => return self.refuse("paying a cost in an effect", Plan::E3b),
+            Effect::Pay { who, cost } => Eff::Pay {
+                who: self.player(who)?,
+                cost: self.effect_cost(cost)?,
+            },
             other => return self.refuse(&format!("effect {}", words(other)), Plan::E4),
         })
     }
@@ -432,16 +435,21 @@ impl Lowering<'_> {
         }
     }
 
-    /// The mana an "unless" asks for (CR 118.12a), parsed once.
-    fn unless_cost(&self, parts: &[CostPart]) -> Lowered<CostReq> {
-        let [CostPart::Mana(s)] = parts else {
-            return self.refuse("a cost other than one mana cost in an effect", Plan::E3b);
-        };
-        let cost: ManaCost = s
-            .parse()
-            .or_else(|e| self.invalid(&format!("mana cost {s:?}: {e}")))?;
-        // The reason names its plan (hybrid, X…) or none.
-        cost_req(&cost).map_err(|why| format!("ability {}: {why}", self.ability))
+    /// The cost an "unless" or an effect's payment asks for (CR 118.12a):
+    /// lowered by `cost`, so a name store a part refers to is numbered with
+    /// the rest of the effect's. A mana cost with X or a hybrid or Phyrexian
+    /// symbol is refused (the reason names its plan): those are chosen as a
+    /// spell is cast, which an effect's payment is not.
+    fn effect_cost(&mut self, parts: &[CostPart]) -> Lowered<CostShape> {
+        for part in parts {
+            if let CostPart::Mana(s) = part {
+                let cost: ManaCost = s
+                    .parse()
+                    .or_else(|e| self.invalid(&format!("mana cost {s:?}: {e}")))?;
+                cost_req(&cost).map_err(|why| format!("ability {}: {why}", self.ability))?;
+            }
+        }
+        self.cost(parts)
     }
 
     fn qty(&mut self, q: &Quantity) -> Lowered<Qty> {

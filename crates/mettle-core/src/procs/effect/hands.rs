@@ -23,9 +23,13 @@ impl Game {
     /// `Stop` (H5, CR 701.9b); or cards at random, one index from the
     /// game's random stream per card until the hand is empty.
     pub(super) fn discard(&mut self, t: &mut EffectTask, who: &PlayerSel, what: &DiscardSel) {
-        let Some(p) = self.player_ref(&t.ctx, who) else {
-            return;
-        };
+        if let Some(p) = self.player_ref(&t.ctx, who) {
+            self.discard_by(t, p, what);
+        }
+    }
+
+    /// [`Game::discard`] by the player `p` themselves (a cost pays it, J7).
+    pub(super) fn discard_by(&mut self, t: &mut EffectTask, p: PlayerId, what: &DiscardSel) {
         let mut hand = self.state().zone(ZoneId::Hand(p)).to_vec();
         match what {
             DiscardSel::Hand => self.discard_all(&mut t.ctx, p, &hand),
@@ -112,8 +116,8 @@ impl Game {
     /// H7: whether `who` can take an "if they do" action now (CR 118.12):
     /// discarding chosen cards needs that many matching cards in hand,
     /// discarding the hand or at random a card in hand, and sacrificing
-    /// chosen permanents that many of theirs. Paying a cost as the action
-    /// is plan E3b (`lower` refuses it); every other action can be taken.
+    /// chosen permanents that many of theirs, and paying a cost needs it to
+    /// be payable (J7); every other action can be taken.
     pub(super) fn can_do(&self, ctx: &EffectCtx, who: PlayerId, action: &Eff) -> bool {
         let hand = self.state().zone(ZoneId::Hand(who));
         match action {
@@ -126,6 +130,7 @@ impl Game {
             }
             Eff::Discard { .. } => !hand.is_empty(),
             Eff::Sacrifice { what, .. } => self.can_sacrifice(ctx, who, what),
+            Eff::Pay { cost, .. } => self.can_pay_in(ctx, who, cost),
             _ => true,
         }
     }

@@ -44,7 +44,18 @@ impl Game {
         if parts.is_empty() {
             return true;
         }
-        let ctx = self.cost_ctx(payer, source, x);
+        self.can_pay_parts_in(&self.cost_ctx(payer, source, x), payer, parts)
+    }
+
+    /// [`Game::can_pay_parts`] in the context of an effect: its source, its X,
+    /// the names and targets it knows.
+    pub(crate) fn can_pay_parts_in(
+        &self,
+        ctx: &EffectCtx,
+        payer: PlayerId,
+        parts: &[CostPart],
+    ) -> bool {
+        let source = ctx.source;
         // The source's own {T} or {Q} keeps it from being tapped for another part.
         let except = parts
             .iter()
@@ -53,7 +64,7 @@ impl Game {
         let hand = self.state().zone(ZoneId::Hand(payer));
         let in_hand = |f: &crate::card::filter::Filter| {
             hand.iter()
-                .filter(|id| **id != source && self.matches(f, **id, payer, Some(&ctx)))
+                .filter(|id| **id != source && self.matches(f, **id, payer, Some(ctx)))
                 .count()
         };
         let on_battlefield = |id: &ObjectId| self.state().zone_of(*id) == Some(ZoneId::Battlefield);
@@ -62,27 +73,26 @@ impl Game {
             // CR 119.4: life can be paid only if the life total is at least
             // the amount; CR 119.4b: paying 0 life always can be.
             CostPart::PayLife(q) => {
-                let n = self.quantity(&ctx, q);
+                let n = self.quantity(ctx, q);
                 n <= 0 || self.life_of(payer) >= n
             }
             CostPart::Tap => on_battlefield(&source) && untapped(&source),
             CostPart::Untap => on_battlefield(&source) && !untapped(&source),
             CostPart::Sacrifice(set) => match set {
                 ObjSet::ChosenFrom { filter, count, .. } => {
-                    self.own_permanents(&ctx, payer, filter).len() >= usize::from(*count)
+                    self.own_permanents(ctx, payer, filter).len() >= usize::from(*count)
                 }
-                other => self.set_now(&ctx, other).iter().any(on_battlefield),
+                other => self.set_now(ctx, other).iter().any(on_battlefield),
             },
             // A spell can't discard itself for its own cost: it is on the
             // stack by then (CR 601.2a).
             CostPart::Discard(sel) => match sel {
                 DiscardSel::Chosen { count, filter } => {
-                    in_hand(filter) >= to_usize(self.amount(&ctx, count))
+                    in_hand(filter) >= to_usize(self.amount(ctx, count))
                 }
                 DiscardSel::Hand => true,
                 DiscardSel::Random(q) => {
-                    hand.iter().filter(|id| **id != source).count()
-                        >= to_usize(self.amount(&ctx, q))
+                    hand.iter().filter(|id| **id != source).count() >= to_usize(self.amount(ctx, q))
                 }
             },
             CostPart::ExileFromHand(f) => in_hand(f) > 0,
@@ -95,13 +105,26 @@ impl Game {
                     >= to_usize(*count)
             }
             CostPart::TapUntapped { what, count } => {
-                self.own_permanents(&ctx, payer, what)
+                self.own_permanents(ctx, payer, what)
                     .iter()
                     .filter(|id| Some(**id) != except && untapped(id))
                     .count()
                     >= to_usize(*count)
             }
         })
+    }
+
+    /// J7, the old engine's effect `can_pay`: whether `payer` can pay the
+    /// mana of `shape` (with the pool and the sources not kept for its {T}),
+    /// and each other part on its own, in the context of the effect that asks.
+    pub(crate) fn can_pay_in(&self, ctx: &EffectCtx, payer: PlayerId, shape: &CostShape) -> bool {
+        let except = shape.taps_source().then_some(ctx.source);
+        let (req, _) = requirement(&shape.mana, ctx.x, &[]);
+        payable(
+            &req,
+            &self.pool_of(payer),
+            &self.mana_sources_except(payer, except),
+        ) && self.can_pay_parts_in(ctx, payer, &shape.parts)
     }
 
     /// J5: whether `payer` can pay `shape` for `source` with X = `x` and the

@@ -182,11 +182,6 @@ impl GameState {
         self.procedure.pending()
     }
 
-    /// Whether `spell` is resolving (see [`Procedure::is_finishing`]).
-    pub(crate) fn is_resolving(&self, spell: ObjectId) -> bool {
-        self.procedure.is_finishing(spell)
-    }
-
     pub(crate) fn procedure_mut(&mut self) -> &mut Procedure {
         &mut self.procedure
     }

@@ -4,12 +4,14 @@
 //! whether to pay (CR 118.12a), paid with a plan or by hand as a spell's
 //! cost is (CR 601.2g, CR 601.2h).
 
+use std::sync::Arc;
+
 use smallvec::SmallVec;
 
 use super::{EffectTask, Flow, Frame, child, node};
 use crate::card::effect::{Eff, Path, PlayerSel};
 use crate::card::{ManaBag, ManaType};
-use crate::cost::{CostReq, enumerate_plans, payable};
+use crate::cost::CostShape;
 use crate::cr;
 use crate::decision::{DecisionKind, OptionalKind};
 use crate::events::Event;
@@ -81,10 +83,10 @@ impl Game {
         t: &mut EffectTask,
         path: &Path,
         payer: &PlayerSel,
-        cost: &CostReq,
+        cost: &CostShape,
     ) {
         let frame = match self.player_ref(&t.ctx, payer) {
-            Some(who) if payable(cost, &self.pool_of(who), &self.mana_sources(who)) => Frame::Ask {
+            Some(who) if self.can_pay_in(&t.ctx, who, cost) => Frame::Ask {
                 path: path.clone(),
                 who,
                 kind: OptionalKind::PayUnless,
@@ -101,39 +103,12 @@ impl Game {
         let Some(Eff::Unless { cost, .. }) = node(&pool, t.ctx.ability, &path) else {
             unreachable!("PayUnless asked at {path:?}, which is no Unless node");
         };
-        let cost = *cost;
-        t.frames.push(Frame::UnlessPaid {
-            path: path.clone(),
-            payer: who,
+        t.frames.push(Frame::UnlessPaid { path, payer: who });
+        t.frames.push(Frame::Pay {
+            who,
+            shape: Arc::new(cost.clone()),
+            next: 0,
         });
-        t.frames.push(Frame::PayUnless { path, who, cost });
-    }
-
-    /// Asks `who` how to pay `cost` (H12, CR 601.2h): a plan from their pool
-    /// and sources, or "Pay manually". The frame goes back before asking, so
-    /// another player's concession asks the same payment again (decided 7,
-    /// KD-3). A payer who left is not asked: they pay nothing (CR 800.4f),
-    /// so the effect happens when the `UnlessPaid` frame below runs
-    /// (decided 6). The old engine asks nothing there either, so the
-    /// decision ids stay the same. A cost of nothing is paid at once, as in
-    /// the old engine (E:4112).
-    pub(super) fn ask_payment(
-        &mut self,
-        t: &mut EffectTask,
-        path: Path,
-        who: PlayerId,
-        cost: CostReq,
-    ) -> Flow {
-        if !self.in_game(who) || cost.is_paid() {
-            return Flow::Continue;
-        }
-        let plans = enumerate_plans(&cost, &self.pool_of(who), &self.mana_sources(who));
-        let kind = DecisionKind::PayMana {
-            spell: t.ctx.source,
-            plans,
-        };
-        let frame = Frame::PayUnless { path, who, cost };
-        self.effect_ask(t, frame, who, kind, cr::PAY_MANA)
     }
 
     /// CR 800.4f: a payer who left the game before paying in full didn't

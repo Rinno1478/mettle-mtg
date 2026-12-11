@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 
 use super::ManaBag;
 use super::filter::{Filter, FilterZone, Rel};
-use crate::cost::CostReq;
+use crate::cost::CostShape;
 use crate::procs::escapes::EscapeId;
 
 /// A node of an effect tree: the child numbers from the root.
@@ -34,8 +34,14 @@ pub(crate) enum Eff {
     /// "[effect] unless [payer] pays [cost]" (CR 118.12a).
     Unless {
         payer: PlayerSel,
-        cost: CostReq,
+        cost: CostShape,
         effect: Box<Eff>,
+    },
+    /// "[who] pays [cost]" as an effect, the action of an "if they do"
+    /// (CR 118.12); paid part by part when it runs (J7).
+    Pay {
+        who: PlayerSel,
+        cost: CostShape,
     },
     /// "Each player …" (CR 101.4).
     ForEachPlayer {
@@ -283,6 +289,7 @@ impl Eff {
             },
             Eff::IfDoes { who, .. } => who.target_mask(),
             Eff::Unless { payer, .. } => payer.target_mask(),
+            Eff::Pay { who, .. } => who.target_mask(),
             Eff::DealDamage { to, amount } => to.target_mask() | amount.target_mask(),
             Eff::Destroy(s) | Eff::Exile(s) | Eff::Untap(s) | Eff::Counter(s) => s.target_mask(),
             Eff::Move { what, .. } => what.target_mask(),

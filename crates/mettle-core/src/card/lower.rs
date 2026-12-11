@@ -299,12 +299,13 @@ fn tap_for_one_mana(ability: &Ability) -> Option<ManaType> {
 mod tests {
     use mettle_cards::ir::{self, Ability, Keyword};
     use mettle_types::{CardType, Supertype};
+    use smallvec::SmallVec;
 
     use crate::card::effect::{Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
     use crate::card::filter::{Filter, TargetKind};
     use crate::card::lower_effect::lower_cost;
     use crate::card::{CardInput, CardPool, Keywords, Names, SpellDef, supertype_bit, type_bit};
-    use crate::cost::{CostPart as Part, CostReq, ManaSym, requirement};
+    use crate::cost::{CostPart as Part, CostShape, ManaShape, ManaSym, requirement};
     use crate::ids::DefId;
     use crate::procs::escapes::{DOOMSDAY, TAINTED_PACT};
     use crate::testing::{
@@ -458,9 +459,9 @@ mod tests {
         };
         assert_eq!(
             cost,
-            CostReq {
-                generic: 2,
-                ..CostReq::default()
+            CostShape {
+                mana: ManaShape::from_slice(&[ManaSym::Generic(2)]),
+                parts: SmallVec::new(),
             }
         );
         let bags = |name: &str| match spell_of(name).effect {

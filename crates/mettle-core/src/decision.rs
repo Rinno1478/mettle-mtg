@@ -81,6 +81,8 @@ pub enum Purpose {
     /// Sacrifice it (CR 701.21a).
     Sacrifice,
     Exile,
+    /// Tap it (CR 701.26a).
+    Tap,
     /// Put it on top of its owner's library next: the last one placed ends
     /// up on top.
     PutOnTop,

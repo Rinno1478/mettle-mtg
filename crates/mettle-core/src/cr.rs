@@ -26,6 +26,8 @@ pub(crate) const SEARCH: CrRef = CrRef::from_parts(701, Some(23), Some('a'));
 pub(crate) const DISCARD: CrRef = CrRef::from_parts(701, Some(9), Some('a'));
 /// CR 701.21a: choosing a permanent to sacrifice.
 pub(crate) const SACRIFICE: CrRef = CrRef::from_parts(701, Some(21), Some('a'));
+/// CR 701.26a: choosing a permanent to tap for a cost.
+pub(crate) const TAP: CrRef = CrRef::from_parts(701, Some(26), Some('a'));
 /// CR 701.22a: choosing a card to put on the bottom while scrying.
 pub(crate) const SCRY_BOTTOM: CrRef = CrRef::from_parts(701, Some(22), Some('a'));
 
@@ -49,6 +51,7 @@ mod tests {
             (DISCARD, "701.9a"),
             (SACRIFICE, "701.21a"),
             (SCRY_BOTTOM, "701.22a"),
+            (TAP, "701.26a"),
         ] {
             assert_eq!(text.parse::<CrRef>().ok(), Some(c));
             assert_eq!(c.to_string(), text);

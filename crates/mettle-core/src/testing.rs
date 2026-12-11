@@ -454,6 +454,51 @@ const TEST_ONLY_YAML: &str = r#"
     - spell:
         targets: [{ what: any }]
         effect: { deal_damage: { to: { target: 0 }, amount: x } }
+
+- name: Test Life Toll
+  cost: "{1}{U}"
+  types: Instant
+  abilities:
+    - spell:
+        targets: [{ what: { spell: {} } }]
+        effect:
+          unless:
+            payer: { controller_of: { target: 0 } }
+            cost: [{ pay_life: 2 }]
+            effect: { counter: { one: { target: 0 } } }
+
+- name: Test Bargainer
+  cost: "{B}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ sacrifice: { chosen_from: { who: you, zone: battlefield, filter: { types: [creature] }, count: 1 } } }] } }
+            then: { draw: { who: you, amount: 2 } }
+
+- name: Test Tithe
+  cost: "{B}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ pay_life: 1 }, { mana: "{1}" }, { discard: { chosen: { count: 1 } } }] } }
+            then: { draw: { who: you, amount: 2 } }
+
+- name: Test Tapper
+  cost: "{U}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ tap_untapped: { what: { types: [creature] }, count: 1 } }] } }
+            then: { draw: { who: you, amount: 1 } }
 "#;
 
 fn test_only_cards() -> Vec<CardInput> {

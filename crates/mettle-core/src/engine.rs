@@ -104,6 +104,13 @@ pub(crate) struct ManualPayTask {
     pub(crate) spell: ObjectId,
     pub(crate) payer: PlayerId,
     pub(crate) remaining: CostReq,
+    /// The total cost of a spell or ability being cast or activated: running
+    /// out of steps rewinds it (KD-2). An effect's or a mana ability's
+    /// payment never does (decided 10).
+    pub(crate) for_cast: bool,
+    /// The source whose own {T} or {Q} is part of the cost: it can't also
+    /// pay for it (J7).
+    pub(crate) except: Option<ObjectId>,
 }
 
 impl Game {
