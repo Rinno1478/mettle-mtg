@@ -420,10 +420,11 @@ impl Game {
 /// the cards and sources of the actions, the objects targeted (decided 18).
 fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
     match kind {
-        // No object among the options (a mode is a number; its spell is on
-        // the stack, in public view).
+        // No object among the options (a mode is a number, a cost is a
+        // number; the spell is on the stack, in public view).
         DecisionKind::Mulligan { .. }
         | DecisionKind::ChooseMode { .. }
+        | DecisionKind::ChooseCost { .. }
         | DecisionKind::Optional { .. }
         | DecisionKind::ChooseName { .. }
         | DecisionKind::ChooseMana { .. } => Vec::new(),

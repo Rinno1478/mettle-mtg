@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
+use crate::cost::SymbolPay;
 use crate::ids::{ObjectId, PlayerId};
 use crate::state::ZoneId;
 
@@ -16,7 +17,19 @@ pub enum Target {
     Object(ObjectId),
 }
 
-/// What was chosen as a spell was cast (design §5.2); plan E3b adds costs and X.
+/// Which cost a spell is cast for (CR 601.2b, CR 118.9): its mana cost or
+/// its i-th alternative cost. Plan E4 adds the costs from other zones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CastCost {
+    /// The mana cost (CR 202.1a).
+    Normal,
+    /// The alternative cost with this index among the spell's (CR 118.9).
+    Alternative(u8),
+}
+
+/// What was chosen as a spell was cast (design §5.2): the cost, kicker, X and
+/// how each hybrid or Phyrexian symbol is paid (plan E3b), the targets and
+/// the modes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CastInfo {
     from: ZoneId,
@@ -24,6 +37,10 @@ pub struct CastInfo {
     targets: SmallVec<[Target; 1]>,
     slots: SmallVec<[u8; 1]>,
     modes: SmallVec<[u8; 2]>,
+    cost: CastCost,
+    kicked: bool,
+    x: u32,
+    pays: SmallVec<[SymbolPay; 2]>,
 }
 
 impl CastInfo {
@@ -35,6 +52,10 @@ impl CastInfo {
             targets: SmallVec::new(),
             slots: SmallVec::new(),
             modes: SmallVec::new(),
+            cost: CastCost::Normal,
+            kicked: false,
+            x: 0,
+            pays: SmallVec::new(),
         }
     }
 
@@ -59,6 +80,34 @@ impl CastInfo {
     pub(crate) fn add_target(&mut self, target: Target, slot: u8) {
         self.targets.push(target);
         self.slots.push(slot);
+    }
+
+    /// The cost the spell is cast for (CR 601.2b).
+    pub fn cost(&self) -> CastCost {
+        self.cost
+    }
+
+    pub(crate) fn set_cost(&mut self, cost: CastCost) {
+        self.cost = cost;
+    }
+
+    /// Whether its controller paid the kicker cost (CR 702.33d).
+    pub fn kicked(&self) -> bool {
+        self.kicked
+    }
+
+    pub(crate) fn set_kicked(&mut self, kicked: bool) {
+        self.kicked = kicked;
+    }
+
+    /// The announced value of X (CR 107.3a); 0 when there is none.
+    pub fn x(&self) -> u32 {
+        self.x
+    }
+
+    /// How each hybrid or Phyrexian symbol is paid, in order (CR 601.2b).
+    pub fn pays(&self) -> &[SymbolPay] {
+        &self.pays
     }
 
     /// The chosen modes, ascending (CR 700.2a).

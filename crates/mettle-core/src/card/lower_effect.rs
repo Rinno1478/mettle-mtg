@@ -8,7 +8,7 @@ use mettle_cards::ir::{
     ObjectFilter, ObjectRef, ObjectSet, PlayerRef, PlayerRel, Quantity, QuantityExpr, SpellAbility,
     TakeSpec, ZoneName,
 };
-use mettle_types::{CardType, ManaCost, ManaSymbol, Supertype};
+use mettle_types::{CardType, Color, Colors, ManaCost, ManaSymbol, Supertype};
 use smallvec::SmallVec;
 
 use super::effect::{
@@ -16,7 +16,7 @@ use super::effect::{
 };
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
 use super::lower::{Plan, cost_req, mana_shape, words};
-use super::{AbilitySlot, ManaBag, ManaType, Names, SpellDef, supertype_bit, type_bit};
+use super::{AbilitySlot, AltCostDef, ManaBag, ManaType, Names, SpellDef, supertype_bit, type_bit};
 use crate::cost::{CostPart as Part, CostShape};
 use crate::procs::escapes;
 
@@ -38,13 +38,6 @@ pub(super) fn spell_def(
 /// Compiles the cost `parts` of ability `ability` (its index on the face):
 /// the mana symbols, then the other parts in printed order (J6). What is
 /// refused names its plan (decided 1).
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "used by plan E3b: alternative costs, additional costs, kicker, activation"
-    )
-)]
 pub(super) fn lower_cost(
     ability: usize,
     parts: &[CostPart],
@@ -92,12 +85,6 @@ impl Lowering<'_> {
         if alternative_costs.iter().any(|a| a.effect.is_some()) {
             return self.refuse("overload", Plan::E4);
         }
-        if !alternative_costs.is_empty() {
-            return self.refuse("alternative cost", Plan::E3b);
-        }
-        if !additional_costs.is_empty() {
-            return self.refuse("additional cost", Plan::E3b);
-        }
         if !per_extra_target.is_empty() {
             return self.refuse("a cost for each target beyond the first", Plan::E4);
         }
@@ -107,6 +94,21 @@ impl Lowering<'_> {
         if targets.len() > 32 {
             return self.invalid("more than 32 target slots");
         }
+        if alternative_costs.len() > 255 {
+            return self.invalid("more than 255 alternative costs");
+        }
+        // The costs lower with the effect's name stores, so one numbering
+        // serves the whole card (J6).
+        let alternatives = alternative_costs
+            .iter()
+            .map(|a| {
+                Ok(AltCostDef {
+                    cost: self.cost(&a.cost)?,
+                    condition: a.condition.as_ref().map(|c| self.cond(c)).transpose()?,
+                })
+            })
+            .collect::<Lowered<Vec<_>>>()?;
+        let additional = self.cost(additional_costs)?;
         let targets = targets
             .iter()
             .map(|t| self.target(t))
@@ -142,6 +144,9 @@ impl Lowering<'_> {
             targets,
             effect,
             mode_masks,
+            alternatives,
+            additional,
+            kicker: None,
         })
     }
 
@@ -429,7 +434,8 @@ impl Lowering<'_> {
     fn cond(&mut self, c: &Condition) -> Lowered<Cond> {
         match c {
             Condition::AtLeast(a, b) => Ok(Cond::AtLeast(self.qty(a)?, self.qty(b)?)),
-            Condition::Kicked => self.refuse(&format!("condition {}", words(c)), Plan::E3b),
+            // CR 702.33d
+            Condition::Kicked => Ok(Cond::Kicked),
             Condition::UnusedThisTurn => self.refuse(&format!("condition {}", words(c)), Plan::E4),
             other => self.refuse(&format!("condition {}", words(other)), Plan::E4),
         }
@@ -620,7 +626,6 @@ impl Lowering<'_> {
             (*attached, "attached"),
             (*other, "other"),
             (!not_subtypes.is_empty(), "not_subtypes"),
-            (color.is_some(), "color"),
             (token.is_some(), "token"),
             (not_color.is_some(), "not_color"),
             (number_is.is_some(), "number_is"),
@@ -644,6 +649,7 @@ impl Lowering<'_> {
             supertypes: self.supertypes(supertypes)?,
             not_supertypes: self.supertypes(not_supertypes)?,
             subtypes,
+            color: color.as_deref().map(colors_of),
             controller: filter_rel(*controller),
             owner: filter_rel(*owner),
             zone: zone.map(|z| self.filter_zone(z)).transpose()?.flatten(),
@@ -752,6 +758,15 @@ impl Lowering<'_> {
             })
             .collect()
     }
+}
+
+/// The colors a filter's WUBRG letters name; a letter that is none is
+/// skipped, as the old engine's `matches_filter` does.
+fn colors_of(letters: &str) -> Colors {
+    letters
+        .chars()
+        .filter_map(Color::from_letter)
+        .fold(Colors::COLORLESS, |all, c| all.union(Colors::single(c)))
 }
 
 fn rel(r: PlayerRel) -> Rel {

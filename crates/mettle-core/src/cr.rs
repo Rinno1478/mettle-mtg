@@ -10,6 +10,10 @@ pub(crate) const ADD_MANA: CrRef = CrRef::from_parts(106, Some(4), None);
 pub(crate) const PRIORITY: CrRef = CrRef::from_parts(117, Some(1), None);
 /// CR 514.1: cleanup-step discard to maximum hand size.
 pub(crate) const CLEANUP_DISCARD: CrRef = CrRef::from_parts(514, Some(1), None);
+/// CR 601.2b: announcing which cost a spell is cast for (alternative costs).
+pub(crate) const COST: CrRef = CrRef::from_parts(601, Some(2), Some('b'));
+/// CR 702.33a: paying a spell's kicker cost as it is cast.
+pub(crate) const KICKER: CrRef = CrRef::from_parts(702, Some(33), Some('a'));
 /// CR 601.2c: choosing a spell's targets.
 pub(crate) const TARGETS: CrRef = CrRef::from_parts(601, Some(2), Some('c'));
 /// CR 601.2h: paying a spell's total cost.
@@ -42,6 +46,8 @@ mod tests {
             (ADD_MANA, "106.4"),
             (PRIORITY, "117.1"),
             (CLEANUP_DISCARD, "514.1"),
+            (COST, "601.2b"),
+            (KICKER, "702.33a"),
             (TARGETS, "601.2c"),
             (PAY_MANA, "601.2h"),
             (MANA_STEP, "601.2g"),

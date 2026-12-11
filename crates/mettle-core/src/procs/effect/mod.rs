@@ -52,13 +52,6 @@ impl EffectTask {
     /// A task that pays `shape` for `payer` (J7): mana first, then the other
     /// parts in printed order. Casting's PayOther, activation and mana
     /// abilities push it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by plan E3b: casting's PayOther, activation and mana abilities"
-        )
-    )]
     pub(crate) fn paying(ctx: EffectCtx, payer: PlayerId, shape: &CostShape) -> EffectTask {
         EffectTask {
             ctx,
@@ -469,6 +462,8 @@ impl Game {
                             t.frames.push(Frame::Run(effect));
                         }
                     }
+                    // CR 702.33a: asked as a spell is cast, never by an effect.
+                    OptionalKind::Kicker => unreachable!("an effect asked for the kicker"),
                 }
             }
             (Some(Frame::Pick(p)), DecisionKind::ChooseCard { cards, .. }) => {

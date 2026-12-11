@@ -2,6 +2,7 @@
 //! be targeted, counted, searched for or acted on, with every string
 //! compiled away at lowering. `Game::matches` is its one judge.
 
+use mettle_types::Colors;
 use smallvec::SmallVec;
 
 use crate::ids::PlayerId;
@@ -40,6 +41,9 @@ pub(crate) struct Filter {
     pub(crate) not_supertypes: u8,
     /// Any of these subtypes, ids from the pool's subtype table.
     pub(crate) subtypes: SmallVec<[u32; 2]>,
+    /// Any of these colors (CR 105.2); an empty set matches nothing, as in
+    /// the old engine.
+    pub(crate) color: Option<Colors>,
     pub(crate) controller: Option<Rel>,
     pub(crate) owner: Option<Rel>,
     /// Where the objects are; None = the battlefield.

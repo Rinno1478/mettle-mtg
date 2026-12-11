@@ -13,9 +13,9 @@ use mettle_types::{CardType, Color, Colors, ManaCost, PlayerId, Supertype};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-use crate::cost::ManaShape;
+use crate::cost::{CostShape, ManaShape};
 use crate::ids::{DefId, NameId};
-use effect::Eff;
+use effect::{Cond, Eff};
 use filter::TargetSpec;
 
 pub use input::{CardInput, FaceInput, Layout, Unsupported};
@@ -198,6 +198,22 @@ pub(crate) struct SpellDef {
     pub(crate) effect: Eff,
     /// Per mode, the target slots it uses; empty unless the effect is Modal.
     pub(crate) mode_masks: SmallVec<[u32; 3]>,
+    /// The alternative costs, in printed order (CR 118.9); `Alternative(i)`
+    /// names the i-th.
+    pub(crate) alternatives: Vec<AltCostDef>,
+    /// The additional costs, paid whatever cost is chosen (CR 118.8).
+    pub(crate) additional: CostShape,
+    /// The first kicker cost (CR 702.33a); a later kicker is ignored, as in
+    /// the old engine.
+    pub(crate) kicker: Option<CostShape>,
+}
+
+/// An alternative cost (CR 118.9): a cost that may be paid rather than the
+/// mana cost, when its condition holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AltCostDef {
+    pub(crate) cost: CostShape,
+    pub(crate) condition: Option<Cond>,
 }
 
 /// A compiled card: its layout and faces.

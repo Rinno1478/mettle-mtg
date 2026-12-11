@@ -9,7 +9,7 @@ use mettle_cards::ir::{Ability, ActivatedAbility, CostPart, Effect, Keyword, Man
 use mettle_types::{CardType, ManaCost, ManaSymbol};
 use smallvec::smallvec;
 
-use super::lower_effect::spell_def;
+use super::lower_effect::{lower_cost, spell_def};
 use super::{
     AbilitySlot, CardDef, CardInput, EngineAbility, FaceDef, Keywords, Layout, ManaAbilityDef,
     ManaBag, ManaType, Names, Unsupported, supertype_bit, type_bit,
@@ -83,9 +83,16 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     }
     // Defender on any card type, as in the old engine (Q55).
     let mut keywords = Keywords::default();
+    let mut kicker = None;
     for (i, ability) in face.abilities.iter().enumerate() {
         match ability {
             Ability::Keyword(Keyword::Defender) => keywords = keywords.with(Keywords::DEFENDER),
+            // CR 702.33a: only the first kicker is used, as in the old engine.
+            Ability::Keyword(Keyword::Kicker(parts)) => {
+                if kicker.is_none() {
+                    kicker = Some(lower_cost(i, parts, names).map_err(unsupported)?);
+                }
+            }
             Ability::Keyword(k) => {
                 return Err(unsupported(format!(
                     "ability {i}: keyword {} (plan {})",
@@ -137,6 +144,17 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     }
     if is_spell && spell.is_none() {
         return Err(unsupported(ONE_SPELL.into()));
+    }
+    if let Some(kicker) = kicker {
+        match &mut spell {
+            Some(s) => s.kicker = Some(kicker),
+            // A permanent spell's kicker needs its cost on the card face.
+            None => {
+                return Err(unsupported(
+                    "keyword kicker on a permanent (plan E4)".into(),
+                ));
+            }
+        }
     }
     // CR 305.6: each basic land type carries its own mana ability.
     for (_, color) in face.type_line.basic_land_types() {
@@ -194,11 +212,11 @@ fn mana_ability(slot: AbilitySlot, t: ManaType) -> ManaAbilityDef {
     }
 }
 
-/// Kicker and split second come under plan E3b (decided 1); flashback, dash,
-/// convoke and the keywords that work in play, plan E4.
+/// Split second comes under plan E3b (decided 1); flashback, dash, convoke
+/// and the keywords that work in play, plan E4.
 fn keyword_plan(k: &Keyword) -> Plan {
     match k {
-        Keyword::Kicker(_) | Keyword::SplitSecond => Plan::E3b,
+        Keyword::SplitSecond => Plan::E3b,
         // Alternative costs from other zones and cost reduction (decided 1).
         _ => Plan::E4,
     }
@@ -298,10 +316,10 @@ fn tap_for_one_mana(ability: &Ability) -> Option<ManaType> {
 #[cfg(test)]
 mod tests {
     use mettle_cards::ir::{self, Ability, Keyword};
-    use mettle_types::{CardType, Supertype};
+    use mettle_types::{CardType, Color, Colors, Supertype};
     use smallvec::SmallVec;
 
-    use crate::card::effect::{Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
+    use crate::card::effect::{Cond, Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
     use crate::card::filter::{Filter, TargetKind};
     use crate::card::lower_effect::lower_cost;
     use crate::card::{CardInput, CardPool, Keywords, Names, SpellDef, supertype_bit, type_bit};
@@ -526,16 +544,10 @@ mod tests {
             reason("Test Rock"),
             "ability 0: activated ability (plan E3b)"
         );
-        for (name, needle) in [("Test Volley", "up to"), ("Test Will", "alternative cost")] {
-            let r = reason(name);
-            assert!(
-                r.ends_with("(plan E3b)") && r.contains(needle),
-                "{name}: {r}"
-            );
-        }
-        assert_eq!(
-            reason("Test Kicker Bolt"),
-            "ability 0: keyword kicker (plan E3b)"
+        let volley = reason("Test Volley");
+        assert!(
+            volley.ends_with("(plan E3b)") && volley.contains("up to"),
+            "Test Volley: {volley}"
         );
         // Plan E4: everything else.
         let growth = reason("Test Growth");
@@ -603,6 +615,64 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test] // J2, J3, J6, CR 118.9, CR 702.33a
+    fn will_offering_and_kicker_bolt_lower() {
+        let pool = CardPool::from_inputs(&[
+            synthetic("Test Will"),
+            synthetic("Test Offering"),
+            synthetic("Test Kicker Bolt"),
+        ])
+        .unwrap_or_else(|e| panic!("{e}"));
+        let spell = |d: u32| {
+            pool.get(DefId(d))
+                .front()
+                .spell
+                .clone()
+                .unwrap_or_else(|| panic!("no spell"))
+        };
+        // The kicker cost is {2}.
+        let bolt = spell(2);
+        assert_eq!(
+            bolt.kicker,
+            Some(CostShape {
+                mana: ManaShape::from_slice(&[ManaSym::Generic(2)]),
+                parts: SmallVec::new(),
+            })
+        );
+        assert!(matches!(
+            bolt.effect,
+            Eff::If {
+                cond: Cond::Kicked,
+                ..
+            }
+        ));
+        // The alternative cost pays 1 life and exiles a blue card from hand.
+        let will = spell(0);
+        let [alt] = will.alternatives.as_slice() else {
+            panic!("alternatives: {:?}", will.alternatives);
+        };
+        assert_eq!(alt.condition, None);
+        assert!(alt.cost.mana.is_empty());
+        assert_eq!(
+            alt.cost.parts.as_slice(),
+            [
+                Part::PayLife(Qty::Fixed(1)),
+                Part::ExileFromHand(Filter {
+                    color: Some(Colors::single(Color::Blue)),
+                    ..Filter::default()
+                })
+            ]
+        );
+        // The additional cost sacrifices a creature.
+        let offering = spell(1);
+        assert_eq!(offering.additional.parts.len(), 1);
+        assert!(matches!(
+            offering.additional.parts[0],
+            Part::Sacrifice(ObjSet::ChosenFrom { count: 1, .. })
+        ));
+        assert!(offering.alternatives.is_empty() && offering.kicker.is_none());
     }
 
     #[test] // decided 1: what only E4's cards use
@@ -737,16 +807,6 @@ mod tests {
             reason(unused),
             "ability 0: condition unused this turn (plan E4)"
         );
-        // Kicker and split second stay with plan E3b, and so does the
-        // condition "kicked".
-        let kicked = spell_with(|s| {
-            s.effect = ir::Effect::If {
-                condition: ir::Condition::Kicked,
-                then: Box::new(draw()),
-                otherwise: None,
-            };
-        });
-        assert_eq!(reason(kicked), "ability 0: condition kicked (plan E3b)");
     }
 
     #[test] // decided 3, H11

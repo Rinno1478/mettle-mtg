@@ -3,7 +3,7 @@
 //! `FaceState` names (CR 712.8); E4 replaces the body with the layers
 //! (CR 613.1) and keeps the methods.
 
-use mettle_types::CardType;
+use mettle_types::{CardType, Color, Colors};
 
 use crate::card::{AbilityRef, AbilitySlot, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef};
 use crate::cost::ManaShape;
@@ -55,6 +55,13 @@ impl<'g> Chars<'g> {
     /// The supertypes; bit i is `Supertype::ALL[i]`.
     pub(crate) fn supertypes(&self) -> u8 {
         self.def.supertypes
+    }
+
+    /// Whether it is any of these colors (CR 105.2).
+    pub(crate) fn has_any_color(&self, wanted: Colors) -> bool {
+        Color::ALL
+            .into_iter()
+            .any(|c| wanted.contains(c) && self.def.colors.contains(c))
     }
 
     /// Whether it has the subtype with this id of the pool's subtype table.

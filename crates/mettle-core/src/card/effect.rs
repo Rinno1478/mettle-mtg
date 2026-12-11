@@ -243,6 +243,8 @@ pub(crate) enum RestOrder {
 pub(crate) enum Cond {
     /// left ≥ right.
     AtLeast(Qty, Qty),
+    /// CR 702.33d: the spell was kicked.
+    Kicked,
 }
 
 impl Eff {
@@ -286,6 +288,7 @@ impl Eff {
             Eff::Seq(_) | Eff::May(_) | Eff::Modal { .. } | Eff::ForEachPlayer { .. } => 0,
             Eff::If { cond, .. } => match cond {
                 Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
+                Cond::Kicked => 0,
             },
             Eff::IfDoes { who, .. } => who.target_mask(),
             Eff::Unless { payer, .. } => payer.target_mask(),

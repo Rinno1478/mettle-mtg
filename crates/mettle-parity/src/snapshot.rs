@@ -372,6 +372,9 @@ impl DecisionSnapshot {
                     .map(|n| n.map(|d| g.pool().card_name(d).to_owned()))
                     .collect(),
             },
+            // As the old side: the tag and the labels are compared; the
+            // detail comes with plan E3b task 10.
+            K::ChooseCost { .. } => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
             id: d.id.0,

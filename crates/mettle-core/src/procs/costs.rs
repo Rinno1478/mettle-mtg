@@ -5,30 +5,104 @@
 
 use smallvec::SmallVec;
 
-use crate::card::effect::{DiscardSel, ObjSet, Qty};
+use crate::card::effect::{DiscardSel, Eff, ObjSet, Qty};
 use crate::card::{AbilityRef, AbilitySlot};
 use crate::cost::{CostPart, CostShape, SymbolPay, payable, requirement, symbol_options};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::effect::EffectCtx;
-use crate::state::{GameObject, PlayerState, ZoneId};
+use crate::state::{CastCost, GameObject, PlayerState, ZoneId};
 
 impl Game {
     /// The context a cost's numbers and filters are read in: `payer`
     /// controls the cost of `source`'s spell or ability, and X is `x`.
-    fn cost_ctx(&self, payer: PlayerId, source: ObjectId, x: u32) -> EffectCtx {
+    pub(crate) fn cost_ctx(&self, payer: PlayerId, source: ObjectId, x: u32) -> EffectCtx {
         let card = self
             .state()
             .object(source)
             .map_or(DefId(0), GameObject::card);
+        // The spell ability's slot; an ability of a permanent comes with
+        // activation (plan E3b).
+        let slot = self
+            .chars(source)
+            .and_then(|c| c.spell())
+            .map_or(AbilitySlot::Printed(0), |s| s.slot);
         let ability = AbilityRef {
             card,
             face: 0,
-            slot: AbilitySlot::Printed(0),
+            slot,
         };
         let mut ctx = EffectCtx::new(source, payer, ability);
         ctx.x = x;
         ctx
+    }
+
+    /// J2: the costs `p` can complete to cast `card` now (CR 601.2b, CR
+    /// 118.9): the mana cost, then each alternative cost, without those whose
+    /// condition is false and those whose shape can't be paid with X = 0 and
+    /// the open symbols chosen freely. A spell needs a legal target for each
+    /// slot of a non-modal spell (E3b has no overload, which needs none). The
+    /// card may be in hand or already on the stack.
+    pub(crate) fn cost_options(&self, p: PlayerId, card: ObjectId) -> Vec<CastCost> {
+        let spell = self.chars(card).and_then(|c| c.spell());
+        let targets_ok = spell.is_none_or(|s| {
+            matches!(s.effect, Eff::Modal { .. })
+                || s.targets
+                    .iter()
+                    .all(|spec| !self.legal_targets(spec, p, None).is_empty())
+        });
+        if !targets_ok {
+            return Vec::new();
+        }
+        let ctx = self.cost_ctx(p, card, 0);
+        let alternatives = spell.map_or(&[][..], |s| s.alternatives.as_slice());
+        let candidates = std::iter::once(CastCost::Normal).chain(
+            (0..alternatives.len())
+                .filter_map(|i| u8::try_from(i).ok())
+                .map(CastCost::Alternative),
+        );
+        candidates
+            .filter(|c| match *c {
+                CastCost::Alternative(i) => alternatives
+                    .get(usize::from(i))
+                    .and_then(|a| a.condition.as_ref())
+                    .is_none_or(|cond| self.condition(&ctx, cond)),
+                CastCost::Normal => true,
+            })
+            .filter(|c| {
+                self.spell_shape(card, *c, false)
+                    .is_some_and(|shape| self.shape_payable(p, card, &shape, 0, &[]))
+            })
+            .collect()
+    }
+
+    /// J6: the total cost of `spell` cast for `cost` (CR 601.2f): the mana
+    /// cost or the alternative cost, then the additional costs, then the
+    /// kicker cost if `kicked`. `None` for a card with no such cost (no mana
+    /// cost, CR 118.6; no such alternative cost). The Phyrexian life is added
+    /// by the stage that pays it.
+    pub(crate) fn spell_shape(
+        &self,
+        spell: ObjectId,
+        cost: CastCost,
+        kicked: bool,
+    ) -> Option<CostShape> {
+        let c = self.chars(spell)?;
+        let def = c.spell();
+        let mut shape = match cost {
+            CastCost::Normal => CostShape {
+                mana: c.cost()?.clone(),
+                parts: SmallVec::new(),
+            },
+            CastCost::Alternative(i) => def?.alternatives.get(usize::from(i))?.cost.clone(),
+        };
+        if let Some(s) = def {
+            shape.append(&s.additional);
+            if kicked && let Some(k) = &s.kicker {
+                shape.append(k);
+            }
+        }
+        Some(shape)
     }
 
     /// J7: whether `payer` can pay each of `parts` for `source` with X = `x`;

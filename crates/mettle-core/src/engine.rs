@@ -88,10 +88,21 @@ pub(crate) enum CastStage {
     /// CR 601.2b, CR 700.2a: a modal spell's modes, one per decision until
     /// no more are chosen (H13, decided 12); other spells skip it.
     Modes,
+    /// CR 601.2b, CR 118.9: which cost the spell is cast for (J2).
+    Cost,
+    /// CR 601.2b, CR 702.33a: whether to pay the kicker cost (J3).
+    Kicker,
+    /// CR 601.2b, CR 107.3a: the value of X (J4, plan E3b task 5).
+    X,
+    /// CR 601.2b: how each hybrid and Phyrexian symbol is paid (J5, plan
+    /// E3b task 5).
+    Symbols,
     /// CR 601.2c: target slot `slot` and the slots after it.
     Targets { slot: u8 },
-    /// CR 601.2f–h: the total cost is the mana cost; pay it.
+    /// CR 601.2f–h: the total cost; pay its mana.
     Pay,
+    /// CR 601.2h: pay the other parts of the total cost (J7).
+    PayOther,
     /// CR 601.2i: the spell becomes cast.
     Done,
 }

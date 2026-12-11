@@ -132,6 +132,13 @@ impl Game {
     pub(crate) fn condition(&self, ctx: &EffectCtx, c: &Cond) -> bool {
         match c {
             Cond::AtLeast(a, b) => self.quantity(ctx, a) >= self.quantity(ctx, b),
+            // CR 702.33d: the spell whose effect this is was kicked.
+            Cond::Kicked => self
+                .state()
+                .stack()
+                .iter()
+                .find(|i| i.object() == ctx.source)
+                .is_some_and(|i| i.cast().kicked()),
         }
     }
 
@@ -184,6 +191,9 @@ impl Game {
             return false;
         }
         if !f.subtypes.is_empty() && !f.subtypes.iter().any(|s| c.has_subtype(*s)) {
+            return false;
+        }
+        if f.color.is_some_and(|wanted| !c.has_any_color(wanted)) {
             return false;
         }
         // CR 109.5
@@ -251,7 +261,7 @@ fn in_filter_zone(z: FilterZone, at: Option<ZoneId>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use mettle_types::{CardType, Supertype};
+    use mettle_types::{CardType, Color, Colors, Supertype};
     use smallvec::smallvec;
 
     use super::super::{EffectCtx, Known};
@@ -262,7 +272,7 @@ mod tests {
     use crate::ids::{ObjectId, PlayerId};
     use crate::procs::MoveRequest;
     use crate::state::{Target, ZoneId};
-    use crate::testing::{BOLT, MURDER, PLAINS, WALL, main_phase, put};
+    use crate::testing::{BOLT, INSIGHT, MURDER, PLAINS, WALL, main_phase, put};
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
@@ -534,5 +544,28 @@ mod tests {
         assert_eq!(g.player_ref(&c, &controller), Some(P2));
         // Nothing recorded, nothing known.
         assert_eq!(g.known(&ctx(&g, P1), wall), None);
+    }
+
+    #[test] // CR 105.2: a color filter takes any of its colors, as the old engine's
+    fn a_color_filter_matches_any_of_its_colors() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let insight = put(&mut g, INSIGHT, P1, ZoneId::Hand(P1));
+        let murder = put(&mut g, MURDER, P1, ZoneId::Hand(P1));
+        let land = put(&mut g, PLAINS, P1, ZoneId::Battlefield);
+        let colored = |letters: &str| Filter {
+            color: Some(
+                letters
+                    .chars()
+                    .filter_map(Color::from_letter)
+                    .fold(Colors::COLORLESS, |all, c| all.union(Colors::single(c))),
+            ),
+            ..Filter::default()
+        };
+        let m = |f: &Filter, id| g.matches(f, id, P1, None);
+        assert!(m(&colored("U"), insight) && !m(&colored("U"), murder));
+        assert!(m(&colored("UB"), insight) && m(&colored("UB"), murder));
+        // No color at all matches nothing; a land has no color.
+        assert!(!m(&colored(""), insight) && !m(&colored("WUBRG"), land));
+        assert!(m(&Filter::default(), land));
     }
 }

@@ -27,7 +27,7 @@ pub use players::{Elimination, LossReason, ManaPool, PlayerState, PlayerStatus};
 pub(crate) use procedure::Procedure;
 pub use procedure::{AbortReason, DrawReason, GameResult};
 pub(crate) use stack::Stack;
-pub use stack::{CastInfo, StackItem, Target};
+pub use stack::{CastCost, CastInfo, StackItem, Target};
 pub(crate) use triggers::Triggers;
 pub use turn::{Step, TurnState};
 pub use zones::ZoneId;

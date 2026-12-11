@@ -6,7 +6,7 @@ use crate::card::{ManaBag, ManaType};
 use crate::decision::{Action, DecisionKind, ManaStep, OptionalKind, PendingDecision, Purpose};
 use crate::game::Game;
 use crate::ids::ObjectId;
-use crate::state::{Target, ZoneId};
+use crate::state::{CastCost, Target, ZoneId};
 
 /// Mana symbols in W U B R G C order: `{G}`, `{C}{C}`.
 fn bag_text(bag: &ManaBag) -> String {
@@ -62,6 +62,11 @@ impl Game {
                 None => "No more modes".to_owned(),
                 Some(m) => format!("Mode {}", u16::from(m) + 1),
             },
+            // J2: the mana cost, or the alternative cost counted from 1.
+            DecisionKind::ChooseCost { options, .. } => match options[i] {
+                CastCost::Normal => "Pay the mana cost".to_owned(),
+                CastCost::Alternative(a) => format!("Pay alternative cost {}", u16::from(a) + 1),
+            },
             DecisionKind::ChooseTarget { targets, .. } => match targets[i] {
                 None => "No more targets".to_owned(),
                 Some(Target::Player(p)) => format!("Target {p}"),
@@ -100,6 +105,8 @@ impl Game {
                 (OptionalKind::May | OptionalKind::IfDoes, _) => "Yes",
                 (OptionalKind::PayUnless, 0) => "Don't pay",
                 (OptionalKind::PayUnless, _) => "Pay",
+                (OptionalKind::Kicker, 0) => "Don't kick",
+                (OptionalKind::Kicker, _) => "Kick",
             }
             .to_owned(),
             // H16: a permanent with its controller; `Stop` declines.
@@ -274,6 +281,7 @@ mod tests {
             (OptionalKind::May, ["No", "Yes"]),
             (OptionalKind::IfDoes, ["No", "Yes"]),
             (OptionalKind::PayUnless, ["Don't pay", "Pay"]),
+            (OptionalKind::Kicker, ["Don't kick", "Kick"]),
         ] {
             g.decide(
                 P1,
@@ -283,6 +291,33 @@ mod tests {
             );
             assert_eq!(g.option_labels(), labels, "{kind:?}");
         }
+    }
+
+    #[test] // J2, CR 601.2b: no option declines a cost choice
+    fn cost_labels_count_alternative_costs_from_one() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Stack);
+        g.decide(
+            P1,
+            DecisionKind::ChooseCost {
+                spell: bolt,
+                options: vec![
+                    CastCost::Normal,
+                    CastCost::Alternative(0),
+                    CastCost::Alternative(1),
+                ],
+            },
+            cr::COST,
+            Task::BeginTurn,
+        );
+        assert_eq!(
+            g.option_labels(),
+            [
+                "Pay the mana cost",
+                "Pay alternative cost 1",
+                "Pay alternative cost 2"
+            ]
+        );
     }
 
     #[test] // H16, CR 700.2a

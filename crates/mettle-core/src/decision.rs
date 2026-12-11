@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::card::{AbilityRef, ManaBag, ManaType};
 use crate::ids::{DecisionId, DefId, ObjectId, PlayerId};
-use crate::state::Target;
+use crate::state::{CastCost, Target};
 
 /// A player's answer: an option of the named decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -68,6 +68,9 @@ pub enum OptionalKind {
     IfDoes,
     /// "… unless [player] pays [cost]" (CR 118.12a): whether to pay.
     PayUnless,
+    /// CR 702.33a: whether to pay a spell's kicker cost; option 0 is
+    /// "Don't kick", option 1 "Kick".
+    Kicker,
 }
 
 /// Why a card is chosen while an effect resolves (H6): the verb of the
@@ -118,6 +121,13 @@ pub enum DecisionKind {
     ChooseMode {
         spell: ObjectId,
         modes: Vec<Option<u8>>,
+    },
+    /// CR 601.2b, CR 118.9: the cost `spell` is cast for, one option per
+    /// cost that can be paid (there are at least two: with one, it is not
+    /// asked); no option declines.
+    ChooseCost {
+        spell: ObjectId,
+        options: Vec<CastCost>,
     },
     /// CR 601.2c: a target for slot `slot` of `spell`; `None` (option 0) only
     /// once the slot needs no more.
@@ -175,6 +185,7 @@ impl DecisionKind {
             DecisionKind::Priority { .. } => "Priority",
             DecisionKind::Discard { .. } => "Discard",
             DecisionKind::ChooseMode { .. } => "ChooseMode",
+            DecisionKind::ChooseCost { .. } => "ChooseCost",
             DecisionKind::ChooseTarget { .. } => "ChooseTarget",
             DecisionKind::PayMana { .. } => "PayMana",
             DecisionKind::ManaStep { .. } => "ManaStep",
@@ -205,6 +216,7 @@ impl PendingDecision {
             }
             DecisionKind::Priority { actions } => actions.len(),
             DecisionKind::ChooseMode { modes, .. } => modes.len(),
+            DecisionKind::ChooseCost { options, .. } => options.len(),
             DecisionKind::ChooseTarget { targets, .. } => targets.len(),
             // The last option pays by hand.
             DecisionKind::PayMana { plans, .. } => plans.len() + 1,
@@ -228,6 +240,7 @@ impl PendingDecision {
             DecisionKind::ChooseCard { cards, .. } => cards.first() == Some(&None),
             DecisionKind::BottomCard { .. }
             | DecisionKind::Discard { .. }
+            | DecisionKind::ChooseCost { .. }
             | DecisionKind::PayMana { .. }
             | DecisionKind::ManaStep { .. }
             | DecisionKind::ChooseName { .. }
@@ -322,6 +335,24 @@ mod tests {
                     modes: vec![None, Some(1)],
                 },
                 "ChooseMode",
+                2,
+                true,
+            ),
+            (
+                DecisionKind::ChooseCost {
+                    spell: id,
+                    options: vec![CastCost::Normal, CastCost::Alternative(0)],
+                },
+                "ChooseCost",
+                2,
+                false,
+            ),
+            (
+                DecisionKind::Optional {
+                    source: id,
+                    kind: OptionalKind::Kicker,
+                },
+                "Optional",
                 2,
                 true,
             ),

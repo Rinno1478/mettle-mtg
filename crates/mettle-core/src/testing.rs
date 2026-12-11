@@ -501,6 +501,10 @@ const TEST_ONLY_YAML: &str = r#"
             then: { draw: { who: you, amount: 1 } }
 "#;
 
+/// Cards of the synthetic YAML that plan E3b's tasks have made lowerable so
+/// far, in the order they were added (task 4: costs chosen as a spell is cast).
+const E3B_SO_FAR: [&str; 3] = ["Test Will", "Test Offering", "Test Kicker Bolt"];
+
 fn test_only_cards() -> Vec<CardInput> {
     let cards = parse_synthetic(TEST_ONLY_YAML, "testing.rs").unwrap_or_else(|e| panic!("{e}"));
     cards.iter().map(synthetic_input).collect()
@@ -512,6 +516,9 @@ pub(crate) fn extra() -> Arc<CardPool> {
     POOL.get_or_init(|| {
         let mut inputs = e3_inputs();
         inputs.extend(test_only_cards());
+        // The E3b cards a task makes lowerable join here by name (the full
+        // E3b pool is built in plan E3b task 8, ruling R2).
+        inputs.extend(E3B_SO_FAR.iter().map(|name| synthetic(name)));
         Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
     })
     .clone()

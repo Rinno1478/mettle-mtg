@@ -164,10 +164,6 @@ pub(crate) struct CostShape {
 impl CostShape {
     /// `other`'s symbols and parts after this one's (an additional cost, the
     /// kicker cost).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by plan E3b: additional costs and kicker")
-    )]
     pub(crate) fn append(&mut self, other: &CostShape) {
         self.mana.extend(other.mana.iter().copied());
         self.parts.extend(other.parts.iter().cloned());
