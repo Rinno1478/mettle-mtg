@@ -1,13 +1,18 @@
-//! The pure part of paying a mana cost: what remains to be paid (CR 202.1a),
-//! whether it can be paid (CR 601.2g, CR 601.2h) and the outcome-distinct
-//! ways to pay it (G4). The meaning of each function is the old engine's
-//! `mana.rs:35-408`.
+//! The pure part of costs (decided 3, design 5.4): the shape of a total cost
+//! (mana symbols and the other parts), how each hybrid or Phyrexian symbol
+//! is paid, what remains to be paid of a mana cost (CR 202.1a), whether it
+//! can be paid (CR 601.2g, CR 601.2h) and the outcome-distinct ways to pay
+//! it (G4). The meaning of the mana functions is the old engine's
+//! `mana.rs:35-408`; of the shape, `cast.rs:62-110`.
 
 use std::collections::BTreeSet;
 
-use mettle_types::{ManaCost, ManaSymbol};
+use mettle_types::ManaSymbol;
+use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
+use crate::card::effect::{DiscardSel, ObjSet, Qty};
+use crate::card::filter::Filter;
 use crate::card::{AbilityRef, ManaBag, ManaType};
 use crate::decision::PaymentPlan;
 use crate::ids::{DefId, ObjectId};
@@ -25,21 +30,6 @@ pub(crate) struct CostReq {
 }
 
 impl CostReq {
-    /// `None` if the cost has a symbol other than generic, colored or {C}
-    /// (plan E3).
-    pub(crate) fn from_cost(cost: &ManaCost) -> Option<CostReq> {
-        let mut r = CostReq::default();
-        for s in cost.symbols() {
-            match s {
-                ManaSymbol::Generic(n) => r.generic += n,
-                ManaSymbol::Colored(c) => r.colored[ManaType::of_color(*c).index()] += 1,
-                ManaSymbol::Colorless => r.colorless += 1,
-                _ => return None,
-            }
-        }
-        Some(r)
-    }
-
     pub(crate) fn is_paid(&self) -> bool {
         self.total() == 0
     }
@@ -79,6 +69,179 @@ impl CostReq {
         }
         out
     }
+}
+
+/// One mana symbol of a cost, parsed at lowering (CR 107.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ManaSym {
+    /// `{0}`, `{1}`, … (CR 107.4b).
+    Generic(u32),
+    /// `{W}` `{U}` `{B}` `{R}` `{G}` (CR 107.4a).
+    Colored(ManaType),
+    /// `{C}` (CR 107.4c).
+    Colorless,
+    /// `{X}`, `{Y}` and `{Z}` alike, as in the old engine (CR 107.3).
+    X,
+    /// `{W/U}` (CR 107.4e).
+    Hybrid(ManaType, ManaType),
+    /// `{2/W}` (CR 107.4e).
+    TwoHybrid(ManaType),
+    /// `{C/W}` (CR 107.4e).
+    ColorlessHybrid(ManaType),
+    /// `{W/P}` (CR 107.4f).
+    Phyrexian(ManaType),
+    /// `{W/U/P}` (CR 107.4f).
+    HybridPhyrexian(ManaType, ManaType),
+}
+
+impl ManaSym {
+    /// The symbol the engine models; `None` for snow (CR 107.4h, plan E4)
+    /// and the non-tournament symbols.
+    pub(crate) fn parse(s: &ManaSymbol) -> Option<ManaSym> {
+        let t = ManaType::of_color;
+        Some(match s {
+            ManaSymbol::Generic(n) => ManaSym::Generic(*n),
+            ManaSymbol::Colored(c) => ManaSym::Colored(t(*c)),
+            ManaSymbol::Colorless => ManaSym::Colorless,
+            ManaSymbol::Variable(_) => ManaSym::X,
+            ManaSymbol::Hybrid(a, b) => ManaSym::Hybrid(t(*a), t(*b)),
+            ManaSymbol::TwoHybrid(c) => ManaSym::TwoHybrid(t(*c)),
+            ManaSymbol::ColorlessHybrid(c) => ManaSym::ColorlessHybrid(t(*c)),
+            ManaSymbol::Phyrexian(c) => ManaSym::Phyrexian(t(*c)),
+            ManaSymbol::HybridPhyrexian(a, b) => ManaSym::HybridPhyrexian(t(*a), t(*b)),
+            ManaSymbol::Snow | ManaSymbol::Unsupported(_) => return None,
+        })
+    }
+}
+
+/// The mana symbols of a cost, in printed order.
+pub(crate) type ManaShape = SmallVec<[ManaSym; 4]>;
+
+/// How one hybrid or Phyrexian symbol is paid (CR 107.4e, CR 107.4f).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum SymbolPay {
+    /// One mana of this type (`Colorless` is `{C}`).
+    Mana(ManaType),
+    /// Two generic mana (`{2/W}`).
+    TwoGeneric,
+    /// 2 life (Phyrexian).
+    TwoLife,
+}
+
+/// A cost component other than mana (J7).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum CostPart {
+    /// {T} (CR 107.5).
+    Tap,
+    /// {Q} (CR 107.6).
+    Untap,
+    /// CR 119.4
+    PayLife(Qty),
+    /// CR 701.21a
+    Sacrifice(ObjSet),
+    /// CR 701.9a
+    Discard(DiscardSel),
+    ExileFromHand(Filter),
+    ExileFromGraveyard {
+        count: u32,
+        other: bool,
+    },
+    /// Tap `count` untapped permanents you control (CR 701.26a).
+    TapUntapped {
+        what: Filter,
+        count: u32,
+    },
+}
+
+/// The total cost of a spell or ability: mana symbols, then the other parts
+/// in printed order (J6).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct CostShape {
+    pub(crate) mana: ManaShape,
+    pub(crate) parts: SmallVec<[CostPart; 2]>,
+}
+
+impl CostShape {
+    /// `other`'s symbols and parts after this one's (an additional cost, the
+    /// kicker cost).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by plan E3b: additional costs and kicker")
+    )]
+    pub(crate) fn append(&mut self, other: &CostShape) {
+        self.mana.extend(other.mana.iter().copied());
+        self.parts.extend(other.parts.iter().cloned());
+    }
+
+    /// Whether X is announced for this cost: `{X}`, or "pay X life" (J4).
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan E3b: the X stage"))]
+    pub(crate) fn has_x(&self) -> bool {
+        self.mana.contains(&ManaSym::X) || self.parts.contains(&CostPart::PayLife(Qty::X))
+    }
+
+    /// {T} or {Q} of the source (CR 107.5, CR 107.6): the source stays out of
+    /// the mana used to pay the rest.
+    pub(crate) fn taps_source(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|p| matches!(p, CostPart::Tap | CostPart::Untap))
+    }
+
+    /// The hybrid and Phyrexian symbols, in order: each is paid its own way.
+    pub(crate) fn open_symbols(&self) -> impl Iterator<Item = ManaSym> + '_ {
+        self.mana
+            .iter()
+            .copied()
+            .filter(|s| !symbol_options(*s).is_empty())
+    }
+}
+
+/// J5: how each kind of hybrid or Phyrexian symbol may be paid, in the old
+/// engine's order; none for the other symbols.
+pub(crate) fn symbol_options(s: ManaSym) -> SmallVec<[SymbolPay; 3]> {
+    let m = SymbolPay::Mana;
+    match s {
+        ManaSym::Hybrid(a, b) => SmallVec::from_slice(&[m(a), m(b)]),
+        ManaSym::TwoHybrid(c) => SmallVec::from_slice(&[m(c), SymbolPay::TwoGeneric]),
+        ManaSym::ColorlessHybrid(c) => SmallVec::from_slice(&[m(ManaType::Colorless), m(c)]),
+        ManaSym::Phyrexian(c) => SmallVec::from_slice(&[m(c), SymbolPay::TwoLife]),
+        ManaSym::HybridPhyrexian(a, b) => SmallVec::from_slice(&[m(a), m(b), SymbolPay::TwoLife]),
+        ManaSym::Generic(_) | ManaSym::Colored(_) | ManaSym::Colorless | ManaSym::X => {
+            SmallVec::new()
+        }
+    }
+}
+
+/// CR 601.2f: the mana `mana` asks for with X = `x` and the open symbols
+/// paid as `pays` (the k-th open symbol by the k-th entry; a symbol without
+/// an entry asks for nothing yet), and the life its Phyrexian symbols ask
+/// for (J5; the old engine's `requirement`).
+pub(crate) fn requirement(mana: &[ManaSym], x: u32, pays: &[SymbolPay]) -> (CostReq, u32) {
+    let mut req = CostReq::default();
+    let mut life = 0;
+    let mut k = 0;
+    for s in mana {
+        match s {
+            ManaSym::Generic(n) => req.generic += n,
+            ManaSym::Colored(t) => req.colored[t.index()] += 1,
+            ManaSym::Colorless => req.colorless += 1,
+            ManaSym::X => req.generic += x,
+            open => {
+                if symbol_options(*open).is_empty() {
+                    continue;
+                }
+                match pays.get(k) {
+                    Some(SymbolPay::Mana(ManaType::Colorless)) => req.colorless += 1,
+                    Some(SymbolPay::Mana(t)) => req.colored[t.index()] += 1,
+                    Some(SymbolPay::TwoGeneric) => req.generic += 2,
+                    Some(SymbolPay::TwoLife) => life += 2,
+                    None => {}
+                }
+                k += 1;
+            }
+        }
+    }
+    (req, life)
 }
 
 /// An untapped mana source its controller may activate while paying (CR 605.3a).
@@ -407,6 +570,8 @@ impl Search<'_> {
 
 #[cfg(test)]
 mod tests {
+    use mettle_types::ManaCost;
+
     use super::*;
     use crate::card::AbilitySlot;
 
@@ -437,8 +602,16 @@ mod tests {
         src(i, def, &[bag(t, 1)])
     }
 
+    fn shape(s: &str) -> ManaShape {
+        let cost: ManaCost = s.parse().unwrap_or_else(|e| panic!("{s}: {e}"));
+        cost.symbols()
+            .iter()
+            .map(|x| ManaSym::parse(x).unwrap_or_else(|| panic!("{s}: {x:?}")))
+            .collect()
+    }
+
     fn req(s: &str) -> CostReq {
-        CostReq::from_cost(&s.parse().unwrap_or_default()).unwrap_or_else(|| panic!("{s}"))
+        requirement(&shape(s), 0, &[]).0
     }
 
     #[test] // CR 601.2g, CR 601.2h
@@ -537,8 +710,7 @@ mod tests {
 
     #[test] // CR 202.1a, CR 107.4b
     fn cost_requirements_count_symbols_and_pay_colored_first() {
-        let mut r = CostReq::from_cost(&"{1}{B}{B}".parse().unwrap_or_default())
-            .unwrap_or_else(|| panic!("plain cost"));
+        let mut r = req("{1}{B}{B}");
         assert_eq!(
             (r.colored, r.colorless, r.generic, r.total()),
             ([0, 0, 2, 0, 0], 0, 1, 3)
@@ -547,7 +719,93 @@ mod tests {
         assert!(!r.pay_one(ManaType::Green) && !r.is_paid());
         assert_eq!(r.specific_units().as_slice(), &[ManaType::Black]);
         assert!(r.pay_one(ManaType::Black) && r.is_paid());
-        assert!(CostReq::from_cost(&"{X}{R}".parse().unwrap_or_default()).is_none());
-        assert!(CostReq::from_cost(&"{G/U}".parse().unwrap_or_default()).is_none());
+    }
+
+    #[test] // CR 107.4e, CR 107.4f, J5
+    fn symbol_options_are_in_the_old_engines_order() {
+        use ManaType::{Blue, Colorless, White};
+        let opts = |s: &str| symbol_options(shape(s)[0]).to_vec();
+        assert_eq!(
+            opts("{W/U}"),
+            [SymbolPay::Mana(White), SymbolPay::Mana(Blue)]
+        );
+        assert_eq!(
+            opts("{2/W}"),
+            [SymbolPay::Mana(White), SymbolPay::TwoGeneric]
+        );
+        assert_eq!(
+            opts("{C/W}"),
+            [SymbolPay::Mana(Colorless), SymbolPay::Mana(White)]
+        );
+        assert_eq!(opts("{W/P}"), [SymbolPay::Mana(White), SymbolPay::TwoLife]);
+        assert_eq!(
+            opts("{W/U/P}"),
+            [
+                SymbolPay::Mana(White),
+                SymbolPay::Mana(Blue),
+                SymbolPay::TwoLife
+            ]
+        );
+        // The other symbols are not open.
+        for s in ["{3}", "{W}", "{C}", "{X}"] {
+            assert!(opts(s).is_empty(), "{s}");
+        }
+    }
+
+    #[test] // CR 107.3a, CR 107.4e, CR 107.4f, CR 601.2f
+    fn requirement_counts_x_and_the_chosen_halves() {
+        use ManaType::{Green, Red};
+        // {X}{X}{R} with X = 3: six generic, one red.
+        let (r, life) = requirement(&shape("{X}{X}{R}"), 3, &[]);
+        assert_eq!((r.generic, r.colored, life), (6, [0, 0, 0, 1, 0], 0));
+        let (r, life) = requirement(&shape("{R/G}"), 0, &[SymbolPay::Mana(Green)]);
+        assert_eq!((r.total(), r.colored, life), (1, [0, 0, 0, 0, 1], 0));
+        let (r, life) = requirement(&shape("{U/P}"), 0, &[SymbolPay::TwoLife]);
+        assert_eq!((r.total(), life), (0, 2));
+        let (r, life) = requirement(&shape("{2/W}"), 0, &[SymbolPay::TwoGeneric]);
+        assert_eq!((r.generic, r.total(), life), (2, 2, 0));
+        let (r, _) = requirement(&shape("{C/W}"), 0, &[SymbolPay::Mana(ManaType::Colorless)]);
+        assert_eq!((r.colorless, r.total()), (1, 1));
+        // An open symbol with no way to pay yet asks for nothing.
+        let (r, life) = requirement(&shape("{R/G}"), 0, &[]);
+        assert_eq!((r, life), (CostReq::default(), 0));
+        // The k-th way is for the k-th open symbol, whatever lies between.
+        let (r, _) = requirement(
+            &shape("{R/G}{1}{G/U}"),
+            0,
+            &[SymbolPay::Mana(Red), SymbolPay::Mana(ManaType::Blue)],
+        );
+        assert_eq!((r.generic, r.colored), (1, [0, 1, 0, 1, 0]));
+    }
+
+    #[test] // J4, J6
+    fn shapes_append_and_report_x_and_taps() {
+        let mut s = CostShape {
+            mana: shape("{1}{R}"),
+            parts: SmallVec::from_elem(CostPart::Tap, 1),
+        };
+        assert!(s.taps_source() && !s.has_x());
+        s.append(&CostShape {
+            mana: shape("{X}"),
+            parts: SmallVec::from_elem(CostPart::PayLife(Qty::Fixed(1)), 1),
+        });
+        assert_eq!(s.mana, shape("{1}{R}{X}"));
+        assert_eq!(s.parts.len(), 2);
+        assert!(s.has_x());
+        // "Pay X life" announces X too.
+        let life = CostShape {
+            mana: ManaShape::new(),
+            parts: SmallVec::from_elem(CostPart::PayLife(Qty::X), 1),
+        };
+        assert!(life.has_x() && !life.taps_source());
+        assert_eq!(
+            CostShape {
+                mana: shape("{W/U}{2}{U/P}"),
+                parts: SmallVec::new()
+            }
+            .open_symbols()
+            .count(),
+            2
+        );
     }
 }

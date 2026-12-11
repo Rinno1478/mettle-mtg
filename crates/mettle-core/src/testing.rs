@@ -431,6 +431,29 @@ const TEST_ONLY_YAML: &str = r#"
             modes:
               - destroy: { one: { target: 0 } }
               - deal_damage: { to: { target: 1 }, amount: 1 }
+
+- name: Test Hybrid Bolt
+  cost: "{R/G}"
+  types: Instant
+  abilities:
+    - spell:
+        targets: [{ what: any }]
+        effect: { deal_damage: { to: { target: 0 }, amount: 2 } }
+
+- name: Test Mite
+  cost: "{U/P}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect: { draw: { who: you, amount: 1 } }
+
+- name: Test Burn
+  cost: "{X}{R}"
+  types: Sorcery
+  abilities:
+    - spell:
+        targets: [{ what: any }]
+        effect: { deal_damage: { to: { target: 0 }, amount: x } }
 "#;
 
 fn test_only_cards() -> Vec<CardInput> {

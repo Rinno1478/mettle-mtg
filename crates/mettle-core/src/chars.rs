@@ -6,7 +6,7 @@
 use mettle_types::CardType;
 
 use crate::card::{AbilityRef, AbilitySlot, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef};
-use crate::cost::CostReq;
+use crate::cost::ManaShape;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId};
 
@@ -62,9 +62,9 @@ impl<'g> Chars<'g> {
         self.def.subtypes.binary_search(&subtype).is_ok()
     }
 
-    /// The mana cost to pay, if the face has one (CR 202.1a).
-    pub(crate) fn cost(&self) -> Option<CostReq> {
-        self.def.cost
+    /// The mana cost's symbols, if the face has a cost (CR 202.1a).
+    pub(crate) fn cost(&self) -> Option<&'g ManaShape> {
+        self.def.cost.as_ref()
     }
 
     pub(crate) fn power(&self) -> Option<i32> {
@@ -131,6 +131,7 @@ mod tests {
     use crate::card::effect::{Eff, Qty, Recipient};
     use crate::card::filter::TargetKind;
     use crate::card::{AbilityRef, AbilitySlot, EngineAbility, Keywords, ManaType};
+    use crate::cost::requirement;
     use crate::game::Game;
     use crate::ids::PlayerId;
     use crate::procs::MoveRequest;
@@ -191,7 +192,7 @@ mod tests {
             (Some(0), Some(4), true, None)
         );
         assert!(w.keywords().has(Keywords::DEFENDER) && !b.keywords().has(Keywords::DEFENDER));
-        assert_eq!(w.cost().map(|c| c.total()), Some(2));
+        assert_eq!(w.cost().map(|c| requirement(c, 0, &[]).0.total()), Some(2));
         assert_eq!(b.power(), None);
         assert!(!b.is_permanent());
         let s = b.spell().unwrap_or_else(|| panic!("a spell"));

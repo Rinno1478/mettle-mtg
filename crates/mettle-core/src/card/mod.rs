@@ -13,7 +13,7 @@ use mettle_types::{CardType, Color, Colors, ManaCost, PlayerId, Supertype};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-use crate::cost::CostReq;
+use crate::cost::ManaShape;
 use crate::ids::{DefId, NameId};
 use effect::Eff;
 use filter::TargetSpec;
@@ -125,9 +125,9 @@ pub struct FaceDef {
     pub(crate) toughness: Option<i32>,
     pub(crate) loyalty: Option<i32>,
     pub(crate) mana_abilities: Vec<ManaAbilityDef>,
-    /// The mana cost, parsed once at lowering (design 5.3). None for lands
-    /// and for faces without a cost (CR 202.1a).
-    pub(crate) cost: Option<CostReq>,
+    /// The mana cost's symbols, parsed once at lowering (design 5.3). None
+    /// for lands and for faces without a cost (CR 202.1a).
+    pub(crate) cost: Option<ManaShape>,
     pub(crate) keywords: Keywords,
     /// What the spell does, for an instant or a sorcery.
     pub(crate) spell: Option<SpellDef>,

@@ -15,9 +15,9 @@ use super::effect::{
     Cond, Dest, DiscardSel, Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient, RestOrder, Take,
 };
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
-use super::lower::{Plan, cost_req, words};
+use super::lower::{Plan, cost_req, mana_shape, words};
 use super::{AbilitySlot, ManaBag, ManaType, Names, SpellDef, supertype_bit, type_bit};
-use crate::cost::CostReq;
+use crate::cost::{CostPart as Part, CostReq, CostShape};
 use crate::procs::escapes;
 
 /// Compiles spell ability `ability` (its index on the face), or says why it
@@ -33,6 +33,29 @@ pub(super) fn spell_def(
         stores: Vec::new(),
     }
     .spell(s)
+}
+
+/// Compiles the cost `parts` of ability `ability` (its index on the face):
+/// the mana symbols, then the other parts in printed order (J6). What is
+/// refused names its plan (decided 1).
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by plan E3b: alternative costs, additional costs, kicker, activation"
+    )
+)]
+pub(super) fn lower_cost(
+    ability: usize,
+    parts: &[CostPart],
+    names: &mut Names,
+) -> Result<CostShape, String> {
+    Lowering {
+        ability,
+        names,
+        stores: Vec::new(),
+    }
+    .cost(parts)
 }
 
 type Lowered<T> = Result<T, String>;
@@ -65,6 +88,10 @@ impl Lowering<'_> {
             per_extra_target,
             cost_reduction,
         } = s;
+        // An alternative cost with an effect of its own is overload.
+        if alternative_costs.iter().any(|a| a.effect.is_some()) {
+            return self.refuse("overload", Plan::E4);
+        }
         if !alternative_costs.is_empty() {
             return self.refuse("alternative cost", Plan::E3b);
         }
@@ -72,10 +99,10 @@ impl Lowering<'_> {
             return self.refuse("additional cost", Plan::E3b);
         }
         if !per_extra_target.is_empty() {
-            return self.refuse("a cost for each target beyond the first", Plan::E3b);
+            return self.refuse("a cost for each target beyond the first", Plan::E4);
         }
         if cost_reduction.is_some() {
-            return self.refuse("cost reduction", Plan::E3b);
+            return self.refuse("cost reduction", Plan::E4);
         }
         if targets.len() > 32 {
             return self.invalid("more than 32 target slots");
@@ -118,6 +145,52 @@ impl Lowering<'_> {
         })
     }
 
+    fn cost(&mut self, parts: &[CostPart]) -> Lowered<CostShape> {
+        let mut shape = CostShape::default();
+        for part in parts {
+            let lowered = match part {
+                CostPart::Mana(s) => {
+                    let cost: ManaCost = s
+                        .parse()
+                        .or_else(|e| self.invalid(&format!("mana cost {s:?}: {e}")))?;
+                    let symbols = mana_shape(&cost)
+                        .map_err(|why| format!("ability {}: {why}", self.ability))?;
+                    shape.mana.extend(symbols);
+                    continue;
+                }
+                CostPart::Tap => Part::Tap,
+                CostPart::Untap => Part::Untap,
+                CostPart::PayLife(q) => Part::PayLife(self.qty(q)?),
+                CostPart::Sacrifice(set) => Part::Sacrifice(self.set(set)?),
+                CostPart::Discard(d) => Part::Discard(self.discard(d)?),
+                CostPart::ExileFromHand(f) => Part::ExileFromHand(self.filter(f)?),
+                CostPart::ExileFromGraveyard { count, other } => Part::ExileFromGraveyard {
+                    count: *count,
+                    other: *other,
+                },
+                CostPart::TapUntapped { what, count } => Part::TapUntapped {
+                    what: self.filter(what)?,
+                    count: *count,
+                },
+                // CR 606.4
+                CostPart::Loyalty(_) => return self.refuse("a loyalty cost", Plan::E4),
+                CostPart::RemoveCounters { .. } => {
+                    return self.refuse("a cost of removing counters", Plan::E4);
+                }
+                // CR 702.24a
+                CostPart::ManaRepeated { .. } => {
+                    return self.refuse("a repeated mana cost", Plan::E4);
+                }
+                // The exiled object is remembered for the effect.
+                CostPart::Exile { .. } => {
+                    return self.refuse("exiling a permanent as a cost", Plan::E4);
+                }
+            };
+            shape.parts.push(lowered);
+        }
+        Ok(shape)
+    }
+
     fn target(&mut self, t: &ir::TargetSpec) -> Lowered<TargetSpec> {
         if let Some(n) = t.up_to {
             return self.refuse(&format!("up to {n} targets"), Plan::E3b);
@@ -139,7 +212,7 @@ impl Lowering<'_> {
                 ..self.filter(f)?
             }),
             ir::TargetKind::Ability | ir::TargetKind::SpellOrAbility(_) => {
-                return self.refuse("a target ability on the stack", Plan::E3b);
+                return self.refuse("a target ability on the stack", Plan::E4);
             }
         };
         Ok(TargetSpec { kind })
@@ -261,7 +334,7 @@ impl Lowering<'_> {
                 bags: self.bags(mana)?,
             },
             // CR 106.6: what the mana may pay for.
-            Effect::AddMana { .. } => return self.refuse("restricted mana", Plan::E3b),
+            Effect::AddMana { .. } => return self.refuse("restricted mana", Plan::E4),
             Effect::Search {
                 who,
                 filter,
@@ -353,9 +426,8 @@ impl Lowering<'_> {
     fn cond(&mut self, c: &Condition) -> Lowered<Cond> {
         match c {
             Condition::AtLeast(a, b) => Ok(Cond::AtLeast(self.qty(a)?, self.qty(b)?)),
-            Condition::Kicked | Condition::UnusedThisTurn => {
-                self.refuse(&format!("condition {}", words(c)), Plan::E3b)
-            }
+            Condition::Kicked => self.refuse(&format!("condition {}", words(c)), Plan::E3b),
+            Condition::UnusedThisTurn => self.refuse(&format!("condition {}", words(c)), Plan::E4),
             other => self.refuse(&format!("condition {}", words(other)), Plan::E4),
         }
     }

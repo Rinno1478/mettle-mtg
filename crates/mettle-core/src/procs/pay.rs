@@ -19,8 +19,17 @@ impl Game {
     /// Each ability is named by its [`crate::AbilityRef`], in definition
     /// order; the key is (card definition, damage) (decision 11).
     pub(crate) fn mana_sources(&self, p: PlayerId) -> Vec<Source> {
+        self.mana_sources_except(p, None)
+    }
+
+    /// [`Game::mana_sources`] without `except`: the source whose own {T} or
+    /// {Q} is part of the cost being paid can't also pay for it (M:419).
+    pub(crate) fn mana_sources_except(&self, p: PlayerId, except: Option<ObjectId>) -> Vec<Source> {
         let mut out = Vec::new();
         for &id in self.state().zone(ZoneId::Battlefield) {
+            if Some(id) == except {
+                continue;
+            }
             let Some(o) = self.state().object(id) else {
                 continue;
             };
@@ -149,6 +158,15 @@ mod tests {
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
 
+    /// What remains of `{1}{B}{B}` (CR 202.1a).
+    fn cost_1bb() -> CostReq {
+        CostReq {
+            colored: [0, 0, 2, 0, 0],
+            colorless: 0,
+            generic: 1,
+        }
+    }
+
     /// The step's label as Task 7 shows it (G10).
     fn names(g: &Game, steps: &[ManaStep]) -> Vec<String> {
         steps
@@ -187,8 +205,7 @@ mod tests {
             [SWAMP, SWAMP, MOUNTAIN].map(|card| put(&mut g, card, P1, ZoneId::Battlefield));
         g.state_mut().player_mut(P1).add_mana([0, 0, 0, 0, 1, 0]);
         let pool = |g: &Game| g.state().player(P1).map(PlayerState::mana_pool);
-        let left = CostReq::from_cost(&"{1}{B}{B}".parse().unwrap_or_default())
-            .unwrap_or_else(|| panic!("plain cost"));
+        let left = cost_1bb();
         let plans = enumerate_plans(&left, &pool(&g).unwrap_or_default(), &g.mana_sources(P1));
         // The old engine's order: tap all three and keep {G}; or two Swamps and {G}.
         let tapped: Vec<Vec<ObjectId>> = plans
@@ -225,8 +242,7 @@ mod tests {
             put(&mut g, card, P1, ZoneId::Battlefield);
         }
         g.state_mut().player_mut(P1).add_mana([0, 0, 0, 0, 1, 0]);
-        let mut left = CostReq::from_cost(&"{1}{B}{B}".parse().unwrap_or_default())
-            .unwrap_or_else(|| panic!("plain cost"));
+        let mut left = cost_1bb();
         let steps = g.manual_steps(P1, &left);
         assert_eq!(
             names(&g, &steps),

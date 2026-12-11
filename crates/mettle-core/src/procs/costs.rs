@@ -1,0 +1,377 @@
+//! Whether a cost can be paid (decided 3): the non-mana parts (J7, the old
+//! engine's `can_pay`, `effects.rs:4010-4091`), a whole shape with its open
+//! symbols (J5, `shape_payable`, `cast.rs:332-394`) and the largest X
+//! (J4, `max_x`, `cast.rs:396-422`). Nothing here changes the game.
+
+use smallvec::SmallVec;
+
+use crate::card::effect::{DiscardSel, ObjSet, Qty};
+use crate::card::{AbilityRef, AbilitySlot};
+use crate::cost::{CostPart, CostShape, SymbolPay, payable, requirement, symbol_options};
+use crate::game::Game;
+use crate::ids::{DefId, ObjectId, PlayerId};
+use crate::procs::effect::EffectCtx;
+use crate::state::{GameObject, PlayerState, ZoneId};
+
+impl Game {
+    /// The context a cost's numbers and filters are read in: `payer`
+    /// controls the cost of `source`'s spell or ability, and X is `x`.
+    fn cost_ctx(&self, payer: PlayerId, source: ObjectId, x: u32) -> EffectCtx {
+        let card = self
+            .state()
+            .object(source)
+            .map_or(DefId(0), GameObject::card);
+        let ability = AbilityRef {
+            card,
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        let mut ctx = EffectCtx::new(source, payer, ability);
+        ctx.x = x;
+        ctx
+    }
+
+    /// J7: whether `payer` can pay each of `parts` for `source` with X = `x`;
+    /// each part is judged on its own. CR 119.4 for life, CR 602.2b through
+    /// CR 601.2h for the rest.
+    pub(crate) fn can_pay_parts(
+        &self,
+        payer: PlayerId,
+        source: ObjectId,
+        parts: &[CostPart],
+        x: u32,
+    ) -> bool {
+        if parts.is_empty() {
+            return true;
+        }
+        let ctx = self.cost_ctx(payer, source, x);
+        // The source's own {T} or {Q} keeps it from being tapped for another part.
+        let except = parts
+            .iter()
+            .any(|p| matches!(p, CostPart::Tap | CostPart::Untap))
+            .then_some(source);
+        let hand = self.state().zone(ZoneId::Hand(payer));
+        let in_hand = |f: &crate::card::filter::Filter| {
+            hand.iter()
+                .filter(|id| **id != source && self.matches(f, **id, payer, Some(&ctx)))
+                .count()
+        };
+        let on_battlefield = |id: &ObjectId| self.state().zone_of(*id) == Some(ZoneId::Battlefield);
+        let untapped = |id: &ObjectId| self.state().object(*id).is_some_and(|o| !o.tapped());
+        parts.iter().all(|part| match part {
+            // CR 119.4: life can be paid only if the life total is at least
+            // the amount; CR 119.4b: paying 0 life always can be.
+            CostPart::PayLife(q) => {
+                let n = self.quantity(&ctx, q);
+                n <= 0 || self.life_of(payer) >= n
+            }
+            CostPart::Tap => on_battlefield(&source) && untapped(&source),
+            CostPart::Untap => on_battlefield(&source) && !untapped(&source),
+            CostPart::Sacrifice(set) => match set {
+                ObjSet::ChosenFrom { filter, count, .. } => {
+                    self.own_permanents(&ctx, payer, filter).len() >= usize::from(*count)
+                }
+                other => self.set_now(&ctx, other).iter().any(on_battlefield),
+            },
+            // A spell can't discard itself for its own cost: it is on the
+            // stack by then (CR 601.2a).
+            CostPart::Discard(sel) => match sel {
+                DiscardSel::Chosen { count, filter } => {
+                    in_hand(filter) >= to_usize(self.amount(&ctx, count))
+                }
+                DiscardSel::Hand => true,
+                DiscardSel::Random(q) => {
+                    hand.iter().filter(|id| **id != source).count()
+                        >= to_usize(self.amount(&ctx, q))
+                }
+            },
+            CostPart::ExileFromHand(f) => in_hand(f) > 0,
+            CostPart::ExileFromGraveyard { count, other } => {
+                self.state()
+                    .zone(ZoneId::Graveyard(payer))
+                    .iter()
+                    .filter(|id| !*other || **id != source)
+                    .count()
+                    >= to_usize(*count)
+            }
+            CostPart::TapUntapped { what, count } => {
+                self.own_permanents(&ctx, payer, what)
+                    .iter()
+                    .filter(|id| Some(**id) != except && untapped(id))
+                    .count()
+                    >= to_usize(*count)
+            }
+        })
+    }
+
+    /// J5: whether `payer` can pay `shape` for `source` with X = `x` and the
+    /// open symbols paid as `pays` so far, the rest chosen freely: the other
+    /// parts can be paid, and some way to pay the rest of the symbols has
+    /// mana that can be paid (CR 601.2g, CR 601.2h) and life that can be
+    /// (CR 119.4, CR 119.4b).
+    pub(crate) fn shape_payable(
+        &self,
+        payer: PlayerId,
+        source: ObjectId,
+        shape: &CostShape,
+        x: u32,
+        pays: &[SymbolPay],
+    ) -> bool {
+        if !self.can_pay_parts(payer, source, &shape.parts, x) {
+            return false;
+        }
+        let fixed_life: i64 = if shape.parts.is_empty() {
+            0
+        } else {
+            let ctx = self.cost_ctx(payer, source, x);
+            shape
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    CostPart::PayLife(q) => Some(self.quantity(&ctx, q).max(0)),
+                    _ => None,
+                })
+                .sum()
+        };
+        let open: SmallVec<[_; 2]> = shape
+            .open_symbols()
+            .skip(pays.len())
+            .map(symbol_options)
+            .collect();
+        let pool = self.pool_of(payer);
+        let except = shape.taps_source().then_some(source);
+        let sources = self.mana_sources_except(payer, except);
+        let life = self.life_of(payer);
+        // Try every completion of the open symbols (a spell has only a few).
+        let mut choice: SmallVec<[usize; 2]> = SmallVec::from_elem(0, open.len());
+        loop {
+            let mut all: SmallVec<[SymbolPay; 4]> = pays.iter().copied().collect();
+            all.extend(choice.iter().zip(&open).map(|(i, o)| o[*i]));
+            let (req, paid_life) = requirement(&shape.mana, x, &all);
+            let total_life = fixed_life + i64::from(paid_life);
+            if (total_life == 0 || life >= total_life) && payable(&req, &pool, &sources) {
+                return true;
+            }
+            let mut i = 0;
+            loop {
+                if i == open.len() {
+                    return false;
+                }
+                choice[i] += 1;
+                if choice[i] < open[i].len() {
+                    break;
+                }
+                choice[i] = 0;
+                i += 1;
+            }
+        }
+    }
+
+    /// J4: the largest X `payer` could pay for `shape` (CR 107.3a);
+    /// payability is monotonic in X, so it counts up from 0 to a cap: 1000,
+    /// or what the pool and 16 mana from each source could come to.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by plan E3b: the X stage"))]
+    pub(crate) fn max_x(&self, payer: PlayerId, source: ObjectId, shape: &CostShape) -> u32 {
+        let except = shape.taps_source().then_some(source);
+        let pool: u32 = self.pool_of(payer).0.iter().sum();
+        let sources =
+            u32::try_from(self.mana_sources_except(payer, except).len()).unwrap_or(u32::MAX);
+        let cap = if shape.parts.contains(&CostPart::PayLife(Qty::X)) {
+            1_000
+        } else {
+            pool.saturating_add(sources.saturating_mul(16)).min(1_000)
+        };
+        let mut x = 0;
+        while x < cap && self.shape_payable(payer, source, shape, x + 1, &[]) {
+            x += 1;
+        }
+        x
+    }
+
+    /// `p`'s life total; 0 for a seat that isn't there.
+    fn life_of(&self, p: PlayerId) -> i64 {
+        self.state().player(p).map_or(0, PlayerState::life)
+    }
+}
+
+fn to_usize(n: u32) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use smallvec::SmallVec;
+
+    use crate::card::ManaType;
+    use crate::card::effect::{DiscardSel, ObjSet, Qty};
+    use crate::card::filter::{Filter, FilterZone};
+    use crate::card::type_bit;
+    use crate::cost::{CostPart, CostShape, ManaShape};
+    use crate::game::Game;
+    use crate::ids::{ObjectId, PlayerId};
+    use crate::state::{PlayerState, ZoneId};
+    use mettle_types::CardType;
+
+    use crate::testing::{
+        FOREST, ISLAND, MOUNTAIN, MURDER, WALL, extra, extra_def, main_phase_in, put,
+    };
+
+    const P1: PlayerId = PlayerId(0);
+
+    fn game() -> Game {
+        main_phase_in(extra(), 2, vec![MURDER; 20])
+    }
+
+    /// The mana cost of the test-only card `name`, as a shape without parts.
+    fn shape_of(name: &str) -> CostShape {
+        let mana: ManaShape = extra()
+            .get(extra_def(name))
+            .front()
+            .cost
+            .clone()
+            .unwrap_or_else(|| panic!("{name} has no cost"));
+        CostShape {
+            mana,
+            parts: SmallVec::new(),
+        }
+    }
+
+    fn set_life(g: &mut Game, p: PlayerId, life: i64) {
+        let now = g.state().player(p).map_or(0, PlayerState::life);
+        g.state_mut().player_mut(p).add_life(life - now);
+    }
+
+    fn payable_with(g: &mut Game, name: &str, lands: &[crate::ids::DefId]) -> bool {
+        // A fresh table each time: tap and clear what earlier calls left.
+        let source = put(g, extra_def(name), P1, ZoneId::Hand(P1));
+        let made: Vec<ObjectId> = lands
+            .iter()
+            .map(|l| put(g, *l, P1, ZoneId::Battlefield))
+            .collect();
+        let ok = g.shape_payable(P1, source, &shape_of(name), 0, &[]);
+        for id in made {
+            g.state_mut().set_tapped(id, true);
+        }
+        ok
+    }
+
+    #[test] // CR 107.4e: either half pays a hybrid symbol
+    fn shape_payable_tries_every_way_to_pay_the_open_symbols() {
+        let mut g = game();
+        assert!(payable_with(&mut g, "Test Hybrid Bolt", &[FOREST]));
+        assert!(payable_with(&mut g, "Test Hybrid Bolt", &[MOUNTAIN]));
+        assert!(!payable_with(&mut g, "Test Hybrid Bolt", &[ISLAND]));
+        // CR 107.4f, CR 119.4: {U/P} with no blue source takes 2 life, which
+        // the life total must cover.
+        let mut g = game();
+        set_life(&mut g, P1, 2);
+        assert!(payable_with(&mut g, "Test Mite", &[]));
+        set_life(&mut g, P1, 1);
+        assert!(!payable_with(&mut g, "Test Mite", &[]));
+        // A blue source pays it without life.
+        assert!(payable_with(&mut g, "Test Mite", &[ISLAND]));
+        // CR 601.2b: a symbol already paid for with life leaves the rest.
+        set_life(&mut g, P1, 2);
+        let source = put(&mut g, extra_def("Test Mite"), P1, ZoneId::Hand(P1));
+        let mite = shape_of("Test Mite");
+        use crate::cost::SymbolPay;
+        assert!(g.shape_payable(P1, source, &mite, 0, &[SymbolPay::TwoLife]));
+        set_life(&mut g, P1, 1);
+        assert!(!g.shape_payable(P1, source, &mite, 0, &[SymbolPay::TwoLife]));
+        assert!(!g.shape_payable(P1, source, &mite, 0, &[SymbolPay::Mana(ManaType::Blue)]));
+    }
+
+    #[test] // CR 107.3a: the largest X that can be paid
+    fn max_x_is_the_largest_x_that_can_be_paid() {
+        let mut g = game();
+        let source = put(&mut g, extra_def("Test Burn"), P1, ZoneId::Hand(P1));
+        let burn = shape_of("Test Burn");
+        assert_eq!(g.max_x(P1, source, &burn), 0);
+        let mountains: Vec<ObjectId> = (0..4)
+            .map(|_| put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield))
+            .collect();
+        assert_eq!(g.max_x(P1, source, &burn), 3);
+        for m in &mountains[1..] {
+            g.state_mut().set_tapped(*m, true);
+        }
+        assert_eq!(g.max_x(P1, source, &burn), 0);
+        // {R}{R} floating with one Mountain: {R} for the symbol, X = 2.
+        g.state_mut().player_mut(P1).add_mana([0, 0, 0, 2, 0, 0]);
+        assert_eq!(g.max_x(P1, source, &burn), 2);
+    }
+
+    #[test] // CR 119.4: "pay X life" caps X by the life total
+    fn paying_x_life_makes_the_cap_the_life_total() {
+        let mut g = game();
+        set_life(&mut g, P1, 5);
+        let source = put(&mut g, MURDER, P1, ZoneId::Hand(P1));
+        let shape = CostShape {
+            mana: ManaShape::new(),
+            parts: SmallVec::from_elem(CostPart::PayLife(Qty::X), 1),
+        };
+        assert_eq!(g.max_x(P1, source, &shape), 5);
+    }
+
+    fn creature() -> Filter {
+        Filter {
+            types: type_bit(CardType::Creature),
+            ..Filter::default()
+        }
+    }
+
+    #[test] // J7, CR 119.4, CR 602.2b
+    fn parts_are_judged_one_by_one() {
+        let mut g = game();
+        let source = put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        let can = |g: &Game, p: &[CostPart]| g.can_pay_parts(P1, source, p, 0);
+        // Life: CR 119.4, CR 119.4b.
+        set_life(&mut g, P1, 3);
+        assert!(can(&g, &[CostPart::PayLife(Qty::Fixed(3))]));
+        assert!(!can(&g, &[CostPart::PayLife(Qty::Fixed(4))]));
+        assert!(can(&g, &[CostPart::PayLife(Qty::Fixed(0))]));
+        assert!(can(&g, &[]));
+        // {T} and {Q} read the source.
+        assert!(can(&g, &[CostPart::Tap]) && !can(&g, &[CostPart::Untap]));
+        g.state_mut().set_tapped(source, true);
+        assert!(!can(&g, &[CostPart::Tap]) && can(&g, &[CostPart::Untap]));
+        g.state_mut().set_tapped(source, false);
+        // A sacrifice of the source, or of that many permanents.
+        let this = CostPart::Sacrifice(ObjSet::One(crate::card::effect::ObjRef::This));
+        assert!(can(&g, &[this]));
+        let two = CostPart::Sacrifice(ObjSet::ChosenFrom {
+            who: crate::card::effect::PlayerSel::You,
+            filter: creature(),
+            count: 2,
+        });
+        assert!(!can(&g, std::slice::from_ref(&two)));
+        put(&mut g, WALL, P1, ZoneId::Battlefield);
+        assert!(!can(&g, std::slice::from_ref(&two)));
+        let wall = put(&mut g, WALL, P1, ZoneId::Battlefield);
+        assert!(can(&g, std::slice::from_ref(&two)));
+        // Tapping untapped permanents leaves out the source's own {T}.
+        let tap_two = CostPart::TapUntapped {
+            what: Filter::default(),
+            count: 3,
+        };
+        assert!(can(&g, std::slice::from_ref(&tap_two))); // Mountain + 2 Walls
+        assert!(!can(&g, &[CostPart::Tap, tap_two.clone()]));
+        g.state_mut().set_tapped(wall, true);
+        assert!(!can(&g, std::slice::from_ref(&tap_two)));
+        // The graveyard and the hand never count the source itself.
+        let exile = |other| CostPart::ExileFromGraveyard { count: 1, other };
+        assert!(!can(&g, &[exile(false)]));
+        put(&mut g, MURDER, P1, ZoneId::Graveyard(P1));
+        assert!(can(&g, &[exile(false), exile(true)]));
+        let hand = Filter {
+            zone: Some(FilterZone::Hand),
+            ..Filter::default()
+        };
+        let discard = CostPart::Discard(DiscardSel::Chosen {
+            count: Qty::Fixed(1),
+            filter: Filter::default(),
+        });
+        let held = g.state().zone(ZoneId::Hand(P1)).len();
+        assert!(held > 0, "the opening hand");
+        assert!(can(&g, &[discard, CostPart::ExileFromHand(hand)]));
+    }
+}

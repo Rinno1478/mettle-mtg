@@ -14,7 +14,7 @@ use super::{
     AbilitySlot, CardDef, CardInput, EngineAbility, FaceDef, Keywords, Layout, ManaAbilityDef,
     ManaBag, ManaType, Names, Unsupported, supertype_bit, type_bit,
 };
-use crate::cost::CostReq;
+use crate::cost::{CostReq, ManaShape, ManaSym, requirement};
 
 /// The plan that brings what a card needs (decided 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +73,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     let is_creature = ty.has_type(CardType::Creature);
     let is_spell = ty.has_type(CardType::Instant) || ty.has_type(CardType::Sorcery);
     let cost = match (&face.mana_cost, is_land) {
-        (Some(c), false) => Some(cost_req(c).map_err(unsupported)?),
+        (Some(c), false) => Some(mana_shape(c).map_err(unsupported)?),
         _ => None,
     };
     if is_creature && (face.power.is_none() || face.toughness.is_none()) {
@@ -194,15 +194,12 @@ fn mana_ability(slot: AbilitySlot, t: ManaType) -> ManaAbilityDef {
     }
 }
 
-/// Keywords that change what casting costs come under plan E3b (decided 1);
-/// the others work in play, plan E4.
+/// Kicker and split second come under plan E3b (decided 1); flashback, dash,
+/// convoke and the keywords that work in play, plan E4.
 fn keyword_plan(k: &Keyword) -> Plan {
     match k {
-        Keyword::Kicker(_)
-        | Keyword::SplitSecond
-        | Keyword::Flashback(_)
-        | Keyword::Dash(_)
-        | Keyword::Convoke => Plan::E3b,
+        Keyword::Kicker(_) | Keyword::SplitSecond => Plan::E3b,
+        // Alternative costs from other zones and cost reduction (decided 1).
         _ => Plan::E4,
     }
 }
@@ -223,28 +220,41 @@ pub(super) fn words(value: &impl fmt::Debug) -> String {
     out
 }
 
-/// What remains to pay of `cost` (CR 202.1a), or why it can't be paid yet.
+/// The symbols of `cost`, or why they can't be paid yet (snow, plan E4).
+pub(super) fn mana_shape(cost: &ManaCost) -> Result<ManaShape, String> {
+    cost.symbols()
+        .iter()
+        .map(|s| {
+            ManaSym::parse(s).ok_or_else(|| match s {
+                // CR 107.4h
+                ManaSymbol::Snow => format!("mana cost {cost}: snow symbols (plan E4)"),
+                _ => format!("mana cost {cost}: non-tournament symbols"),
+            })
+        })
+        .collect()
+}
+
+/// What remains to pay of `cost` (CR 202.1a) when it has no open symbol or X,
+/// or why it can't be paid yet: an effect's cost with them is plan E3b.
 pub(super) fn cost_req(cost: &ManaCost) -> Result<CostReq, String> {
+    let shape = mana_shape(cost)?;
     let why = |what: &str| Err(format!("mana cost {cost}: {what}"));
-    for s in cost.symbols() {
+    for s in &shape {
         match s {
-            ManaSymbol::Generic(_) | ManaSymbol::Colored(_) | ManaSymbol::Colorless => {}
+            ManaSym::Generic(_) | ManaSym::Colored(_) | ManaSym::Colorless => {}
             // CR 107.3
-            ManaSymbol::Variable(_) => return why("X (plan E3b)"),
+            ManaSym::X => return why("X (plan E3b)"),
             // CR 107.4e
-            ManaSymbol::Hybrid(..) | ManaSymbol::TwoHybrid(_) | ManaSymbol::ColorlessHybrid(_) => {
+            ManaSym::Hybrid(..) | ManaSym::TwoHybrid(_) | ManaSym::ColorlessHybrid(_) => {
                 return why("hybrid symbols (plan E3b)");
             }
             // CR 107.4f
-            ManaSymbol::Phyrexian(_) | ManaSymbol::HybridPhyrexian(..) => {
+            ManaSym::Phyrexian(_) | ManaSym::HybridPhyrexian(..) => {
                 return why("Phyrexian symbols (plan E3b)");
             }
-            // CR 107.4h
-            ManaSymbol::Snow => return why("snow symbols (plan E4)"),
-            ManaSymbol::Unsupported(_) => return why("non-tournament symbols"),
         }
     }
-    CostReq::from_cost(cost).map_or_else(|| why("unpayable symbols"), Ok)
+    Ok(requirement(&shape, 0, &[]).0)
 }
 
 /// The mana type of "{T}: Add {X}" (one fixed symbol, nothing else), if the
@@ -292,8 +302,9 @@ mod tests {
 
     use crate::card::effect::{Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
     use crate::card::filter::{Filter, TargetKind};
-    use crate::card::{CardInput, CardPool, Keywords, SpellDef, supertype_bit, type_bit};
-    use crate::cost::CostReq;
+    use crate::card::lower_effect::lower_cost;
+    use crate::card::{CardInput, CardPool, Keywords, Names, SpellDef, supertype_bit, type_bit};
+    use crate::cost::{CostPart as Part, CostReq, ManaSym, requirement};
     use crate::ids::DefId;
     use crate::procs::escapes::{DOOMSDAY, TAINTED_PACT};
     use crate::testing::{
@@ -375,8 +386,15 @@ mod tests {
                 amount: Qty::Fixed(4)
             }
         );
-        assert_eq!(face(BLAST).cost.map(|c| c.total()), Some(3));
-        assert_eq!(face(RENEWAL).cost.map(|c| c.colored), Some([1, 0, 0, 0, 0]));
+        let req = |d| {
+            face(d)
+                .cost
+                .as_ref()
+                .map(|m| requirement(m, 0, &[]).0)
+                .unwrap_or_else(|| panic!("{d:?} has no cost"))
+        };
+        assert_eq!(req(BLAST).total(), 3);
+        assert_eq!(req(RENEWAL).colored, [1, 0, 0, 0, 0]);
     }
 
     #[test] // decided 2
@@ -507,11 +525,7 @@ mod tests {
             reason("Test Rock"),
             "ability 0: activated ability (plan E3b)"
         );
-        for (name, needle) in [
-            ("Test Volley", "up to"),
-            ("Test Will", "alternative cost"),
-            ("Test Fireball", "X"),
-        ] {
+        for (name, needle) in [("Test Volley", "up to"), ("Test Will", "alternative cost")] {
             let r = reason(name);
             assert!(
                 r.ends_with("(plan E3b)") && r.contains(needle),
@@ -537,6 +551,201 @@ mod tests {
             "ability 0: keyword hexproof (plan E4)"
         );
         assert_eq!(reason("Test Decay"), "ability 0: static ability (plan E4)");
+    }
+
+    /// The lowered cost of ability `i` of the synthetic card `name`.
+    fn lowered_cost(name: &str, i: usize) -> crate::cost::CostShape {
+        let input = synthetic(name);
+        let Some(Ability::Activated(a)) = input.faces[0].abilities.get(i) else {
+            panic!("{name} has no activated ability {i}");
+        };
+        lower_cost(i, &a.cost, &mut Names::default()).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test] // J6, decided 3
+    fn costs_lower_to_parts_in_printed_order() {
+        let fetch = lowered_cost("Test Fetch", 0);
+        assert!(fetch.mana.is_empty());
+        assert_eq!(
+            fetch.parts.as_slice(),
+            [
+                Part::Tap,
+                Part::PayLife(Qty::Fixed(1)),
+                Part::Sacrifice(ObjSet::One(ObjRef::This))
+            ]
+        );
+        let signet = lowered_cost("Test Signet", 0);
+        assert_eq!(signet.mana.as_slice(), [ManaSym::Generic(1)]);
+        assert_eq!(signet.parts.as_slice(), [Part::Tap]);
+        // Mana symbols gather in front of the other parts (J6).
+        let ir_parts = [
+            ir::CostPart::Tap,
+            ir::CostPart::Mana("{1}".into()),
+            ir::CostPart::Untap,
+            ir::CostPart::Mana("{W/U}{X}".into()),
+            ir::CostPart::ExileFromGraveyard {
+                count: 2,
+                other: true,
+            },
+        ];
+        let shape =
+            lower_cost(0, &ir_parts, &mut Names::default()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(shape.mana.len(), 3);
+        assert_eq!(
+            shape.parts.as_slice(),
+            [
+                Part::Tap,
+                Part::Untap,
+                Part::ExileFromGraveyard {
+                    count: 2,
+                    other: true
+                }
+            ]
+        );
+    }
+
+    #[test] // decided 1: what only E4's cards use
+    fn cost_parts_for_e4_name_plan_e4() {
+        let refused = |part: ir::CostPart| {
+            lower_cost(0, &[part], &mut Names::default())
+                .err()
+                .unwrap_or_else(|| panic!("it lowered"))
+        };
+        for (part, what) in [
+            (ir::CostPart::Loyalty(-3), "a loyalty cost"),
+            (
+                ir::CostPart::RemoveCounters {
+                    counter: ir::CounterKind::Charge,
+                    amount: 1,
+                },
+                "a cost of removing counters",
+            ),
+            (
+                ir::CostPart::ManaRepeated {
+                    mana: "{1}".into(),
+                    times: ir::Quantity::Fixed(2),
+                },
+                "a repeated mana cost",
+            ),
+            (
+                ir::CostPart::Exile {
+                    what: ir::ObjectFilter::default(),
+                    remember: "exiled".into(),
+                },
+                "exiling a permanent as a cost",
+            ),
+        ] {
+            assert_eq!(refused(part), format!("ability 0: {what} (plan E4)"));
+        }
+        // Snow is plan E4 in a cost's mana too (CR 107.4h).
+        assert_eq!(
+            refused(ir::CostPart::Mana("{S}".into())),
+            "ability 0: mana cost {S}: snow symbols (plan E4)"
+        );
+    }
+
+    /// A one-spell card; `f` shapes its spell ability.
+    fn spell_with(f: impl FnOnce(&mut ir::SpellAbility)) -> CardInput {
+        let mut s = ir::SpellAbility {
+            targets: Vec::new(),
+            effect: ir::Effect::Draw {
+                who: ir::PlayerRef::You,
+                amount: ir::Quantity::Fixed(1),
+            },
+            alternative_costs: Vec::new(),
+            additional_costs: Vec::new(),
+            per_extra_target: Vec::new(),
+            cost_reduction: None,
+        };
+        f(&mut s);
+        card(
+            "Test Moved",
+            "{U}",
+            "Sorcery",
+            None,
+            vec![Ability::Spell(s)],
+        )
+    }
+
+    #[test] // decided 1: the plans' split
+    fn moved_refusals_name_plan_e4() {
+        let draw = || ir::Effect::Draw {
+            who: ir::PlayerRef::You,
+            amount: ir::Quantity::Fixed(1),
+        };
+        let cost = || vec![ir::CostPart::Mana("{2}".into())];
+        for (k, word) in [
+            (Keyword::Flashback(cost()), "flashback"),
+            (Keyword::Dash(cost()), "dash"),
+            (Keyword::Convoke, "convoke"),
+        ] {
+            let input = card(
+                "Test Keyworded",
+                "{1}{R}",
+                "Instant",
+                None,
+                vec![keyword(k), damage_any(1)],
+            );
+            assert_eq!(
+                reason(input),
+                format!("ability 0: keyword {word} (plan E4)")
+            );
+        }
+        let strive = spell_with(|s| s.per_extra_target = cost());
+        assert_eq!(
+            reason(strive),
+            "ability 0: a cost for each target beyond the first (plan E4)"
+        );
+        let reduced = spell_with(|s| s.cost_reduction = Some(ir::Quantity::Fixed(1)));
+        assert_eq!(reason(reduced), "ability 0: cost reduction (plan E4)");
+        let overload = spell_with(|s| {
+            s.alternative_costs = vec![ir::AltCost {
+                cost: cost(),
+                condition: None,
+                effect: Some(draw()),
+            }];
+        });
+        assert_eq!(reason(overload), "ability 0: overload (plan E4)");
+        let restricted = spell_with(|s| {
+            s.effect = ir::Effect::AddMana {
+                mana: ir::ManaSpec::Fixed("{C}".into()),
+                spend_only_on: Some(ir::ObjectFilter::default()),
+                uncounterable: false,
+                to: None,
+            };
+        });
+        assert_eq!(reason(restricted), "ability 0: restricted mana (plan E4)");
+        let at_an_ability = spell_with(|s| {
+            s.targets = vec![ir::TargetSpec {
+                what: ir::TargetKind::Ability,
+                up_to: None,
+            }];
+        });
+        assert_eq!(
+            reason(at_an_ability),
+            "ability 0: a target ability on the stack (plan E4)"
+        );
+        let unused = spell_with(|s| {
+            s.effect = ir::Effect::If {
+                condition: ir::Condition::UnusedThisTurn,
+                then: Box::new(draw()),
+                otherwise: None,
+            };
+        });
+        assert_eq!(
+            reason(unused),
+            "ability 0: condition unused this turn (plan E4)"
+        );
+        // Kicker and split second stay with plan E3b, and so does the
+        // condition "kicked".
+        let kicked = spell_with(|s| {
+            s.effect = ir::Effect::If {
+                condition: ir::Condition::Kicked,
+                then: Box::new(draw()),
+                otherwise: None,
+            };
+        });
+        assert_eq!(reason(kicked), "ability 0: condition kicked (plan E3b)");
     }
 
     #[test] // decided 3, H11

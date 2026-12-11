@@ -7,7 +7,7 @@
 use mettle_types::CardType;
 
 use crate::card::effect::Eff;
-use crate::cost::{CostReq, enumerate_plans, payable};
+use crate::cost::{CostReq, CostShape, enumerate_plans, requirement};
 use crate::cr;
 use crate::decision::{DecisionKind, ManaStep, PendingDecision};
 use crate::engine::{CastStage, CastTask, ManualPayTask, Task};
@@ -39,7 +39,7 @@ impl Game {
             refusals.push(Refusal::IsALand);
             return;
         }
-        let Some(cost) = c.cost() else {
+        let Some(mana) = c.cost() else {
             refusals.push(Refusal::NoManaCost);
             return;
         };
@@ -69,8 +69,14 @@ impl Game {
             }
         }
         // The costly check last, and only if nothing else refused the cast.
-        if refusals.is_empty() && !payable(&cost, &self.pool_of(p), &self.mana_sources(p)) {
-            refusals.push(Refusal::CannotPay);
+        if refusals.is_empty() {
+            let shape = CostShape {
+                mana: mana.clone(),
+                parts: Default::default(),
+            };
+            if !self.shape_payable(p, card, &shape, 0, &[]) {
+                refusals.push(Refusal::CannotPay);
+            }
         }
     }
 
@@ -376,10 +382,13 @@ impl Game {
         });
     }
 
-    /// The total cost of `spell`, which in E2 is its mana cost (CR 601.2f,
-    /// CR 202.1a); `None` when it has none (CR 118.6).
+    /// The total cost of `spell`, which until the casting stages know the
+    /// cost choices is its mana cost (CR 601.2f, CR 202.1a), with X and the
+    /// hybrid and Phyrexian symbols asking for nothing (R1); `None` when it
+    /// has none (CR 118.6).
     fn mana_cost(&self, spell: ObjectId) -> Option<CostReq> {
-        self.chars(spell).and_then(|c| c.cost())
+        let mana = self.chars(spell)?.cost()?;
+        Some(requirement(mana, 0, &[]).0)
     }
 }
 
