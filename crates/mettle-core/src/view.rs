@@ -309,8 +309,10 @@ impl Game {
     /// (CR 701.22a) or a look (CR 701.20e) shows cards of a library. Until
     /// knowledge comes (plan E4), `me` counts as knowing them.
     fn shown_to(&self, me: PlayerId) -> Vec<ObjectId> {
-        self.view(me)
-            .pending()
+        if self.decider() != Some(me) {
+            return Vec::new();
+        }
+        self.pending()
             .map_or_else(Vec::new, |d| option_objects(&d.kind))
     }
 
@@ -355,7 +357,9 @@ impl Game {
         if v.pending().is_some() && self.decider() != Some(me) {
             return Err(format!("{me} sees a decision that is not theirs"));
         }
-        self.audit_differential(me, |g| g.view(me).snapshot())
+        // The view built above gives the snapshot to compare against; the
+        // swapped copies are viewed the same way.
+        self.differential_from(me, &shown, || v.snapshot(), |g| g.view(me).snapshot())
     }
 
     /// Q52 (3), Q55: `snapshot` must not change when two cards `me` does
@@ -363,12 +367,25 @@ impl Game {
     /// their pending decision shows them (decided 18). Up to three pairs of
     /// such objects (see [`differential_pairs`]) swap their cards, one pair at a
     /// time in one fork (swapped back after each); the first pair that changes the snapshot is the error.
+    #[cfg(test)]
     pub(crate) fn audit_differential<S: PartialEq + fmt::Debug>(
         &self,
         me: PlayerId,
         snapshot: impl Fn(&Game) -> S,
     ) -> Result<(), String> {
         let shown = self.shown_to(me);
+        self.differential_from(me, &shown, || snapshot(self), &snapshot)
+    }
+
+    /// [`Self::audit_differential`] with `shown` already worked out and
+    /// `before`, the snapshot of this game, made only if there is a pair to swap.
+    fn differential_from<S: PartialEq + fmt::Debug>(
+        &self,
+        me: PlayerId,
+        shown: &[ObjectId],
+        before: impl FnOnce() -> S,
+        snapshot: impl Fn(&Game) -> S,
+    ) -> Result<(), String> {
         let unknown: Vec<(ObjectId, DefId)> = self
             .state()
             .objects()
@@ -379,7 +396,7 @@ impl Game {
         if pairs.is_empty() {
             return Ok(());
         }
-        let before = snapshot(self);
+        let before = before();
         // One fork for the whole audit. `swap_cards` only exchanges the
         // `card` of two objects, so a second swap restores them exactly, and
         // nothing caches card characteristics (`Caches` is empty; `chars()`
@@ -484,7 +501,7 @@ fn differential_pairs(unknown: &[(ObjectId, DefId)]) -> Vec<(ObjectId, ObjectId)
 
 #[cfg(test)]
 mod tests {
-    use super::differential_pairs;
+    use super::{differential_pairs, option_objects};
     use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId};
     use crate::state::{Target, ZoneId};
@@ -603,6 +620,27 @@ mod tests {
             g.audit_differential(p, |g| g.view(p).snapshot())
                 .unwrap_or_else(|e| panic!("{e}"));
         }
+    }
+
+    #[test] // decided 18, CR 701.23a
+    fn shown_to_is_what_the_deciders_pending_decision_shows() {
+        let mut g = main_phase_in(e3(), 2, vec![MURDER; 7]);
+        assert!(g.shown_to(P1).is_empty() && g.shown_to(P2).is_empty());
+        stack_library(&mut g, P1, &["Test Bolt", "Test Wall", "Test Island"]);
+        put(&mut g, def("Test Tutor"), P1, ZoneId::Hand(P1));
+        for _ in 0..2 {
+            put(&mut g, SWAMP, P1, ZoneId::Battlefield);
+        }
+        cast(&mut g, "Test Tutor", &[]);
+        pass_until_resolved(&mut g);
+        assert_eq!(g.decider(), Some(P1));
+        let options = g
+            .pending()
+            .map(|d| option_objects(&d.kind))
+            .unwrap_or_else(|| panic!("no decision"));
+        assert_eq!(options.len(), 3);
+        assert_eq!(g.shown_to(P1), options);
+        assert!(g.shown_to(P2).is_empty());
     }
 
     #[test]
