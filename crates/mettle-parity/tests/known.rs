@@ -320,49 +320,103 @@ fn rewound_activation_pair() -> (PublicSummary, PublicSummary) {
     (old, new)
 }
 
+/// The shape of a rewound activation: P3 conceded at the target choice of
+/// P1's Test Rod (the state before is the new one, with P3 still in).
+fn rewound_activation(kind: DivergenceKind) -> Divergence {
+    let (old, new) = rewound_activation_pair();
+    let mut before = new.clone();
+    before.players[2].in_game = true;
+    let target = DecisionDetail::ChooseTarget {
+        spell: obj("Test Rod", "Battlefield", 0),
+        slot: 0,
+        targets: vec![Some(TargetRef::Object(obj("Test Wall", "Battlefield", 2)))],
+    };
+    let mut d = divergence(kind, old, new);
+    d.previous_summary = Some(before);
+    d.last_input = Some(Input::ConcedeSeat(2));
+    d.previous = Some(decision(30, "ChooseTarget", 0, target));
+    d
+}
+
 #[test] // CR 602.2b, 733.1
 fn a_rewound_activation_is_explained_only_as_the_ability_leaving() {
     use DivergenceKind::{Decision, Ending, Summary};
-    let (old, new) = rewound_activation_pair();
     for kind in [Decision, Summary] {
-        assert_eq!(
-            explain(&divergence(kind, old.clone(), new.clone())),
-            Some("KD-2")
-        );
+        assert_eq!(explain(&rewound_activation(kind)), Some("KD-2"));
     }
-    assert_eq!(explain(&divergence(Ending, old.clone(), new.clone())), None);
-    let refused = |change: &dyn Fn(&mut PublicSummary, &mut PublicSummary)| {
-        let (mut old, mut new) = rewound_activation_pair();
-        change(&mut old, &mut new);
-        assert_eq!(explain(&divergence(Decision, old, new)), None);
+    assert_eq!(explain(&rewound_activation(Ending)), None);
+    let refused = |change: &dyn Fn(&mut Divergence)| {
+        let mut d = rewound_activation(Decision);
+        change(&mut d);
+        assert_eq!(explain(&d), None, "{d:?}");
+    };
+    let summaries = |d: &mut Divergence, f: &dyn Fn(&mut PublicSummary, &mut PublicSummary)| {
+        if let (Some(old), Some(new)) = (&mut d.old_summary, &mut d.new_summary) {
+            f(old, new);
+        }
     };
     // The new engine still has the ability on its stack.
-    refused(&|old, new| new.stack = old.stack.clone());
+    refused(&|d| summaries(d, &|old, new| new.stack = old.stack.clone()));
     // The source is not a permanent its controller controls in the new state.
-    refused(&|_, new| new.battlefield[0].name = "Test Island".into());
-    refused(&|_, new| new.battlefield[0].controller = 1);
-    refused(&|_, new| {
-        new.battlefield.remove(0);
+    refused(&|d| summaries(d, &|_, new| new.battlefield[0].name = "Test Island".into()));
+    refused(&|d| summaries(d, &|_, new| new.battlefield[0].controller = 1));
+    refused(&|d| {
+        summaries(d, &|_, new| {
+            new.battlefield.remove(0);
+        });
+    });
+    // Another Test Rod elsewhere on the battlefield does not stand in for it.
+    refused(&|d| {
+        summaries(d, &|_, new| {
+            new.battlefield[0].name = "Test Island".into();
+            new.battlefield[1].name = "Test Rod".into();
+        });
     });
     // The source's definition is not the item's.
-    refused(&|old, _| old.stack[0].name = "Test Signet".into());
-    // The source moved or its state differs, or a card went to the hand.
-    refused(&|_, new| new.battlefield[0].tapped = true);
-    refused(&|_, new| new.players[0].hand.push("Test Rod".into()));
-    refused(&|_, new| new.players[1].life = 19);
+    refused(&|d| summaries(d, &|old, _| old.stack[0].name = "Test Signet".into()));
+    // The source's state differs, or a card went to the hand.
+    refused(&|d| summaries(d, &|_, new| new.battlefield[0].tapped = true));
+    refused(&|d| summaries(d, &|_, new| new.players[0].hand.push("Test Rod".into())));
+    refused(&|d| summaries(d, &|_, new| new.players[1].life = 19));
     // The old top is not the only difference: another item stays below it.
-    refused(&|old, _| {
-        old.stack.insert(
-            0,
-            StackSummary {
-                name: "Test Bolt".into(),
-                controller: 1,
-                targets: Vec::new(),
-                ability: None,
-                modes: Vec::new(),
-            },
-        );
+    refused(&|d| {
+        summaries(d, &|old, _| {
+            old.stack.insert(0, spell("Test Bolt", 1));
+        });
     });
+    // No concession was the last input, or the one given at another choice.
+    refused(&|d| d.last_input = None);
+    refused(&|d| d.last_input = Some(Input::Choose(0)));
+    refused(&|d| d.previous = None);
+    refused(&|d| d.previous_summary = None);
+    refused(&|d| d.previous = Some(priority(30, 0)));
+    // The target choice is of another source, or of one not on the battlefield.
+    refused(&|d| {
+        d.previous = Some(decision(
+            30,
+            "ChooseTarget",
+            0,
+            DecisionDetail::ChooseTarget {
+                spell: obj("Test Rod", "Stack", 0),
+                slot: 0,
+                targets: Vec::new(),
+            },
+        ));
+    });
+    refused(&|d| {
+        d.previous = Some(decision(
+            30,
+            "ChooseTarget",
+            0,
+            DecisionDetail::ChooseTarget {
+                spell: obj("Test Island", "Battlefield", 1),
+                slot: 0,
+                targets: Vec::new(),
+            },
+        ));
+    });
+    // The Rod's owner is the conceding seat: it left, so it cannot be here.
+    refused(&|d| d.last_input = Some(Input::ConcedeSeat(0)));
 }
 
 /// A 3-player game of E3a decks with random pilots, where only the script

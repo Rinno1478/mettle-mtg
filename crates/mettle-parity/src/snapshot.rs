@@ -248,7 +248,7 @@ impl DecisionSnapshot {
                     .collect(),
             },
             K::Optional { source, kind } => DecisionDetail::Optional {
-                source: old_source(g, *source),
+                source: old_ref(g, *source),
                 kind: format!("{kind:?}"),
             },
             K::ChooseCard {
@@ -265,7 +265,7 @@ impl DecisionSnapshot {
                 options: options.clone(),
             },
             K::ChooseName { source, names } => DecisionDetail::ChooseName {
-                source: old_source(g, *source),
+                source: old_ref(g, *source),
                 names: names
                     .iter()
                     .map(|n| n.map(|d| g.card_pool().get(d).name.clone()))
@@ -276,7 +276,7 @@ impl DecisionSnapshot {
                 options: options.iter().map(|c| format!("{c:?}")).collect(),
             },
             K::ChooseNumber { source, min, max } => DecisionDetail::ChooseNumber {
-                source: old_source(g, *source),
+                source: old_ref(g, *source),
                 min: *min,
                 max: *max,
             },
@@ -393,7 +393,7 @@ impl DecisionSnapshot {
                     .collect(),
             },
             K::Optional { source, kind } => DecisionDetail::Optional {
-                source: new_source(g, *source),
+                source: new_ref(g, *source),
                 kind: format!("{kind:?}"),
             },
             K::ChooseCard {
@@ -401,16 +401,16 @@ impl DecisionSnapshot {
                 purpose,
                 cards,
             } => DecisionDetail::ChooseCard {
-                source: new_source(g, *source),
+                source: new_ref(g, *source),
                 purpose: format!("{purpose:?}"),
                 cards: cards.iter().map(|c| c.map(|id| new_ref(g, id))).collect(),
             },
             K::ChooseMana { source, options } => DecisionDetail::ChooseMana {
-                source: new_source(g, *source),
+                source: new_ref(g, *source),
                 options: options.clone(),
             },
             K::ChooseName { source, names } => DecisionDetail::ChooseName {
-                source: new_source(g, *source),
+                source: new_ref(g, *source),
                 names: names
                     .iter()
                     .map(|n| n.map(|d| g.pool().card_name(d).to_owned()))
@@ -421,7 +421,7 @@ impl DecisionSnapshot {
                 options: options.iter().map(|c| format!("{c:?}")).collect(),
             },
             K::ChooseNumber { source, min, max } => DecisionDetail::ChooseNumber {
-                source: new_source(g, *source),
+                source: new_ref(g, *source),
                 min: i64::from(*min),
                 max: i64::from(*max),
             },
@@ -544,25 +544,16 @@ fn new_ref(g: &mettle_core::Game, id: mettle_core::ObjectId) -> ObjRef {
     }
 }
 
-/// The `source` of an effect's decision, by name and place. A permanent
-/// that left the battlefield as the cost of its own ability (a sacrificed
-/// Test Petal or Test Fetch) is a new object in a graveyard (CR 400.7): the
-/// old engine's reference follows it there, mettle-core's names the object it
-/// was, which is gone, and the ability has no last known information about it
-/// (CR 113.7a; Q56). Both are given as gone, and a source in a graveyard is
-/// always shown so.
+/// The `source` of a `ChooseMana` or `ChooseCard` decision, by name and
+/// place. A permanent that left the battlefield as the cost of its own ability
+/// (a sacrificed Test Petal or Test Fetch) is a new object in a graveyard
+/// (CR 400.7). The old engine's reference follows it there, against that
+/// rule; mettle-core's names the object it was, which is gone, and the ability
+/// has no last known information about it (CR 113.7a; Q56). Both ask the same
+/// decision with the same options, so the old side shows it as gone too. Only
+/// where this was observed; mettle-core's side is [`new_ref`] as it is.
 fn old_source(g: &kiln_engine::Game, id: mettle_types::ObjectId) -> ObjRef {
     let r = old_ref(g, id);
-    if r.zone.starts_with("Graveyard") {
-        gone("?".to_owned())
-    } else {
-        r
-    }
-}
-
-/// The new side of [`old_source`].
-fn new_source(g: &mettle_core::Game, id: mettle_core::ObjectId) -> ObjRef {
-    let r = new_ref(g, id);
     if r.zone.starts_with("Graveyard") {
         gone("?".to_owned())
     } else {
@@ -1467,5 +1458,43 @@ mod tests {
             .clone();
         assert_eq!(totem.ability, Some(1));
         assert_eq!(totem.modes, Vec::<u8>::new());
+    }
+
+    /// A sacrificed Test Petal asks its color with the Petal gone (CR 400.7,
+    /// 113.7a): both engines' snapshots agree (the old reference follows the
+    /// card into the graveyard, shown as gone), and a source still on the
+    /// battlefield is compared by place.
+    #[test]
+    fn a_sacrificed_sources_choose_mana_compares_equal() {
+        let cards = card_sets_e3b().unwrap_or_else(|e| panic!("{e}"));
+        let deck = cycle_deck(&cards, &["Test Petal", "Test Island", "Test Prism"]);
+        let (mut old, mut new) = games(&cards, &[deck.clone(), deck], 7);
+        let (mut gone_seen, mut stack_seen) = (false, false);
+        while new.result().is_none() && !(gone_seen && stack_seen) {
+            let d = snapshot(&old, &new);
+            let s = new.state();
+            let mine = s.turn().active().0 == d.player && s.stack().is_empty();
+            let choice = if d.tag == "Priority" && mine {
+                option(&d, "Activate Test Petal")
+                    .or_else(|| option(&d, "Play "))
+                    .or_else(|| option(&d, "Cast Test Petal"))
+                    .or_else(|| option(&d, "Cast Test Prism"))
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            if let DecisionDetail::ChooseMana { source, .. } = &d.detail {
+                if source.name == "?" {
+                    assert_eq!((source.zone.as_str(), source.index), ("gone", 0));
+                    gone_seen = true;
+                } else {
+                    stack_seen = true;
+                    // Test Prism resolving: on the stack, by place.
+                    assert_eq!(source.zone, "Stack", "{d:?}");
+                }
+            }
+            apply(&mut old, &mut new, choice);
+        }
+        assert!(gone_seen && stack_seen, "{gone_seen} {stack_seen}");
     }
 }

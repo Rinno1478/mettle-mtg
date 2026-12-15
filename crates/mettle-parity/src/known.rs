@@ -59,17 +59,22 @@ fn kd_1(d: &Divergence) -> bool {
 /// mettle-core returns the card to the end of its owner's hand. The same for
 /// an activation (CR 602.2b): when its only target leaves, the old engine
 /// goes on with the ability on the stack, and mettle-core rewinds it, which
-/// leaves the source where it was. It is the same shape when a concession
-/// leaves a spell's choice of cost or of target with no option (a Test Will
-/// whose only candidate target, another seat's spell, left with its seat):
-/// mettle-core rewinds the cast, and the old engine, which drops a decision
-/// with no option (`Game::concede`), leaves the spell on the stack with its
-/// procedure ended. Recognised only as that: the item on top of the old stack is not on the new stack,
-/// and removing it from the old state gives the new state exactly, except
-/// that a spell's card is the last card of its controller's hand. An
-/// ability's item is named by its source's definition: its source is a
-/// permanent its controller controls in the new state, and nothing else
-/// differs.
+/// leaves the source where it was. Recognised only as that: the item on top
+/// of the old stack is not on the new stack, and removing it from the old
+/// state gives the new state exactly, except that a spell's card is the last
+/// card of its controller's hand. For an ability's item (named by its
+/// source's definition) more is required, since no E3b card can legitimately
+/// rewind one outside this shape: the last input is a concession, given at the
+/// `ChooseTarget` of that source on the battlefield (the state at `previous`
+/// shows it at that place), and the source is still in the new state at that
+/// place less the conceding seat's permanents below it, controlled by the
+/// item's controller.
+///
+/// A spell whose choice of cost has no option left after a concession (a Test
+/// Will whose only target spell left) is not recognised: mettle-core rewinds
+/// it (CR 601.2b, 733.1), but the old engine's debug assertion that a cost
+/// is castable panics there, and no game reproduces it yet. It is left to
+/// the gate's procedure (plan E3b, task 10).
 const KD_2: KnownDifference = KnownDifference {
     id: "KD-2",
     cr: "733.1",
@@ -102,17 +107,50 @@ fn kd_2(d: &Divergence) -> bool {
         // no card goes anywhere, and the source stays where it was (the
         // stages before the cost is paid take nothing from it).
         Some(_) => {
-            let controls = |s: &PublicSummary| {
-                s.battlefield
-                    .iter()
-                    .any(|p| p.name == top.name && p.controller == top.controller)
-            };
-            if !controls(new) {
+            if !activation_rewound(d, &top.name, top.controller, new) {
                 return false;
             }
         }
     }
     rewound == *new
+}
+
+/// Whether the last input was a concession at the target choice of the
+/// ability's source, which is still in `new` (see KD-2).
+fn activation_rewound(d: &Divergence, name: &str, controller: u8, new: &PublicSummary) -> bool {
+    let (Some(input), Some(previous), Some(before)) =
+        (d.last_input, &d.previous, &d.previous_summary)
+    else {
+        return false;
+    };
+    let seat = match input {
+        Input::ConcedeSeat(seat) => seat,
+        Input::Concede => previous.player,
+        Input::Choose(_) => return false,
+    };
+    let DecisionDetail::ChooseTarget { spell, .. } = &previous.detail else {
+        return false;
+    };
+    if spell.name != name || spell.zone != "Battlefield" {
+        return false;
+    }
+    let Some(source) = before
+        .battlefield
+        .get(spell.index)
+        .filter(|p| p.name == name)
+    else {
+        return false;
+    };
+    let below = before.battlefield[..spell.index]
+        .iter()
+        .filter(|p| p.owner == seat)
+        .count();
+    source.controller == controller
+        && source.owner != seat
+        && new
+            .battlefield
+            .get(spell.index - below)
+            .is_some_and(|p| p.name == name && p.controller == controller)
 }
 
 /// KD-3. When another player concedes while an effect asks a player how to
