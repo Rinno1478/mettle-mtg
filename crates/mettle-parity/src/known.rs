@@ -56,10 +56,19 @@ fn kd_1(d: &Divergence) -> bool {
 /// KD-2. A cast that becomes illegal while it is being made must be rewound
 /// (CR 733.1), for example when the only target's player concedes after the
 /// spell was put on the stack. The old engine leaves the spell on the stack;
-/// mettle-core returns the card to the end of its owner's hand. Recognised
-/// only as that: the spell on top of the old stack is not on the new stack,
-/// it is the last card of its controller's hand there, it is a spell (not an
-/// ability), and nothing else
+/// mettle-core returns the card to the end of its owner's hand. The same for
+/// an activation (CR 602.2b): when its only target leaves, the old engine
+/// goes on with the ability on the stack, and mettle-core rewinds it, which
+/// leaves the source where it was. It is the same shape when a concession
+/// leaves a spell's choice of cost or of target with no option (a Test Will
+/// whose only candidate target, another seat's spell, left with its seat):
+/// mettle-core rewinds the cast, and the old engine, which drops a decision
+/// with no option (`Game::concede`), leaves the spell on the stack with its
+/// procedure ended. Recognised only as that: the item on top of the old stack is not on the new stack,
+/// and removing it from the old state gives the new state exactly, except
+/// that a spell's card is the last card of its controller's hand. An
+/// ability's item is named by its source's definition: its source is a
+/// permanent its controller controls in the new state, and nothing else
 /// differs.
 const KD_2: KnownDifference = KnownDifference {
     id: "KD-2",
@@ -78,14 +87,31 @@ fn kd_2(d: &Divergence) -> bool {
     // Take the old top item off the stack and put the card last in its
     // controller's hand: that must be the new state exactly.
     let mut rewound = old.clone();
-    // Only a spell is cast (CR 601.2); an ability is not rewound by 733.1.
-    let Some(top) = rewound.stack.pop().filter(|t| t.ability.is_none()) else {
+    let Some(top) = rewound.stack.pop() else {
         return false;
     };
-    let Some(player) = rewound.players.get_mut(usize::from(top.controller)) else {
-        return false;
-    };
-    player.hand.push(top.name);
+    match top.ability {
+        // A spell is cast (CR 601.2): its card goes back to the hand.
+        None => {
+            let Some(player) = rewound.players.get_mut(usize::from(top.controller)) else {
+                return false;
+            };
+            player.hand.push(top.name);
+        }
+        // An ability is activated through the same procedure (CR 602.2b):
+        // no card goes anywhere, and the source stays where it was (the
+        // stages before the cost is paid take nothing from it).
+        Some(_) => {
+            let controls = |s: &PublicSummary| {
+                s.battlefield
+                    .iter()
+                    .any(|p| p.name == top.name && p.controller == top.controller)
+            };
+            if !controls(new) {
+                return false;
+            }
+        }
+    }
     rewound == *new
 }
 
@@ -94,18 +120,23 @@ fn kd_2(d: &Divergence) -> bool {
 /// the same payment again: the payer is still in the game and has paid
 /// nothing (CR 601.2h). The old engine pushes the payment's next part before
 /// asking, so the concession runs that part and the effect goes on as if the
-/// cost were paid (plan E3a, decided 7). Recognised only as that: the last
-/// input is a concession by a seat other than the payer, given at a `PayMana`
-/// for a spell on the stack (the state at `previous` shows it at that
-/// place); mettle-core asks the payer that payment again, with the same
-/// options (labels), and the old engine asks the payer no payment. A cast's
-/// payment is asked again by both engines, so it never matches. "That
-/// payment" is for:
-/// - the same spell, by name and zone, when the conceding seat did not
-///   control it: one place lower for each of that seat's items below it,
-///   which leave the stack (CR 800.4a);
-/// - a spell that is gone, when the conceding seat controlled it (and only
-///   then: their spell must have left). The card left the game with its
+/// cost were paid (plan E3a, decided 7). The same holds for the general costs
+/// in effects ("pay or else", CR 118.12a, "if you do", CR 608.2d) and for the
+/// cost of a mana ability, whose payment is nested in its activation
+/// (CR 605.3b, CR 601.2h; plan E3b, decided 13): the old engine skips it, and
+/// goes on to add the mana. Recognised only as that: the last input is a
+/// concession by a seat other than the payer, given at a `PayMana` for a
+/// spell on the stack or for a permanent on the battlefield, a mana
+/// ability's source (the state at `previous` shows it at that place);
+/// mettle-core asks the payer that payment again, with the same options
+/// (labels), and the old engine asks the payer no payment. A cast's payment
+/// is asked again by both engines, so it never matches. "That payment" is
+/// for:
+/// - the same spell or permanent, by name and zone, when the conceding seat
+///   did not control it: one place lower for each of that seat's items below
+///   it (its permanents, for a permanent), which leave (CR 800.4a);
+/// - a spell or permanent that is gone, when the conceding seat controlled it
+///   (and only then: it must have left). The card left the game with its
 ///   owner (CR 800.4a), but nothing ends the resolution: its instructions
 ///   are still followed (CR 608.2c), as CR 800.4f and 800.4i expect of
 ///   effects whose players left (ruling R23).
@@ -136,23 +167,46 @@ fn kd_3(d: &Divergence) -> bool {
     let (Some(before), Some(new)) = (&d.previous_summary, &d.new_summary) else {
         return false;
     };
-    if d.kind != DivergenceKind::Decision || seat == previous.player || spell.zone != "Stack" {
+    if d.kind != DivergenceKind::Decision || seat == previous.player {
         return false;
     }
-    // The spell as the stack showed it then (both are bottom first).
-    let Some(item) = before
-        .stack
-        .get(spell.index)
-        .filter(|item| item.name == spell.name)
-    else {
-        return false;
+    // The spell or permanent as the zone showed it then (both are bottom
+    // first), whether the conceding seat controlled it, and how many of its
+    // seat's items below it left with them.
+    let (seats_spell, below) = match spell.zone.as_str() {
+        "Stack" => {
+            let Some(item) = before
+                .stack
+                .get(spell.index)
+                .filter(|item| item.name == spell.name)
+            else {
+                return false;
+            };
+            let below = before.stack[..spell.index]
+                .iter()
+                .filter(|item| item.controller == seat)
+                .count();
+            (item.controller == seat, below)
+        }
+        "Battlefield" => {
+            let Some(permanent) = before
+                .battlefield
+                .get(spell.index)
+                .filter(|p| p.name == spell.name)
+            else {
+                return false;
+            };
+            let below = before.battlefield[..spell.index]
+                .iter()
+                .filter(|p| p.owner == seat)
+                .count();
+            (
+                permanent.controller == seat || permanent.owner == seat,
+                below,
+            )
+        }
+        _ => return false,
     };
-    let seats_spell = item.controller == seat;
-    // Where the spell is once the conceding seat's items below it left.
-    let below = before.stack[..spell.index]
-        .iter()
-        .filter(|item| item.controller == seat)
-        .count();
     // The same payment asked of the same player.
     let asked_again = |x: &DecisionSnapshot| {
         let DecisionDetail::PayMana { spell: s, .. } = &x.detail else {

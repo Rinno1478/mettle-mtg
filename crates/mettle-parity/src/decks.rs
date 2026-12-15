@@ -47,6 +47,48 @@ pub fn e3_deck(game_seed: u64, seat: usize, size: usize, land_permille: u64) -> 
         .collect()
 }
 
+/// The nine lands of the E3b pool (new DefIds): the six E2 lands, Test Tomb
+/// (52), Test Confluence (53) and Test Fetch (55).
+pub const E3B_LANDS: [u32; 9] = [0, 1, 2, 3, 4, 5, 52, 53, 55];
+
+/// The 50 other cards of the E3b pool, ascending: DefIds 6 to 58 without the
+/// lands.
+fn e3b_spells() -> Vec<u32> {
+    (6..59).filter(|i| !E3B_LANDS.contains(i)).collect()
+}
+
+/// `size` cards of the E3b pool ([`crate::cards::E3B_CARDS`]). Per card:
+/// below(1000) < land_permille picks `E3B_LANDS[index(9)]`, else one of the 50
+/// others, ascending, by index(50). Its own stream per seat:
+/// splitmix64(game_seed ^ (0xDE3B_0000 + seat)). New DefIds.
+pub fn e3b_deck(game_seed: u64, seat: usize, size: usize, land_permille: u64) -> Vec<u32> {
+    let mut rng = GameRng::new(splitmix64(game_seed ^ (0xDE3B_0000 + seat as u64)));
+    let spells = e3b_spells();
+    (0..size)
+        .map(|_| {
+            if rng.below(1000) < land_permille {
+                E3B_LANDS[rng.index(E3B_LANDS.len())]
+            } else {
+                spells[rng.index(spells.len())]
+            }
+        })
+        .collect()
+}
+
+/// [`e3b_deck`] for the pool with Test Rod (DefId 59): of its spells, every
+/// third is Test Rod and the next Test Wall, the target of its ability.
+pub fn e3b_rod_deck(game_seed: u64, seat: usize, size: usize, land_permille: u64) -> Vec<u32> {
+    e3b_deck(game_seed, seat, size, land_permille)
+        .into_iter()
+        .enumerate()
+        .map(|(i, card)| match (E3B_LANDS.contains(&card), i % 3) {
+            (false, 0) => 59,
+            (false, 1) => 6,
+            _ => card,
+        })
+        .collect()
+}
+
 /// The seed of seat `seat`'s AI in game `game_seed`, apart from the game's
 /// stream: the old harness's formula (`mettle_sim::runner::policy_seed`, F1).
 pub fn policy_seed(game_seed: u64, seat: usize) -> u64 {
@@ -111,6 +153,63 @@ mod tests {
         assert!(spells.iter().all(|i| (6..44).contains(i)));
         // Both ends of the spell range come up: Test Wall and Parity Pact.
         assert!(spells.contains(&6) && spells.contains(&43));
+    }
+
+    #[test]
+    fn e3b_decks_draw_lands_and_spells_from_the_e3b_pool() {
+        let a = e3b_deck(3, 1, 400, 450);
+        assert_eq!(a, e3b_deck(3, 1, 400, 450));
+        assert_ne!(a, e3b_deck(3, 0, 400, 450));
+        assert_eq!(a.len(), 400);
+        assert!(a.iter().all(|i| *i < 59));
+        // Lands are the nine of the pool, and each of them comes up.
+        let lands: Vec<u32> = a
+            .iter()
+            .copied()
+            .filter(|i| E3B_LANDS.contains(i))
+            .collect();
+        assert!(E3B_LANDS.iter().all(|l| lands.contains(l)));
+        assert!(a.iter().any(|i| !E3B_LANDS.contains(i)));
+        // The first card follows the formula (the seed of seat 1).
+        let mut rng = GameRng::new(splitmix64(3 ^ 0xDE3B_0001));
+        let first = if rng.below(1000) < 450 {
+            E3B_LANDS[rng.index(9)]
+        } else {
+            e3b_spells()[rng.index(50)]
+        };
+        assert_eq!(Some(first), a.first().copied());
+        // The two ends: all lands, no lands.
+        assert!(
+            e3b_deck(3, 0, 40, 1000)
+                .iter()
+                .all(|i| E3B_LANDS.contains(i))
+        );
+        let spells = e3b_deck(3, 0, 800, 0);
+        assert!(
+            spells
+                .iter()
+                .all(|i| (6..59).contains(i) && !E3B_LANDS.contains(i))
+        );
+        // The ends of the spell range and the new cards come up: Test Wall,
+        // Test Split Second, Test Will, Test Signet.
+        assert!([6, 58, 44, 54].iter().all(|i| spells.contains(i)));
+        assert_eq!(e3b_spells().len(), 50);
+    }
+
+    #[test]
+    fn rod_decks_hold_the_rod_and_the_wall() {
+        let a = e3b_rod_deck(5, 0, 400, 400);
+        assert_eq!(a, e3b_rod_deck(5, 0, 400, 400));
+        assert_eq!(a.len(), 400);
+        assert!(a.iter().all(|i| *i < 60));
+        assert!(a.contains(&59) && a.contains(&6));
+        // Lands stay as `e3b_deck` drew them.
+        let plain = e3b_deck(5, 0, 400, 400);
+        for (x, y) in a.iter().zip(&plain) {
+            if E3B_LANDS.contains(y) {
+                assert_eq!(x, y);
+            }
+        }
     }
 
     #[test]
