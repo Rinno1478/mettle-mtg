@@ -312,7 +312,16 @@ pub fn e3() -> Vec<Config> {
     })
 }
 
-/// The rows of [`e2`] and [`e3`].
+/// The E3b gate: E2's 84 rows with E3b decks; seeds splitmix64(0x2026_E3B0 ^ i).
+/// The decks hold lands and the 50 other E3b cards ([`DeckKind::E3b`]), so
+/// the suite needs [`crate::cards::card_sets_e3b`]: 3,460 games.
+pub fn e3b() -> Vec<Config> {
+    spell_configs(e2_rows(), 0x2026_E3B0, |land_permille| DeckKind::E3b {
+        land_permille,
+    })
+}
+
+/// The rows of [`e2`], [`e3`] and [`e3b`].
 fn e2_rows() -> Vec<E2Row> {
     // (label, deck size, life, turn limit)
     const DECKS: [(&str, usize, i64, u32); 2] = [("c40", 40, 20, 200), ("x100", 100, 40, 500)];
@@ -397,7 +406,20 @@ pub fn e3_smoke() -> Vec<Config> {
     })
 }
 
-/// The rows of [`e2_smoke`] and [`e3_smoke`].
+/// GAMES games in each of E2-smoke's four rows, with E3b decks and seeds as
+/// [`e3b`]: `splitmix64(0x2026_E3B0 ^ i)`. Needs [`crate::cards::card_sets_e3b`].
+pub fn e3b_smoke() -> Vec<Config> {
+    const GAMES: u64 = 30;
+    let rows = e2_smoke_rows()
+        .into_iter()
+        .map(|r| E2Row { games: GAMES, ..r })
+        .collect();
+    spell_configs(rows, 0x2026_E3B0, |land_permille| DeckKind::E3b {
+        land_permille,
+    })
+}
+
+/// The rows of [`e2_smoke`], [`e3_smoke`] and [`e3b_smoke`].
 fn e2_smoke_rows() -> Vec<E2Row> {
     let random = |name: &str, players, deck_size, turns, land, pass, keep, concede| E2Row {
         name: name.to_owned(),
@@ -582,6 +604,46 @@ mod tests {
         let smoke = e3_smoke();
         assert_eq!(smoke.iter().map(|c| c.games).sum::<u64>(), 12);
         assert_e3_of(e2_smoke(), smoke);
+    }
+
+    /// `e3b` is `e2` with E3b decks of the same share of lands and the seeds
+    /// `splitmix64(0x2026_E3B0 ^ i)`; nothing else changes.
+    fn assert_e3b_of(e2: Vec<Config>, e3b: Vec<Config>) {
+        assert_eq!(e3b.len(), e2.len());
+        for (i, (old, new)) in e2.into_iter().zip(e3b).enumerate() {
+            let DeckKind::Spells { land_permille } = old.deck else {
+                panic!(
+                    "{}: an E2 row without spell decks: {:?}",
+                    old.name, old.deck
+                );
+            };
+            let want = Config {
+                seed: splitmix64(0x2026_E3B0 ^ i as u64),
+                deck: DeckKind::E3b { land_permille },
+                ..old
+            };
+            assert_eq!(new, want, "configuration {i}");
+        }
+    }
+
+    #[test]
+    fn e3b_has_the_e2_rows_with_e3b_decks() {
+        let configs = e3b();
+        assert_eq!(configs.len(), 84);
+        assert_eq!(configs.iter().map(|c| c.games).sum::<u64>(), 3_460);
+        assert!(
+            configs
+                .iter()
+                .all(|c| matches!(c.deck, DeckKind::E3b { .. }))
+        );
+        assert_e3b_of(e2(), configs);
+        let smoke = e3b_smoke();
+        assert_eq!(smoke.iter().map(|c| c.games).sum::<u64>(), 120);
+        let e2_rows = e2_smoke()
+            .into_iter()
+            .map(|c| Config { games: 30, ..c })
+            .collect();
+        assert_e3b_of(e2_rows, smoke);
     }
 
     #[test]

@@ -1,7 +1,7 @@
-use mettle_parity::cards::{card_sets, card_sets_e3};
+use mettle_parity::cards::{card_sets, card_sets_e3, card_sets_e3b};
 use mettle_parity::report::render_json;
 use mettle_parity::run::DeckKind;
-use mettle_parity::suite::{e1, e2, e2_smoke, e3_smoke, run_suite, select, smoke};
+use mettle_parity::suite::{e1, e2, e2_smoke, e3_smoke, e3b_smoke, run_suite, select, smoke};
 
 #[test]
 fn e1_has_the_planned_shape() {
@@ -88,6 +88,39 @@ fn e3_smoke_has_no_unexplained_divergence() {
     assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
     let tags = r.tags();
     for tag in ["ChooseCard", "Optional"] {
+        assert!(tags.contains_key(tag), "{tag}: {tags:?}");
+    }
+}
+
+#[test]
+fn e3b_smoke_has_no_unexplained_divergence() {
+    let cards = card_sets_e3b().unwrap_or_else(|e| panic!("{e}"));
+    let r = run_suite(&cards, &e3b_smoke(), Some(2));
+    assert_eq!(r.games.len(), 120);
+    let unexplained: Vec<String> = r
+        .games
+        .iter()
+        .filter_map(|g| {
+            let d = g.report.divergence.as_ref()?;
+            d.explained.is_none().then(|| {
+                format!(
+                    "{} game {}: {:?} at decision {}: old {} / new {}",
+                    g.config, g.index, d.kind, d.decision, d.old, d.new
+                )
+            })
+        })
+        .collect();
+    assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
+    // Activation and ability resolution are Priority decisions, which the tags
+    // do not tell apart; the snapshot tests pin them.
+    let tags = r.tags();
+    for tag in [
+        "ChooseCost",
+        "ChooseNumber",
+        "ChooseSymbolPay",
+        "Optional",
+        "ChooseCard",
+    ] {
         assert!(tags.contains_key(tag), "{tag}: {tags:?}");
     }
 }

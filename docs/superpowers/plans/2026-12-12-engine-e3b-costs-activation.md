@@ -1,8 +1,8 @@
 ---
 type: plan
-status: draft
+status: complete
 tags: [engine, fork]
-updated: 2026-12-12
+updated: 2026-12-15
 ---
 
 # エンジンのコアの作り直し E3b「コストと起動」 実装計画
@@ -1217,4 +1217,44 @@ git commit -m "mettle dev parity: the E3b gate (59 synthetic cards, costs and ac
 
 ## Execution notes
 
-実行が計画の文から離れた所。R の番号は実行中の裁定。（実行中に書く）
+実行が計画の文から離れた所。R の番号は実行中の裁定。
+
+- R1：Task 2 は、Task 4〜5 が唱えられるようになる前に、X、ハイブリッド、ファイレクシアのシンボルを下げた（lower）。その間、開いたシンボルは何も払わせない（`requirement(shape, 0, &[])`）。Task 9 まで、そういうカードを持つプールも照合の組もなかった。
+- R2：`e3b()` のプール全体（決めたことの2の DefId の順）は、Task 4 ではなく Task 8 で作った。`CardPool::from_inputs` は最初の拒否で止まり、15枚のうち11枚は Task 5〜8 で初めて lower できたため。Task 4〜7 は自分のカードを名前で `extra()` に足した。Task 8 からは `extra()` = `e3b()` + テスト専用のカード。
+- R3：Task 1 は 99.1 秒で目標に届いた。基準は 132.2 秒（E3a の二分探索。おそらく負荷の下）と 106.9 秒（2026-12-12、直す前）。外して測ると、`audit_view` なしで 21.2 秒、`audit_differential` だけなしで 40.2 秒。
+- R4：計画の `an_effect_payment_is_not_for_a_cast` は Test Life Toll を「Pay manually」で使うが、ライフだけのコストにはマナの段がない。テストは効果の支払いに Test Tax を、`for_cast == true` に Test Bolt の唱えを使う。
+- R5：`ManualPayTask` に、計画の構造体にない `except: Option<ObjectId>` を足した。古いエンジンの {T}＋マナの除外をまねる（コストに {T}/{Q} があるとき、その発生源をマナの源から外す）。Task 3 が `PINNED_MID_PAYMENT` をバージョン3に付け直し、Task 4 の4への上げが、このブランチの唯一のバージョン変更（決めたことの11）。
+- R6：J7 は、抜けた支払う人のライフ支払いは「何もしない」と言う。コードは、古いエンジンの `lose_life`（`in_game` を見ない）と同じく、抜けた人にライフを失わせ、照合は両方を比べる。J7 の言い方が誤りで、抜けたプレイヤーのライフは何にも影響しない（CR 800.4a）。
+- R7：Task 4〜8 は、ワークスペースが通るよう、新しい判断の種類に `mettle-parity/src/snapshot.rs` の最小の腕（`Other`）を足し、Task 9 が本物の写しに置き換えた。古いエンジンが続ける KD-2 型の巻き戻しが2つある。
+  - 投了のあと、Cost の段に選べるコストが残らない場合。古いエンジンはそこで `debug_assert`（kiln cast.rs:890）し、デバッグのビルドでパニックする。Task 9 の120種の探索では起きず、KD-2 は見分けない。起きたらゲートが報告する。
+  - 対象が自分自身だけの呪文の Targets の段（`cost_options` は `this = None` で対象を調べる。古い `slot_ok` と同じ）。KD-2 が説明する（Task 9 の探索で33件）。
+  - 呪文の能力のないカードのキッカー（キッカーつきの永続物）は「(plan E4)」で拒む。古いエンジンは対応している。
+- R8：X の値の Search/ChosenFrom の数は「a count that varies (plan E4)」で拒む。数は `u8` で、`Qty` にするのは大きな仕事であり、E3b のカードに使うものはない。
+- R9：到達できない防御の巻き戻しは Q54 の行にしない。Symbols の段に選択肢がない場合と、X/Symbols で `spell_shape` が `None` を返す場合。`max_x` と `shape_payable` がそこに選択肢を保証し、古いエンジンは選択肢ゼロで戻るか判断する。
+- R10：発動の時の制限、条件、別の領域、コストの軽減、コストの開いたシンボル、クリーチャーの {T} のあるマナ能力は「(plan E4)」で拒む。Task 8 より前は、ふつうでないマナ能力すべてを「(plan E3b)」で拒んでいたので、動いていたカードが止まることはない。古いエンジンは最初の4つを動かし、制限は無視した。
+- R11、速さ：2026-12-15 に、コントローラが決めたこと16の設定（`--suite e2 --only p3-x100-land400-pass300-keep700-concede0-random --threads 1`）を各 Task のバイナリで測った。T4 104.5 秒、T5 98.4 秒、T6 104.1 秒。最初の「T7 154.5 秒、T8 171.7 秒」は測り方のノイズで（機械が静かでなかった）、静かな機械では T7 は 100.4 秒。本当の退行は Task 8 で、すべての土地の {T} のマナ能力が、優先権の一覧のたびに戦場のマナの源を走査し、108〜113 秒にしていた。コミット 64ea875 が直した（平均 105.7 秒。同じ日の T6 は 105.1 秒。ノイズは約 ±5%）。照合の時間の約85%は E3b より古いコードで、ビューの監査が約70秒、`check_invariants` が約10秒、要約が約8秒。
+- R12：古いエンジンの判断の `source` は、自分のコストで自分を生け贄にした永続物（Test Petal の ChooseMana、Test Fetch の探索）を墓地まで追う。ID が領域をまたいで続くため（CR 400.7 に反する）。mettle-core の ID は古くなって消えたと見える。照合は古い側だけを写し、ChooseMana と ChooseCard で墓地の発生源を消えたとして扱う。KD にはしない。KD にすると Petal や Fetch の判断のたびに比べが終わるため。Q56 に書いた。
+
+計画の文からの、そのほかの違い：
+- `Refusal::NotYours` は既存の `Refusal::NotYourPermanent`（同じ CR 602.2）。古い `why_not` も両方に同じ理由を返す。
+- 分割の第二では、古い `why_not` と同じく、`SplitSecond` を `cast_refusals` の前に置く。
+- `up_to_zero_is_invalid` は `up_to_targets_lower_and_up_to_zero_is_invalid` になった。`lower_effect.rs` にはテストのモジュールがないので、下げるテストは `card/lower.rs` にある。
+- 「X 点のマナを加える」のために `Eff::AddManaX` を足した。古いエンジンの `dynamic_mana_bags` の写し。
+- `StackItemSnapshot.ability: bool` は、Interfaces に載せなかった公開のフィールド。
+- テスト専用のカードを足した。Test Hybrid Bolt、Test Mite、Test Burn（Task 2）、Test Rod（Task 7。`crates/mettle-parity/cards/rod.yaml` にも）、Test Triple（Task 8、Q53 用）。
+- mettle-parity に、KD-2 の台本のテスト用に `DeckKind::E3bRod`、`card_sets_e3b_with_rod()`、`e3b_rod_deck` を足した。どの組も使わない。
+- Task 9 は、Test Signet の入れ子の PayMana の支払う人が投了する場合を調べた。両方のエンジンが {W}{U} を抜けた人のプールに置いて同じように続ける。`the_payer_leaving_a_mana_abilitys_cost_is_no_difference` が固定する。
+- 実装者の2回の実行（Task 7 と 9）は、API の使用額の上限で止まり、再開した。
+- Task ごとの e3 照合（3,460 試合、8,164,813 判断、説明済み 12、説明のつかないもの 0）を 8693aed、5646d8b、3cfa1c0、f413a6d、d0c7018、98d2e4b、64ea875 で回した。E3a の判断の数は一度も変わっていない。98d2e4b の e2 は 3,460 試合、13,573,681 判断、説明済み 15、説明のつかないもの 0。
+
+Task 10 の変更：
+- 組は `suite::e3b()`（E2 の84行、3,460 試合、種 `splitmix64(0x2026_E3B0 ^ i)`）と `suite::e3b_smoke()`。計画の「各行3試合」では、ChooseCost が出なかった（3試合で0、10試合でも0、30試合で1回）。ChooseNumber、ChooseSymbolPay、Optional、ChooseCard は10試合までに出る。そのため `e3b_smoke` は E2-smoke の4行を各30試合（計120試合）にした。Activate と能力の解決は Priority の判断で、`tags()` は見分けないため、このテストでは別には数えず、Task 9 の写しのテストが固定する。
+- CLI は `--suite e3b` と `--suite e3b-smoke`（`card_sets_e3b()`）。
+
+ゲート（Task 10 Step 4。Windows、リリースのビルド、`--threads 16`。1つずつ回した）：
+- `--suite e3b`：3,460 試合、5,168,439 の判断、説明のつかないずれ 0（223.9 秒）。説明済みは 8 試合で、すべて KD-1。KD-2、KD-3、KD-4 は 0。
+- `--suite e3`：3,460 試合、8,164,813 の判断（E3a のときと同じ）、説明済み 12（KD-1 が 10、KD-2 が 1、KD-3 が 0、KD-4 が 1）、説明のつかないずれ 0（406.1 秒）。
+- `--suite e2`：3,460 試合、13,573,681 の判断（変わらない）、説明済み 15（すべて KD-1）、説明のつかないずれ 0（920.8 秒）。
+- `--suite e1`：3,740 試合、16,730,467 の判断（E3a の計画の数と同じ）、説明済み 8（すべて KD-1）、説明のつかないずれ 0（1,108.5 秒）。
+- 説明のつかないずれは出なかったので、コードの修正も known.rs への追加もなかった。
+- そのほかの確認：WSL の `cargo test --workspace` は通った。`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`mettle dev cr-check`（3,615 の引用がすべて正しい）、`tools/vault/check_links.py docs`（出力なし）も通った。

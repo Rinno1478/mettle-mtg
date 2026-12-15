@@ -2,7 +2,7 @@
 type: roadmap
 status: living
 tags: [roadmap]
-updated: 2026-12-11
+updated: 2026-12-15
 ---
 
 # Roadmap
@@ -45,7 +45,7 @@ M0 Groundwork ─► M1 Foundations & Data ─► M2 Core Game Loop ─► M3 Ca
 
 **2026-12-09: moved to Mettle** ([[ADR-0017 Project Name Mettle]]). The fork of Kiln continues as its own project in https://github.com/Rinno1478/mettle-mtg, renamed before engine plan E2.
 
-**Engine-core rewrite** ([[ADR-0016 New Engine Core (mettle-core)]], [[2026-12-09-engine-core-design]]): `mettle-core` is built beside the old engine and compared with it decision by decision (`mettle dev parity`, [[Testing Strategy]]). Plans E1 (the skeleton, lands-only games) and E2 (casting) are done. On 2026-12-11 plan E3a ([[2026-12-10-engine-e3a-definitions]]: card definitions and their execution, 44 synthetic cards) passed its gate: 3,460 games, 8,164,813 decisions, 0 unexplained divergences. Next is E3b (costs and activation).
+**Engine-core rewrite** ([[ADR-0016 New Engine Core (mettle-core)]], [[2026-12-09-engine-core-design]]): `mettle-core` is built beside the old engine and compared with it decision by decision (`mettle dev parity`, [[Testing Strategy]]). Plans E1 (the skeleton, lands-only games), E2 (casting), E3a and E3b are done. On 2026-12-11 plan E3a ([[2026-12-10-engine-e3a-definitions]]: card definitions and their execution, 44 synthetic cards) passed its gate: 3,460 games, 8,164,813 decisions, 0 unexplained divergences. On 2026-12-15 plan E3b ([[2026-12-12-engine-e3b-costs-activation]]: costs and activation, 59 synthetic cards) passed its gate: 3,460 games, 5,168,439 decisions, 0 unexplained divergences. Next is E4 (the remaining rules).
 
 ## GitHub mirroring (later)
 Each milestone becomes a GitHub milestone. Each `- [ ]` item becomes an issue labelled `area:<subsystem>`, `kind:<feature|research|test|docs>`, and `cr:<section>` where applicable.
