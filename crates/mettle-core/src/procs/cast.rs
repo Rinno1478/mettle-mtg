@@ -1620,7 +1620,7 @@ mod tests {
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
-    #[test] // J4, CR 107.3a, CR 107.3b
+    #[test] // J4, CR 107.3a
     fn fireball_with_no_spare_mana_asks_for_x_0() {
         let mut g = game_with("Test Fireball", &[MOUNTAIN]);
         choose(&mut g, "Cast Test Fireball");

@@ -51,7 +51,7 @@ pub(crate) enum Refusal {
     /// CR 602.5b: an ability that may be activated only once each turn has
     /// been this turn.
     OncePerTurn,
-    /// CR 602.5b: "activate only if [condition]" and the condition is false.
+    /// CR 602.1b: "activate only if [condition]" and the condition is false.
     ConditionFalse,
     /// CR 702.61a: a spell with split second is on the stack, so no spell is
     /// cast and no ability but a mana ability is activated.

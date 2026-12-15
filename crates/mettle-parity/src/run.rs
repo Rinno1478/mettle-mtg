@@ -126,6 +126,14 @@ impl Owner {
     }
 }
 
+/// Whether a label is an activated ability's ("Activate <name> ability <n>"),
+/// not a mana ability's ("Activate <name> for <mana>").
+fn is_ability_label(label: &str) -> bool {
+    label.rsplit_once(' ').is_some_and(|(head, n)| {
+        !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && head.ends_with(" ability")
+    })
+}
+
 /// The `old` and `new` texts of a panic: `panic in {owner}: {message}` on the
 /// side that panicked and `no panic` on the other; a panic in the harness
 /// itself is neither engine's, so both sides tell it.
@@ -186,7 +194,9 @@ pub struct GameReport {
     pub decisions: u64,
     pub turns: u32,
     pub tags: BTreeMap<String, u64>,
-    /// Activate actions taken (a Priority answer whose option is "Activate ...").
+    /// Activated (non-mana) abilities activated: a Priority answer whose
+    /// option is "Activate <name> ability <n>". Mana abilities, labelled
+    /// "Tap ..." or "Activate <name> for ...", are not counted.
     /// Not in the report's bytes; the e3b-smoke test reads it.
     #[serde(skip)]
     pub activations: u64,
@@ -517,7 +527,7 @@ fn lockstep(
             && decision
                 .labels
                 .get(option as usize)
-                .is_some_and(|l| l.starts_with("Activate "))
+                .is_some_and(|l| l.starts_with("Activate ") && is_ability_label(l))
         {
             report.activations += 1;
         }

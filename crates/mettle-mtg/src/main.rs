@@ -236,7 +236,8 @@ enum DevCmd {
 #[derive(Debug, Args)]
 struct ParityArgs {
     /// `e1` (3,740 lands-only games), `smoke`, `e2` (3,460 games with spells),
-    /// `e2-smoke`, `e3` (3,460 games with the 44 E3a cards) or `e3-smoke`, `e3b` (3,460 games with the 59 E3b cards) or `e3b-smoke`.
+    /// `e2-smoke`, `e3` (3,460 games with the 44 E3a cards), `e3-smoke`,
+    /// `e3b` (3,460 games with the 59 E3b cards) or `e3b-smoke`.
     #[arg(long, default_value = "e1")]
     suite: String,
     /// Worker threads (default: all cores).

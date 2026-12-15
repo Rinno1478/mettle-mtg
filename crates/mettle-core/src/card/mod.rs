@@ -267,7 +267,7 @@ pub struct ActivatedDef {
     pub(crate) sorcery: bool,
     /// "Activate only once each turn" (CR 602.5b).
     pub(crate) once_per_turn: bool,
-    /// "Activate only if [condition]" (CR 602.5b).
+    /// "Activate only if [condition]" (CR 602.1b).
     pub(crate) condition: Option<Cond>,
 }
 

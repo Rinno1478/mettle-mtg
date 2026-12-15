@@ -766,6 +766,25 @@ mod tests {
         }
     }
 
+    /// Test Rod is also in mettle-parity's `cards/rod.yaml` (plan E3b, task 9).
+    /// mettle-core can't depend on mettle-parity, so it reads the file and
+    /// pins the two copies equal.
+    #[test]
+    fn test_rod_matches_the_parity_copy() {
+        const PARITY: &str = include_str!("../../mettle-parity/cards/rod.yaml");
+        let tail = |s: &'static str| -> Vec<&'static str> {
+            let at = s
+                .find("- name: Test Rod")
+                .unwrap_or_else(|| panic!("no Test Rod"));
+            s[at..]
+                .lines()
+                .map(str::trim_end)
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+        assert_eq!(tail(PARITY), tail(TEST_ONLY_YAML));
+    }
+
     #[test]
     fn six_lands_in_order() {
         let pool = lands();

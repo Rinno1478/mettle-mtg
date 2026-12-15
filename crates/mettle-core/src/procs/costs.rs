@@ -21,8 +21,11 @@ impl Game {
             .state()
             .object(source)
             .map_or(DefId(0), GameObject::card);
-        // The spell ability's slot; an ability of a permanent comes with
-        // activation (plan E3b).
+        // The spell ability's slot, or `Printed(0)` for a permanent. An
+        // activation's cost judge reads this spell context, while the payment
+        // builds the ability's own (`procs/cast.rs`). No E3b cost quantity
+        // reads an ability-scoped store, so nothing differs; E4 gives this
+        // the ability's `AbilityRef` (Q55).
         let slot = self
             .chars(source)
             .and_then(|c| c.spell())
@@ -155,6 +158,7 @@ impl Game {
                 let n = self.quantity(ctx, q);
                 n <= 0 || self.life_of(payer) >= n
             }
+            // Q54 (i): the old `can_pay` checks only tapped or untapped.
             CostPart::Tap => on_battlefield(&source) && untapped(&source),
             CostPart::Untap => on_battlefield(&source) && !untapped(&source),
             CostPart::Sacrifice(set) => match set {
@@ -196,6 +200,9 @@ impl Game {
     /// J7, the old engine's effect `can_pay`: whether `payer` can pay the
     /// mana of `shape` (with the pool and the sources not kept for its {T}),
     /// and each other part on its own, in the context of the effect that asks.
+    /// Each life part is judged on its own (copied from the old `can_pay`),
+    /// while `shape_payable` sums them (CR 119.4); the two judges merge at the
+    /// switch (Q54 (i)).
     pub(crate) fn can_pay_in(&self, ctx: &EffectCtx, payer: PlayerId, shape: &CostShape) -> bool {
         let (req, _) = requirement(&shape.mana, ctx.x, &[]);
         // No mana to pay is always payable, so the sources are looked at only

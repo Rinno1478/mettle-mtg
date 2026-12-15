@@ -64,7 +64,7 @@ impl Game {
                 refusals.push(Refusal::NoLegalTarget { slot });
             }
         }
-        // CR 602.5b: "activate only if".
+        // CR 602.1b: "activate only if".
         if let Some(cond) = &def.condition
             && !self.condition(&EffectCtx::new(source, p, ability), cond)
         {
@@ -413,6 +413,31 @@ mod tests {
         assert_eq!(
             g.pending().map(|d| (d.kind.tag(), d.player)),
             Some(("Priority", P1))
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 800.4a, CR 602.2b
+    fn an_activation_whose_activator_conceded_leaves_nothing_on_the_stack() {
+        let mut g = main_phase_in(extra(), 3, vec![MURDER; 20]);
+        put(&mut g, extra_def("Test Rod"), P1, ZoneId::Battlefield);
+        put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        put(&mut g, WALL, P2, ZoneId::Battlefield);
+        choose(&mut g, "Activate Test Rod ability 1");
+        assert_eq!(
+            g.pending().map(|d| (d.kind.tag(), d.player)),
+            Some(("ChooseTarget", P1))
+        );
+        assert_eq!(g.state().stack().len(), 1);
+        assert!(g.concede(P1));
+        // The activation is gone with its activator, and the game goes on
+        // with the two players who remain.
+        assert!(g.state().stack().is_empty());
+        assert!(g.result().is_none());
+        assert!(!g.in_game(P1));
+        assert!(
+            g.pending()
+                .is_some_and(|d| d.player != P1 && g.in_game(d.player))
         );
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
