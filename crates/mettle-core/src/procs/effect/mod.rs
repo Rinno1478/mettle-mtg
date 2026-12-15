@@ -65,14 +65,14 @@ impl EffectTask {
 
     /// Pays `cost` for `who` before the frames already queued (the old
     /// engine's `push_costs`): the cost's frame goes on top. A mana ability
-    /// pushes its cost over its effect.
-    pub(crate) fn push_costs(&mut self, who: PlayerId, cost: &CostShape) {
+    /// pushes its cost over its effect; the frame takes the cost it is given.
+    pub(crate) fn push_costs(&mut self, who: PlayerId, cost: CostShape) {
         if cost.mana.is_empty() && cost.parts.is_empty() {
             return;
         }
         self.frames.push(Frame::Pay {
             who,
-            shape: Arc::new(cost.clone()),
+            shape: Arc::new(cost),
             next: 0,
         });
     }

@@ -59,7 +59,7 @@ impl Game {
         let mut ctx = EffectCtx::new(source, controller, ability);
         ctx.forced_mana = forced;
         let mut task = EffectTask::new(ctx);
-        task.push_costs(controller, &cost);
+        task.push_costs(controller, cost);
         self.push_task(Task::Effect(Box::new(task)));
     }
 }

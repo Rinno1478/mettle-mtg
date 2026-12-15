@@ -197,13 +197,19 @@ impl Game {
     /// mana of `shape` (with the pool and the sources not kept for its {T}),
     /// and each other part on its own, in the context of the effect that asks.
     pub(crate) fn can_pay_in(&self, ctx: &EffectCtx, payer: PlayerId, shape: &CostShape) -> bool {
-        let except = shape.taps_source().then_some(ctx.source);
         let (req, _) = requirement(&shape.mana, ctx.x, &[]);
-        payable(
-            &req,
-            &self.pool_of(payer),
-            &self.mana_sources_except(payer, except),
-        ) && self.can_pay_parts_in(ctx, payer, &shape.parts)
+        // No mana to pay is always payable, so the sources are looked at only
+        // for some mana, as the old engine's `can_pay` looks at them only for
+        // a mana part: a land's {T} is judged without a battlefield scan.
+        let mana = req.is_paid() || {
+            let except = shape.taps_source().then_some(ctx.source);
+            payable(
+                &req,
+                &self.pool_of(payer),
+                &self.mana_sources_except(payer, except),
+            )
+        };
+        mana && self.can_pay_parts_in(ctx, payer, &shape.parts)
     }
 
     /// J5: whether `payer` can pay `shape` for `source` with X = `x` and the

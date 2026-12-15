@@ -650,6 +650,20 @@ mod tests {
         assert!(!payable(&req("{C}{G}"), &floating, &[island(1)]));
     }
 
+    #[test] // CR 601.2h: `can_pay_in` looks at no source when no mana is due
+    fn no_mana_due_is_payable_with_any_supply() {
+        let none = requirement(&ManaShape::new(), 3, &[]).0;
+        assert!(none.is_paid());
+        let pool = ManaPool::default();
+        let lotus: Vec<ManaBag> = ManaType::ALL[..5].iter().map(|t| bag(*t, 3)).collect();
+        assert!(payable(&none, &pool, &[]));
+        assert!(payable(
+            &none,
+            &pool,
+            &[land(0, 1, ManaType::Green), src(1, 8, &lotus)]
+        ));
+    }
+
     #[test] // CR 601.2g, CR 601.2h
     fn multi_mana_sources() {
         let pool = ManaPool::default();
