@@ -5,7 +5,7 @@ use mettle_types::CardType;
 use smallvec::SmallVec;
 
 use crate::card::filter::{TargetKind, TargetSpec};
-use crate::card::{SpellDef, type_bit};
+use crate::card::type_bit;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::state::{StackItem, Target, ZoneId};
@@ -20,23 +20,23 @@ pub(crate) fn uses_slot(mask: u32, slot: usize) -> bool {
 }
 
 impl Game {
-    /// H13, CR 700.2a: the modes of `spell` that can be chosen, ascending.
+    /// H13, CR 700.2a: the modes of a spell or ability with these target
+    /// slots and per-mode slot masks that can be chosen, ascending.
     /// A mode is usable when each target slot it uses has a legal target
     /// for `you` (`casting` as in [`Game::legal_targets`]). Empty unless the
     /// spell is modal.
     pub(crate) fn usable_modes(
         &self,
-        spell: &SpellDef,
+        targets: &[TargetSpec],
+        mode_masks: &[u32],
         you: PlayerId,
         casting: Option<ObjectId>,
     ) -> Vec<u8> {
-        let has_target: SmallVec<[bool; 2]> = spell
-            .targets
+        let has_target: SmallVec<[bool; 2]> = targets
             .iter()
             .map(|spec| self.slot_ok(spec, you, casting))
             .collect();
-        spell
-            .mode_masks
+        mode_masks
             .iter()
             .enumerate()
             .filter(|&(_, &mask)| {
@@ -77,6 +77,7 @@ impl Game {
                 .stack()
                 .iter()
                 .rev()
+                .filter(|i| i.is_spell())
                 .map(StackItem::object)
                 .filter(|id| Some(*id) != casting)
                 .map(Target::Object)

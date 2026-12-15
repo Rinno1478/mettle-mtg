@@ -135,10 +135,8 @@ impl Game {
             // CR 702.33d: the spell whose effect this is was kicked.
             Cond::Kicked => self
                 .state()
-                .stack()
-                .iter()
-                .find(|i| i.object() == ctx.source)
-                .is_some_and(|i| i.cast().kicked()),
+                .stack_item(ctx.source)
+                .is_some_and(|i| i.is_spell() && i.cast().kicked()),
         }
     }
 

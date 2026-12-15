@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::decision::{Action, DecisionKind, ManaStep, PendingDecision};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
-use crate::state::{GameResult, StackItem, Step, Target, TurnState, ZoneId};
+use crate::state::{GameResult, StackItem, StackItemKind, Step, Target, TurnState, ZoneId};
 
 /// What anyone may know of a player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -182,12 +182,19 @@ impl<'g> PlayerView<'g> {
             .iter()
             .map(|item| StackItemSnapshot {
                 object: item.object(),
-                name: self
-                    .object(item.object())
-                    .map(|o| o.name.to_owned())
-                    .unwrap_or_default(),
+                name: match item.kind() {
+                    StackItemKind::Spell => self
+                        .object(item.object())
+                        .map(|o| o.name.to_owned())
+                        .unwrap_or_default(),
+                    // The source's name, even once the source is gone.
+                    StackItemKind::Ability { ability } => {
+                        game.pool().card_name(ability.card).to_owned()
+                    }
+                },
                 controller: item.controller(),
                 targets: item.cast().targets().to_vec(),
+                ability: !item.is_spell(),
             })
             .collect();
         let decision = self.pending().map(|d| DecisionSnapshot {
@@ -221,13 +228,16 @@ pub struct ObjectSnapshot {
     pub damage: u32,
 }
 
-/// A spell on the stack as a snapshot shows it.
+/// A spell or ability on the stack as a snapshot shows it; an ability is
+/// shown by its source (object and name).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StackItemSnapshot {
     pub object: ObjectId,
     pub name: String,
     pub controller: PlayerId,
     pub targets: Vec<Target>,
+    /// An activated ability rather than a spell.
+    pub ability: bool,
 }
 
 /// The pending decision's tag and option labels.

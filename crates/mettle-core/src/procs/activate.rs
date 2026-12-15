@@ -1,14 +1,16 @@
 //! Activated abilities that use the stack (CR 602): whether a player may
 //! activate one now (J10, the old engine's `can_activate`, `cast.rs:576`) and
-//! split second (J9, CR 702.61a). The activation procedure itself comes with
-//! plan E3b task 7.
+//! split second (J9, CR 702.61a), and the start of the activation procedure
+//! (J10, `begin_activate`): the ability goes on the stack at once and the
+//! casting procedure's stages choose and pay (CR 602.2a, CR 602.2b).
 
-use crate::card::{AbilityRef, Keywords};
+use crate::card::{AbilityRef, ActivatedDef, Keywords};
+use crate::engine::{CastStage, CastTask, Task};
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::effect::EffectCtx;
 use crate::procs::priority::Refusal;
-use crate::state::{GameObject, ZoneId};
+use crate::state::{GameObject, StackItem, ZoneId};
 
 impl Game {
     /// J10: why `p` may not activate `source`'s ability `ability` now, in
@@ -79,26 +81,63 @@ impl Game {
         }
     }
 
-    /// CR 702.61a: a spell with split second is on the stack.
+    /// CR 702.61a: a spell with split second is on the stack. Only spells
+    /// count (J9): an ability's item names its source, which may have the
+    /// keyword itself.
     pub(crate) fn split_second_on_stack(&self) -> bool {
-        self.state().stack().iter().any(|item| {
-            self.chars(item.object())
-                .is_some_and(|c| c.keywords().has(Keywords::SPLIT_SECOND))
-        })
+        self.state()
+            .stack()
+            .iter()
+            .filter(|i| i.is_spell())
+            .any(|item| {
+                self.chars(item.object())
+                    .is_some_and(|c| c.keywords().has(Keywords::SPLIT_SECOND))
+            })
+    }
+
+    /// The activated ability `ability` names, from the pool: it is there
+    /// whether or not its source still is.
+    pub(crate) fn activated_def(&self, ability: AbilityRef) -> Option<&ActivatedDef> {
+        self.pool()
+            .get(ability.card)
+            .faces()
+            .get(usize::from(ability.face))?
+            .activated
+            .iter()
+            .find(|a| a.slot == ability.slot)
+    }
+
+    /// J10, CR 602.2a: `p` activates `ability` of `source`: priority stays
+    /// with them (CR 117.3c), the ability goes on top of the stack at once
+    /// and the stages of the casting procedure begin; the cost and kicker
+    /// stages are skipped (CR 602.2b).
+    pub(crate) fn begin_activate(&mut self, p: PlayerId, source: ObjectId, ability: AbilityRef) {
+        debug_assert!(self.activated_def(ability).is_some(), "an offered ability");
+        self.state_mut().turn_mut().set_priority(Some(p));
+        let from = self.state().zone_of(source).unwrap_or(ZoneId::Battlefield);
+        self.state_mut()
+            .push_ability_item(StackItem::new_ability(source, p, ability, from));
+        self.push_task(Task::Cast(CastTask {
+            spell: source,
+            caster: p,
+            stage: CastStage::Modes,
+        }));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::card::AbilityRef;
     use crate::card::AbilitySlot;
     use crate::decision::Action;
+    use crate::events::Event;
     use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId};
     use crate::procs::priority::Refusal;
-    use crate::state::{Step, ZoneId};
+    use crate::state::{GameObject, StackItem, StackItemKind, Step, ZoneId};
     use crate::testing::{
-        BOLT, MOUNTAIN, MURDER, PLAINS, RENEWAL, cast, extra, extra_def, main_phase_in, pass_until,
-        pass_until_resolved, put, zone_names,
+        BOLT, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, cast, choose, extra, extra_def,
+        main_phase_in, pass_until, pass_until_resolved, put, stack_library, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -115,6 +154,20 @@ mod tests {
             source,
             ability: c.ability(AbilitySlot::Printed(i)),
         }
+    }
+
+    fn ability_ref(g: &Game, source: ObjectId, i: u16) -> AbilityRef {
+        match activate(g, source, i) {
+            Action::Activate { ability, .. } => ability,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn position(g: &Game, f: impl Fn(&Event) -> bool) -> usize {
+        g.events()
+            .iter()
+            .position(f)
+            .unwrap_or_else(|| panic!("no such event in {:?}", g.events()))
     }
 
     /// A game in P1's main phase with a Test Totem and `n` Mountains.
@@ -230,6 +283,200 @@ mod tests {
             g.option_labels()
                 .contains(&"Activate Test Totem ability 2".to_owned())
         );
+    }
+
+    #[test] // CR 602.2a, CR 602.2b, CR 608.2n, CR 117.3c
+    fn totem_draws_through_the_stack() {
+        let (mut g, totem) = with_totem(2);
+        let hand = g.state().zone(ZoneId::Hand(P1)).len();
+        let ability = ability_ref(&g, totem, 0);
+        choose(&mut g, "Activate Test Totem ability 1");
+        // The cost {2}, then it is activated.
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("PayMana"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        assert!(g.events().contains(&Event::AbilityActivated {
+            player: P1,
+            source: totem,
+            ability,
+        }));
+        let stack = g.state().stack();
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack[0].kind(), StackItemKind::Ability { ability });
+        assert_eq!((stack[0].object(), stack[0].controller()), (totem, P1));
+        // CR 113.7a: no object in the stack zone.
+        assert!(g.state().zone(ZoneId::Stack).is_empty());
+        assert_eq!(
+            g.pending().map(|d| (d.kind.tag(), d.player)),
+            Some(("Priority", P1))
+        );
+        pass_until_resolved(&mut g);
+        assert_eq!(g.state().zone(ZoneId::Hand(P1)).len(), hand + 1);
+        assert!(g.state().stack().is_empty());
+        assert_eq!(g.state().zone_of(totem), Some(ZoneId::Battlefield));
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::Resolved { object, .. } if *object == totem))
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 113.7a, CR 701.21a, CR 119.4, CR 701.23a
+    fn fetch_resolves_after_sacrificing_itself() {
+        let mut g = game();
+        let fetch = put(&mut g, extra_def("Test Fetch"), P1, ZoneId::Battlefield);
+        stack_library(&mut g, P1, &["Test Forest"]);
+        choose(&mut g, "Activate Test Fetch ability 1");
+        let tapped = position(
+            &g,
+            |e| matches!(e, Event::Tapped { object } if *object == fetch),
+        );
+        let life = position(&g, |e| {
+            matches!(
+                e,
+                Event::LifeLost {
+                    player: P1,
+                    amount: 1
+                }
+            )
+        });
+        let sacrificed = position(
+            &g,
+            |e| matches!(e, Event::Sacrificed { object } if *object == fetch),
+        );
+        assert!(tapped < life && life < sacrificed);
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Fetch"]);
+        // The ability stays on the stack, its source gone.
+        assert_eq!(g.state().stack().len(), 1);
+        assert_eq!(g.state().object(fetch).map(GameObject::card), None);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        pass_until(&mut g, |g| {
+            g.pending().is_some_and(|d| d.kind.tag() == "ChooseCard")
+        });
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        choose(&mut g, "Find Test Forest");
+        assert!(zone_names(&g, ZoneId::Battlefield).contains(&"Test Forest".to_owned()));
+        assert!(g.state().stack().is_empty());
+        let found = position(&g, |e| {
+            matches!(
+                e,
+                Event::Searched {
+                    player: P1,
+                    found: 1
+                }
+            )
+        });
+        let shuffled = position(&g, |e| matches!(e, Event::Shuffled { player: P1 }));
+        assert!(found < shuffled);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 800.4a
+    fn an_activators_abilities_leave_the_stack_with_them() {
+        let mut g = main_phase_in(extra(), 3, vec![MURDER; 20]);
+        let theirs = put(&mut g, extra_def("Test Totem"), P2, ZoneId::Battlefield);
+        put(&mut g, RENEWAL, P1, ZoneId::Stack);
+        let ability = ability_ref(&g, theirs, 1);
+        g.state_mut().push_ability_item(StackItem::new_ability(
+            theirs,
+            P2,
+            ability,
+            ZoneId::Battlefield,
+        ));
+        assert_eq!(g.state().stack().len(), 2);
+        assert!(g.concede(P2));
+        let stack = g.state().stack();
+        assert_eq!(stack.len(), 1);
+        assert!(stack[0].is_spell() && stack[0].controller() == P1);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // KD-2, CR 733.1, CR 800.4a
+    fn an_activation_whose_target_left_is_rewound() {
+        let mut g = main_phase_in(extra(), 3, vec![MURDER; 20]);
+        let rod = put(&mut g, extra_def("Test Rod"), P1, ZoneId::Battlefield);
+        let mountain = put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        put(&mut g, WALL, P2, ZoneId::Battlefield);
+        choose(&mut g, "Activate Test Rod ability 1");
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("ChooseTarget"));
+        assert_eq!(g.state().stack().len(), 1);
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        assert!(g.concede(P2));
+        assert!(g.state().stack().is_empty());
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::CastRewound { player: P1, object } if *object == rod))
+        );
+        assert!(g.state().object(rod).is_some_and(|o| !o.tapped()));
+        assert!(g.state().object(mountain).is_some_and(|o| !o.tapped()));
+        assert_eq!(
+            g.pending().map(|d| (d.kind.tag(), d.player)),
+            Some(("Priority", P1))
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 602.2b, CR 601.2c, CR 601.2h
+    fn every_activation_decision_can_be_asked_again() {
+        let mut g = game();
+        put(&mut g, extra_def("Test Rod"), P1, ZoneId::Battlefield);
+        put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        put(&mut g, WALL, P2, ZoneId::Battlefield);
+        choose(&mut g, "Activate Test Rod ability 1");
+        for tag in ["ChooseTarget", "PayMana", "Priority"] {
+            assert_eq!(g.pending().map(|d| d.kind.tag()), Some(tag));
+            g.check_rerun().unwrap_or_else(|e| panic!("{tag}: {e}"));
+            g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        }
+        // The ability is on the stack: both pass and it resolves.
+        pass_until_resolved(&mut g);
+        assert_eq!(
+            g.state()
+                .zone(ZoneId::Battlefield)
+                .iter()
+                .filter_map(|id| g.state().object(*id))
+                .map(GameObject::damage)
+                .max(),
+            Some(1)
+        );
+    }
+
+    #[test] // CR 702.61a, J9: only spells count
+    fn an_abilitys_source_with_split_second_does_not_lock_the_stack() {
+        let (mut g, totem) = with_totem(0);
+        let source = put(
+            &mut g,
+            extra_def("Test Split Second"),
+            P1,
+            ZoneId::Battlefield,
+        );
+        let ability = ability_ref(&g, totem, 1);
+        g.state_mut().push_ability_item(StackItem::new_ability(
+            source,
+            P1,
+            ability,
+            ZoneId::Battlefield,
+        ));
+        assert!(!g.split_second_on_stack());
+    }
+
+    #[test] // H14, CR 115.1: an ability is no spell
+    fn an_ability_on_the_stack_is_not_a_spell_to_target() {
+        use crate::card::filter::{Filter, TargetKind, TargetSpec};
+        let (mut g, totem) = with_totem(0);
+        let ability = ability_ref(&g, totem, 1);
+        g.state_mut().push_ability_item(StackItem::new_ability(
+            totem,
+            P1,
+            ability,
+            ZoneId::Battlefield,
+        ));
+        let spec = TargetSpec {
+            kind: TargetKind::Spell(Filter::default()),
+            up_to: None,
+        };
+        assert!(g.legal_targets(&spec, P1, None).is_empty());
     }
 
     #[test] // CR 602.2

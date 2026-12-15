@@ -5,13 +5,14 @@
 
 use smallvec::SmallVec;
 
+use crate::card::AbilityRef;
 use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::ObjectId;
 use crate::procs::MoveRequest;
 use crate::procs::effect::{EffectCtx, EffectTask};
-use crate::state::{GameObject, Target, ZoneId};
+use crate::state::{GameObject, StackItem, StackItemKind, Target, ZoneId};
 
 impl Game {
     /// G5, H1: the top item of the stack resolves (CR 608).
@@ -21,6 +22,9 @@ impl Game {
         let Some(item) = self.state().stack_top().cloned() else {
             return;
         };
+        if let StackItemKind::Ability { ability } = item.kind() {
+            return self.resolve_ability(&item, ability);
+        }
         let spell = item.object();
         let you = item.controller();
         // An item goes with its object (Q50), so the object is there. If a
@@ -76,6 +80,54 @@ impl Game {
             ctx.modes = item.cast().modes().iter().copied().collect();
             self.push_task(Task::Effect(Box::new(EffectTask::new(ctx))));
         }
+    }
+
+    /// J11, CR 608.2: an activated ability resolves, whether or not its
+    /// source is still there (CR 113.7a). Its targets are checked again
+    /// against the ability's own slots (CR 608.2b): with every one illegal it
+    /// does not resolve and is removed at once; otherwise its effect runs and
+    /// the ability ceases to exist last (CR 608.2n).
+    fn resolve_ability(&mut self, item: &StackItem, ability: AbilityRef) {
+        let (source, you) = (item.object(), item.controller());
+        let legal: SmallVec<[(u8, Target); 2]> = {
+            let def = self.activated_def(ability);
+            item.cast()
+                .targets()
+                .iter()
+                .zip(item.cast().slots())
+                .filter(|&(&t, &slot)| {
+                    def.and_then(|d| d.targets.get(usize::from(slot)))
+                        .is_some_and(|spec| self.target_ok(spec, t, you))
+                })
+                .map(|(&t, &slot)| (slot, t))
+                .collect()
+        };
+        if !item.cast().targets().is_empty() && legal.is_empty() {
+            // CR 608.2b
+            self.log(Event::DidNotResolve {
+                object: source,
+                card: ability.card,
+            });
+            self.finish_ability(source, ability);
+            return;
+        }
+        self.log(Event::Resolved {
+            object: source,
+            card: ability.card,
+        });
+        self.push_task(Task::FinishAbility { source, ability });
+        let mut ctx = EffectCtx::new(source, you, ability);
+        ctx.targets = legal;
+        // CR 107.3a, CR 700.2a: what was announced as it was activated.
+        ctx.x = item.cast().x();
+        ctx.modes = item.cast().modes().iter().copied().collect();
+        self.push_task(Task::Effect(Box::new(EffectTask::new(ctx))));
+    }
+
+    /// CR 608.2n: an ability leaves the stack and ceases to exist: the
+    /// topmost item of the source for this ability.
+    pub(crate) fn finish_ability(&mut self, source: ObjectId, ability: AbilityRef) {
+        self.state_mut().remove_ability_item(source, ability);
     }
 
     /// CR 608.2n: the last part of an instant or sorcery's resolution: it

@@ -499,6 +499,15 @@ const TEST_ONLY_YAML: &str = r#"
             who: you
             action: { pay: { who: you, cost: [{ tap_untapped: { what: { types: [creature] }, count: 1 } }] } }
             then: { draw: { who: you, amount: 1 } }
+
+- name: Test Rod
+  cost: "{1}"
+  types: Artifact
+  abilities:
+    - activated:
+        cost: [{ mana: "{1}" }, tap]
+        targets: [{ what: { object: { types: [creature] } } }]
+        effect: { deal_damage: { to: { target: 0 }, amount: 1 } }
 "#;
 
 /// Cards of the synthetic YAML that plan E3b's tasks have made lowerable so

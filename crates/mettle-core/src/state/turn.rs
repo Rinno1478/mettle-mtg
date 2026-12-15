@@ -115,13 +115,6 @@ impl TurnState {
     }
 
     /// CR 602.5b: `source`'s ability `slot` has been activated this turn.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by plan E3b task 7: the activation procedure records the activation"
-        )
-    )]
     pub(crate) fn mark_activated(&mut self, source: ObjectId, slot: AbilitySlot) {
         if !self.activated_this_turn(source, slot) {
             self.activated.push((source, slot));

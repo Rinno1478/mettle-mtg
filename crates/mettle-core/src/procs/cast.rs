@@ -7,6 +7,7 @@
 use mettle_types::CardType;
 
 use crate::card::effect::{Eff, Qty};
+use crate::card::filter::TargetSpec;
 use crate::cost::{
     CostPart, CostReq, CostShape, ManaShape, SymbolPay, enumerate_plans, requirement,
     symbol_options,
@@ -17,11 +18,19 @@ use crate::engine::{CastStage, CastTask, ManualPayTask, Task};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
-use crate::procs::effect::EffectTask;
+use crate::procs::effect::{EffectCtx, EffectTask};
 use crate::procs::priority::Refusal;
 use crate::procs::targets::uses_slot;
 use crate::procs::{MoveCause, MoveRequest};
-use crate::state::{GameObject, Target, ZoneId};
+use crate::state::{GameObject, StackItem, StackItemKind, Target, ZoneId};
+
+/// What the target and mode stages read of a spell ability or an activated
+/// ability.
+struct Casting<'g> {
+    targets: &'g [TargetSpec],
+    effect: &'g Eff,
+    mode_masks: &'g [u32],
+}
 
 impl Game {
     /// G2: why `p` may not cast `card` with face `face` up now.
@@ -64,7 +73,11 @@ impl Game {
             if let Eff::Modal { min, .. } = spell.effect {
                 // H13, CR 700.2a: enough usable modes; the slots count only
                 // through the modes that use them (CR 601.2c).
-                if self.usable_modes(spell, p, None).len() < usize::from(min) {
+                if self
+                    .usable_modes(&spell.targets, &spell.mode_masks, p, None)
+                    .len()
+                    < usize::from(min)
+                {
                     refusals.push(Refusal::NotEnoughModes);
                 }
             } else {
@@ -109,19 +122,19 @@ impl Game {
     /// running it again (after a concession) asks the same decision.
     pub(crate) fn cast_step(&mut self, t: CastTask) {
         // The spell left the stack: its caster left the game (CR 800.4a).
-        let Some(item) = self.state().stack().iter().find(|i| i.object() == t.spell) else {
+        let Some(item) = self.state().stack_item(t.spell) else {
             return;
         };
         match t.stage {
             // H13, CR 601.2b, CR 700.2a: one mode per decision, asked again
             // after each.
             CastStage::Modes => {
-                let spell = self.chars(t.spell).and_then(|c| c.spell());
-                let modal = spell.and_then(|s| match s.effect {
-                    Eff::Modal { min, max, .. } => Some((min, max, s)),
+                let casting = self.casting(item);
+                let modal = casting.as_ref().and_then(|c| match c.effect {
+                    Eff::Modal { min, max, .. } => Some((*min, *max)),
                     _ => None,
                 });
-                let Some((min, max, spell)) = modal else {
+                let Some((min, max)) = modal else {
                     return self.push_task(Task::Cast(CastTask {
                         stage: self.after_modes(t),
                         ..t
@@ -135,7 +148,9 @@ impl Game {
                     modes.push(None);
                 }
                 if chosen.len() < usize::from(max) {
-                    let usable = self.usable_modes(spell, t.caster, Some(t.spell));
+                    let usable = casting.as_ref().map_or_else(Vec::new, |c| {
+                        self.usable_modes(c.targets, c.mode_masks, t.caster, Some(t.spell))
+                    });
                     modes.extend(usable.into_iter().filter(|m| !chosen.contains(m)).map(Some));
                 }
                 if modes.is_empty() {
@@ -223,9 +238,7 @@ impl Game {
             // J4, CR 107.3a: X, in the mana cost or an additional cost ("pay
             // X life"), is announced; with no X, nothing is asked.
             CastStage::X => {
-                let Some(shape) =
-                    self.spell_shape(t.spell, item.cast().cost(), item.cast().kicked())
-                else {
+                let Some(shape) = self.total_shape(item) else {
                     return self.rewind_cast(t.spell, t.caster);
                 };
                 if !shape.has_x() {
@@ -251,9 +264,9 @@ impl Game {
             // paid a way that leaves the whole cost payable; asked only with
             // a choice.
             CastStage::Symbols => {
-                let (cost, kicked, x) = (item.cast().cost(), item.cast().kicked(), item.cast().x());
+                let x = item.cast().x();
                 let pays = item.cast().pays();
-                let Some(shape) = self.spell_shape(t.spell, cost, kicked) else {
+                let Some(shape) = self.total_shape(item) else {
                     return self.rewind_cast(t.spell, t.caster);
                 };
                 let Some(symbol) = shape.open_symbols().nth(pays.len()) else {
@@ -294,7 +307,7 @@ impl Game {
             }
             CastStage::Targets { slot } => {
                 let modes = item.cast().modes();
-                let spec = self.chars(t.spell).and_then(|c| c.spell()).and_then(|s| {
+                let spec = self.casting(item).and_then(|s| {
                     let spec = s.targets.get(usize::from(slot))?;
                     // CR 601.2c: a modal spell requires only the targets of
                     // its chosen modes (H13).
@@ -370,7 +383,7 @@ impl Game {
                 // cost to pay can't be cast (CR 118.6): castability refuses
                 // it, so this is out of reach; the cast is reversed all the
                 // same.
-                let Some(req) = self.mana_cost(t.spell) else {
+                let Some((req, except)) = self.mana_cost(t.spell) else {
                     return self.rewind_cast(t.spell, t.caster);
                 };
                 if req.is_paid() {
@@ -380,7 +393,9 @@ impl Game {
                     }));
                 }
                 let pool = self.pool_of(t.caster);
-                let plans = enumerate_plans(&req, &pool, &self.mana_sources(t.caster));
+                // The source's own {T} or {Q} keeps it from paying (J7).
+                let plans =
+                    enumerate_plans(&req, &pool, &self.mana_sources_except(t.caster, except));
                 self.decide(
                     t.caster,
                     DecisionKind::PayMana {
@@ -395,9 +410,17 @@ impl Game {
             // Phyrexian life, part by part in the effect's payment frames
             // (decided 5); what asks goes under `Done`, which comes after.
             CastStage::PayOther => {
-                let (cost, kicked, x) = (item.cast().cost(), item.cast().kicked(), item.cast().x());
+                let x = item.cast().x();
                 let pays = item.cast().pays();
-                let Some(shape) = self.spell_shape(t.spell, cost, kicked) else {
+                let ctx = match item.kind() {
+                    StackItemKind::Spell => self.cost_ctx(t.caster, t.spell, x),
+                    StackItemKind::Ability { ability } => {
+                        let mut ctx = EffectCtx::new(t.spell, t.caster, ability);
+                        ctx.x = x;
+                        ctx
+                    }
+                };
+                let Some(shape) = self.total_shape(item) else {
                     return self.push_task(Task::Cast(CastTask {
                         stage: CastStage::Done,
                         ..t
@@ -413,7 +436,6 @@ impl Game {
                     ..t
                 }));
                 if !parts.is_empty() {
-                    let ctx = self.cost_ctx(t.caster, t.spell, x);
                     let rest = CostShape {
                         mana: ManaShape::new(),
                         parts,
@@ -423,17 +445,35 @@ impl Game {
                     ))));
                 }
             }
-            CastStage::Done => {
-                // CR 601.2i: the spell becomes cast.
-                let card = self.state().object(t.spell).map(GameObject::card);
-                if let Some(card) = card {
-                    self.log(Event::SpellCast {
+            CastStage::Done => match item.kind() {
+                StackItemKind::Spell => {
+                    // CR 601.2i: the spell becomes cast.
+                    let card = self.state().object(t.spell).map(GameObject::card);
+                    if let Some(card) = card {
+                        self.log(Event::SpellCast {
+                            player: t.caster,
+                            object: t.spell,
+                            card,
+                        });
+                    }
+                }
+                // CR 602.2b (applying CR 601.2i): the ability becomes
+                // activated. The source may be gone (it paid itself, CR
+                // 113.7a), so only the ability is read. The once-a-turn
+                // record is made here, as in the old engine (J1).
+                StackItemKind::Ability { ability } => {
+                    if self.activated_def(ability).is_some_and(|d| d.once_per_turn) {
+                        self.state_mut()
+                            .turn_mut()
+                            .mark_activated(t.spell, ability.slot);
+                    }
+                    self.log(Event::AbilityActivated {
                         player: t.caster,
-                        object: t.spell,
-                        card,
+                        source: t.spell,
+                        ability,
                     });
                 }
-            }
+            },
         }
     }
 
@@ -514,7 +554,7 @@ impl Game {
                 }));
                 // The plans were made from this spell's total mana cost,
                 // which "Pay manually" pays by hand.
-                let Some(remaining) = self.mana_cost(t.spell) else {
+                let Some((remaining, except)) = self.mana_cost(t.spell) else {
                     return self.rewind_cast(t.spell, t.caster);
                 };
                 let pay = ManualPayTask {
@@ -522,7 +562,7 @@ impl Game {
                     payer: t.caster,
                     remaining,
                     for_cast: true,
-                    except: None,
+                    except,
                 };
                 self.pay_mana_answer(&plans, option, pay);
             }
@@ -606,17 +646,23 @@ impl Game {
     /// and the procedure ends. Mana already spent stays spent (it is paid in
     /// the last stage, so only a manual payment under way has spent any).
     fn rewind_cast(&mut self, spell: ObjectId, caster: PlayerId) {
-        // The spell left the stack: its caster left the game (CR 800.4a).
-        let Some(from) = self
+        // The item left the stack: its caster left the game (CR 800.4a).
+        let Some((kind, from)) = self
             .state()
-            .stack()
-            .iter()
-            .find(|i| i.object() == spell)
-            .map(|i| i.cast().from())
+            .stack_item(spell)
+            .map(|i| (i.kind(), i.cast().from()))
         else {
             return;
         };
-        self.move_object(MoveRequest::new(spell, from));
+        match kind {
+            StackItemKind::Spell => {
+                self.move_object(MoveRequest::new(spell, from));
+            }
+            // An ability only ceases to exist; its costs paid stay paid (J11).
+            StackItemKind::Ability { ability } => {
+                self.state_mut().remove_ability_item(spell, ability);
+            }
+        }
         self.log(Event::CastRewound {
             player: caster,
             object: spell,
@@ -626,26 +672,64 @@ impl Game {
     /// The mana still to pay of `spell`'s total cost (CR 601.2f): the mana
     /// of the cost chosen, the additional costs and the kicker, with X and the
     /// symbols as announced; `None` when it has no such cost (CR 118.6).
-    fn mana_cost(&self, spell: ObjectId) -> Option<CostReq> {
-        let cast = self
-            .state()
-            .stack()
-            .iter()
-            .find(|i| i.object() == spell)?
-            .cast();
-        let shape = self.spell_shape(spell, cast.cost(), cast.kicked())?;
-        Some(requirement(&shape.mana, cast.x(), cast.pays()).0)
+    fn mana_cost(&self, spell: ObjectId) -> Option<(CostReq, Option<ObjectId>)> {
+        let item = self.state().stack_item(spell)?;
+        let shape = self.total_shape(item)?;
+        // The source whose own {T} or {Q} is in the cost can't pay for it.
+        let except = shape.taps_source().then_some(spell);
+        let cast = item.cast();
+        Some((requirement(&shape.mana, cast.x(), cast.pays()).0, except))
+    }
+
+    /// The total cost of the item being cast or activated (J6): a spell's
+    /// chosen cost with its additions, or an ability's activation cost.
+    fn total_shape(&self, item: &StackItem) -> Option<CostShape> {
+        match item.kind() {
+            StackItemKind::Spell => {
+                self.spell_shape(item.object(), item.cast().cost(), item.cast().kicked())
+            }
+            StackItemKind::Ability { ability } => self.ability_shape(ability),
+        }
+    }
+
+    /// The targets, effect and mode masks of the spell ability or activated
+    /// ability the item is: what the target and mode stages ask about.
+    fn casting(&self, item: &StackItem) -> Option<Casting<'_>> {
+        match item.kind() {
+            StackItemKind::Spell => {
+                let s = self.chars(item.object())?.spell()?;
+                Some(Casting {
+                    targets: &s.targets,
+                    effect: &s.effect,
+                    mode_masks: &s.mode_masks,
+                })
+            }
+            StackItemKind::Ability { ability } => {
+                let a = self.activated_def(ability)?;
+                Some(Casting {
+                    targets: &a.targets,
+                    effect: &a.effect,
+                    mode_masks: &a.mode_masks,
+                })
+            }
+        }
     }
 
     /// The stage after the modes (CR 601.2b): the cost choice of a spell
-    /// (J1). A triggered ability, which has no costs, would go to its targets
-    /// (CR 603.3c; plan E4); all of the exits of the modes come here.
+    /// (J1); an activated ability has no cost or kicker to choose and goes to
+    /// X (CR 602.2b). A triggered ability, which has no costs, would go to
+    /// its targets (CR 603.3c; plan E4); all of the exits of the modes come
+    /// here.
     fn after_modes(&self, t: CastTask) -> CastStage {
+        let item = self.state().stack_item(t.spell);
         debug_assert!(
-            self.state().stack().iter().any(|i| i.object() == t.spell),
+            item.is_some(),
             "the cast's spell is on the stack, or its caster left"
         );
-        CastStage::Cost
+        match item.map(StackItem::kind) {
+            Some(StackItemKind::Ability { .. }) => CastStage::X,
+            _ => CastStage::Cost,
+        }
     }
 }
 

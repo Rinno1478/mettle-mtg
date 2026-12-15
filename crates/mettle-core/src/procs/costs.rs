@@ -107,14 +107,7 @@ impl Game {
     /// only. `None` for an ability that isn't an activated ability of its
     /// face.
     pub(crate) fn ability_shape(&self, ability: AbilityRef) -> Option<CostShape> {
-        self.pool()
-            .get(ability.card)
-            .faces()
-            .get(usize::from(ability.face))?
-            .activated
-            .iter()
-            .find(|a| a.slot == ability.slot)
-            .map(|a| a.cost.clone())
+        self.activated_def(ability).map(|a| a.cost.clone())
     }
 
     /// J7: whether `payer` can pay each of `parts` for `source` with X = `x`;

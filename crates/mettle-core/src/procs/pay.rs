@@ -18,6 +18,7 @@ impl Game {
     /// G4: `p`'s untapped permanents with {T}-only mana abilities, battlefield order.
     /// Each ability is named by its [`crate::AbilityRef`], in definition
     /// order; the key is (card definition, damage) (decision 11).
+    #[cfg(test)]
     pub(crate) fn mana_sources(&self, p: PlayerId) -> Vec<Source> {
         self.mana_sources_except(p, None)
     }

@@ -6,6 +6,7 @@
 use mettle_types::CrRef;
 use smallvec::SmallVec;
 
+use crate::card::AbilityRef;
 use crate::cost::CostReq;
 use crate::decision::{DecisionKind, PendingDecision};
 use crate::events::Event;
@@ -71,6 +72,12 @@ pub(crate) enum Task {
     /// records nothing.
     #[cfg(test)]
     TestLogThenAsk,
+    /// CR 608.2n: once its effect is done, the ability ceases to exist: the
+    /// topmost stack item of `source` for `ability` is removed (J11).
+    FinishAbility {
+        source: ObjectId,
+        ability: AbilityRef,
+    },
 }
 
 /// `caster` is casting `spell` (already on the stack, CR 601.2a); `stage` is
@@ -153,6 +160,7 @@ impl Game {
                 Task::Resolve => self.resolve_top(),
                 Task::Effect(t) => self.effect_step(t),
                 Task::FinishSpell { spell } => self.finish_spell(spell),
+                Task::FinishAbility { source, ability } => self.finish_ability(source, ability),
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
                 #[cfg(test)]
@@ -187,7 +195,8 @@ impl Game {
             | Task::EndStep
             | Task::Sba
             | Task::Resolve
-            | Task::FinishSpell { .. } => {
+            | Task::FinishSpell { .. }
+            | Task::FinishAbility { .. } => {
                 unreachable!("{task:?} asks no decision")
             }
         }

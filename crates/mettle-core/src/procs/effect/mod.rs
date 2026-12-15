@@ -195,8 +195,18 @@ fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p 
         .get(ability.card)
         .faces()
         .get(usize::from(ability.face))?;
-    let spell = face.spell.as_ref().filter(|s| s.slot == ability.slot)?;
-    path.iter().try_fold(&spell.effect, |e, &i| e.child(i))
+    // A spell's effect, or an activated ability's (J11).
+    let root = match face.spell.as_ref().filter(|s| s.slot == ability.slot) {
+        Some(spell) => &spell.effect,
+        None => {
+            &face
+                .activated
+                .iter()
+                .find(|a| a.slot == ability.slot)?
+                .effect
+        }
+    };
+    path.iter().try_fold(root, |e, &i| e.child(i))
 }
 
 impl Game {

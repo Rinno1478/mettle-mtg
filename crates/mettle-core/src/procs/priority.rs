@@ -258,11 +258,12 @@ impl Game {
                 self.push_task(Task::Priority { checked: false });
                 self.activate_mana(source, ability, None);
             }
-            // Plan E3b task 7 starts the activation procedure here
-            // (`begin_activate`). Until then no pool the engine runs offers
-            // `Activate`, and answering it only asks for priority again.
-            Action::Activate { .. } => {
+            Action::Activate { source, ability } => {
+                // CR 602.2a: the ability goes on the stack; CR 117.3c: its
+                // controller receives priority after.
+                self.state_mut().turn_mut().reset_passes();
                 self.push_task(Task::Priority { checked: false });
+                self.begin_activate(p, source, ability);
             }
         }
     }
