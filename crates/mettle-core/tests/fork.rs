@@ -252,7 +252,7 @@ fn maybe() -> CardInput {
     spell_card("Test Maybe", "{U}", "Instant", None, vec![spell])
 }
 
-const PINNED_AT_MAY: u64 = 10_246_146_593_519_935_918;
+const PINNED_AT_MAY: u64 = 8_874_098_027_852_852_654; // plan E3b task 8: EffectCtx.forced_mana
 const PINNED_WITH_ACTIONS: u64 = 14_711_095_824_859_789_943;
 const PINNED_WITH_STACK: u64 = 7_645_070_000_772_093_142;
 const PINNED_MID_PAYMENT: u64 = 5_805_155_435_108_220_475;

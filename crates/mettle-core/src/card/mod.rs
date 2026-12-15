@@ -140,8 +140,13 @@ pub struct ManaAbilityDef {
     pub slot: AbilitySlot,
     /// Every distinct outcome of one activation.
     pub bags: SmallVec<[ManaBag; 1]>,
-    /// The cost is exactly {T} and the effect needs no choices besides the mana.
+    /// J12: the cost is exactly {T} and the effect is only mana and life or
+    /// damage for its controller; only these pay for costs (decided 7).
     pub tap_only: bool,
+    /// What activating it costs (CR 605.3b): paid first, over the effect.
+    pub(crate) cost: CostShape,
+    /// What it does: adds mana (CR 106.3) and maybe more.
+    pub(crate) effect: Eff,
 }
 
 /// One compiled face. Types and subtypes are small integers; names are ids.

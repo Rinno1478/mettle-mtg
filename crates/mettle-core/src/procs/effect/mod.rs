@@ -50,8 +50,8 @@ impl EffectTask {
     }
 
     /// A task that pays `shape` for `payer` (J7): mana first, then the other
-    /// parts in printed order. Casting's PayOther, activation and mana
-    /// abilities push it.
+    /// parts in printed order. Casting's PayOther pushes it; the mana of
+    /// `shape` has no open symbol (the frame sizes X from the context).
     pub(crate) fn paying(ctx: EffectCtx, payer: PlayerId, shape: &CostShape) -> EffectTask {
         EffectTask {
             ctx,
@@ -61,6 +61,20 @@ impl EffectTask {
                 next: 0,
             }],
         }
+    }
+
+    /// Pays `cost` for `who` before the frames already queued (the old
+    /// engine's `push_costs`): the cost's frame goes on top. A mana ability
+    /// pushes its cost over its effect.
+    pub(crate) fn push_costs(&mut self, who: PlayerId, cost: &CostShape) {
+        if cost.mana.is_empty() && cost.parts.is_empty() {
+            return;
+        }
+        self.frames.push(Frame::Pay {
+            who,
+            shape: Arc::new(cost.clone()),
+            next: 0,
+        });
     }
 }
 
@@ -81,6 +95,9 @@ pub(crate) struct EffectCtx {
     pub(crate) x: u32,
     /// The player "each player" is at (H8).
     pub(crate) each: Option<PlayerId>,
+    /// The outcome a payment fixed for a mana ability (J12, the old engine's
+    /// `forced_mana`): the mana it adds, whatever it could add.
+    pub(crate) forced_mana: Option<ManaBag>,
     /// (name store, name): the card names chosen; `None` names a card that
     /// is not in this game (decided 11).
     pub(crate) names: SmallVec<[(u8, Option<DefId>); 1]>,
@@ -101,6 +118,7 @@ impl EffectCtx {
             modes: SmallVec::new(),
             x: 0,
             each: None,
+            forced_mana: None,
             names: SmallVec::new(),
             lki: SmallVec::new(),
             discarded: SmallVec::new(),
@@ -195,16 +213,20 @@ fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p 
         .get(ability.card)
         .faces()
         .get(usize::from(ability.face))?;
-    // A spell's effect, or an activated ability's (J11).
+    // A spell's effect, an activated ability's (J11) or a mana ability's
+    // (J12): the slots of a face's abilities are all different.
     let root = match face.spell.as_ref().filter(|s| s.slot == ability.slot) {
         Some(spell) => &spell.effect,
-        None => {
-            &face
-                .activated
-                .iter()
-                .find(|a| a.slot == ability.slot)?
-                .effect
-        }
+        None => match face.activated.iter().find(|a| a.slot == ability.slot) {
+            Some(a) => &a.effect,
+            None => {
+                &face
+                    .mana_abilities
+                    .iter()
+                    .find(|m| m.slot == ability.slot)?
+                    .effect
+            }
+        },
     };
     path.iter().try_fold(root, |e, &i| e.child(i))
 }

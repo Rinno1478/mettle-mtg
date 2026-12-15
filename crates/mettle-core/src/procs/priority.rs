@@ -45,8 +45,8 @@ pub(crate) enum Refusal {
     CannotPay,
     /// CR 602.2: only a permanent's controller activates its abilities.
     NotYourPermanent,
-    /// CR 107.5, CR 118.3: the permanent has no such mana ability, or can't
-    /// pay its {T} cost.
+    /// CR 605.1a: the permanent has no such mana ability (the cost of one it
+    /// has that can't be paid is `CannotPay`).
     CannotActivate,
     /// CR 602.5b: an ability that may be activated only once each turn has
     /// been this turn.
@@ -105,8 +105,8 @@ impl Game {
                     && self.state().object(source).map(GameObject::controller) == Some(p);
                 if !yours {
                     refusals.push(Refusal::NotYourPermanent);
-                } else if !self.can_activate_mana(source, ability) {
-                    refusals.push(Refusal::CannotActivate);
+                } else if let Some(why) = self.mana_refusal(source, ability) {
+                    refusals.push(why);
                 }
             }
         }

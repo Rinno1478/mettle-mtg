@@ -55,6 +55,9 @@ impl Game {
             },
             None => t.ctx.each.unwrap_or(t.ctx.controller),
         };
+        // J12: a payment fixed the outcome of a mana ability.
+        let forced = t.ctx.forced_mana;
+        let bags = forced.as_ref().map_or(bags, std::slice::from_ref);
         match bags {
             [] => {}
             [only] => self.mana_added(who, only),

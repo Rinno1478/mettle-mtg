@@ -64,6 +64,20 @@ pub(crate) enum Task {
     FinishSpell {
         spell: ObjectId,
     },
+    /// CR 608.2n: once its effect is done, the ability ceases to exist: the
+    /// topmost stack item of `source` for `ability` is removed (J11).
+    FinishAbility {
+        source: ObjectId,
+        ability: AbilityRef,
+    },
+    /// CR 601.2h: a payment plan's last step, after its mana abilities have
+    /// run (decided 8): `player` spends `spend` from their pool.
+    SpendMana {
+        player: PlayerId,
+        spend: [u32; 6],
+    },
+    // The test-only variants come last, so the production variants number
+    // the same in every build (the derived hash counts them).
     /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
     /// rule that a procedure changes nothing before it asks.
     #[cfg(test)]
@@ -72,12 +86,6 @@ pub(crate) enum Task {
     /// records nothing.
     #[cfg(test)]
     TestLogThenAsk,
-    /// CR 608.2n: once its effect is done, the ability ceases to exist: the
-    /// topmost stack item of `source` for `ability` is removed (J11).
-    FinishAbility {
-        source: ObjectId,
-        ability: AbilityRef,
-    },
 }
 
 /// `caster` is casting `spell` (already on the stack, CR 601.2a); `stage` is
@@ -161,6 +169,9 @@ impl Game {
                 Task::Effect(t) => self.effect_step(t),
                 Task::FinishSpell { spell } => self.finish_spell(spell),
                 Task::FinishAbility { source, ability } => self.finish_ability(source, ability),
+                Task::SpendMana { player, spend } => {
+                    self.state_mut().player_mut(player).spend_mana(spend);
+                }
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
                 #[cfg(test)]
@@ -196,7 +207,8 @@ impl Game {
             | Task::Sba
             | Task::Resolve
             | Task::FinishSpell { .. }
-            | Task::FinishAbility { .. } => {
+            | Task::FinishAbility { .. }
+            | Task::SpendMana { .. } => {
                 unreachable!("{task:?} asks no decision")
             }
         }

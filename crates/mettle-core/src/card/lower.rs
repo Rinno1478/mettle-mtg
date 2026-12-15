@@ -1,26 +1,27 @@
 //! Compiles a [`CardInput`] into a [`CardDef`]: the card's types, cost,
 //! keywords and abilities (decided 3). A spell ability's effect lowers in
 //! `lower_effect`. What can't run yet is refused, naming the plan that
-//! brings it: costs and activation are plan E3b, everything else plan E4.
+//! brings it: plan E4 (plan E3b, which brought costs and activation, is
+//! done).
 
 use std::fmt;
 
-use mettle_cards::ir::{Ability, ActivatedAbility, CostPart, Effect, Keyword, ManaSpec, Timing};
+use mettle_cards::ir::{Ability, ActivatedAbility, CostPart, Effect, Keyword};
 use mettle_types::{CardType, ManaCost, ManaSymbol};
 use smallvec::smallvec;
 
-use super::lower_effect::{activated_def, lower_cost, spell_def};
+use super::effect::Eff;
+use super::lower_effect::{activated_def, lower_cost, mana_ability_def, spell_def};
 use super::{
     AbilitySlot, CardDef, CardInput, EngineAbility, FaceDef, Keywords, Layout, ManaAbilityDef,
     ManaBag, ManaType, Names, Unsupported, supertype_bit, type_bit,
 };
-use crate::cost::{CostReq, ManaShape, ManaSym, requirement};
+use crate::cost::{CostPart as Part, CostReq, CostShape, ManaShape, ManaSym, requirement};
 
-/// The plan that brings what a card needs (decided 3).
+/// The plan that brings what a card needs (decided 3): plan E3b is done, so
+/// only plan E4 is left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plan {
-    /// Costs and activation.
-    E3b,
     /// Everything else: triggers, statics, replacement, combat, layers…
     E4,
 }
@@ -28,7 +29,6 @@ pub(super) enum Plan {
 impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Plan::E3b => "E3b",
             Plan::E4 => "E4",
         })
     }
@@ -111,36 +111,36 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     let mut activated = Vec::new();
     let mut spell = None;
     for (i, ability) in face.abilities.iter().enumerate() {
-        let slot = AbilitySlot::Printed(u16::try_from(i).unwrap_or(u16::MAX));
         let refuse =
             |what: &str, plan: Plan| Err(unsupported(format!("ability {i}: {what} (plan {plan})")));
         match ability {
             Ability::Keyword(_) => {}
-            Ability::Activated(a) => match tap_for_one_mana(ability) {
-                Some(_) if is_creature => {
-                    return refuse(
-                        "a creature's mana ability needs summoning sickness",
-                        Plan::E4,
-                    );
-                }
-                Some(t) if !is_spell => mana_abilities.push(mana_ability(slot, t)),
-                // CR 605.1a: the other mana abilities, with costs or choices,
-                // come with plan E3b's mana-ability task.
-                _ if is_mana_ability(a) => return refuse("activated ability", Plan::E3b),
+            Ability::Activated(a) => {
                 // Only a permanent has an ability it can activate.
-                _ if is_spell => {
+                if is_spell {
                     return refuse("an activated ability on an instant or sorcery", Plan::E4);
                 }
                 // CR 602.5a: the old engine's `tap_sick`; a creature's {T} or
                 // {Q} ability needs to know since when it is controlled.
-                _ if is_creature && taps_source(a) => {
+                let sick = is_creature && taps_source(a);
+                if is_mana_ability(a) {
+                    if sick {
+                        return refuse(
+                            "a creature's mana ability needs summoning sickness",
+                            Plan::E4,
+                        );
+                    }
+                    // CR 605.1a: it runs without the stack (J12).
+                    mana_abilities.push(mana_ability_def(i, a, names).map_err(unsupported)?);
+                } else if sick {
                     return refuse(
                         "a creature's {T} or {Q} ability needs summoning sickness",
                         Plan::E4,
                     );
+                } else {
+                    activated.push(activated_def(i, a, names).map_err(unsupported)?);
                 }
-                _ => activated.push(activated_def(i, a, names).map_err(unsupported)?),
-            },
+            }
             Ability::Spell(s) => {
                 if !is_spell {
                     return Err(unsupported(format!(
@@ -179,7 +179,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     // CR 305.6: each basic land type carries its own mana ability.
     for (_, color) in face.type_line.basic_land_types() {
         let t = ManaType::of_color(color);
-        mana_abilities.push(mana_ability(
+        mana_abilities.push(basic_land_mana(
             AbilitySlot::Engine(EngineAbility::BasicLandMana(t)),
             t,
         ));
@@ -223,13 +223,23 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     })
 }
 
-fn mana_ability(slot: AbilitySlot, t: ManaType) -> ManaAbilityDef {
+/// A basic land type's "{T}: Add {X}" (CR 305.6): cost {T}, effect one
+/// mana of the type.
+fn basic_land_mana(slot: AbilitySlot, t: ManaType) -> ManaAbilityDef {
     let mut bag: ManaBag = [0; 6];
     bag[t.index()] = 1;
     ManaAbilityDef {
         slot,
         bags: smallvec![bag],
         tap_only: true,
+        cost: CostShape {
+            mana: ManaShape::new(),
+            parts: smallvec![Part::Tap],
+        },
+        effect: Eff::AddMana {
+            to: None,
+            bags: smallvec![bag],
+        },
     }
 }
 
@@ -289,7 +299,7 @@ pub(super) fn mana_shape(cost: &ManaCost) -> Result<ManaShape, String> {
 }
 
 /// What remains to pay of `cost` (CR 202.1a) when it has no open symbol or X,
-/// or why it can't be paid yet: an effect's cost with them is plan E3b.
+/// or why it can't be paid yet: an effect's cost with them is plan E4.
 pub(super) fn cost_req(cost: &ManaCost) -> Result<CostReq, String> {
     let shape = mana_shape(cost)?;
     let why = |what: &str| Err(format!("mana cost {cost}: {what}"));
@@ -297,56 +307,18 @@ pub(super) fn cost_req(cost: &ManaCost) -> Result<CostReq, String> {
         match s {
             ManaSym::Generic(_) | ManaSym::Colored(_) | ManaSym::Colorless => {}
             // CR 107.3
-            ManaSym::X => return why("X (plan E3b)"),
+            ManaSym::X => return why("X (plan E4)"),
             // CR 107.4e
             ManaSym::Hybrid(..) | ManaSym::TwoHybrid(_) | ManaSym::ColorlessHybrid(_) => {
-                return why("hybrid symbols (plan E3b)");
+                return why("hybrid symbols (plan E4)");
             }
             // CR 107.4f
             ManaSym::Phyrexian(_) | ManaSym::HybridPhyrexian(..) => {
-                return why("Phyrexian symbols (plan E3b)");
+                return why("Phyrexian symbols (plan E4)");
             }
         }
     }
     Ok(requirement(&shape, 0, &[]).0)
-}
-
-/// The mana type of "{T}: Add {X}" (one fixed symbol, nothing else), if the
-/// ability is exactly that.
-fn tap_for_one_mana(ability: &Ability) -> Option<ManaType> {
-    let Ability::Activated(ActivatedAbility {
-        cost,
-        targets,
-        effect,
-        timing,
-        once_per_turn,
-        condition,
-        zone,
-        cost_reduction,
-    }) = ability
-    else {
-        return None;
-    };
-    let Effect::AddMana {
-        mana: ManaSpec::Fixed(symbol),
-        spend_only_on: None,
-        uncounterable: false,
-        to: None,
-    } = effect
-    else {
-        return None;
-    };
-    let plain = matches!(cost.as_slice(), [CostPart::Tap])
-        && targets.is_empty()
-        && *timing == Timing::Any
-        && !once_per_turn
-        && condition.is_none()
-        && zone.is_none()
-        && cost_reduction.is_none();
-    if !plain {
-        return None;
-    }
-    ManaType::ALL.into_iter().find(|t| t.symbol() == symbol)
 }
 
 #[cfg(test)]
@@ -365,8 +337,9 @@ mod tests {
     use crate::ids::DefId;
     use crate::procs::escapes::{DOOMSDAY, TAINTED_PACT};
     use crate::testing::{
-        BLAST, BOLT, INSIGHT, MURDER, RENEWAL, STUDY, WALL, card, damage_any, def, e3, extra,
-        extra_def, gain_life, keyword, land, spells, synthetic, tap_for,
+        BLAST, BOLT, INSIGHT, MOUNTAIN, MURDER, RENEWAL, STUDY, WALL, card, damage_any, def, def_b,
+        e3, e3b, extra, extra_def, gain_life, keyword, land, spells, synthetic, synthetic_cards,
+        synthetic_input, tap_for,
     };
 
     fn spell_of(name: &str) -> SpellDef {
@@ -577,12 +550,7 @@ mod tests {
     #[test] // decided 3
     fn unsupported_ir_names_the_plan_that_brings_it() {
         let reason = |name: &str| reason(synthetic(name));
-        // Plan E3b: costs and activation.
-        assert_eq!(
-            reason("Test Rock"),
-            "ability 0: activated ability (plan E3b)"
-        );
-        // Plan E4: everything else.
+        // Plan E4: what is left.
         let growth = reason("Test Growth");
         assert!(
             growth.ends_with("(plan E4)") && growth.contains("pump"),
@@ -597,6 +565,144 @@ mod tests {
             "ability 0: keyword hexproof (plan E4)"
         );
         assert_eq!(reason("Test Decay"), "ability 0: static ability (plan E4)");
+    }
+
+    #[test] // J12: the cost, the outcomes and tap_only of each mana ability
+    fn mana_abilities_lower_with_their_costs() {
+        let pool = e3b();
+        let mana = |name: &str| pool.get(def_b(name)).front().mana_abilities().to_vec();
+        let cost = |mana: &[ManaSym], parts: &[Part]| CostShape {
+            mana: ManaShape::from_slice(mana),
+            parts: parts.iter().cloned().collect(),
+        };
+        for name in ["Test Rock", "Test Tomb"] {
+            let [m] = mana(name).try_into().unwrap_or_else(|_| panic!("{name}"));
+            assert!(m.tap_only, "{name}");
+            assert_eq!(m.bags.as_slice(), [[0, 0, 0, 0, 0, 2]], "{name}");
+            assert_eq!(m.cost, cost(&[], &[Part::Tap]), "{name}");
+            assert_eq!(m.slot, AbilitySlot::Printed(0), "{name}");
+        }
+        let [rock] = mana("Test Rock").try_into().unwrap_or_else(|_| panic!());
+        assert_eq!(
+            rock.effect,
+            Eff::AddMana {
+                to: None,
+                bags: SmallVec::from_slice(&[[0, 0, 0, 0, 0, 2]])
+            }
+        );
+        // Tomb's damage is part of its effect, and still no choice.
+        let [tomb] = mana("Test Tomb").try_into().unwrap_or_else(|_| panic!());
+        let Eff::Seq(steps) = &tomb.effect else {
+            panic!("{:?}", tomb.effect);
+        };
+        assert!(matches!(steps[1], Eff::DealDamage { .. }));
+        let five = [
+            [1, 0, 0, 0, 0, 0],
+            [0, 1, 0, 0, 0, 0],
+            [0, 0, 1, 0, 0, 0],
+            [0, 0, 0, 1, 0, 0],
+            [0, 0, 0, 0, 1, 0],
+        ];
+        for (name, parts) in [
+            (
+                "Test Petal",
+                vec![Part::Tap, Part::Sacrifice(ObjSet::One(ObjRef::This))],
+            ),
+            (
+                "Test Confluence",
+                vec![Part::Tap, Part::PayLife(Qty::Fixed(1))],
+            ),
+        ] {
+            let [m] = mana(name).try_into().unwrap_or_else(|_| panic!("{name}"));
+            assert!(!m.tap_only, "{name}");
+            assert_eq!(m.bags.as_slice(), five, "{name}");
+            assert_eq!(m.cost, cost(&[], &parts), "{name}");
+        }
+        let [signet] = mana("Test Signet").try_into().unwrap_or_else(|_| panic!());
+        assert!(!signet.tap_only);
+        assert_eq!(signet.bags.as_slice(), [[1, 1, 0, 0, 0, 0]]);
+        assert_eq!(signet.cost, cost(&[ManaSym::Generic(1)], &[Part::Tap]));
+        // CR 305.6: a basic land type's mana ability.
+        let [mountain] = pool
+            .get(MOUNTAIN)
+            .front()
+            .mana_abilities()
+            .to_vec()
+            .try_into()
+            .unwrap_or_else(|_| panic!());
+        assert!(mountain.tap_only);
+        assert_eq!(mountain.cost, cost(&[], &[Part::Tap]));
+        assert_eq!(mountain.bags.as_slice(), [[0, 0, 0, 1, 0, 0]]);
+    }
+
+    #[test] // decided 1: plan E3b is done; what is left is plan E4's
+    fn no_refusal_names_plan_e3b() {
+        let mut refused = 0;
+        for c in synthetic_cards() {
+            let Err(e) = CardPool::from_inputs(&[synthetic_input(c)]) else {
+                continue;
+            };
+            refused += 1;
+            assert!(
+                e.reason.ends_with("(plan E4)") || !e.reason.contains("(plan "),
+                "{}: {}",
+                e.name,
+                e.reason
+            );
+        }
+        assert!(refused > 0);
+    }
+
+    #[test] // J12, Task 3 review: X and open symbols in a payment frame are plan E4's
+    fn costs_with_open_symbols_are_refused_for_plan_e4() {
+        let mana_ability = |cost: &str| {
+            let mut ability = tap_for("{C}");
+            if let Ability::Activated(a) = &mut ability {
+                a.cost = vec![ir::CostPart::Mana(cost.into()), ir::CostPart::Tap];
+            }
+            reason(land("Test Gate", "Land", vec![ability]))
+        };
+        for cost in ["{X}", "{W/U}", "{W/P}"] {
+            assert_eq!(
+                mana_ability(cost),
+                "ability 0: a mana ability's cost with X, hybrid or Phyrexian symbols (plan E4)",
+                "{cost}"
+            );
+        }
+        let unless = |cost: &str| {
+            let effect = ir::Effect::Unless {
+                payer: ir::PlayerRef::You,
+                cost: vec![ir::CostPart::Mana(cost.into())],
+                effect: Box::new(ir::Effect::GainLife {
+                    who: ir::PlayerRef::You,
+                    amount: ir::Quantity::Fixed(1),
+                }),
+            };
+            let ability = Ability::Spell(ir::SpellAbility {
+                targets: Vec::new(),
+                effect,
+                alternative_costs: Vec::new(),
+                additional_costs: Vec::new(),
+                per_extra_target: Vec::new(),
+                cost_reduction: None,
+            });
+            reason(card(
+                "Test Tax Collector",
+                "{U}",
+                "Instant",
+                None,
+                vec![ability],
+            ))
+        };
+        assert_eq!(unless("{X}"), "ability 0: mana cost {X}: X (plan E4)");
+        assert_eq!(
+            unless("{W/U}"),
+            "ability 0: mana cost {W/U}: hybrid symbols (plan E4)"
+        );
+        assert_eq!(
+            unless("{W/P}"),
+            "ability 0: mana cost {W/P}: Phyrexian symbols (plan E4)"
+        );
     }
 
     /// The lowered cost of ability `i` of the synthetic card `name`.

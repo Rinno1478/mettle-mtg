@@ -66,12 +66,19 @@ impl Game {
             .unwrap_or_default()
     }
 
-    /// Activates the plan's sources in order, then spends from the pool.
+    /// Pays with the plan (decided 8, J12, the old engine's `execute_plan`):
+    /// its sources' mana abilities run in order, then `p` spends from the
+    /// pool. Pushes tasks, the spending first so it comes last, and the
+    /// activations in reverse so the first runs first; callers push what
+    /// follows the payment before.
     pub(crate) fn pay_with_plan(&mut self, p: PlayerId, plan: &PaymentPlan) {
-        for &(source, ability, bag) in &plan.activations {
+        self.push_task(Task::SpendMana {
+            player: p,
+            spend: plan.spend,
+        });
+        for &(source, ability, bag) in plan.activations.iter().rev() {
             self.activate_mana(source, ability, Some(bag));
         }
-        self.state_mut().player_mut(p).spend_mana(plan.spend);
     }
 
     /// The answer `option` to a PayMana that asked `pay.payer` to pay
@@ -153,7 +160,9 @@ mod tests {
     use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId};
     use crate::state::{GameObject, ManaPool, PlayerState, ZoneId};
-    use crate::testing::{FOREST, MOUNTAIN, MURDER, SWAMP, WALL, WASTES, main_phase, put};
+    use crate::testing::{
+        FOREST, MOUNTAIN, MURDER, SWAMP, WALL, WASTES, main_phase, put, run_pushed,
+    };
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
@@ -217,6 +226,7 @@ mod tests {
         assert_eq!(plans[1].spend, [0, 0, 2, 0, 1, 0]);
         let before = g.events().len();
         g.pay_with_plan(P1, &plans[1]);
+        run_pushed(&mut g);
         assert_eq!(pool(&g), Some(ManaPool::default()));
         let is_tapped = |id| g.state().object(id).is_some_and(GameObject::tapped);
         assert!(is_tapped(a) && is_tapped(b) && !is_tapped(c));
@@ -258,6 +268,7 @@ mod tests {
         assert_eq!(names(&g, &g.manual_steps(P1, &left, None)).len(), 3);
         let mountain = g.mana_sources(P1)[2].clone();
         g.activate_mana(mountain.object, mountain.abilities[0].0, None);
+        run_pushed(&mut g);
         // {R} can pay neither {B}: no Spend step; the two Swamps remain.
         assert_eq!(
             names(&g, &g.manual_steps(P1, &left, None)),

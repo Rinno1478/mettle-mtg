@@ -59,6 +59,12 @@ impl Game {
         }
         // CR 601.2g: mana first.
         let Some(part) = i.checked_sub(1).and_then(|k| shape.parts.get(k)) else {
+            // An open symbol would be paid as nothing: the shapes of effect
+            // costs and mana abilities have none (lowering turns them away).
+            debug_assert!(
+                shape.open_symbols().next().is_none(),
+                "a payment frame's mana has a hybrid or Phyrexian symbol"
+            );
             let (req, _) = requirement(&shape.mana, t.ctx.x, &[]);
             let except = shape.taps_source().then_some(t.ctx.source);
             return self.ask_payment(t, who, req, except);

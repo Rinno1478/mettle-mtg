@@ -18,10 +18,10 @@ use super::effect::{
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
 use super::lower::{Plan, cost_req, mana_shape, words};
 use super::{
-    ANY_COLOR, AbilitySlot, ActivatedDef, AltCostDef, ManaBag, ManaType, Names, SpellDef,
-    expand_bags, supertype_bit, type_bit,
+    ANY_COLOR, AbilitySlot, ActivatedDef, AltCostDef, ManaAbilityDef, ManaBag, ManaType, Names,
+    SpellDef, expand_bags, supertype_bit, type_bit,
 };
-use crate::cost::{CostPart as Part, CostShape};
+use crate::cost::{CostPart as Part, CostShape, ManaSym, symbol_options};
 use crate::procs::escapes;
 
 /// Compiles spell ability `ability` (its index on the face), or says why it
@@ -52,6 +52,21 @@ pub(super) fn activated_def(
         stores: Vec::new(),
     }
     .activated(a)
+}
+
+/// Compiles mana ability `ability` (its index on the face), or says why it
+/// can't yet (J12).
+pub(super) fn mana_ability_def(
+    ability: usize,
+    a: &ActivatedAbility,
+    names: &mut Names,
+) -> Result<ManaAbilityDef, String> {
+    Lowering {
+        ability,
+        names,
+        stores: Vec::new(),
+    }
+    .mana_ability(a)
 }
 
 /// Compiles the cost `parts` of ability `ability` (its index on the face):
@@ -180,6 +195,70 @@ impl Lowering<'_> {
             sorcery: *timing == Timing::Sorcery,
             once_per_turn: *once_per_turn,
             condition: condition.as_ref().map(|c| self.cond(c)).transpose()?,
+        })
+    }
+
+    /// A mana ability (CR 605.1a) (J12): the old engine's `ManaAbility`. It
+    /// has no target; its timing limits, condition and other zones are not
+    /// looked at there, so they are plan E4's. Its cost is paid before its
+    /// effect runs, by the effect task's payment frames, which size X and
+    /// the open symbols as nothing: a cost with either is plan E4's.
+    fn mana_ability(&mut self, a: &ActivatedAbility) -> Lowered<ManaAbilityDef> {
+        let ActivatedAbility {
+            cost,
+            targets: _,
+            effect,
+            timing,
+            once_per_turn,
+            condition,
+            zone,
+            cost_reduction,
+        } = a;
+        if zone.is_some() {
+            return self.refuse(
+                "a mana ability that works outside the battlefield",
+                Plan::E4,
+            );
+        }
+        if cost_reduction.is_some() {
+            return self.refuse("cost reduction", Plan::E4);
+        }
+        if *timing != Timing::Any || *once_per_turn {
+            return self.refuse(
+                "a mana ability with a limit on when it is activated",
+                Plan::E4,
+            );
+        }
+        if condition.is_some() {
+            return self.refuse("a mana ability with a condition", Plan::E4);
+        }
+        let cost = self.cost(cost)?;
+        if cost
+            .mana
+            .iter()
+            .any(|s| *s == ManaSym::X || !symbol_options(*s).is_empty())
+        {
+            return self.refuse(
+                "a mana ability's cost with X, hybrid or Phyrexian symbols",
+                Plan::E4,
+            );
+        }
+        let effect = self.effect(effect)?;
+        let Some(bags) = mana_outcomes(&effect) else {
+            return self.refuse(
+                "a mana ability that doesn't add mana exactly once",
+                Plan::E4,
+            );
+        };
+        // CR 605.1a: the old engine's `tap_only`: its cost is exactly {T}.
+        let tap_only =
+            cost.mana.is_empty() && cost.parts.as_slice() == [Part::Tap] && choice_free(&effect);
+        Ok(ManaAbilityDef {
+            slot: self.slot(),
+            bags,
+            tap_only,
+            cost,
+            effect,
         })
     }
 
@@ -541,7 +620,8 @@ impl Lowering<'_> {
     /// The cost an "unless" or an effect's payment asks for (CR 118.12a):
     /// lowered by `cost`, so a name store a part refers to is numbered with
     /// the rest of the effect's. A mana cost with X or a hybrid or Phyrexian
-    /// symbol is refused (the reason names its plan): those are chosen as a
+    /// symbol is plan E4's (the payment frame sizes them as nothing, and the
+    /// reason names the plan): those are chosen as a
     /// spell is cast, which an effect's payment is not.
     fn effect_cost(&mut self, parts: &[CostPart]) -> Lowered<CostShape> {
         for part in parts {
@@ -827,6 +907,50 @@ impl Lowering<'_> {
                 other => self.invalid(&format!("mana {s:?}: an effect can't add {other:?}")),
             })
             .collect()
+    }
+}
+
+/// The outcomes of a mana ability's effect (J12, the old engine's
+/// `ability_mana_output`): those of the one `AddMana` of the effect, which
+/// is the effect or a step of its sequence; none if it adds mana otherwise.
+fn mana_outcomes(e: &Eff) -> Option<SmallVec<[ManaBag; 1]>> {
+    let bags = |e: &Eff| match e {
+        Eff::AddMana { bags, .. } => Some(bags.clone()),
+        _ => None,
+    };
+    match e {
+        Eff::Seq(steps) => {
+            let mut adds = steps.iter().filter_map(bags);
+            let only = adds.next()?;
+            adds.next().is_none().then_some(only)
+        }
+        e => bags(e),
+    }
+}
+
+/// Whether a mana ability's effect needs no choice besides its mana (the
+/// old engine's `choice_free`): mana and, at most, damage, life gained or
+/// life lost for its controller (CR 605.1a; Ancient Tomb, the Talismans).
+fn choice_free(e: &Eff) -> bool {
+    match e {
+        Eff::AddMana { .. } => true,
+        Eff::Seq(steps) => steps.iter().all(choice_free),
+        Eff::If {
+            then, otherwise, ..
+        } => choice_free(then) && otherwise.as_deref().is_none_or(choice_free),
+        Eff::DealDamage {
+            to: Recipient::Player(PlayerSel::You),
+            ..
+        }
+        | Eff::LoseLife {
+            who: PlayerSel::You,
+            ..
+        }
+        | Eff::GainLife {
+            who: PlayerSel::You,
+            ..
+        } => true,
+        _ => false,
     }
 }
 
