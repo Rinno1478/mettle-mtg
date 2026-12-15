@@ -186,6 +186,14 @@ pub struct GameReport {
     pub decisions: u64,
     pub turns: u32,
     pub tags: BTreeMap<String, u64>,
+    /// Activate actions taken (a Priority answer whose option is "Activate ...").
+    /// Not in the report's bytes; the e3b-smoke test reads it.
+    #[serde(skip)]
+    pub activations: u64,
+    /// Ability items that left the stack between two decisions, one at a time.
+    /// Not in the report's bytes either.
+    #[serde(skip)]
+    pub ability_resolutions: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -223,6 +231,8 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
         decisions: 0,
         turns: 0,
         tags: BTreeMap::new(),
+        activations: 0,
+        ability_resolutions: 0,
         end: None,
         divergence: None,
     };
@@ -396,6 +406,7 @@ fn lockstep(
     // Drawn from only when `concede_other_permille > 0`, so the other streams
     // are the same as without it.
     let mut other_rng = GameRng::new(splitmix64(spec.seed ^ 0x00C0_4CEE));
+    let mut ability_items = 0;
     loop {
         let o = calling(owner, KilnEngine, || DecisionSnapshot::of_old(old));
         let n = calling(owner, MettleCore, || DecisionSnapshot::of_new(new));
@@ -429,6 +440,11 @@ fn lockstep(
             Ok(summary) => summary,
             Err(d) => return Some(*d),
         };
+        let abilities = summary.stack.iter().filter(|s| s.ability.is_some()).count();
+        if abilities + 1 == ability_items {
+            report.ability_resolutions += 1;
+        }
+        ability_items = abilities;
 
         let input = script.next().unwrap_or_else(|| {
             if spec.concede_permille > 0 && concede_rng.below(1000) < spec.concede_permille {
@@ -495,6 +511,15 @@ fn lockstep(
                 format!("{input:?}: {rn:?}"),
                 owner,
             ));
+        }
+        if let Input::Choose(option) = input
+            && decision.tag == "Priority"
+            && decision
+                .labels
+                .get(option as usize)
+                .is_some_and(|l| l.starts_with("Activate "))
+        {
+            report.activations += 1;
         }
         *report.tags.entry(decision.tag).or_default() += 1;
         report.decisions += 1;

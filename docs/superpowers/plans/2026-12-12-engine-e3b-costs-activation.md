@@ -1248,7 +1248,7 @@ git commit -m "mettle dev parity: the E3b gate (59 synthetic cards, costs and ac
 - Task ごとの e3 照合（3,460 試合、8,164,813 判断、説明済み 12、説明のつかないもの 0）を 8693aed、5646d8b、3cfa1c0、f413a6d、d0c7018、98d2e4b、64ea875 で回した。E3a の判断の数は一度も変わっていない。98d2e4b の e2 は 3,460 試合、13,573,681 判断、説明済み 15、説明のつかないもの 0。
 
 Task 10 の変更：
-- 組は `suite::e3b()`（E2 の84行、3,460 試合、種 `splitmix64(0x2026_E3B0 ^ i)`）と `suite::e3b_smoke()`。計画の「各行3試合」では、ChooseCost が出なかった（3試合で0、10試合でも0、30試合で1回）。ChooseNumber、ChooseSymbolPay、Optional、ChooseCard は10試合までに出る。そのため `e3b_smoke` は E2-smoke の4行を各30試合（計120試合）にした。Activate と能力の解決は Priority の判断で、`tags()` は見分けないため、このテストでは別には数えず、Task 9 の写しのテストが固定する。
+- 組は `suite::e3b()`（E2 の84行、3,460 試合、種 `splitmix64(0x2026_E3B0 ^ i)`）と `suite::e3b_smoke()`。計画の「各行3試合」では、ChooseCost が出なかった（3試合で0、10試合でも0、30試合で1回）。ChooseNumber、ChooseSymbolPay、Optional、ChooseCard は10試合までに出る。そのため `e3b_smoke` は E2-smoke の4行を各30試合（計120試合）にした。Activate と能力の解決は Priority の判断で、`tags()` は見分けないため、`GameReport` に出力のバイトに入らない2つの数（`activations`：Priority で「Activate …」の選択肢を選んだ回数、`ability_resolutions`：能力の項目がスタックから1つ減った回数）を足し、テストは両方が1以上であることを確かめる。
 - CLI は `--suite e3b` と `--suite e3b-smoke`（`card_sets_e3b()`）。
 
 ゲート（Task 10 Step 4。Windows、リリースのビルド、`--threads 16`。1つずつ回した）：

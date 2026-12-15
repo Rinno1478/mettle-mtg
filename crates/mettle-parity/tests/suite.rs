@@ -112,7 +112,11 @@ fn e3b_smoke_has_no_unexplained_divergence() {
         .collect();
     assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
     // Activation and ability resolution are Priority decisions, which the tags
-    // do not tell apart; the snapshot tests pin them.
+    // do not tell apart; the reports count them.
+    let activations: u64 = r.games.iter().map(|g| g.report.activations).sum();
+    let resolutions: u64 = r.games.iter().map(|g| g.report.ability_resolutions).sum();
+    assert!(activations > 0, "no Activate action was taken");
+    assert!(resolutions > 0, "no ability item resolved");
     let tags = r.tags();
     for tag in [
         "ChooseCost",

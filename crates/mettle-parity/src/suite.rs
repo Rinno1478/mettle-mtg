@@ -406,7 +406,7 @@ pub fn e3_smoke() -> Vec<Config> {
     })
 }
 
-/// GAMES games in each of E2-smoke's four rows, with E3b decks and seeds as
+/// 30 games in each of E2-smoke's four rows, with E3b decks and seeds as
 /// [`e3b`]: `splitmix64(0x2026_E3B0 ^ i)`. Needs [`crate::cards::card_sets_e3b`].
 pub fn e3b_smoke() -> Vec<Config> {
     const GAMES: u64 = 30;
