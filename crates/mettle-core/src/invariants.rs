@@ -40,7 +40,9 @@ impl Game {
                 }
             }
         }
+        // Per seat: the objects that are cards (for 7), and every object (for 8).
         let mut owned = vec![0usize; seats];
+        let mut owned_all = vec![0usize; seats];
         for (id, o) in state.objects() {
             let Some(zone) = listed.get(&id) else {
                 return Err(format!("{id} is alive but in no zone"));
@@ -86,9 +88,13 @@ impl Game {
             }
             // (7a) A token is no card of its owner's deck (CR 111.1).
             let token = self.is_token_card(o.card());
-            match owned.get_mut(usize::from(o.owner().0)) {
-                Some(n) => *n += usize::from(!token),
-                None => return Err(format!("{id} has the unknown owner {}", o.owner())),
+            let seat = usize::from(o.owner().0);
+            match (owned.get_mut(seat), owned_all.get_mut(seat)) {
+                (Some(n), Some(all)) => {
+                    *n += usize::from(!token);
+                    *all += 1;
+                }
+                _ => return Err(format!("{id} has the unknown owner {}", o.owner())),
             }
         }
 
@@ -122,15 +128,16 @@ impl Game {
         }
 
         // (7) a player in the game owns all their deck (the objects that are no
-        // tokens), (8) one who left owns nothing (CR 800.4a).
+        // tokens), (8) one who left owns nothing, tokens included (CR 800.4a).
         for p in state.seats() {
             let count = owned[usize::from(p.0)];
             if matches!(
                 state.player(p).map(PlayerState::status),
                 Some(PlayerStatus::Lost(_))
             ) {
-                if count != 0 {
-                    return Err(format!("{p} left the game and still owns {count} objects"));
+                let all = owned_all[usize::from(p.0)];
+                if all != 0 {
+                    return Err(format!("{p} left the game and still owns {all} objects"));
                 }
             } else {
                 let deck = self.runtime().cards().deck_size(p);
@@ -492,6 +499,28 @@ mod tests {
         let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Treasure Maker"); 20]);
         g.create_tokens(def_a("Treasure"), P1, 2);
         assert_eq!(g.check_invariants(), Ok(()));
+    }
+
+    #[test] // CR 800.4a, decided 7: only (7) leaves tokens out
+    fn a_player_who_left_owns_no_token_either() {
+        use crate::testing::{def_a, e4a, main_phase_in};
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Treasure Maker"); 20]);
+        g.create_tokens(def_a("Treasure"), P2, 1);
+        // The deck's cards are gone with the player, so only the token is left.
+        let cards: Vec<_> = g
+            .state()
+            .objects()
+            .filter(|(_, o)| o.owner() == P2 && !g.is_token_card(o.card()))
+            .map(|(id, _)| id)
+            .collect();
+        for id in cards {
+            g.remove_object(id);
+        }
+        g.state_mut()
+            .player_mut(P2)
+            .set_status(PlayerStatus::Lost(LossReason::Conceded));
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("left the game and still owns 1 objects"), "{e}");
     }
 
     #[test] // CR 111.1, decided 7
