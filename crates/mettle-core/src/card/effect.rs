@@ -7,6 +7,7 @@ use smallvec::SmallVec;
 use super::ManaBag;
 use super::filter::{Filter, FilterZone, Rel};
 use crate::cost::CostShape;
+use crate::counters::CounterKind;
 use crate::procs::escapes::EscapeId;
 
 /// A node of an effect tree: the child numbers from the root.
@@ -62,6 +63,18 @@ pub(crate) enum Eff {
     Exile(ObjSet),
     Untap(ObjSet),
     Counter(ObjSet),
+    /// CR 122.1: put `amount` counters of kind `counter` on each object.
+    PutCounters {
+        what: ObjSet,
+        counter: CounterKind,
+        amount: Qty,
+    },
+    /// CR 609.3: remove as many as `amount` counters from each object.
+    RemoveCounters {
+        what: ObjSet,
+        counter: CounterKind,
+        amount: Qty,
+    },
     Move {
         what: ObjSet,
         to: Dest,
@@ -313,6 +326,9 @@ impl Eff {
             Eff::Pay { who, .. } => who.target_mask(),
             Eff::DealDamage { to, amount } => to.target_mask() | amount.target_mask(),
             Eff::Destroy(s) | Eff::Exile(s) | Eff::Untap(s) | Eff::Counter(s) => s.target_mask(),
+            Eff::PutCounters { what, amount, .. } | Eff::RemoveCounters { what, amount, .. } => {
+                what.target_mask() | amount.target_mask()
+            }
             Eff::Move { what, .. } => what.target_mask(),
             Eff::Sacrifice { who, what } => who.target_mask() | what.target_mask(),
             Eff::Draw { who, amount }

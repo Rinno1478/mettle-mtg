@@ -195,6 +195,11 @@ impl Game {
                     .count()
                     >= to_usize(*count)
             }
+            // K7: the source must have that many.
+            CostPart::RemoveCounters { counter, amount } => self
+                .state()
+                .object(source)
+                .is_some_and(|o| o.counter(*counter) >= *amount),
             CostPart::TapUntapped { what, count } => {
                 self.own_permanents(ctx, payer, what)
                     .iter()
@@ -495,5 +500,23 @@ mod tests {
         let held = g.state().zone(ZoneId::Hand(P1)).len();
         assert!(held > 0, "the opening hand");
         assert!(can(&g, &[discard, CostPart::ExileFromHand(hand)]));
+    }
+
+    #[test] // K7, CR 122.1: removing counters needs that many on the source
+    fn removing_counters_needs_enough_on_the_source() {
+        use crate::counters::CounterKind;
+        let mut g = game();
+        let source = put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        let remove = |n| {
+            [CostPart::RemoveCounters {
+                counter: CounterKind::CHARGE,
+                amount: n,
+            }]
+        };
+        let can = |g: &Game, n| g.can_pay_parts(P1, source, &remove(n), 0);
+        assert!(can(&g, 0) && !can(&g, 1));
+        g.state_mut().add_counters(source, CounterKind::CHARGE, 2);
+        g.state_mut().add_counters(source, CounterKind::PLUS_ONE, 5);
+        assert!(can(&g, 2) && !can(&g, 3));
     }
 }

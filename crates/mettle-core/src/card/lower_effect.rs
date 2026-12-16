@@ -22,6 +22,7 @@ use super::{
     SpellDef, expand_bags, supertype_bit, type_bit,
 };
 use crate::cost::{CostPart as Part, CostShape, ManaSym, symbol_options};
+use crate::counters::CounterKind;
 use crate::procs::escapes;
 
 /// Compiles spell ability `ability` (its index on the face), or says why it
@@ -347,9 +348,11 @@ impl Lowering<'_> {
                 },
                 // CR 606.4
                 CostPart::Loyalty(_) => return self.refuse("a loyalty cost", Plan::E4),
-                CostPart::RemoveCounters { .. } => {
-                    return self.refuse("a cost of removing counters", Plan::E4);
-                }
+                // CR 118.1, CR 122.1
+                CostPart::RemoveCounters { counter, amount } => Part::RemoveCounters {
+                    counter: CounterKind::of_ir(*counter),
+                    amount: *amount,
+                },
                 // CR 702.24a
                 CostPart::ManaRepeated { .. } => {
                     return self.refuse("a repeated mana cost", Plan::E4);
@@ -465,6 +468,34 @@ impl Lowering<'_> {
             } => return self.refuse("exiling face down", Plan::E4),
             Effect::Exile { .. } => return self.refuse("remembering exiled cards", Plan::E4),
             Effect::Untap(s) => Eff::Untap(self.set(s)?),
+            // CR 122.1: counters on objects chosen as the effect runs would
+            // be a pick the engine doesn't ask for yet.
+            Effect::PutCounters {
+                what: ObjectSet::ChosenFrom { .. },
+                ..
+            }
+            | Effect::RemoveCounters {
+                what: ObjectSet::ChosenFrom { .. },
+                ..
+            } => return self.refuse("counters on chosen objects", Plan::E4),
+            Effect::PutCounters {
+                what,
+                counter,
+                amount,
+            } => Eff::PutCounters {
+                what: self.set(what)?,
+                counter: CounterKind::of_ir(*counter),
+                amount: self.qty(amount)?,
+            },
+            Effect::RemoveCounters {
+                what,
+                counter,
+                amount,
+            } => Eff::RemoveCounters {
+                what: self.set(what)?,
+                counter: CounterKind::of_ir(*counter),
+                amount: self.qty(amount)?,
+            },
             // CR 701.6a: a target spell, as in the old engine ("that spell"
             // of a trigger is plan E4).
             Effect::Counter(s @ ObjectSet::One(ObjectRef::Target(_))) => Eff::Counter(self.set(s)?),

@@ -1,11 +1,12 @@
 //! State-based actions (CR 704), in the old engine's order (G7). E2 has
-//! four: a player with 0 or less life loses (CR 704.5a), and so does one who
+//! four (and CR 704.5q): a player with 0 or less life loses (CR 704.5a), and so does one who
 //! drew from an empty library (CR 704.5b); a creature with toughness 0 or
 //! less goes to its owner's graveyard (CR 704.5f), and one with lethal
 //! damage is destroyed (CR 704.5g).
 
 use mettle_types::CardType;
 
+use crate::counters::CounterKind;
 use crate::engine::Task;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
@@ -49,9 +50,16 @@ impl Game {
             .iter()
             .filter_map(|&id| self.death(id).map(|d| (id, d)))
             .collect();
+        let pairs = self.counter_pairs();
         // CR 704.5b looks at the draws since the last check.
         for p in self.state().seats().collect::<Vec<_>>() {
             self.state_mut().player_mut(p).clear_empty_draw();
+        }
+        // CR 704.5q, as the old engine (K9): after the checks, before the
+        // dying creatures move; +1/+1 first. Task 4 sets the whole order.
+        for &(id, n) in &pairs {
+            self.take_counters(id, CounterKind::PLUS_ONE, n);
+            self.take_counters(id, CounterKind::MINUS_ONE, n);
         }
         for &(id, death) in &dying {
             match death {
@@ -66,7 +74,8 @@ impl Game {
         if !losers.is_empty() {
             self.players_lose(&losers);
         }
-        if (!losers.is_empty() || !dying.is_empty()) && self.result().is_none() {
+        if (!losers.is_empty() || !dying.is_empty() || !pairs.is_empty()) && self.result().is_none()
+        {
             self.push_task(Task::Sba);
         }
     }

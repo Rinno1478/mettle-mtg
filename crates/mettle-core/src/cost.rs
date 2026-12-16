@@ -14,6 +14,7 @@ use smallvec::SmallVec;
 use crate::card::effect::{DiscardSel, ObjSet, Qty};
 use crate::card::filter::Filter;
 use crate::card::{AbilityRef, ManaBag, ManaType};
+use crate::counters::CounterKind;
 use crate::decision::PaymentPlan;
 use crate::ids::{DefId, ObjectId};
 use crate::state::ManaPool;
@@ -168,6 +169,12 @@ pub(crate) enum CostPart {
     ExileFromGraveyard {
         count: u32,
         other: bool,
+    },
+    /// CR 118.1, CR 122.1: remove `amount` counters of kind `counter` from
+    /// the source; payable only if it has that many (K7).
+    RemoveCounters {
+        counter: CounterKind,
+        amount: u32,
     },
     /// Tap `count` untapped permanents you control (CR 701.26a).
     TapUntapped {

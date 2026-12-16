@@ -390,6 +390,26 @@ impl Game {
             Eff::Move { what, to } => self.move_set(t, what, *to),
             Eff::Counter(set) => self.counter(&mut t.ctx, set),
             Eff::Untap(set) => self.untap_set(&t.ctx, set),
+            Eff::PutCounters {
+                what,
+                counter,
+                amount,
+            } => {
+                let n = self.amount(&t.ctx, amount);
+                for id in self.set_now(&t.ctx, what) {
+                    self.put_counters(id, *counter, n);
+                }
+            }
+            Eff::RemoveCounters {
+                what,
+                counter,
+                amount,
+            } => {
+                let n = self.amount(&t.ctx, amount);
+                for id in self.set_now(&t.ctx, what) {
+                    self.take_counters(id, *counter, n);
+                }
+            }
             Eff::WinGame(who) => self.win_game(&t.ctx, who),
             Eff::Unless { payer, cost, .. } => self.unless(t, path, payer, cost),
             // CR 118.12: the payer pays what they can (J7).

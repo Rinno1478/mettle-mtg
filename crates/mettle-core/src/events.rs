@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::card::{AbilityRef, ManaBag};
+use crate::counters::CounterKind;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::state::{LossReason, Step, Target, ZoneId};
 
@@ -94,6 +95,18 @@ pub enum Event {
     /// CR 119.3
     LifeGained {
         player: PlayerId,
+        amount: u32,
+    },
+    /// CR 122.1: `amount` counters of kind `counter` were put on `object`.
+    CountersPut {
+        object: ObjectId,
+        counter: CounterKind,
+        amount: u32,
+    },
+    /// CR 122.1: `amount` counters were removed from `object`; never 0.
+    CountersRemoved {
+        object: ObjectId,
+        counter: CounterKind,
         amount: u32,
     },
     /// CR 701.8a: `object` was destroyed, by an effect or by lethal damage

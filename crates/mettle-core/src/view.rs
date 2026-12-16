@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use crate::counters::CounterKind;
 use crate::decision::{Action, DecisionKind, ManaStep, PendingDecision};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
@@ -24,7 +25,7 @@ pub struct PublicPlayer {
 }
 
 /// An object as its viewer may see it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisibleObject<'g> {
     pub id: ObjectId,
     pub card: DefId,
@@ -36,6 +37,13 @@ pub struct VisibleObject<'g> {
     pub tapped: bool,
     /// CR 120.3e: damage marked on it.
     pub damage: u32,
+    /// CR 122.1: its counters, in kind order.
+    pub counters: Vec<(CounterKind, u32)>,
+    /// CR 613.4c: the power it has now, with its counters (CR 208.1); none
+    /// for an object with no power.
+    pub power: Option<i32>,
+    /// CR 613.4c: the toughness it has now, with its counters.
+    pub toughness: Option<i32>,
 }
 
 /// A player's borrowed window on a game.
@@ -139,6 +147,9 @@ impl<'g> PlayerView<'g> {
             zone: game.state().zone_of(id)?,
             tapped: o.tapped(),
             damage: o.damage(),
+            counters: o.counters().to_vec(),
+            power: chars.power(),
+            toughness: chars.toughness(),
         })
     }
 

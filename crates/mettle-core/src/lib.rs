@@ -4,6 +4,7 @@
 pub mod card;
 pub(crate) mod chars;
 pub(crate) mod cost;
+pub mod counters;
 pub(crate) mod cr;
 pub mod decision;
 pub(crate) mod engine;
@@ -27,6 +28,7 @@ pub use card::{
     FaceInput, Layout, ManaAbilityDef, ManaBag, ManaType, Unsupported,
 };
 pub use cost::SymbolPay;
+pub use counters::CounterKind;
 pub use decision::{
     Action, Choice, ChoiceError, DecisionKind, ManaStep, OptionalKind, PaymentPlan,
     PendingDecision, Purpose,

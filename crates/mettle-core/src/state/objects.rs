@@ -1,7 +1,9 @@
 //! Game objects (CR 109) in a generational arena (CR 400.7).
 
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 
+use crate::counters::CounterKind;
 use crate::ids::{DefId, ObjectId, PlayerId, PlayerSet};
 
 /// Who knows what an object is, and where it is.
@@ -29,6 +31,9 @@ pub struct GameObject {
     knowledge: Knowledge,
     damage: u32,
     control_since: u32,
+    /// CR 122: the counters on it, one entry per kind in kind order, none
+    /// with 0 (decided 6).
+    counters: SmallVec<[(CounterKind, u32); 2]>,
 }
 
 impl GameObject {
@@ -63,6 +68,18 @@ impl GameObject {
         self.control_since
     }
 
+    /// CR 122.1: the counters on it, in kind order.
+    pub fn counters(&self) -> &[(CounterKind, u32)] {
+        &self.counters
+    }
+    /// The number of counters of kind `k` on it.
+    pub fn counter(&self, k: CounterKind) -> u32 {
+        self.counters
+            .iter()
+            .find(|(kind, _)| *kind == k)
+            .map_or(0, |(_, n)| *n)
+    }
+
     pub(crate) fn new(
         card: DefId,
         owner: PlayerId,
@@ -81,6 +98,7 @@ impl GameObject {
             knowledge,
             damage: 0,
             control_since,
+            counters: SmallVec::new(),
         }
     }
 
@@ -109,6 +127,31 @@ impl GameObject {
 
     pub(crate) fn add_damage(&mut self, amount: u32) {
         self.damage = self.damage.saturating_add(amount);
+    }
+
+    /// CR 122.1: puts `n` counters of kind `k` on it.
+    pub(crate) fn add_counters(&mut self, k: CounterKind, n: u32) {
+        if n == 0 {
+            return;
+        }
+        match self.counters.binary_search_by_key(&k, |(kind, _)| *kind) {
+            Ok(i) => self.counters[i].1 = self.counters[i].1.saturating_add(n),
+            Err(i) => self.counters.insert(i, (k, n)),
+        }
+    }
+
+    /// CR 609.3: removes up to `n` counters of kind `k`; returns how many it
+    /// removed. A kind with none left is forgotten.
+    pub(crate) fn remove_counters(&mut self, k: CounterKind, n: u32) -> u32 {
+        let Ok(i) = self.counters.binary_search_by_key(&k, |(kind, _)| *kind) else {
+            return 0;
+        };
+        let removed = self.counters[i].1.min(n);
+        self.counters[i].1 -= removed;
+        if self.counters[i].1 == 0 {
+            self.counters.remove(i);
+        }
+        removed
     }
 
     pub(crate) fn clear_damage(&mut self) {
@@ -230,6 +273,23 @@ mod tests {
         a.free(ids[1]);
         let seen: Vec<ObjectId> = a.iter().map(|(i, _)| i).collect();
         assert_eq!(seen, vec![ids[0], ids[2]]);
+    }
+
+    #[test] // CR 122.1, CR 609.3
+    fn counters_stay_sorted_and_zero_kinds_vanish() {
+        let mut o = obj();
+        o.add_counters(CounterKind::MINUS_ONE, 1);
+        o.add_counters(CounterKind::PLUS_ONE, 2);
+        o.add_counters(CounterKind::PLUS_ONE, 1);
+        o.add_counters(CounterKind::CHARGE, 0);
+        assert_eq!(
+            o.counters(),
+            [(CounterKind::PLUS_ONE, 3), (CounterKind::MINUS_ONE, 1)]
+        );
+        assert_eq!(o.remove_counters(CounterKind::PLUS_ONE, 5), 3);
+        assert_eq!(o.remove_counters(CounterKind::CHARGE, 1), 0);
+        assert_eq!(o.counters(), [(CounterKind::MINUS_ONE, 1)]);
+        assert_eq!(o.counter(CounterKind::PLUS_ONE), 0);
     }
 
     #[test]

@@ -563,4 +563,45 @@ mod tests {
         assert_eq!(g.state().player(P2).map(PlayerState::life), Some(19));
         assert!(g.state().object(pinger).is_some_and(GameObject::tapped));
     }
+
+    #[test] // K7, CR 122.1, CR 118.1, CR 602.2b
+    fn battery_charges_and_spends_counters() {
+        use crate::counters::CounterKind;
+        use crate::testing::{def_a, e4a};
+        let mut g = main_phase_in(e4a(), 2, vec![MURDER; 20]);
+        let battery = put(&mut g, def_a("Test Battery"), P1, ZoneId::Battlefield);
+        let (charge, spend) = (
+            "Activate Test Battery ability 1".to_owned(),
+            "Activate Test Battery ability 2".to_owned(),
+        );
+        let charges = |g: &Game| {
+            g.state()
+                .object(battery)
+                .map(|o| o.counter(CounterKind::CHARGE))
+        };
+        // No counters: the second ability can't be paid, so it is not offered.
+        assert_eq!(
+            g.check_action(P1, &activate(&g, battery, 1)),
+            [Refusal::CannotPay]
+        );
+        assert!(g.option_labels().contains(&charge) && !g.option_labels().contains(&spend));
+        // {T}: a charge counter. Paying it asks nothing (K7).
+        choose(&mut g, &charge);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        pass_until_resolved(&mut g);
+        assert_eq!(charges(&g), Some(1));
+        // Now the second ability is offered; paying removes the counter at once.
+        assert!(g.check_action(P1, &activate(&g, battery, 1)).is_empty());
+        choose(&mut g, &spend);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        assert_eq!(charges(&g), Some(0));
+        assert_eq!(
+            g.state().object(battery).map(|o| o.counters().len()),
+            Some(0)
+        );
+        assert_eq!(g.state().player(P1).map(PlayerState::life), Some(20));
+        pass_until_resolved(&mut g);
+        assert_eq!(g.state().player(P1).map(PlayerState::life), Some(22));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
 }

@@ -10,6 +10,7 @@ use crate::card::{
     AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef,
 };
 use crate::cost::ManaShape;
+use crate::counters::CounterKind;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 
@@ -20,6 +21,8 @@ pub(crate) struct Chars<'g> {
     face: u8,
     def: &'g FaceDef,
     pool: &'g CardPool,
+    /// CR 613.4c: the +1/+1 counters less the -1/-1 counters on it.
+    counter_pt: i32,
 }
 
 impl Game {
@@ -28,11 +31,14 @@ impl Game {
         let o = self.state().object(id)?;
         let face = o.face().face;
         let def = self.pool().get(o.card()).faces().get(usize::from(face))?;
+        let net = i64::from(o.counter(CounterKind::PLUS_ONE))
+            - i64::from(o.counter(CounterKind::MINUS_ONE));
         Some(Chars {
             card: o.card(),
             face,
             def,
             pool: self.pool(),
+            counter_pt: i32::try_from(net).unwrap_or(0),
         })
     }
 }
@@ -52,6 +58,7 @@ impl<'g> Chars<'g> {
             face: 0,
             def: pool.get(card).front(),
             pool,
+            counter_pt: 0,
         }
     }
 
@@ -117,12 +124,17 @@ impl<'g> Chars<'g> {
         self.def.cost.as_ref()
     }
 
+    /// The printed power and the counters' change (CR 613.4c; layers come in
+    /// E4d); none if it has no printed power.
     pub(crate) fn power(&self) -> Option<i32> {
-        self.def.power
+        self.def.power.map(|p| p.saturating_add(self.counter_pt))
     }
 
+    /// The printed toughness and the counters' change (CR 613.4c).
     pub(crate) fn toughness(&self) -> Option<i32> {
-        self.def.toughness
+        self.def
+            .toughness
+            .map(|t| t.saturating_add(self.counter_pt))
     }
 
     pub(crate) fn keywords(&self) -> Keywords {

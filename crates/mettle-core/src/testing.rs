@@ -712,13 +712,16 @@ fn e4a_creatures() -> Vec<CardInput> {
 /// (DefId 76 on), in the order of `tests/fixtures/synthetic-ir-cards.yaml`;
 /// Test Pinger comes before Test Paladin and the other six come between
 /// them (later tasks insert them).
-const E4A_SYNTHETIC: [&str; 7] = [
+const E4A_SYNTHETIC: [&str; 10] = [
     "Test Hexproof Bear",
     "Test Shroud Bear",
     "Test Flash Bear",
     "Test Guardian",
     "Test Prism Bird",
     "Test Pinger",
+    "Test Growth Counter",
+    "Test Wither",
+    "Test Battery",
     "Test Paladin",
 ];
 

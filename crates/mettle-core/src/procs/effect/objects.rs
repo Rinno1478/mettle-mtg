@@ -228,6 +228,7 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{answer, from_resolved, hand, library, life, pending_tag};
+    use crate::counters::CounterKind;
     use crate::decision::Action;
     use crate::events::Event;
     use crate::game::Game;
@@ -235,8 +236,8 @@ mod tests {
     use crate::procs::priority::Refusal;
     use crate::state::{GameObject, GameResult, ZoneId};
     use crate::testing::{
-        BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, def, extra, extra_def,
-        main_phase_in, pass_until_resolved, put, zone_names,
+        BOLT, FOREST, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, def, def_a,
+        e4a, extra, extra_def, main_phase_in, pass_until_resolved, put, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -656,5 +657,140 @@ mod tests {
             Some("Test Bolt")
         );
         assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+    }
+
+    /// A two-player game of the E4a pool in P1's first main phase.
+    fn game_a() -> Game {
+        main_phase_in(e4a(), 2, vec![MURDER; 20])
+    }
+
+    /// P1 casts `card` with `lands` put onto the battlefield, choosing `targets`.
+    fn cast_a(g: &mut Game, card: &str, lands: &[DefId], targets: &[&str]) {
+        put(g, def_a(card), P1, ZoneId::Hand(P1));
+        for land in lands {
+            put(g, *land, P1, ZoneId::Battlefield);
+        }
+        cast(g, card, targets);
+        pass_until_resolved(g);
+    }
+
+    fn counters_of(g: &Game, id: ObjectId) -> Vec<(CounterKind, u32)> {
+        g.state()
+            .object(id)
+            .map(|o| o.counters().to_vec())
+            .unwrap_or_default()
+    }
+
+    fn stats(g: &Game, id: ObjectId) -> (Option<i32>, Option<i32>) {
+        let c = g.chars(id).unwrap_or_else(|| panic!("no chars"));
+        (c.power(), c.toughness())
+    }
+
+    #[test] // CR 122.1, CR 613.4c
+    fn growth_counter_makes_a_bear_four_four() {
+        let mut g = game_a();
+        let bear = put(&mut g, def_a("Test Bear"), P2, ZoneId::Battlefield);
+        assert_eq!(stats(&g, bear), (Some(2), Some(2)));
+        cast_a(
+            &mut g,
+            "Test Growth Counter",
+            &[FOREST],
+            &["Target Test Bear (P2)"],
+        );
+        assert_eq!(counters_of(&g, bear), [(CounterKind::PLUS_ONE, 2)]);
+        assert_eq!(stats(&g, bear), (Some(4), Some(4)));
+        let put_events: Vec<&Event> = g
+            .events()
+            .iter()
+            .filter(|e| matches!(e, Event::CountersPut { .. }))
+            .collect();
+        assert_eq!(
+            put_events,
+            [&Event::CountersPut {
+                object: bear,
+                counter: CounterKind::PLUS_ONE,
+                amount: 2
+            }]
+        );
+        assert_eq!(
+            g.view(P1)
+                .object(bear)
+                .map(|o| (o.power, o.toughness, o.counters)),
+            Some((Some(4), Some(4), vec![(CounterKind::PLUS_ONE, 2)]))
+        );
+    }
+
+    #[test] // CR 704.5f, CR 702.12b: no toughness left, so no "destroy"
+    fn wither_kills_an_indestructible_creature() {
+        let mut g = game_a();
+        put(&mut g, def_a("Test Guardian"), P2, ZoneId::Battlefield);
+        cast_a(
+            &mut g,
+            "Test Wither",
+            &[SWAMP],
+            &["Target Test Guardian (P2)"],
+        );
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P2)), ["Test Guardian"]);
+        assert!(
+            zone_names(&g, ZoneId::Battlefield)
+                .iter()
+                .all(|n| n != "Test Guardian")
+        );
+        assert!(
+            !g.events()
+                .iter()
+                .any(|e| matches!(e, Event::Destroyed { .. }))
+        );
+    }
+
+    #[test] // CR 704.5q
+    fn plus_and_minus_counters_annihilate() {
+        let mut g = game_a();
+        let bear = put(&mut g, def_a("Test Bear"), P2, ZoneId::Battlefield);
+        g.state_mut().add_counters(bear, CounterKind::PLUS_ONE, 2);
+        cast_a(&mut g, "Test Wither", &[SWAMP], &["Target Test Bear (P2)"]);
+        assert!(counters_of(&g, bear).is_empty());
+        assert_eq!(stats(&g, bear), (Some(2), Some(2)));
+        assert_eq!(
+            zone_names(&g, ZoneId::Battlefield)
+                .iter()
+                .filter(|n| *n == "Test Bear")
+                .count(),
+            1
+        );
+        let removed: Vec<(CounterKind, u32)> = g
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::CountersRemoved {
+                    object,
+                    counter,
+                    amount,
+                } if *object == bear => Some((*counter, *amount)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            removed,
+            [(CounterKind::PLUS_ONE, 2), (CounterKind::MINUS_ONE, 2)]
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 122.2, CR 400.7
+    fn counters_do_not_follow_a_zone_change() {
+        let mut g = game_a();
+        let bear = put(&mut g, def_a("Test Bear"), P2, ZoneId::Battlefield);
+        g.state_mut().add_counters(bear, CounterKind::PLUS_ONE, 1);
+        cast_a(
+            &mut g,
+            "Test Murder",
+            &[SWAMP, SWAMP, PLAINS],
+            &["Target Test Bear (P2)"],
+        );
+        let dead = g.state().zone(ZoneId::Graveyard(P2)).to_vec();
+        assert_eq!(dead.len(), 1);
+        assert!(counters_of(&g, dead[0]).is_empty());
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

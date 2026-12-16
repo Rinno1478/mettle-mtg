@@ -78,6 +78,12 @@ impl Game {
                     "{id} has damage outside the battlefield, in {zone:?}"
                 ));
             }
+            // (4b) Only a permanent has counters (decided 6, CR 122.2).
+            if !o.counters().is_empty() && *zone != ZoneId::Battlefield {
+                return Err(format!(
+                    "{id} has counters outside the battlefield, in {zone:?}"
+                ));
+            }
             match owned.get_mut(usize::from(o.owner().0)) {
                 Some(n) => *n += 1,
                 None => return Err(format!("{id} has the unknown owner {}", o.owner())),
@@ -227,6 +233,7 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    use crate::counters::CounterKind;
     use crate::engine::Task;
     use crate::game::Game;
     use crate::ids::{DefId, PlayerId, PlayerSet};
@@ -382,6 +389,19 @@ mod tests {
         g.state_mut().add_damage(wall, 1);
         let e = first_error(&g);
         assert!(e.contains("damage outside the battlefield"), "{e}");
+    }
+
+    #[test] // CR 122.2, decided 6
+    fn counters_live_only_on_the_battlefield() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let wall = put(&mut g, WALL, P1, ZoneId::Battlefield);
+        g.state_mut().add_counters(wall, CounterKind::CHARGE, 1);
+        assert_eq!(g.check_invariants(), Ok(()));
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let wall = put(&mut g, WALL, P1, ZoneId::Hand(P1));
+        g.state_mut().add_counters(wall, CounterKind::CHARGE, 1);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("counters outside the battlefield"), "{e}");
     }
 
     #[test] // CR 104.2a, CR 800.4a

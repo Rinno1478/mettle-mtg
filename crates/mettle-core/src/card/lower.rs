@@ -832,13 +832,6 @@ mod tests {
         for (part, what) in [
             (ir::CostPart::Loyalty(-3), "a loyalty cost"),
             (
-                ir::CostPart::RemoveCounters {
-                    counter: ir::CounterKind::Charge,
-                    amount: 1,
-                },
-                "a cost of removing counters",
-            ),
-            (
                 ir::CostPart::ManaRepeated {
                     mana: "{1}".into(),
                     times: ir::Quantity::Fixed(2),
@@ -1292,6 +1285,78 @@ mod tests {
         assert_eq!(pinger.activated.len(), 1);
         assert!(pinger.activated[0].cost.taps_source());
         assert!(pinger.mana_abilities().is_empty());
+    }
+
+    #[test] // CR 122.1, CR 118.1: counter effects and costs lower to parsed values
+    fn counter_effects_and_costs_lower() {
+        use crate::counters::CounterKind;
+        let pool = e4a();
+        let face = |name: &str| pool.get(def_a(name)).front();
+        let put = |name: &str| {
+            face(name)
+                .spell
+                .as_ref()
+                .unwrap_or_else(|| panic!("{name} has no spell"))
+                .effect
+                .clone()
+        };
+        assert_eq!(
+            put("Test Growth Counter"),
+            Eff::PutCounters {
+                what: ObjSet::One(ObjRef::Target(0)),
+                counter: CounterKind::PLUS_ONE,
+                amount: Qty::Fixed(2)
+            }
+        );
+        assert_eq!(
+            put("Test Wither"),
+            Eff::PutCounters {
+                what: ObjSet::One(ObjRef::Target(0)),
+                counter: CounterKind::MINUS_ONE,
+                amount: Qty::Fixed(2)
+            }
+        );
+        let battery = face("Test Battery");
+        assert_eq!(battery.activated.len(), 2);
+        assert_eq!(
+            battery.activated[0].effect,
+            Eff::PutCounters {
+                what: ObjSet::One(ObjRef::This),
+                counter: CounterKind::CHARGE,
+                amount: Qty::Fixed(1)
+            }
+        );
+        assert_eq!(
+            battery.activated[1].cost.parts.as_slice(),
+            [Part::RemoveCounters {
+                counter: CounterKind::CHARGE,
+                amount: 1
+            }]
+        );
+    }
+
+    #[test] // CR 609.3: "remove N counters" is an effect too
+    fn remove_counters_effect_lowers() {
+        use crate::counters::CounterKind;
+        let mut input = synthetic("Test Growth Counter");
+        let Some(Ability::Spell(s)) = input.faces[0].abilities.get_mut(0) else {
+            panic!("no spell");
+        };
+        s.effect = ir::Effect::RemoveCounters {
+            what: ir::ObjectSet::One(ir::ObjectRef::Target(0)),
+            counter: ir::CounterKind::Charge,
+            amount: ir::Quantity::Fixed(3),
+        };
+        let pool = CardPool::from_inputs(&[input]).unwrap_or_else(|e| panic!("{e}"));
+        let effect = pool.get(DefId(0)).front().spell.clone().map(|s| s.effect);
+        assert_eq!(
+            effect,
+            Some(Eff::RemoveCounters {
+                what: ObjSet::One(ObjRef::Target(0)),
+                counter: CounterKind::CHARGE,
+                amount: Qty::Fixed(3)
+            })
+        );
     }
 
     #[test] // decided 5: what a later plan brings is still refused, named plan E4

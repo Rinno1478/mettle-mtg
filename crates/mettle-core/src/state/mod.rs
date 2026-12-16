@@ -13,6 +13,7 @@ mod turn;
 mod zones;
 
 use crate::card::AbilityRef;
+use crate::counters::CounterKind;
 use crate::decision::PendingDecision;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::GameRules;
@@ -182,6 +183,20 @@ impl GameState {
         if let Some(o) = self.objects.get_mut(id) {
             o.add_damage(amount);
         }
+    }
+
+    /// CR 122.1: puts counters on an object.
+    pub(crate) fn add_counters(&mut self, id: ObjectId, k: CounterKind, n: u32) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.add_counters(k, n);
+        }
+    }
+
+    /// CR 609.3: takes up to `n` counters off an object; how many went.
+    pub(crate) fn remove_counters(&mut self, id: ObjectId, k: CounterKind, n: u32) -> u32 {
+        self.objects
+            .get_mut(id)
+            .map_or(0, |o| o.remove_counters(k, n))
     }
 
     /// Sets the turn an object came under its controller's control (CR 302.6).

@@ -98,6 +98,10 @@ impl Game {
             }
             // CR 701.9a
             CostPart::Discard(sel) => self.discard_by(t, who, sel),
+            // K7: paid from the source, with no decision.
+            CostPart::RemoveCounters { counter, amount } => {
+                self.take_counters(source, *counter, *amount);
+            }
             // CR 701.26a: not the source, if the cost taps it too.
             CostPart::TapUntapped { what, count } => {
                 let candidates = self
