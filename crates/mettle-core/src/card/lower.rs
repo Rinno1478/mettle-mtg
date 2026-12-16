@@ -6,12 +6,14 @@
 
 use std::fmt;
 
-use mettle_cards::ir::{Ability, ActivatedAbility, CostPart, Effect, Keyword};
+use mettle_cards::ir::{Ability, ActivatedAbility, Effect, Keyword};
 use mettle_types::{CardType, ManaCost, ManaSymbol};
 use smallvec::smallvec;
 
 use super::effect::Eff;
-use super::lower_effect::{activated_def, lower_cost, mana_ability_def, spell_def};
+use super::lower_effect::{
+    activated_def, lower_cost, mana_ability_def, protection_filter, spell_def,
+};
 use super::{
     AbilitySlot, CardDef, CardInput, EngineAbility, FaceDef, Keywords, Layout, ManaAbilityDef,
     ManaBag, ManaType, Names, Unsupported, supertype_bit, type_bit,
@@ -81,30 +83,33 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             "creature needs a fixed power and toughness (plan E4)".into(),
         ));
     }
-    // Defender on any card type, as in the old engine (Q55).
+    // Keywords on any card type, as in the old engine (Q55).
     let mut keywords = Keywords::default();
+    let mut protection = Vec::new();
     let mut kicker = None;
     for (i, ability) in face.abilities.iter().enumerate() {
-        match ability {
-            Ability::Keyword(Keyword::Defender) => keywords = keywords.with(Keywords::DEFENDER),
-            // CR 702.61a
-            Ability::Keyword(Keyword::SplitSecond) => {
-                keywords = keywords.with(Keywords::SPLIT_SECOND);
+        let Ability::Keyword(k) = ability else {
+            continue;
+        };
+        match (keyword_bit(k), k) {
+            (Some(bit), _) => keywords = keywords.with(bit),
+            // CR 702.16a: protection from a quality, kept as its filter.
+            (None, Keyword::Protection(f)) => {
+                protection.push(protection_filter(i, f, names).map_err(unsupported)?);
             }
             // CR 702.33a: only the first kicker is used, as in the old engine.
-            Ability::Keyword(Keyword::Kicker(parts)) => {
+            (None, Keyword::Kicker(parts)) => {
                 if kicker.is_none() {
                     kicker = Some(lower_cost(i, parts, names).map_err(unsupported)?);
                 }
             }
-            Ability::Keyword(k) => {
+            (None, k) => {
                 return Err(unsupported(format!(
                     "ability {i}: keyword {} (plan {})",
                     words(k),
                     Plan::E4
                 )));
             }
-            _ => {}
         }
     }
     let mut mana_abilities = Vec::new();
@@ -120,23 +125,12 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
                 if is_spell {
                     return refuse("an activated ability on an instant or sorcery", Plan::E4);
                 }
-                // CR 602.5a: the old engine's `tap_sick`; a creature's {T} or
-                // {Q} ability needs to know since when it is controlled.
-                let sick = is_creature && taps_source(a);
+                // CR 302.6: a creature's {T} or {Q} ability is refused while
+                // it is summoning sick; the engine judges that when asked
+                // (`Game::tap_sick`), the definition needs nothing for it.
                 if is_mana_ability(a) {
-                    if sick {
-                        return refuse(
-                            "a creature's mana ability needs summoning sickness",
-                            Plan::E4,
-                        );
-                    }
                     // CR 605.1a: it runs without the stack (J12).
                     mana_abilities.push(mana_ability_def(i, a, names).map_err(unsupported)?);
-                } else if sick {
-                    return refuse(
-                        "a creature's {T} or {Q} ability needs summoning sickness",
-                        Plan::E4,
-                    );
                 } else {
                     activated.push(activated_def(i, a, names).map_err(unsupported)?);
                 }
@@ -217,6 +211,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             mana_abilities,
             cost,
             keywords,
+            protection,
             spell,
             activated,
         }],
@@ -261,11 +256,28 @@ fn could_add_mana(e: &Effect) -> bool {
     }
 }
 
-/// Whether the cost has {T} or {Q} (CR 602.5a).
-fn taps_source(a: &ActivatedAbility) -> bool {
-    a.cost
-        .iter()
-        .any(|p| matches!(p, CostPart::Tap | CostPart::Untap))
+/// The `Keywords` bit of a keyword the engine runs (CR 702); `None` for
+/// the ones with a value (kicker, protection) or that a later plan brings.
+fn keyword_bit(k: &Keyword) -> Option<Keywords> {
+    Some(match k {
+        Keyword::Deathtouch => Keywords::DEATHTOUCH,
+        Keyword::Defender => Keywords::DEFENDER,
+        Keyword::DoubleStrike => Keywords::DOUBLE_STRIKE,
+        Keyword::FirstStrike => Keywords::FIRST_STRIKE,
+        Keyword::Flash => Keywords::FLASH,
+        Keyword::Flying => Keywords::FLYING,
+        Keyword::Haste => Keywords::HASTE,
+        Keyword::Hexproof => Keywords::HEXPROOF,
+        Keyword::Indestructible => Keywords::INDESTRUCTIBLE,
+        Keyword::Lifelink => Keywords::LIFELINK,
+        Keyword::Menace => Keywords::MENACE,
+        Keyword::Reach => Keywords::REACH,
+        Keyword::Shroud => Keywords::SHROUD,
+        Keyword::SplitSecond => Keywords::SPLIT_SECOND,
+        Keyword::Trample => Keywords::TRAMPLE,
+        Keyword::Vigilance => Keywords::VIGILANCE,
+        _ => return None,
+    })
 }
 
 /// The words of a value's variant name, from its `Debug` form
@@ -337,9 +349,9 @@ mod tests {
     use crate::ids::DefId;
     use crate::procs::escapes::{DOOMSDAY, TAINTED_PACT};
     use crate::testing::{
-        BLAST, BOLT, INSIGHT, MOUNTAIN, MURDER, RENEWAL, STUDY, WALL, card, damage_any, def, def_b,
-        e3, e3b, extra, extra_def, gain_life, keyword, land, spells, synthetic, synthetic_cards,
-        synthetic_input, tap_for,
+        BLAST, BOLT, INSIGHT, MOUNTAIN, MURDER, RENEWAL, STUDY, WALL, card, damage_any, def, def_a,
+        def_b, e3, e3b, e4a, extra, extra_def, gain_life, keyword, land, spells, synthetic,
+        synthetic_cards, synthetic_input, tap_for,
     };
 
     fn spell_of(name: &str) -> SpellDef {
@@ -559,10 +571,6 @@ mod tests {
         assert_eq!(
             reason("Test Watcher"),
             "ability 0: triggered ability (plan E4)"
-        );
-        assert_eq!(
-            reason("Test Hexproof Bear"),
-            "ability 0: keyword hexproof (plan E4)"
         );
         assert_eq!(reason("Test Decay"), "ability 0: static ability (plan E4)");
     }
@@ -1094,16 +1102,6 @@ mod tests {
                 "an instant or sorcery needs one spell ability"
             );
         }
-        assert_eq!(
-            reason(card(
-                "Test Elf",
-                "{G}",
-                "Creature — Elf Druid",
-                Some((1, 1)),
-                vec![tap_for("{G}")]
-            )),
-            "ability 0: a creature's mana ability needs summoning sickness (plan E4)"
-        );
         // Defender on any card type, as in the old engine.
         let defender = || keyword(Keyword::Defender);
         let lowered = CardPool::from_inputs(&[
@@ -1225,12 +1223,6 @@ mod tests {
 
     #[test] // decided 1: what only E4's cards use
     fn activated_abilities_needing_e4_name_plan_e4() {
-        // CR 602.5a: a creature's {T} ability needs summoning sickness.
-        let pinger = reason(synthetic("Test Pinger"));
-        assert!(
-            pinger.ends_with("(plan E4)") && pinger.contains("summoning sickness"),
-            "{pinger}"
-        );
         let with = |change: &dyn Fn(&mut ir::ActivatedAbility)| {
             let mut input = synthetic("Test Totem");
             let Some(Ability::Activated(a)) = input.faces[0].abilities.get_mut(0) else {
@@ -1248,5 +1240,90 @@ mod tests {
         // CR 601.2f via CR 602.2b: the cost reduction.
         let reduced = with(&|a| a.cost_reduction = Some(ir::Quantity::Fixed(1)));
         assert_eq!(reduced, "ability 0: cost reduction (plan E4)");
+    }
+
+    #[test] // decided 5, K6: the 15 combat keywords and flash, shroud, hexproof are bits
+    fn creature_keywords_lower() {
+        let pool = e4a();
+        let keywords = |name: &str| pool.get(def_a(name)).front().keywords;
+        for (name, bits) in [
+            ("Test Wall", vec![Keywords::DEFENDER]),
+            ("Test Bird", vec![Keywords::FLYING]),
+            ("Test Archer", vec![Keywords::REACH]),
+            ("Test Knight", vec![Keywords::FIRST_STRIKE]),
+            ("Test Duelist", vec![Keywords::DOUBLE_STRIKE]),
+            ("Test Assassin", vec![Keywords::DEATHTOUCH]),
+            ("Test Vampire", vec![Keywords::LIFELINK]),
+            ("Test Rhino", vec![Keywords::TRAMPLE]),
+            ("Test Sentry", vec![Keywords::VIGILANCE]),
+            ("Test Raider", vec![Keywords::HASTE]),
+            ("Test Brute", vec![Keywords::MENACE]),
+            ("Test Drake", vec![Keywords::FLYING, Keywords::FIRST_STRIKE]),
+            ("Test Flash Bear", vec![Keywords::FLASH]),
+            ("Test Hexproof Bear", vec![Keywords::HEXPROOF]),
+            ("Test Shroud Bear", vec![Keywords::SHROUD]),
+            ("Test Guardian", vec![Keywords::INDESTRUCTIBLE]),
+            ("Test Bear", vec![]),
+        ] {
+            let want = bits.iter().fold(Keywords::default(), |k, b| k.with(*b));
+            assert_eq!(keywords(name), want, "{name}");
+        }
+        // CR 702.16a: protection is the filter, not a bit.
+        let paladin = pool.get(def_a("Test Paladin")).front();
+        assert_eq!(paladin.keywords, Keywords::default());
+        assert_eq!(
+            paladin.protection,
+            [Filter {
+                color: Some(Colors::single(Color::Red)),
+                ..Filter::default()
+            }]
+        );
+        assert!(pool.get(def_a("Test Bear")).front().protection.is_empty());
+    }
+
+    #[test] // CR 302.6: a creature's {T} abilities lower; summoning sickness is the engine's
+    fn creature_tap_abilities_lower() {
+        let pool = e4a();
+        let face = |name: &str| pool.get(def_a(name)).front();
+        assert_eq!(face("Test Elf").mana_abilities().len(), 1);
+        assert_eq!(face("Test Prism Bird").mana_abilities().len(), 1);
+        assert!(face("Test Prism Bird").keywords.has(Keywords::FLYING));
+        let pinger = face("Test Pinger");
+        assert_eq!(pinger.activated.len(), 1);
+        assert!(pinger.activated[0].cost.taps_source());
+        assert!(pinger.mana_abilities().is_empty());
+    }
+
+    #[test] // decided 5: what a later plan brings is still refused, named plan E4
+    fn keywords_for_later_plans_still_name_plan_e4() {
+        let cost = || vec![ir::CostPart::Mana("{2}".into())];
+        for (k, word) in [
+            (Keyword::Ward(cost()), "ward"),
+            (Keyword::Partner, "partner"),
+            (Keyword::PartnerWith("Test Twin".into()), "partner with"),
+            (Keyword::CumulativeUpkeep(cost()), "cumulative upkeep"),
+            (
+                Keyword::Enchant(ir::TargetKind::Object(ir::ObjectFilter::default())),
+                "enchant",
+            ),
+            (Keyword::Equip(cost()), "equip"),
+            (Keyword::CantBeBlocked, "cant be blocked"),
+            (
+                Keyword::HexproofFrom(Colors::single(Color::Red)),
+                "hexproof from",
+            ),
+        ] {
+            let input = card(
+                "Test Keyworded",
+                "{1}",
+                "Creature — Bear",
+                Some((1, 1)),
+                vec![keyword(k)],
+            );
+            assert_eq!(
+                reason(input),
+                format!("ability 0: keyword {word} (plan E4)")
+            );
+        }
     }
 }

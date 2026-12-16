@@ -184,6 +184,14 @@ impl GameState {
         }
     }
 
+    /// Sets the turn an object came under its controller's control (CR 302.6).
+    #[cfg(test)]
+    pub(crate) fn set_control_since(&mut self, id: ObjectId, turn: u32) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.set_control_since(turn);
+        }
+    }
+
     /// CR 514.2: damage on every permanent wears off.
     pub(crate) fn clear_damage(&mut self) {
         for &id in self.zones.list(ZoneId::Battlefield) {
@@ -263,8 +271,10 @@ impl GameState {
         place: Place,
     ) -> ObjectId {
         let timestamp = self.continuous.next_timestamp();
+        // CR 302.6: it comes under its controller's control this turn.
+        let since = self.turn.number();
         let id = self.objects.alloc(GameObject::new(
-            card, owner, controller, timestamp, knowledge,
+            card, owner, controller, timestamp, knowledge, since,
         ));
         self.zones.insert(id, zone, place);
         id
@@ -375,9 +385,14 @@ mod tests {
 
         s.players.get_mut(P1).add_life(-3);
         changed(&s, "players");
-        let id = s
-            .objects
-            .alloc(GameObject::new(DefId(0), P1, P1, 0, Knowledge::default()));
+        let id = s.objects.alloc(GameObject::new(
+            DefId(0),
+            P1,
+            P1,
+            0,
+            Knowledge::default(),
+            0,
+        ));
         changed(&s, "objects");
         s.zones.insert(id, ZoneId::Hand(P1), Place::Top);
         changed(&s, "zones");

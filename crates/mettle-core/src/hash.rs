@@ -4,7 +4,7 @@
 use std::hash::{Hash, Hasher};
 
 /// Bumped whenever the hashed byte layout changes.
-pub const STATE_HASH_VERSION: u32 = 4;
+pub const STATE_HASH_VERSION: u32 = 5;
 
 /// FNV-1a 64-bit hasher, identical across platforms and Rust versions.
 #[derive(Debug, Clone, Copy)]
@@ -71,9 +71,9 @@ pub fn stable_hash<T: Hash + ?Sized>(value: &T) -> u64 {
 mod tests {
     use super::*;
 
-    #[test] // decided 11: plan E3b's one version change (CastInfo, CastStage)
-    fn the_state_hash_version_is_four() {
-        assert_eq!(STATE_HASH_VERSION, 4);
+    #[test] // decided 14: plan E4a's version (control_since, last_turn)
+    fn the_state_hash_version_is_five() {
+        assert_eq!(STATE_HASH_VERSION, 5);
     }
 
     #[test]

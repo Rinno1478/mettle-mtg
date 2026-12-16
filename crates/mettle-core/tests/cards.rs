@@ -116,17 +116,18 @@ fn unsupported_card_types_and_abilities_name_the_plan() {
         err.contains("Test Walker") && err.ends_with("card type planeswalker (plan E4)"),
         "{err}"
     );
-    let flying = land(
-        "Test Sky Land",
+    // Flying lowers now (plan E4a); partner waits for a later plan.
+    let partner = land(
+        "Test Pair Land",
         "Land",
-        vec![ir::Ability::Keyword(ir::Keyword::Flying)],
+        vec![ir::Ability::Keyword(ir::Keyword::Partner)],
     );
-    let err = CardPool::from_inputs(&[flying])
+    let err = CardPool::from_inputs(&[partner])
         .err()
         .map(|e| e.to_string())
         .unwrap_or_default();
     assert!(
-        err.ends_with("ability 0: keyword flying (plan E4)"),
+        err.ends_with("ability 0: keyword partner (plan E4)"),
         "{err}"
     );
 }

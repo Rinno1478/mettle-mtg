@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 10_903_063_526_374_894_270);
+    assert_eq!(g.state_hash(), 4_667_718_840_253_703_880);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -252,13 +252,14 @@ fn maybe() -> CardInput {
     spell_card("Test Maybe", "{U}", "Instant", None, vec![spell])
 }
 
-const PINNED_AT_MAY: u64 = 8_874_098_027_852_852_654; // plan E3b task 8: EffectCtx.forced_mana
-const PINNED_WITH_ACTIONS: u64 = 14_711_095_824_859_789_943;
-const PINNED_WITH_STACK: u64 = 7_645_070_000_772_093_142;
-const PINNED_MID_PAYMENT: u64 = 5_805_155_435_108_220_475;
-const PINNED_AFTER_CONCESSION: u64 = 7_448_280_815_940_302_326;
-const PINNED_AT_DISCARD: u64 = 8_481_734_685_272_742_602;
-const PINNED_WITH_MANA: u64 = 3_512_797_890_500_460_628;
+// Plan E4a task 1: version 5 (GameObject.control_since, TurnState.last_turn).
+const PINNED_AT_MAY: u64 = 7_072_398_553_116_389_348;
+const PINNED_WITH_ACTIONS: u64 = 9_405_731_053_556_197_210;
+const PINNED_WITH_STACK: u64 = 11_719_618_341_493_371_304;
+const PINNED_MID_PAYMENT: u64 = 3_212_552_761_681_624_827;
+const PINNED_AFTER_CONCESSION: u64 = 16_829_094_434_052_572_281;
+const PINNED_AT_DISCARD: u64 = 9_870_297_227_264_835_674;
+const PINNED_WITH_MANA: u64 = 11_807_743_323_510_486_465;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

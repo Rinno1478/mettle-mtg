@@ -57,9 +57,14 @@ impl Game {
         {
             refusals.push(Refusal::OncePerTurn);
         }
+        // CR 302.6, CR 702.10c: a creature that is summoning sick can't use
+        // an ability with {T} or {Q} in its cost.
+        if def.cost.taps_source() && self.tap_sick(source) {
+            refusals.push(Refusal::SummoningSick);
+        }
         // CR 601.2c via CR 602.2b.
         for (slot, spec) in def.targets.iter().enumerate() {
-            if !self.slot_ok(spec, p, None) {
+            if !self.slot_ok(spec, p, None, ability.card) {
                 let slot = u8::try_from(slot).unwrap_or(u8::MAX);
                 refusals.push(Refusal::NoLegalTarget { slot });
             }
@@ -134,7 +139,7 @@ mod tests {
     use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId};
     use crate::procs::priority::Refusal;
-    use crate::state::{GameObject, StackItem, StackItemKind, Step, ZoneId};
+    use crate::state::{GameObject, PlayerState, StackItem, StackItemKind, Step, ZoneId};
     use crate::testing::{
         BOLT, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, cast, choose, extra, extra_def,
         main_phase_in, pass_until, pass_until_resolved, put, stack_library, zone_names,
@@ -501,7 +506,7 @@ mod tests {
             kind: TargetKind::Spell(Filter::default()),
             up_to: None,
         };
-        assert!(g.legal_targets(&spec, P1, None).is_empty());
+        assert!(g.legal_targets(&spec, P1, None, MURDER).is_empty());
     }
 
     #[test] // CR 602.2
@@ -528,5 +533,28 @@ mod tests {
         );
         // Step has not moved.
         assert_eq!(g.state().turn().step(), Step::PrecombatMain);
+    }
+
+    #[test] // CR 302.6, CR 702.10c (K5)
+    fn sick_creatures_offer_no_tap_abilities() {
+        use crate::testing::{def_a, e4a, ready};
+        let mut g = main_phase_in(e4a(), 2, vec![MURDER; 20]);
+        let pinger = put(&mut g, def_a("Test Pinger"), P1, ZoneId::Battlefield);
+        let label = "Activate Test Pinger ability 1".to_owned();
+        assert!(!g.option_labels().contains(&label));
+        assert_eq!(
+            g.check_action(P1, &activate(&g, pinger, 0)),
+            [Refusal::SummoningSick]
+        );
+        ready(&mut g, pinger);
+        g.ask_again();
+        assert!(g.option_labels().contains(&label));
+        assert!(g.check_action(P1, &activate(&g, pinger, 0)).is_empty());
+        choose(&mut g, &label);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("ChooseTarget"));
+        choose(&mut g, "Target P2");
+        pass_until_resolved(&mut g);
+        assert_eq!(g.state().player(P2).map(PlayerState::life), Some(19));
+        assert!(g.state().object(pinger).is_some_and(GameObject::tapped));
     }
 }

@@ -7,6 +7,7 @@ mod activate;
 mod cast;
 mod cleanup;
 mod costs;
+mod creatures;
 mod damage;
 pub(crate) mod effect;
 mod ending;

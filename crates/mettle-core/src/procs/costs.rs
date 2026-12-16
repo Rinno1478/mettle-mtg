@@ -47,10 +47,13 @@ impl Game {
     /// slot of a non-modal spell (E3b has no overload, which needs none). The
     /// card may be in hand or already on the stack.
     pub(crate) fn cost_options(&self, p: PlayerId, card: ObjectId) -> Vec<CastCost> {
-        let spell = self.chars(card).and_then(|c| c.spell());
-        let targets_ok = spell.is_none_or(|s| {
+        let chars = self.chars(card);
+        let spell = chars.and_then(|c| c.spell());
+        let targets_ok = chars.zip(spell).is_none_or(|(c, s)| {
             matches!(s.effect, Eff::Modal { .. })
-                || s.targets.iter().all(|spec| self.slot_ok(spec, p, None))
+                || s.targets
+                    .iter()
+                    .all(|spec| self.slot_ok(spec, p, None, c.def_id()))
         });
         if !targets_ok {
             return Vec::new();
@@ -159,8 +162,13 @@ impl Game {
                 n <= 0 || self.life_of(payer) >= n
             }
             // Q54 (i): the old `can_pay` checks only tapped or untapped.
-            CostPart::Tap => on_battlefield(&source) && untapped(&source),
-            CostPart::Untap => on_battlefield(&source) && !untapped(&source),
+            // CR 302.6, CR 702.10c: and a creature that is summoning sick
+            // can't pay {T} or {Q}; what taps another creature (`TapUntapped`)
+            // is not so limited (K5).
+            CostPart::Tap => on_battlefield(&source) && untapped(&source) && !self.tap_sick(source),
+            CostPart::Untap => {
+                on_battlefield(&source) && !untapped(&source) && !self.tap_sick(source)
+            }
             CostPart::Sacrifice(set) => match set {
                 ObjSet::ChosenFrom { filter, count, .. } => {
                     self.own_permanents(ctx, payer, filter).len() >= usize::from(*count)

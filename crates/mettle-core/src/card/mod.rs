@@ -51,7 +51,7 @@ pub(crate) fn expand_bags(alternatives: &[Vec<u8>]) -> SmallVec<[ManaBag; 1]> {
     out.dedup();
     out.into_iter().collect()
 }
-use filter::TargetSpec;
+use filter::{Filter, TargetSpec};
 
 pub use input::{CardInput, FaceInput, Layout, Unsupported};
 pub(crate) use lower::lower;
@@ -169,6 +169,9 @@ pub struct FaceDef {
     /// for lands and for faces without a cost (CR 202.1a).
     pub(crate) cost: Option<ManaShape>,
     pub(crate) keywords: Keywords,
+    /// Protection from each of these (CR 702.16a): a source matching one
+    /// can't target, damage, enchant, equip or be blocked by it (CR 702.16b).
+    pub(crate) protection: Vec<Filter>,
     /// What the spell does, for an instant or a sorcery.
     pub(crate) spell: Option<SpellDef>,
     /// The activated abilities that use the stack (CR 602), in printed order;
@@ -210,7 +213,8 @@ pub(crate) fn supertype_bit(t: Supertype) -> u8 {
     1 << i
 }
 
-/// The keyword abilities E2 can run (CR 702). E4 adds the rest.
+/// The keyword abilities the engine runs (CR 702); protection is not a bit
+/// but a list of filters on the face (CR 702.16a). Plan E4 adds the rest.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Keywords(u32);
 
@@ -218,7 +222,35 @@ impl Keywords {
     /// CR 702.3
     pub(crate) const DEFENDER: Keywords = Keywords(1);
     /// CR 702.61a
-    pub(crate) const SPLIT_SECOND: Keywords = Keywords(2);
+    pub(crate) const SPLIT_SECOND: Keywords = Keywords(1 << 1);
+    /// CR 702.2
+    pub(crate) const DEATHTOUCH: Keywords = Keywords(1 << 2);
+    /// CR 702.4
+    pub(crate) const DOUBLE_STRIKE: Keywords = Keywords(1 << 3);
+    /// CR 702.7
+    pub(crate) const FIRST_STRIKE: Keywords = Keywords(1 << 4);
+    /// CR 702.8
+    pub(crate) const FLASH: Keywords = Keywords(1 << 5);
+    /// CR 702.9
+    pub(crate) const FLYING: Keywords = Keywords(1 << 6);
+    /// CR 702.10
+    pub(crate) const HASTE: Keywords = Keywords(1 << 7);
+    /// CR 702.11
+    pub(crate) const HEXPROOF: Keywords = Keywords(1 << 8);
+    /// CR 702.12
+    pub(crate) const INDESTRUCTIBLE: Keywords = Keywords(1 << 9);
+    /// CR 702.15
+    pub(crate) const LIFELINK: Keywords = Keywords(1 << 10);
+    /// CR 702.111
+    pub(crate) const MENACE: Keywords = Keywords(1 << 11);
+    /// CR 702.17
+    pub(crate) const REACH: Keywords = Keywords(1 << 12);
+    /// CR 702.18
+    pub(crate) const SHROUD: Keywords = Keywords(1 << 13);
+    /// CR 702.19
+    pub(crate) const TRAMPLE: Keywords = Keywords(1 << 14);
+    /// CR 702.20
+    pub(crate) const VIGILANCE: Keywords = Keywords(1 << 15);
 
     pub(crate) fn has(self, k: Keywords) -> bool {
         self.0 & k.0 == k.0

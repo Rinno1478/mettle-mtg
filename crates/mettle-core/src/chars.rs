@@ -5,6 +5,7 @@
 
 use mettle_types::{CardType, Color, Colors};
 
+use crate::card::filter::Filter;
 use crate::card::{
     AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef,
 };
@@ -37,6 +38,11 @@ impl Game {
 }
 
 impl<'g> Chars<'g> {
+    /// The definition it is an object of: the source of its targeting checks.
+    pub(crate) fn def_id(&self) -> DefId {
+        self.card
+    }
+
     pub(crate) fn name(&self) -> &'g str {
         self.pool.name(self.def.name())
     }
@@ -86,6 +92,11 @@ impl<'g> Chars<'g> {
 
     pub(crate) fn keywords(&self) -> Keywords {
         self.def.keywords
+    }
+
+    /// CR 702.16a: the qualities it has protection from.
+    pub(crate) fn protection(&self) -> &'g [Filter] {
+        &self.def.protection
     }
 
     pub(crate) fn spell(&self) -> Option<&'g SpellDef> {

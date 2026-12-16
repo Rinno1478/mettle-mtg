@@ -39,6 +39,9 @@ pub struct TurnState {
     priority: Option<PlayerId>,
     passes: u32,
     own_turns: Vec<u32>,
+    /// Per player, the number of their most recent turn; 0 before their
+    /// first (K5).
+    last_turn: Vec<u32>,
     /// Owner of the last regular (not extra) turn, once there is one.
     regular_owner: Option<PlayerId>,
     /// Extra turns still to take, last in first out (CR 500.7).
@@ -62,6 +65,7 @@ impl TurnState {
             priority: None,
             passes: 0,
             own_turns: vec![0; seats],
+            last_turn: vec![0; seats],
             regular_owner: None,
             extra: Vec::new(),
             upcoming: Vec::new(),
@@ -92,6 +96,11 @@ impl TurnState {
         self.own_turns.get(usize::from(p.0)).copied().unwrap_or(0)
     }
 
+    /// The number of `p`'s most recent turn; 0 before their first (K5).
+    pub fn last_turn(&self, p: PlayerId) -> u32 {
+        self.last_turn.get(usize::from(p.0)).copied().unwrap_or(0)
+    }
+
     /// CR 103.1: the starting player takes the first regular turn. Until a
     /// turn begins there is no active player (CR 102.1); like the old engine,
     /// the starting player is shown as active meanwhile.
@@ -111,6 +120,9 @@ impl TurnState {
         self.activated.clear();
         if let Some(n) = self.own_turns.get_mut(usize::from(next.0)) {
             *n += 1;
+        }
+        if let Some(n) = self.last_turn.get_mut(usize::from(next.0)) {
+            *n = self.number;
         }
     }
 

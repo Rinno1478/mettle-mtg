@@ -42,7 +42,7 @@ impl Game {
             let legal: SmallVec<[(u8, Target); 2]> = chosen
                 .filter(|&(&t, &slot)| {
                     def.and_then(|d| d.targets.get(usize::from(slot)))
-                        .is_some_and(|spec| self.target_ok(spec, t, you))
+                        .is_some_and(|spec| self.target_ok(spec, t, you, card))
                 })
                 .map(|(&t, &slot)| (slot, t))
                 .collect();
@@ -97,7 +97,7 @@ impl Game {
                 .zip(item.cast().slots())
                 .filter(|&(&t, &slot)| {
                     def.and_then(|d| d.targets.get(usize::from(slot)))
-                        .is_some_and(|spec| self.target_ok(spec, t, you))
+                        .is_some_and(|spec| self.target_ok(spec, t, you, ability.card))
                 })
                 .map(|(&t, &slot)| (slot, t))
                 .collect()

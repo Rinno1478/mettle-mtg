@@ -28,6 +28,7 @@ pub struct GameObject {
     face: FaceState,
     knowledge: Knowledge,
     damage: u32,
+    control_since: u32,
 }
 
 impl GameObject {
@@ -57,6 +58,10 @@ impl GameObject {
     pub fn damage(&self) -> u32 {
         self.damage
     }
+    /// The number of the turn it came under its controller's control (CR 302.6).
+    pub fn control_since(&self) -> u32 {
+        self.control_since
+    }
 
     pub(crate) fn new(
         card: DefId,
@@ -64,6 +69,7 @@ impl GameObject {
         controller: PlayerId,
         timestamp: u64,
         knowledge: Knowledge,
+        control_since: u32,
     ) -> GameObject {
         GameObject {
             card,
@@ -74,7 +80,19 @@ impl GameObject {
             face: FaceState::default(),
             knowledge,
             damage: 0,
+            control_since,
         }
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by plan E4d: a change of control (decided 4); tests use it now"
+        )
+    )]
+    pub(crate) fn set_control_since(&mut self, turn: u32) {
+        self.control_since = turn;
     }
 
     pub(crate) fn set_card(&mut self, card: DefId) {
@@ -182,7 +200,14 @@ mod tests {
     use super::*;
 
     fn obj() -> GameObject {
-        GameObject::new(DefId(0), PlayerId(0), PlayerId(0), 0, Knowledge::default())
+        GameObject::new(
+            DefId(0),
+            PlayerId(0),
+            PlayerId(0),
+            0,
+            Knowledge::default(),
+            0,
+        )
     }
 
     #[test]
@@ -218,5 +243,26 @@ mod tests {
         assert!(o.tapped());
         assert_eq!(o.knowledge().identity, PlayerSet::all(2));
         assert_eq!(o.face(), FaceState::default());
+    }
+
+    #[test] // CR 302.6, CR 400.7: the turn it came under its controller's control
+    fn objects_remember_when_their_controller_got_them() {
+        use crate::procs::MoveRequest;
+        use crate::state::ZoneId;
+        use crate::testing::{MURDER, def_a, e4a, main_phase_in, pass_until, put};
+        let mut g = main_phase_in(e4a(), 2, vec![MURDER; 20]);
+        pass_until(&mut g, |g| g.state().turn().number() == 3);
+        let bear = put(&mut g, def_a("Test Bear"), PlayerId(0), ZoneId::Battlefield);
+        let since = |g: &crate::game::Game, id| g.state().object(id).map(GameObject::control_since);
+        assert_eq!(since(&g, bear), Some(3));
+        // A new object each time it changes zone: the turn it came back.
+        let dead = g
+            .move_object(MoveRequest::new(bear, ZoneId::Graveyard(PlayerId(0))))
+            .unwrap_or_else(|| panic!("no move"));
+        pass_until(&mut g, |g| g.state().turn().number() == 4);
+        let back = g
+            .move_object(MoveRequest::new(dead, ZoneId::Battlefield))
+            .unwrap_or_else(|| panic!("no move"));
+        assert_eq!(since(&g, back), Some(4));
     }
 }

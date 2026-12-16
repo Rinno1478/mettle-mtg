@@ -59,6 +59,10 @@ pub(crate) enum Refusal {
     /// CR 602.2: the permanent has no activated ability of that name (not a
     /// mana ability, which `ActivateMana` names).
     NoSuchAbility,
+    /// CR 302.6: a creature's {T} or {Q} ability, and it has not been under
+    /// its controller's control since their turn began (and has no haste,
+    /// CR 702.10c).
+    SummoningSick,
 }
 
 impl Game {

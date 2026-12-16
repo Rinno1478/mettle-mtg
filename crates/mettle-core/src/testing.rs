@@ -566,6 +566,195 @@ pub(crate) fn def_b(name: &str) -> DefId {
         .unwrap_or_else(|| panic!("no {name:?} in the E3b pool"))
 }
 
+/// Decided 3: the 17 creatures of the old engine's `test_set()` that the
+/// E3b pool lacks (DefId 59 to 75), in its order, with its characteristics
+/// (`kiln-engine`'s `card.rs`): name, cost, types, power, toughness, keywords.
+#[expect(
+    clippy::type_complexity,
+    reason = "a table of the old engine's characteristics"
+)]
+fn e4a_creatures() -> Vec<CardInput> {
+    use ir::Keyword::{
+        Deathtouch, DoubleStrike, FirstStrike, Flying, Haste, Lifelink, Menace, Reach, Trample,
+        Vigilance,
+    };
+    let table: [(&str, &str, &str, i32, i32, Vec<ir::Keyword>); 15] = [
+        ("Test Bear", "{1}{G}", "Creature — Bear", 2, 2, vec![]),
+        ("Test Ogre", "{2}{R}", "Creature — Ogre", 3, 2, vec![]),
+        ("Test Bird", "{1}{U}", "Creature — Bird", 1, 1, vec![Flying]),
+        (
+            "Test Archer",
+            "{1}{G}",
+            "Creature — Elf Archer",
+            1,
+            2,
+            vec![Reach],
+        ),
+        (
+            "Test Knight",
+            "{1}{W}{W}",
+            "Creature — Human Knight",
+            2,
+            2,
+            vec![FirstStrike],
+        ),
+        (
+            "Test Duelist",
+            "{2}{R}{W}",
+            "Creature — Human Warrior",
+            2,
+            2,
+            vec![DoubleStrike],
+        ),
+        (
+            "Test Assassin",
+            "{1}{B}",
+            "Creature — Human Assassin",
+            1,
+            1,
+            vec![Deathtouch],
+        ),
+        (
+            "Test Vampire",
+            "{1}{B}",
+            "Creature — Vampire",
+            2,
+            1,
+            vec![Lifelink],
+        ),
+        (
+            "Test Rhino",
+            "{3}{G}",
+            "Creature — Rhino",
+            4,
+            3,
+            vec![Trample],
+        ),
+        (
+            "Test Sentry",
+            "{2}{W}",
+            "Creature — Human Soldier",
+            2,
+            3,
+            vec![Vigilance],
+        ),
+        (
+            "Test Raider",
+            "{1}{R}",
+            "Creature — Goblin",
+            2,
+            1,
+            vec![Haste],
+        ),
+        (
+            "Test Brute",
+            "{2}{B}",
+            "Creature — Ogre",
+            3,
+            2,
+            vec![Menace],
+        ),
+        (
+            "Test Wurm",
+            "{4}{G}{G}",
+            "Creature — Wurm",
+            6,
+            6,
+            vec![Trample],
+        ),
+        (
+            "Test Drake",
+            "{2}{U}",
+            "Creature — Drake",
+            2,
+            2,
+            vec![Flying, FirstStrike],
+        ),
+        (
+            "Test Golem",
+            "{3}",
+            "Artifact Creature — Golem",
+            2,
+            2,
+            vec![],
+        ),
+    ];
+    let mut inputs: Vec<CardInput> = table
+        .into_iter()
+        .map(|(name, cost, types, p, t, kws)| {
+            card(
+                name,
+                cost,
+                types,
+                Some((p, t)),
+                kws.into_iter().map(keyword).collect(),
+            )
+        })
+        .collect();
+    inputs.push(card(
+        "Test Elf",
+        "{G}",
+        "Creature — Elf Druid",
+        Some((1, 1)),
+        vec![tap_for("{G}")],
+    ));
+    inputs.push(card(
+        "Test Champion",
+        "{2}{W}",
+        "Legendary Creature — Human Soldier",
+        Some((3, 3)),
+        Vec::new(),
+    ));
+    inputs
+}
+
+/// Decided 2: the synthetic IR cards of the E4a pool that Task 1 adds
+/// (DefId 76 on), in the order of `tests/fixtures/synthetic-ir-cards.yaml`;
+/// Test Pinger comes before Test Paladin and the other six come between
+/// them (later tasks insert them).
+const E4A_SYNTHETIC: [&str; 7] = [
+    "Test Hexproof Bear",
+    "Test Shroud Bear",
+    "Test Flash Bear",
+    "Test Guardian",
+    "Test Prism Bird",
+    "Test Pinger",
+    "Test Paladin",
+];
+
+/// The inputs of the E4a pool (decided 2): the E3b pool, the 17 creatures,
+/// then the synthetic IR cards.
+fn e4a_inputs() -> Vec<CardInput> {
+    let mut inputs = e3b_inputs();
+    inputs.extend(e4a_creatures());
+    inputs.extend(E4A_SYNTHETIC.iter().map(|name| synthetic(name)));
+    inputs
+}
+
+/// The E4a pool (decided 2), built once.
+pub(crate) fn e4a() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e4a_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// The DefId of `name` in [`e4a`]; panics if absent.
+pub(crate) fn def_a(name: &str) -> DefId {
+    e4a()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E4a pool"))
+}
+
+/// Makes `id` not summoning sick (CR 302.6): it came under its controller's
+/// control on turn 0. A player who has had no turn yet has last turn 0, so a
+/// creature of theirs stays sick whatever it is given (K5): start from a turn
+/// after their first for one that must be ready.
+pub(crate) fn ready(g: &mut Game, id: ObjectId) {
+    g.state_mut().set_control_since(id, 0);
+}
+
 /// [`e3b`]'s cards, then the test-only cards (after the last E3b DefId), built once.
 pub(crate) fn extra() -> Arc<CardPool> {
     static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();

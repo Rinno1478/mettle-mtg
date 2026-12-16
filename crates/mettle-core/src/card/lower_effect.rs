@@ -69,6 +69,21 @@ pub(super) fn mana_ability_def(
     .mana_ability(a)
 }
 
+/// Compiles the filter of a protection keyword (CR 702.16a) of ability
+/// `ability` (its index on the face).
+pub(super) fn protection_filter(
+    ability: usize,
+    f: &ObjectFilter,
+    names: &mut Names,
+) -> Result<Filter, String> {
+    Lowering {
+        ability,
+        names,
+        stores: Vec::new(),
+    }
+    .filter(f)
+}
+
 /// Compiles the cost `parts` of ability `ability` (its index on the face):
 /// the mana symbols, then the other parts in printed order (J6). What is
 /// refused names its plan (decided 1).
