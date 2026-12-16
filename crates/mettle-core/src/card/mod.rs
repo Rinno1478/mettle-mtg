@@ -6,6 +6,7 @@ mod input;
 mod lower;
 mod lower_effect;
 mod pool;
+pub(crate) mod tokens;
 
 use std::collections::BTreeSet;
 
@@ -316,6 +317,11 @@ pub(crate) struct AltCostDef {
 pub struct CardDef {
     pub(crate) layout: Layout,
     pub(crate) faces: Vec<FaceDef>,
+    /// A token's definition (CR 111.1), made from the card that creates it
+    /// (decided 7).
+    pub(crate) token: bool,
+    /// The token definitions this card can create (decided 7), sorted.
+    pub(crate) creates: Vec<DefId>,
 }
 
 impl CardDef {
@@ -330,6 +336,16 @@ impl CardDef {
     pub fn front(&self) -> &FaceDef {
         &self.faces[0]
     }
+
+    /// Whether this is a token's definition (CR 111.1).
+    pub fn is_token(&self) -> bool {
+        self.token
+    }
+
+    /// The token definitions this card can create (decided 7).
+    pub fn creates(&self) -> &[DefId] {
+        &self.creates
+    }
 }
 
 /// The definitions in play in one game: the decks' cards (sorted, no
@@ -341,9 +357,19 @@ pub(crate) struct GameCards {
 }
 
 impl GameCards {
-    pub(crate) fn from_decks(decks: &[Vec<DefId>]) -> GameCards {
+    /// The decks' cards and the tokens they can create (design 5.3, decided
+    /// 7); a token makes no token, so one step closes the set. A DefId the
+    /// pool lacks makes nothing (setup refuses such a deck).
+    pub(crate) fn from_decks(pool: &CardPool, decks: &[Vec<DefId>]) -> GameCards {
+        let mut defs: BTreeSet<DefId> = decks.iter().flatten().copied().collect();
+        let made: Vec<DefId> = defs
+            .iter()
+            .filter_map(|d| pool.find(*d))
+            .flat_map(|d| d.creates().iter().copied())
+            .collect();
+        defs.extend(made);
         GameCards {
-            defs: decks.iter().flatten().copied().collect(),
+            defs,
             deck_sizes: decks.iter().map(Vec::len).collect(),
         }
     }
@@ -357,6 +383,13 @@ impl GameCards {
             .get(usize::from(seat.0))
             .copied()
             .unwrap_or(0)
+    }
+
+    /// Test only: the tokens a card put into a game by `testing::put` can
+    /// create.
+    #[cfg(test)]
+    pub(crate) fn add_creates(&mut self, tokens: &[DefId]) {
+        self.defs.extend(tokens.iter().copied());
     }
 
     /// Test only: one more `def` in `seat`'s deck, for an object a test

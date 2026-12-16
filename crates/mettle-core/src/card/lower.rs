@@ -196,8 +196,22 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
         .collect();
     subtypes.sort_unstable();
     subtypes.dedup();
+    // Decided 7: the tokens any of its effects creates, once each.
+    let mut creates = Vec::new();
+    let effects = spell
+        .iter()
+        .map(|s| &s.effect)
+        .chain(activated.iter().map(|a| &a.effect))
+        .chain(mana_abilities.iter().map(|m| &m.effect));
+    for effect in effects {
+        effect.tokens_created(&mut creates);
+    }
+    creates.sort_unstable();
+    creates.dedup();
     Ok(CardDef {
         layout: input.layout,
+        token: false,
+        creates,
         faces: vec![FaceDef {
             name: names.name(&face.name),
             mana_cost: face.mana_cost.clone(),

@@ -410,6 +410,11 @@ impl Game {
                     self.take_counters(id, *counter, n);
                 }
             }
+            Eff::CreateToken {
+                token,
+                count,
+                controller,
+            } => self.create_token_effect(&t.ctx, *token, count, controller),
             Eff::WinGame(who) => self.win_game(&t.ctx, who),
             Eff::Unless { payer, cost, .. } => self.unless(t, path, payer, cost),
             // CR 118.12: the payer pays what they can (J7).

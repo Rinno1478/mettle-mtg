@@ -109,6 +109,13 @@ pub enum Event {
         counter: CounterKind,
         amount: u32,
     },
+    /// CR 111.2: `player` created the token `object` of definition `card`;
+    /// it enters the battlefield with no zone change (CR 111.1).
+    TokenCreated {
+        player: PlayerId,
+        object: ObjectId,
+        card: DefId,
+    },
     /// CR 701.8a: `object` was destroyed, by an effect or by lethal damage
     /// (CR 704.5g).
     Destroyed {

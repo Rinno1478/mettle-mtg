@@ -35,6 +35,8 @@ pub struct VisibleObject<'g> {
     pub controller: PlayerId,
     pub zone: ZoneId,
     pub tapped: bool,
+    /// CR 111.1: it is a token, not a card.
+    pub token: bool,
     /// CR 120.3e: damage marked on it.
     pub damage: u32,
     /// CR 122.1: its counters, in kind order.
@@ -146,6 +148,7 @@ impl<'g> PlayerView<'g> {
             controller: o.controller(),
             zone: game.state().zone_of(id)?,
             tapped: o.tapped(),
+            token: game.is_token_card(o.card()),
             damage: o.damage(),
             counters: o.counters().to_vec(),
             power: chars.power(),

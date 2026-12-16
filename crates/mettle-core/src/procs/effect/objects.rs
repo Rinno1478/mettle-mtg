@@ -13,7 +13,7 @@ use crate::card::filter::{Filter, FilterZone};
 use crate::decision::Purpose;
 use crate::events::Event;
 use crate::game::Game;
-use crate::ids::{ObjectId, PlayerId};
+use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::MoveRequest;
 use crate::state::{GameObject, GameResult, PlayerStatus, ZoneId};
 
@@ -34,6 +34,21 @@ impl Game {
                 self.record_known(ctx, id);
                 self.destroy(id);
             }
+        }
+    }
+
+    /// CR 111.2: the tokens of `token`, as many as `count` says, for the
+    /// player `controller` names; nothing if it names nobody (K8).
+    pub(super) fn create_token_effect(
+        &mut self,
+        ctx: &EffectCtx,
+        token: DefId,
+        count: &Qty,
+        controller: &PlayerSel,
+    ) {
+        let n = self.amount(ctx, count);
+        if let Some(p) = self.player_ref(ctx, controller) {
+            self.create_tokens(token, p, n);
         }
     }
 
@@ -234,10 +249,11 @@ mod tests {
     use crate::game::Game;
     use crate::ids::{DefId, ObjectId, PlayerId};
     use crate::procs::priority::Refusal;
-    use crate::state::{GameObject, GameResult, ZoneId};
+    use crate::state::{GameObject, GameResult, ManaPool, PlayerState, ZoneId};
     use crate::testing::{
-        BOLT, FOREST, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, def, def_a,
-        e4a, extra, extra_def, main_phase_in, pass_until_resolved, put, zone_names,
+        BOLT, FOREST, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, choose, def,
+        def_a, e4a, extra, extra_def, main_phase_in, pass_until, pass_until_resolved, put,
+        zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -791,6 +807,132 @@ mod tests {
         let dead = g.state().zone(ZoneId::Graveyard(P2)).to_vec();
         assert_eq!(dead.len(), 1);
         assert!(counters_of(&g, dead[0]).is_empty());
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// The tokens created, as `(controller, object, definition)`, in order.
+    fn created(g: &Game) -> Vec<(PlayerId, ObjectId, DefId)> {
+        g.events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::TokenCreated {
+                    player,
+                    object,
+                    card,
+                } => Some((*player, *object, *card)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test] // CR 111.2, CR 111.10a, K8
+    fn treasure_maker_makes_two_treasures() {
+        let treasure = def_a("Treasure");
+        let mut g = game_a();
+        cast_a(&mut g, "Test Treasure Maker", &[MOUNTAIN, MOUNTAIN], &[]);
+        let ids = on_battlefield(&g, treasure);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(
+            created(&g),
+            [(P1, ids[0], treasure), (P1, ids[1], treasure)]
+        );
+        // A token enters with no zone change (CR 111.1).
+        assert!(
+            !g.events()
+                .iter()
+                .any(|e| matches!(e, Event::ZoneChange { card, .. } if *card == treasure))
+        );
+        for id in ids {
+            let o = g.state().object(id).unwrap_or_else(|| panic!("gone"));
+            assert_eq!((o.owner(), o.controller(), o.tapped()), (P1, P1, false));
+        }
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 111.10a, CR 605.1a, CR 106.4, CR 704.5d, decided 7
+    fn a_treasure_sacrifices_for_any_color() {
+        let treasure = def_a("Treasure");
+        let mut g = game_a();
+        cast_a(&mut g, "Test Treasure Maker", &[MOUNTAIN, MOUNTAIN], &[]);
+        let label = "Activate Treasure for mana";
+        assert!(g.option_labels().contains(&label.to_owned()));
+        answer(&mut g, label);
+        assert_eq!(pending_tag(&g), Some(("ChooseMana", P1)));
+        assert_eq!(
+            g.option_labels(),
+            ["Add {W}", "Add {U}", "Add {B}", "Add {R}", "Add {G}"]
+        );
+        answer(&mut g, "Add {G}");
+        assert_eq!(
+            g.state().player(P1).map(PlayerState::mana_pool),
+            Some(ManaPool([0, 0, 0, 0, 1, 0]))
+        );
+        // The sacrificed token went to the graveyard, then ceased to exist.
+        let moved = g.events().iter().any(|e| {
+            matches!(
+                e,
+                Event::ZoneChange {
+                    card,
+                    from: ZoneId::Battlefield,
+                    to: ZoneId::Graveyard(P1),
+                    ..
+                } if *card == treasure
+            )
+        });
+        assert!(moved);
+        assert!(
+            zone_names(&g, ZoneId::Graveyard(P1))
+                .iter()
+                .all(|n| n != "Treasure")
+        );
+        assert_eq!(on_battlefield(&g, treasure).len(), 1);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 111.10f, CR 602.2b, CR 701.21a
+    fn clue_draws_for_two() {
+        let mut g = game_a();
+        cast_a(&mut g, "Test Clue Maker", &[ISLAND], &[]);
+        let before = hand(&g, P1);
+        for _ in 0..2 {
+            put(&mut g, PLAINS, P1, ZoneId::Battlefield);
+        }
+        choose(&mut g, "Activate Clue ability 1");
+        // The cost {2}, then it is activated; the Clue is sacrificed with it.
+        assert_eq!(pending_tag(&g), Some(("PayMana", P1)));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        assert!(on_battlefield(&g, def_a("Clue")).is_empty());
+        pass_until_resolved(&mut g);
+        assert_eq!(hand(&g, P1), before + 1);
+        assert!(on_battlefield(&g, def_a("Clue")).is_empty());
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 608.2h, CR 111.2, CR 302.6
+    fn beast_gift_gives_the_artifacts_controller_a_beast() {
+        let beast = def_a("Beast Token");
+        let mut g = game_a();
+        let rock = put(&mut g, def_a("Test Rock"), P2, ZoneId::Battlefield);
+        cast_a(
+            &mut g,
+            "Test Beast Gift",
+            &[FOREST],
+            &["Target Test Rock (P2)"],
+        );
+        assert!(g.state().object(rock).is_none());
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P2)), ["Test Rock"]);
+        let beasts = on_battlefield(&g, beast);
+        assert_eq!(beasts.len(), 1);
+        assert_eq!(created(&g), [(P2, beasts[0], beast)]);
+        let o = g
+            .state()
+            .object(beasts[0])
+            .unwrap_or_else(|| panic!("gone"));
+        assert_eq!((o.owner(), o.controller()), (P2, P2));
+        // P2 has had no turn: sick, until their next turn begins.
+        assert!(g.is_summoning_sick(beasts[0]));
+        pass_until(&mut g, |g| g.state().turn().number() == 2);
+        assert!(!g.is_summoning_sick(beasts[0]));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

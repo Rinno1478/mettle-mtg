@@ -45,7 +45,8 @@ impl Game {
         decks: &[Vec<DefId>],
         options: GameOptions,
     ) -> Game {
-        let rt = Runtime::new(pool, GameCards::from_decks(decks), options);
+        let cards = GameCards::from_decks(&pool, decks);
+        let rt = Runtime::new(pool, cards, options);
         Game { state, rt }
     }
 

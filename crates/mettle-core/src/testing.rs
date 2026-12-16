@@ -708,17 +708,21 @@ fn e4a_creatures() -> Vec<CardInput> {
     inputs
 }
 
-/// Decided 2: the synthetic IR cards of the E4a pool that Task 1 adds
-/// (DefId 76 on), in the order of `tests/fixtures/synthetic-ir-cards.yaml`;
-/// Test Pinger comes before Test Paladin and the other six come between
-/// them (later tasks insert them).
-const E4A_SYNTHETIC: [&str; 10] = [
+/// Decided 2: the synthetic IR cards of the E4a pool (DefId 76 on), in the
+/// order of `tests/fixtures/synthetic-ir-cards.yaml`; the later tasks of
+/// plan E4a add the rest of its 13 (Test Paladin is the last). The token
+/// definitions follow the inputs (decided 7): Treasure, Clue and Beast
+/// Token, DefId 89 on.
+const E4A_SYNTHETIC: [&str; 13] = [
     "Test Hexproof Bear",
     "Test Shroud Bear",
     "Test Flash Bear",
     "Test Guardian",
     "Test Prism Bird",
     "Test Pinger",
+    "Test Treasure Maker",
+    "Test Clue Maker",
+    "Test Beast Gift",
     "Test Growth Counter",
     "Test Wither",
     "Test Battery",
@@ -829,7 +833,9 @@ pub(crate) fn main_phase_in(pool: Arc<CardPool>, players: usize, deck: Vec<DefId
 /// gets a stack item cast by its owner), then asks the pending decision again.
 pub(crate) fn put(g: &mut Game, card: DefId, owner: PlayerId, zone: ZoneId) -> ObjectId {
     // The card joins its owner's deck, so the invariants still hold.
+    let creates = g.pool().get(card).creates().to_vec();
     g.runtime_mut().cards_mut().add(card, owner);
+    g.runtime_mut().cards_mut().add_creates(&creates);
     let id = if zone == ZoneId::Stack {
         let in_hand = g.create_object(card, owner, ZoneId::Hand(owner), Place::Top);
         let cast = MoveCause::Cast {

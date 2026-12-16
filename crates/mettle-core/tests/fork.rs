@@ -252,7 +252,10 @@ fn maybe() -> CardInput {
     spell_card("Test Maybe", "{U}", "Instant", None, vec![spell])
 }
 
-// Plan E4a task 1: version 5 (GameObject.control_since, TurnState.last_turn).
+// Plan E4a: version 5 hashes GameObject.control_since and TurnState.last_turn
+// (task 1) and GameObject.counters (task 2). Task 3 (tokens) adds nothing to
+// the hashed bytes: a token is an ordinary object of the state, so these
+// games, which create none, keep their values.
 const PINNED_AT_MAY: u64 = 18_077_197_339_092_713_188;
 const PINNED_WITH_ACTIONS: u64 = 5_571_486_454_761_442_170;
 const PINNED_WITH_STACK: u64 = 5_515_500_457_091_716_904;

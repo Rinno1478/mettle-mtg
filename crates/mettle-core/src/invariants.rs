@@ -84,8 +84,10 @@ impl Game {
                     "{id} has counters outside the battlefield, in {zone:?}"
                 ));
             }
+            // (7a) A token is no card of its owner's deck (CR 111.1).
+            let token = self.is_token_card(o.card());
             match owned.get_mut(usize::from(o.owner().0)) {
-                Some(n) => *n += 1,
+                Some(n) => *n += usize::from(!token),
                 None => return Err(format!("{id} has the unknown owner {}", o.owner())),
             }
         }
@@ -119,7 +121,8 @@ impl Game {
             }
         }
 
-        // (7) a player in the game owns all their deck, (8) one who left owns nothing (CR 800.4a).
+        // (7) a player in the game owns all their deck (the objects that are no
+        // tokens), (8) one who left owns nothing (CR 800.4a).
         for p in state.seats() {
             let count = owned[usize::from(p.0)];
             if matches!(
@@ -481,5 +484,30 @@ mod tests {
         g.push_task(Task::TestBumpThenAsk);
         g.run();
         assert!(g.check_rerun().is_err());
+    }
+
+    #[test] // CR 111.1, decided 7: the deck is the non-token objects
+    fn token_objects_are_not_counted_with_the_deck() {
+        use crate::testing::{def_a, e4a, main_phase_in};
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Treasure Maker"); 20]);
+        g.create_tokens(def_a("Treasure"), P1, 2);
+        assert_eq!(g.check_invariants(), Ok(()));
+    }
+
+    #[test] // CR 111.1, decided 7
+    fn a_token_object_has_a_token_definition() {
+        use crate::testing::{def_a, e4a, main_phase_in};
+        let maker = def_a("Test Treasure Maker");
+        let mut g = main_phase_in(e4a(), 2, vec![maker; 20]);
+        // A "token" of a card that is not a token's definition is one more
+        // object of the deck.
+        g.create_tokens(maker, P1, 1);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("owns 21 objects; their deck has 20"), "{e}");
+        // A token no deck card creates is not in the game's set.
+        let mut g = main_phase_in(e4a(), 2, vec![maker; 20]);
+        g.create_tokens(def_a("Clue"), P1, 1);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("not in the game"), "{e}");
     }
 }

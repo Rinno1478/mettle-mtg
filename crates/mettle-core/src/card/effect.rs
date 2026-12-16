@@ -8,6 +8,7 @@ use super::ManaBag;
 use super::filter::{Filter, FilterZone, Rel};
 use crate::cost::CostShape;
 use crate::counters::CounterKind;
+use crate::ids::DefId;
 use crate::procs::escapes::EscapeId;
 
 /// A node of an effect tree: the child numbers from the root.
@@ -74,6 +75,13 @@ pub(crate) enum Eff {
         what: ObjSet,
         counter: CounterKind,
         amount: Qty,
+    },
+    /// CR 111.2: `count` tokens of definition `token` under the control of
+    /// `controller` (K8).
+    CreateToken {
+        token: DefId,
+        count: Qty,
+        controller: PlayerSel,
     },
     Move {
         what: ObjSet,
@@ -311,6 +319,16 @@ impl Eff {
         }
     }
 
+    /// The token definitions this effect and its children create.
+    pub(crate) fn tokens_created(&self, out: &mut Vec<DefId>) {
+        if let Eff::CreateToken { token, .. } = self {
+            out.push(*token);
+        }
+        for child in (0..=u8::MAX).map_while(|i| self.child(i)) {
+            child.tokens_created(out);
+        }
+    }
+
     /// The target slots this effect and its children refer to, as a bit
     /// mask (H13; the old engine's `card::target_slots`). Slots from 32 on
     /// have no bit.
@@ -329,6 +347,9 @@ impl Eff {
             Eff::PutCounters { what, amount, .. } | Eff::RemoveCounters { what, amount, .. } => {
                 what.target_mask() | amount.target_mask()
             }
+            Eff::CreateToken {
+                count, controller, ..
+            } => count.target_mask() | controller.target_mask(),
             Eff::Move { what, .. } => what.target_mask(),
             Eff::Sacrifice { who, what } => who.target_mask() | what.target_mask(),
             Eff::Draw { who, amount }
