@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::decision::{DecisionKind, PendingDecision};
 use crate::engine::Task;
-use crate::ids::{DecisionId, ObjectId, PlayerId};
+use crate::ids::{DecisionId, PlayerId};
 use crate::rng::GameRng;
 
 /// How a game ended in a draw.
@@ -77,11 +77,10 @@ impl Procedure {
         self.tasks.pop()
     }
 
-    /// Whether `spell` is resolving: its `FinishSpell` waits among the tasks.
-    pub(crate) fn is_finishing(&self, spell: ObjectId) -> bool {
-        self.tasks
-            .iter()
-            .any(|t| matches!(t, Task::FinishSpell { spell: s } if *s == spell))
+    /// The task on top of the stack (tests only).
+    #[cfg(test)]
+    pub(crate) fn top_task(&self) -> Option<&Task> {
+        self.tasks.last()
     }
 
     /// CR 117.5: the priority on top of the stack gets its state-based

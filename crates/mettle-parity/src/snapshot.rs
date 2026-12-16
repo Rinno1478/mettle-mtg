@@ -90,7 +90,28 @@ pub enum DecisionDetail {
         source: ObjRef,
         names: Vec<Option<String>>,
     },
-    /// An old-engine kind mettle-core does not have yet (the tag says which).
+    /// How to cast `spell` (CR 601.2b): the cost of each option, by the
+    /// variant's name (`Normal`, `Alternative(0)`, …).
+    ChooseCost {
+        spell: ObjRef,
+        options: Vec<String>,
+    },
+    /// The number `source` is cast or activated for (CR 107.3a): option i is
+    /// `min + i`, up to `max`.
+    ChooseNumber {
+        source: ObjRef,
+        min: i64,
+        max: i64,
+    },
+    /// How one hybrid or Phyrexian `symbol` of `spell`'s cost is paid
+    /// (CR 601.2b, 107.4e, 107.4f): the options by the variant's name
+    /// (`Mana(White)`, `TwoGeneric`, `TwoLife`).
+    ChooseSymbolPay {
+        spell: ObjRef,
+        symbol: String,
+        options: Vec<String>,
+    },
+    /// An old-engine kind mettle-core does not have (the tag says which).
     Other,
 }
 
@@ -131,8 +152,9 @@ pub enum StepSnapshot {
     Spend(String),
 }
 
-/// An action offered at priority, its objects by name and place. `Activate`
-/// exists only in the old engine so far.
+/// An action offered at priority, its objects by name and place. `ability` is
+/// the old engine's index (plan E3b, decided 12): `ActivateMana`'s among the
+/// face's mana abilities, `Activate`'s among the face's abilities.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum ActionSnapshot {
     Pass,
@@ -234,12 +256,12 @@ impl DecisionSnapshot {
                 purpose,
                 cards,
             } => DecisionDetail::ChooseCard {
-                source: old_ref(g, *source),
+                source: old_source(g, *source),
                 purpose: format!("{purpose:?}"),
                 cards: cards.iter().map(|c| c.map(|id| old_ref(g, id))).collect(),
             },
             K::ChooseMana { source, options } => DecisionDetail::ChooseMana {
-                source: old_ref(g, *source),
+                source: old_source(g, *source),
                 options: options.clone(),
             },
             K::ChooseName { source, names } => DecisionDetail::ChooseName {
@@ -248,6 +270,24 @@ impl DecisionSnapshot {
                     .iter()
                     .map(|n| n.map(|d| g.card_pool().get(d).name.clone()))
                     .collect(),
+            },
+            K::ChooseCost { spell, options } => DecisionDetail::ChooseCost {
+                spell: old_ref(g, *spell),
+                options: options.iter().map(|c| format!("{c:?}")).collect(),
+            },
+            K::ChooseNumber { source, min, max } => DecisionDetail::ChooseNumber {
+                source: old_ref(g, *source),
+                min: *min,
+                max: *max,
+            },
+            K::ChooseSymbolPay {
+                spell,
+                symbol,
+                options,
+            } => DecisionDetail::ChooseSymbolPay {
+                spell: old_ref(g, *spell),
+                symbol: symbol.to_string(),
+                options: options.iter().map(|p| format!("{p:?}")).collect(),
             },
             _ => DecisionDetail::Other,
         };
@@ -290,6 +330,10 @@ impl DecisionSnapshot {
                         A::ActivateMana { source, ability } => ActionSnapshot::ActivateMana {
                             source: new_ref(g, source),
                             ability: new_ability_index(g, source, ability),
+                        },
+                        A::Activate { source, ability } => ActionSnapshot::Activate {
+                            source: new_ref(g, source),
+                            ability: new_activated_index(ability),
                         },
                     })
                     .collect(),
@@ -371,6 +415,24 @@ impl DecisionSnapshot {
                     .iter()
                     .map(|n| n.map(|d| g.pool().card_name(d).to_owned()))
                     .collect(),
+            },
+            K::ChooseCost { spell, options } => DecisionDetail::ChooseCost {
+                spell: new_ref(g, *spell),
+                options: options.iter().map(|c| format!("{c:?}")).collect(),
+            },
+            K::ChooseNumber { source, min, max } => DecisionDetail::ChooseNumber {
+                source: new_ref(g, *source),
+                min: i64::from(*min),
+                max: i64::from(*max),
+            },
+            K::ChooseSymbolPay {
+                spell,
+                symbol,
+                options,
+            } => DecisionDetail::ChooseSymbolPay {
+                spell: new_ref(g, *spell),
+                symbol: symbol.to_string(),
+                options: options.iter().map(|p| format!("{p:?}")).collect(),
             },
         };
         Some(DecisionSnapshot {
@@ -479,6 +541,23 @@ fn new_ref(g: &mettle_core::Game, id: mettle_core::ObjectId) -> ObjRef {
             index,
         },
         None => gone(new_name(g, id)),
+    }
+}
+
+/// The `source` of a `ChooseMana` or `ChooseCard` decision, by name and
+/// place. A permanent that left the battlefield as the cost of its own ability
+/// (a sacrificed Test Petal or Test Fetch) is a new object in a graveyard
+/// (CR 400.7). The old engine's reference follows it there, against that
+/// rule; mettle-core's names the object it was, which is gone, and the ability
+/// has no last known information about it (CR 113.7a; Q56). Both ask the same
+/// decision with the same options, so the old side shows it as gone too. Only
+/// where this was observed; mettle-core's side is [`new_ref`] as it is.
+fn old_source(g: &kiln_engine::Game, id: mettle_types::ObjectId) -> ObjRef {
+    let r = old_ref(g, id);
+    if r.zone.starts_with("Graveyard") {
+        gone("?".to_owned())
+    } else {
+        r
     }
 }
 
@@ -642,7 +721,12 @@ impl PublicSummary {
             .stack_items()
             .iter()
             .map(|item| StackSummary {
-                name: name(item.object),
+                // An ability is named by its definition: its source may be
+                // gone (a Test Fetch sacrifices itself).
+                name: match item.ability {
+                    Some(_) => g.card_pool().get(item.source_def).name.clone(),
+                    None => name(item.object),
+                },
                 controller: item.controller.0,
                 targets: item.targets.iter().map(|t| old_target(g, *t)).collect(),
                 ability: item.ability,
@@ -700,7 +784,12 @@ impl PublicSummary {
             .stack()
             .iter()
             .map(|item| StackSummary {
-                name: name(item.object()),
+                name: match item.kind() {
+                    mettle_core::StackItemKind::Spell => name(item.object()),
+                    mettle_core::StackItemKind::Ability { ability } => {
+                        g.pool().card_name(ability.card).to_owned()
+                    }
+                },
                 controller: item.controller().0,
                 targets: item
                     .cast()
@@ -708,8 +797,12 @@ impl PublicSummary {
                     .iter()
                     .map(|t| new_target(g, *t))
                     .collect(),
-                // mettle-core's stack holds only spells until plan E3b.
-                ability: None,
+                ability: match item.kind() {
+                    mettle_core::StackItemKind::Spell => None,
+                    mettle_core::StackItemKind::Ability { ability } => {
+                        Some(new_activated_index(ability))
+                    }
+                },
                 modes: item.cast().modes().to_vec(),
             })
             .collect();
@@ -839,13 +932,26 @@ fn new_ability_index(
         .map_or(u8::MAX, |i| u8::try_from(i).unwrap_or(u8::MAX))
 }
 
+/// The old engine's index of an activated ability: its place among the
+/// face's abilities as written, which is the slot's number (plan E3b, decided
+/// 12). `u8::MAX` for an ability the engine adds itself, so it matches no old
+/// index.
+fn new_activated_index(r: mettle_core::AbilityRef) -> u8 {
+    match r.slot {
+        mettle_core::AbilitySlot::Printed(i) | mettle_core::AbilitySlot::Keyword(i) => {
+            u8::try_from(i).unwrap_or(u8::MAX)
+        }
+        mettle_core::AbilitySlot::Engine(_) => u8::MAX,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use super::*;
-    use crate::cards::{CardSets, E3_CARDS, card_sets_e3};
+    use crate::cards::{CardSets, E3_CARDS, card_sets_e3, card_sets_e3b};
 
     /// A two-player game in both engines with these decks (new DefIds).
     fn games(
@@ -1105,5 +1211,290 @@ mod tests {
             new_ability_index(&new, source, mettle_core::AbilityRef { face: 1, ..r }),
             u8::MAX
         );
+    }
+
+    /// The seats' decks cycle through `cycle` (names of the E3b pool).
+    fn cycle_deck(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
+        let ids: Vec<u32> = cycle.iter().map(|n| def(cards, n)).collect();
+        (0..40).map(|i| ids[i % ids.len()]).collect()
+    }
+
+    /// The pilot of the two tests below, on its turn with an empty stack: an
+    /// activation of `activate` if one is offered, else a land, else the first
+    /// of `casts` that is offered; on the other player's turn, a Test Will
+    /// over a spell on the stack; otherwise the first option.
+    fn pilot(
+        new: &mettle_core::Game,
+        d: &DecisionSnapshot,
+        activate: &[&str],
+        casts: &[&str],
+    ) -> u32 {
+        if d.tag != "Priority" {
+            return 0;
+        }
+        let s = new.state();
+        if s.turn().active().0 == d.player && s.stack().is_empty() {
+            activate
+                .iter()
+                .find_map(|a| option(d, &format!("Activate {a}")))
+                .or_else(|| option(d, "Play "))
+                .or_else(|| casts.iter().find_map(|c| option(d, &format!("Cast {c}"))))
+                .unwrap_or(0)
+        } else if s.turn().active().0 != d.player && !s.stack().is_empty() {
+            option(d, "Cast Test Will").unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    /// Games of E3b cards, played to the end of the turn limit in both
+    /// engines; at each decision the two snapshots agree ([`snapshot`]). The
+    /// first decision of each kind the E3b plan adds is kept: the cost to cast
+    /// for (CR 601.2b), X (CR 107.3a), how to pay a hybrid or Phyrexian
+    /// symbol (CR 601.2b, 107.4e, 107.4f), whether to kick (CR 702.33a), and
+    /// the actions that activate abilities (CR 602.2, 605.3a).
+    #[test]
+    fn new_decisions_snapshot_alike() {
+        let cards = card_sets_e3b().unwrap_or_else(|e| panic!("{e}"));
+        let deck = cycle_deck(
+            &cards,
+            &[
+                "Test Island",
+                "Test Island",
+                "Test Will",
+                "Test Island",
+                "Test Probe",
+                "Test Mountain",
+                "Test Fireball",
+                "Test Island",
+                "Test Kicker Bolt",
+                "Test Totem",
+                "Test Rock",
+                "Test Signet",
+                "Test Mountain",
+                "Test Island",
+                "Test Flare",
+                // Blue, and never cast by the pilot: Test Will's other blue card.
+                "Test Insight",
+                "Test Island",
+            ],
+        );
+        let keys = [
+            "ChooseCost",
+            "ChooseNumber",
+            "ChooseSymbolPay",
+            "Kicker",
+            "Activate",
+            "ActivateMana",
+        ];
+        let mut seen: BTreeMap<&str, DecisionSnapshot> = BTreeMap::new();
+        for seed in 0..60 {
+            if seen.len() == keys.len() {
+                break;
+            }
+            let (mut old, mut new) = games(&cards, &[deck.clone(), deck.clone()], seed);
+            while new.result().is_none() {
+                let d = snapshot(&old, &new);
+                let mut kinds = Vec::new();
+                match &d.detail {
+                    DecisionDetail::ChooseCost { .. } => kinds.push("ChooseCost"),
+                    DecisionDetail::ChooseNumber { .. } => kinds.push("ChooseNumber"),
+                    DecisionDetail::ChooseSymbolPay { .. } => kinds.push("ChooseSymbolPay"),
+                    DecisionDetail::Optional { kind, .. } if kind == "Kicker" => {
+                        kinds.push("Kicker");
+                    }
+                    DecisionDetail::Priority { actions } => {
+                        for a in actions {
+                            match a {
+                                ActionSnapshot::Activate { .. } => kinds.push("Activate"),
+                                ActionSnapshot::ActivateMana { source, .. }
+                                    if source.name != "Test Island"
+                                        && source.name != "Test Mountain" =>
+                                {
+                                    kinds.push("ActivateMana");
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                for k in kinds {
+                    seen.entry(k).or_insert_with(|| d.clone());
+                }
+                let choice = pilot(
+                    &new,
+                    &d,
+                    &["Test Totem"],
+                    &[
+                        "Test Probe",
+                        "Test Fireball",
+                        "Test Kicker Bolt",
+                        "Test Flare",
+                        "Test Totem",
+                        "Test Rock",
+                        "Test Signet",
+                    ],
+                );
+                apply(&mut old, &mut new, choice);
+                assert_eq!(
+                    PublicSummary::of_old(&old),
+                    PublicSummary::of_new(&new),
+                    "seed {seed}"
+                );
+            }
+        }
+        let first = |k: &str| seen.get(k).unwrap_or_else(|| panic!("no {k}")).clone();
+
+        // Which cost: Test Will's mana cost or its alternative (the 0th).
+        let cost = first("ChooseCost");
+        assert_eq!(
+            cost.detail,
+            DecisionDetail::ChooseCost {
+                spell: obj("Test Will", "Stack", 1),
+                options: vec!["Normal".to_owned(), "Alternative(0)".to_owned()],
+            }
+        );
+        assert_eq!(cost.labels, ["Pay the mana cost", "Pay alternative cost 1"]);
+        // X is always asked: option i is X = i.
+        let x = first("ChooseNumber");
+        let DecisionDetail::ChooseNumber { source, min, max } = &x.detail else {
+            panic!("{x:?}")
+        };
+        assert_eq!(
+            (source.name.as_str(), source.zone.as_str(), *min),
+            ("Test Fireball", "Stack", 0)
+        );
+        assert_eq!(x.labels.len(), usize::try_from(*max).unwrap_or(0) + 1);
+        assert_eq!(x.labels[0], "Choose 0");
+        // A Phyrexian symbol: mana or 2 life.
+        let pay = first("ChooseSymbolPay");
+        assert!(
+            matches!(&pay.detail, DecisionDetail::ChooseSymbolPay { spell, symbol, options }
+                if spell.name == "Test Probe" && symbol == "{U/P}"
+                    && options == &["Mana(Blue)", "TwoLife"]),
+            "{pay:?}"
+        );
+        assert_eq!(pay.labels, ["Pay {U/P} with {U}", "Pay {U/P} with 2 life"]);
+        // The kicker: option 0 declines.
+        let kicker = first("Kicker");
+        assert_eq!(kicker.labels, ["Don't kick", "Kick"]);
+        assert_eq!(
+            kicker.detail,
+            DecisionDetail::Optional {
+                source: obj("Test Kicker Bolt", "Stack", 0),
+                kind: "Kicker".to_owned(),
+            }
+        );
+        // Activations are offered by index: a Test Totem's two abilities
+        // (activated abilities 1 and 2), a mana ability of Test Rock, Signet.
+        let DecisionDetail::Priority { actions } = &first("Activate").detail else {
+            panic!("a priority decision")
+        };
+        assert!(actions.iter().any(|a| matches!(a,
+            ActionSnapshot::Activate { source, ability: 0 } if source.name == "Test Totem")));
+        let mana = first("ActivateMana");
+        assert!(
+            mana.labels
+                .iter()
+                .any(|l| l.starts_with("Tap Test Rock for ")
+                    || l.starts_with("Activate Test Signet for ")),
+            "{:?}",
+            mana.labels
+        );
+    }
+
+    /// An ability on the stack is named by its definition and has the
+    /// ability's index; the same holds after its source is gone (Test Fetch
+    /// sacrifices itself as a cost, CR 602.2b, 113.7a).
+    #[test]
+    fn stack_summaries_name_the_ability() {
+        let cards = card_sets_e3b().unwrap_or_else(|e| panic!("{e}"));
+        let deck = cycle_deck(
+            &cards,
+            &[
+                "Test Island",
+                "Test Fetch",
+                "Test Island",
+                "Test Totem",
+                "Test Island",
+                "Test Island",
+            ],
+        );
+        let mut found: BTreeMap<String, (StackSummary, PublicSummary)> = BTreeMap::new();
+        for seed in 0..30 {
+            if found.len() == 2 {
+                break;
+            }
+            let (mut old, mut new) = games(&cards, &[deck.clone(), deck.clone()], seed);
+            while new.result().is_none() {
+                let d = snapshot(&old, &new);
+                let (at_old, at_new) = (PublicSummary::of_old(&old), PublicSummary::of_new(&new));
+                assert_eq!(at_old, at_new, "seed {seed}");
+                for item in at_new.stack.iter().filter(|i| i.ability.is_some()) {
+                    found
+                        .entry(item.name.clone())
+                        .or_insert_with(|| (item.clone(), at_new.clone()));
+                }
+                let choice = pilot(
+                    &new,
+                    &d,
+                    &["Test Fetch", "Test Totem ability 2"],
+                    &["Test Totem"],
+                );
+                apply(&mut old, &mut new, choice);
+            }
+        }
+        let (fetch, at) = found
+            .get("Test Fetch")
+            .unwrap_or_else(|| panic!("no Fetch"))
+            .clone();
+        assert_eq!(fetch.ability, Some(0));
+        // The Fetch is gone from the battlefield, but the ability is named.
+        assert!(at.battlefield.iter().all(|p| p.name != "Test Fetch"));
+        let (totem, _) = found
+            .get("Test Totem")
+            .unwrap_or_else(|| panic!("no Totem"))
+            .clone();
+        assert_eq!(totem.ability, Some(1));
+        assert_eq!(totem.modes, Vec::<u8>::new());
+    }
+
+    /// A sacrificed Test Petal asks its color with the Petal gone (CR 400.7,
+    /// 113.7a): both engines' snapshots agree (the old reference follows the
+    /// card into the graveyard, shown as gone), and a source still on the
+    /// battlefield is compared by place.
+    #[test]
+    fn a_sacrificed_sources_choose_mana_compares_equal() {
+        let cards = card_sets_e3b().unwrap_or_else(|e| panic!("{e}"));
+        let deck = cycle_deck(&cards, &["Test Petal", "Test Island", "Test Prism"]);
+        let (mut old, mut new) = games(&cards, &[deck.clone(), deck], 7);
+        let (mut gone_seen, mut stack_seen) = (false, false);
+        while new.result().is_none() && !(gone_seen && stack_seen) {
+            let d = snapshot(&old, &new);
+            let s = new.state();
+            let mine = s.turn().active().0 == d.player && s.stack().is_empty();
+            let choice = if d.tag == "Priority" && mine {
+                option(&d, "Activate Test Petal")
+                    .or_else(|| option(&d, "Play "))
+                    .or_else(|| option(&d, "Cast Test Petal"))
+                    .or_else(|| option(&d, "Cast Test Prism"))
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            if let DecisionDetail::ChooseMana { source, .. } = &d.detail {
+                if source.name == "?" {
+                    assert_eq!((source.zone.as_str(), source.index), ("gone", 0));
+                    gone_seen = true;
+                } else {
+                    stack_seen = true;
+                    // Test Prism resolving: on the stack, by place.
+                    assert_eq!(source.zone, "Stack", "{d:?}");
+                }
+            }
+            apply(&mut old, &mut new, choice);
+        }
+        assert!(gone_seen && stack_seen, "{gone_seen} {stack_seen}");
     }
 }

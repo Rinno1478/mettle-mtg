@@ -4,20 +4,24 @@
 //! plan that brings it.
 
 use mettle_cards::ir::{
-    self, ChoiceSpec, Condition, CostPart, Destination, DiscardSpec, Effect, ManaSpec,
-    ObjectFilter, ObjectRef, ObjectSet, PlayerRef, PlayerRel, Quantity, QuantityExpr, SpellAbility,
-    TakeSpec, ZoneName,
+    self, ActivatedAbility, ChoiceSpec, Condition, CostPart, Destination, DiscardSpec, Effect,
+    ManaSpec, ObjectFilter, ObjectRef, ObjectSet, PlayerRef, PlayerRel, Quantity, QuantityExpr,
+    SpellAbility, TakeSpec, Timing, ZoneName,
 };
-use mettle_types::{CardType, ManaCost, ManaSymbol, Supertype};
+use mettle_types::{CardType, Color, Colors, ManaCost, ManaSymbol, Supertype};
 use smallvec::SmallVec;
 
 use super::effect::{
-    Cond, Dest, DiscardSel, Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient, RestOrder, Take,
+    Cond, Dest, DiscardSel, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty, Recipient, RestOrder,
+    Take,
 };
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
-use super::lower::{Plan, cost_req, words};
-use super::{AbilitySlot, ManaBag, ManaType, Names, SpellDef, supertype_bit, type_bit};
-use crate::cost::CostReq;
+use super::lower::{Plan, cost_req, mana_shape, words};
+use super::{
+    ANY_COLOR, AbilitySlot, ActivatedDef, AltCostDef, ManaAbilityDef, ManaBag, ManaType, Names,
+    SpellDef, expand_bags, supertype_bit, type_bit,
+};
+use crate::cost::{CostPart as Part, CostShape, ManaSym, symbol_options};
 use crate::procs::escapes;
 
 /// Compiles spell ability `ability` (its index on the face), or says why it
@@ -33,6 +37,52 @@ pub(super) fn spell_def(
         stores: Vec::new(),
     }
     .spell(s)
+}
+
+/// Compiles activated ability `ability` (its index on the face) that uses
+/// the stack, or says why it can't yet.
+pub(super) fn activated_def(
+    ability: usize,
+    a: &ActivatedAbility,
+    names: &mut Names,
+) -> Result<ActivatedDef, String> {
+    Lowering {
+        ability,
+        names,
+        stores: Vec::new(),
+    }
+    .activated(a)
+}
+
+/// Compiles mana ability `ability` (its index on the face), or says why it
+/// can't yet (J12).
+pub(super) fn mana_ability_def(
+    ability: usize,
+    a: &ActivatedAbility,
+    names: &mut Names,
+) -> Result<ManaAbilityDef, String> {
+    Lowering {
+        ability,
+        names,
+        stores: Vec::new(),
+    }
+    .mana_ability(a)
+}
+
+/// Compiles the cost `parts` of ability `ability` (its index on the face):
+/// the mana symbols, then the other parts in printed order (J6). What is
+/// refused names its plan (decided 1).
+pub(super) fn lower_cost(
+    ability: usize,
+    parts: &[CostPart],
+    names: &mut Names,
+) -> Result<CostShape, String> {
+    Lowering {
+        ability,
+        names,
+        stores: Vec::new(),
+    }
+    .cost(parts)
 }
 
 type Lowered<T> = Result<T, String>;
@@ -65,27 +115,167 @@ impl Lowering<'_> {
             per_extra_target,
             cost_reduction,
         } = s;
-        if !alternative_costs.is_empty() {
-            return self.refuse("alternative cost", Plan::E3b);
-        }
-        if !additional_costs.is_empty() {
-            return self.refuse("additional cost", Plan::E3b);
+        // An alternative cost with an effect of its own is overload.
+        if alternative_costs.iter().any(|a| a.effect.is_some()) {
+            return self.refuse("overload", Plan::E4);
         }
         if !per_extra_target.is_empty() {
-            return self.refuse("a cost for each target beyond the first", Plan::E3b);
+            return self.refuse("a cost for each target beyond the first", Plan::E4);
         }
         if cost_reduction.is_some() {
-            return self.refuse("cost reduction", Plan::E3b);
+            return self.refuse("cost reduction", Plan::E4);
         }
         if targets.len() > 32 {
             return self.invalid("more than 32 target slots");
         }
+        if alternative_costs.len() > 255 {
+            return self.invalid("more than 255 alternative costs");
+        }
+        // The costs lower with the effect's name stores, so one numbering
+        // serves the whole card (J6).
+        let alternatives = alternative_costs
+            .iter()
+            .map(|a| {
+                Ok(AltCostDef {
+                    cost: self.cost(&a.cost)?,
+                    condition: a.condition.as_ref().map(|c| self.cond(c)).transpose()?,
+                })
+            })
+            .collect::<Lowered<Vec<_>>>()?;
+        let additional = self.cost(additional_costs)?;
+        let (targets, effect, mode_masks) = self.body(targets, effect)?;
+        Ok(SpellDef {
+            slot: self.slot(),
+            targets: targets.into_iter().collect(),
+            effect,
+            mode_masks: mode_masks.into_iter().collect(),
+            alternatives,
+            additional,
+            kicker: None,
+        })
+    }
+
+    fn slot(&self) -> AbilitySlot {
+        AbilitySlot::Printed(u16::try_from(self.ability).unwrap_or(u16::MAX))
+    }
+
+    /// An activated ability that uses the stack (CR 602.2) (J10): the cost
+    /// lowers first, as a spell's costs do, so one numbering of name stores
+    /// serves it.
+    fn activated(&mut self, a: &ActivatedAbility) -> Lowered<ActivatedDef> {
+        let ActivatedAbility {
+            cost,
+            targets,
+            effect,
+            timing,
+            once_per_turn,
+            condition,
+            zone,
+            cost_reduction,
+        } = a;
+        // CR 113.6b: an ability that works from another zone, as in the old
+        // engine's `ability_works_in`.
+        if zone.is_some() {
+            return self.refuse("an ability that works outside the battlefield", Plan::E4);
+        }
+        if cost_reduction.is_some() {
+            return self.refuse("cost reduction", Plan::E4);
+        }
+        if targets.len() > 32 {
+            return self.invalid("more than 32 target slots");
+        }
+        let cost = self.cost(cost)?;
+        let (targets, effect, mode_masks) = self.body(targets, effect)?;
+        Ok(ActivatedDef {
+            slot: self.slot(),
+            cost,
+            targets,
+            effect,
+            mode_masks,
+            sorcery: *timing == Timing::Sorcery,
+            once_per_turn: *once_per_turn,
+            condition: condition.as_ref().map(|c| self.cond(c)).transpose()?,
+        })
+    }
+
+    /// A mana ability (CR 605.1a) (J12): the old engine's `ManaAbility`. It
+    /// has no target; its timing limits, condition and other zones are not
+    /// looked at there, so they are plan E4's. Its cost is paid before its
+    /// effect runs, by the effect task's payment frames, which size X and
+    /// the open symbols as nothing: a cost with either is plan E4's.
+    fn mana_ability(&mut self, a: &ActivatedAbility) -> Lowered<ManaAbilityDef> {
+        let ActivatedAbility {
+            cost,
+            targets: _,
+            effect,
+            timing,
+            once_per_turn,
+            condition,
+            zone,
+            cost_reduction,
+        } = a;
+        if zone.is_some() {
+            return self.refuse(
+                "a mana ability that works outside the battlefield",
+                Plan::E4,
+            );
+        }
+        if cost_reduction.is_some() {
+            return self.refuse("cost reduction", Plan::E4);
+        }
+        if *timing != Timing::Any || *once_per_turn {
+            return self.refuse(
+                "a mana ability with a limit on when it is activated",
+                Plan::E4,
+            );
+        }
+        if condition.is_some() {
+            return self.refuse("a mana ability with a condition", Plan::E4);
+        }
+        let cost = self.cost(cost)?;
+        if cost
+            .mana
+            .iter()
+            .any(|s| *s == ManaSym::X || !symbol_options(*s).is_empty())
+        {
+            return self.refuse(
+                "a mana ability's cost with X, hybrid or Phyrexian symbols",
+                Plan::E4,
+            );
+        }
+        let effect = self.effect(effect)?;
+        let Some(bags) = mana_outcomes(&effect) else {
+            return self.refuse(
+                "a mana ability that doesn't add mana exactly once",
+                Plan::E4,
+            );
+        };
+        // CR 605.1a: the old engine's `tap_only`: its cost is exactly {T}.
+        let tap_only =
+            cost.mana.is_empty() && cost.parts.as_slice() == [Part::Tap] && choice_free(&effect);
+        Ok(ManaAbilityDef {
+            slot: self.slot(),
+            bags,
+            tap_only,
+            cost,
+            effect,
+        })
+    }
+
+    /// The target slots, the effect and, for a modal effect, the slots each
+    /// mode uses (CR 601.2c). The caller has checked there are at most 32 slots.
+    fn body(
+        &mut self,
+        targets: &[ir::TargetSpec],
+        effect: &Effect,
+    ) -> Lowered<(Vec<TargetSpec>, Eff, Vec<u32>)> {
         let targets = targets
             .iter()
-            .map(|t| self.target(t))
-            .collect::<Lowered<SmallVec<[TargetSpec; 1]>>>()?;
-        // CR 700.2a: a spell's modes are chosen as it is cast, so a modal
-        // effect is the whole effect.
+            .enumerate()
+            .map(|(i, t)| self.target(i, t))
+            .collect::<Lowered<Vec<TargetSpec>>>()?;
+        // CR 700.2a: a spell's or ability's modes are chosen as it is cast, so
+        // a modal effect is the whole effect.
         let (effect, mode_masks) = match effect {
             Effect::Modal { min, max, modes } => {
                 let (Ok(min), Ok(max)) = (u8::try_from(*min), u8::try_from(*max)) else {
@@ -98,9 +288,9 @@ impl Lowering<'_> {
                 let masks = modes.iter().map(Eff::target_mask).collect();
                 (Eff::Modal { min, max, modes }, masks)
             }
-            e => (self.effect(e)?, SmallVec::new()),
+            e => (self.effect(e)?, Vec::new()),
         };
-        // At most 32 slots (checked above), so the mask of declared slots fits.
+        // At most 32 slots, so the mask of declared slots fits.
         let declared = (1u64 << targets.len()) - 1;
         let undeclared = u64::from(effect.target_mask()) & !declared;
         if undeclared != 0 {
@@ -110,18 +300,64 @@ impl Lowering<'_> {
                 targets.len()
             ));
         }
-        Ok(SpellDef {
-            slot: AbilitySlot::Printed(u16::try_from(self.ability).unwrap_or(u16::MAX)),
-            targets,
-            effect,
-            mode_masks,
-        })
+        Ok((targets, effect, mode_masks))
     }
 
-    fn target(&mut self, t: &ir::TargetSpec) -> Lowered<TargetSpec> {
-        if let Some(n) = t.up_to {
-            return self.refuse(&format!("up to {n} targets"), Plan::E3b);
+    fn cost(&mut self, parts: &[CostPart]) -> Lowered<CostShape> {
+        let mut shape = CostShape::default();
+        for part in parts {
+            let lowered = match part {
+                CostPart::Mana(s) => {
+                    let cost: ManaCost = s
+                        .parse()
+                        .or_else(|e| self.invalid(&format!("mana cost {s:?}: {e}")))?;
+                    let symbols = mana_shape(&cost)
+                        .map_err(|why| format!("ability {}: {why}", self.ability))?;
+                    shape.mana.extend(symbols);
+                    continue;
+                }
+                CostPart::Tap => Part::Tap,
+                CostPart::Untap => Part::Untap,
+                CostPart::PayLife(q) => Part::PayLife(self.qty(q)?),
+                CostPart::Sacrifice(set) => Part::Sacrifice(self.set(set)?),
+                CostPart::Discard(d) => Part::Discard(self.discard(d)?),
+                CostPart::ExileFromHand(f) => Part::ExileFromHand(self.filter(f)?),
+                CostPart::ExileFromGraveyard { count, other } => Part::ExileFromGraveyard {
+                    count: *count,
+                    other: *other,
+                },
+                CostPart::TapUntapped { what, count } => Part::TapUntapped {
+                    what: self.filter(what)?,
+                    count: *count,
+                },
+                // CR 606.4
+                CostPart::Loyalty(_) => return self.refuse("a loyalty cost", Plan::E4),
+                CostPart::RemoveCounters { .. } => {
+                    return self.refuse("a cost of removing counters", Plan::E4);
+                }
+                // CR 702.24a
+                CostPart::ManaRepeated { .. } => {
+                    return self.refuse("a repeated mana cost", Plan::E4);
+                }
+                // The exiled object is remembered for the effect.
+                CostPart::Exile { .. } => {
+                    return self.refuse("exiling a permanent as a cost", Plan::E4);
+                }
+            };
+            shape.parts.push(lowered);
         }
+        Ok(shape)
+    }
+
+    fn target(&mut self, slot: usize, t: &ir::TargetSpec) -> Lowered<TargetSpec> {
+        // The old engine's `support.rs` turns away a slot that takes no target.
+        let up_to = match t.up_to {
+            None => None,
+            Some(0) => return self.invalid(&format!("target slot {slot} allows zero targets")),
+            Some(n) => {
+                Some(u8::try_from(n).or_else(|_| self.invalid(&format!("up to {n} targets")))?)
+            }
+        };
         let kind = match &t.what {
             ir::TargetKind::Any => TargetKind::Any,
             ir::TargetKind::Player(r) => TargetKind::Player(rel(*r)),
@@ -139,10 +375,10 @@ impl Lowering<'_> {
                 ..self.filter(f)?
             }),
             ir::TargetKind::Ability | ir::TargetKind::SpellOrAbility(_) => {
-                return self.refuse("a target ability on the stack", Plan::E3b);
+                return self.refuse("a target ability on the stack", Plan::E4);
             }
         };
-        Ok(TargetSpec { kind })
+        Ok(TargetSpec { kind, up_to })
     }
 
     /// A sequence or the modes: a child number is a u8 (decided 3).
@@ -188,7 +424,7 @@ impl Lowering<'_> {
                 effect,
             } => Eff::Unless {
                 payer: self.player(payer)?,
-                cost: self.unless_cost(cost)?,
+                cost: self.effect_cost(cost)?,
                 effect: self.boxed(effect)?,
             },
             Effect::ForEachPlayer { players, effect } => Eff::ForEachPlayer {
@@ -251,6 +487,24 @@ impl Lowering<'_> {
                 who: self.player(who)?,
                 amount: self.qty(amount)?,
             },
+            // CR 107.3: "add X mana", worked out as the effect runs (J4).
+            Effect::AddMana {
+                mana:
+                    mana @ (ManaSpec::AnyColor(Quantity::Expr(QuantityExpr::X))
+                    | ManaSpec::AnyOneColor(Quantity::Expr(QuantityExpr::X))
+                    | ManaSpec::Colorless(Quantity::Expr(QuantityExpr::X))),
+                spend_only_on: None,
+                uncounterable: false,
+                to,
+            } => Eff::AddManaX {
+                to: to.as_ref().map(|p| self.player(p)).transpose()?,
+                kind: match mana {
+                    ManaSpec::AnyColor(_) => ManaCount::AnyColor,
+                    ManaSpec::AnyOneColor(_) => ManaCount::AnyOneColor,
+                    _ => ManaCount::Colorless,
+                },
+                amount: Qty::X,
+            },
             Effect::AddMana {
                 mana,
                 spend_only_on: None,
@@ -261,7 +515,7 @@ impl Lowering<'_> {
                 bags: self.bags(mana)?,
             },
             // CR 106.6: what the mana may pay for.
-            Effect::AddMana { .. } => return self.refuse("restricted mana", Plan::E3b),
+            Effect::AddMana { .. } => return self.refuse("restricted mana", Plan::E4),
             Effect::Search {
                 who,
                 filter,
@@ -345,7 +599,10 @@ impl Lowering<'_> {
                     return self.invalid(&format!("escape {} (not registered)", x.function));
                 }
             },
-            Effect::Pay { .. } => return self.refuse("paying a cost in an effect", Plan::E3b),
+            Effect::Pay { who, cost } => Eff::Pay {
+                who: self.player(who)?,
+                cost: self.effect_cost(cost)?,
+            },
             other => return self.refuse(&format!("effect {}", words(other)), Plan::E4),
         })
     }
@@ -353,23 +610,29 @@ impl Lowering<'_> {
     fn cond(&mut self, c: &Condition) -> Lowered<Cond> {
         match c {
             Condition::AtLeast(a, b) => Ok(Cond::AtLeast(self.qty(a)?, self.qty(b)?)),
-            Condition::Kicked | Condition::UnusedThisTurn => {
-                self.refuse(&format!("condition {}", words(c)), Plan::E3b)
-            }
+            // CR 702.33d
+            Condition::Kicked => Ok(Cond::Kicked),
+            Condition::UnusedThisTurn => self.refuse(&format!("condition {}", words(c)), Plan::E4),
             other => self.refuse(&format!("condition {}", words(other)), Plan::E4),
         }
     }
 
-    /// The mana an "unless" asks for (CR 118.12a), parsed once.
-    fn unless_cost(&self, parts: &[CostPart]) -> Lowered<CostReq> {
-        let [CostPart::Mana(s)] = parts else {
-            return self.refuse("a cost other than one mana cost in an effect", Plan::E3b);
-        };
-        let cost: ManaCost = s
-            .parse()
-            .or_else(|e| self.invalid(&format!("mana cost {s:?}: {e}")))?;
-        // The reason names its plan (hybrid, X…) or none.
-        cost_req(&cost).map_err(|why| format!("ability {}: {why}", self.ability))
+    /// The cost an "unless" or an effect's payment asks for (CR 118.12a):
+    /// lowered by `cost`, so a name store a part refers to is numbered with
+    /// the rest of the effect's. A mana cost with X or a hybrid or Phyrexian
+    /// symbol is plan E4's (the payment frame sizes them as nothing, and the
+    /// reason names the plan): those are chosen as a
+    /// spell is cast, which an effect's payment is not.
+    fn effect_cost(&mut self, parts: &[CostPart]) -> Lowered<CostShape> {
+        for part in parts {
+            if let CostPart::Mana(s) = part {
+                let cost: ManaCost = s
+                    .parse()
+                    .or_else(|e| self.invalid(&format!("mana cost {s:?}: {e}")))?;
+                cost_req(&cost).map_err(|why| format!("ability {}: {why}", self.ability))?;
+            }
+        }
+        self.cost(parts)
     }
 
     fn qty(&mut self, q: &Quantity) -> Lowered<Qty> {
@@ -394,7 +657,6 @@ impl Lowering<'_> {
             Quantity::Fixed(n) => {
                 u8::try_from((*n).max(0)).or_else(|_| self.invalid(&format!("a count of {n}")))
             }
-            Quantity::Expr(QuantityExpr::X) => self.refuse("a count of X", Plan::E3b),
             Quantity::Expr(_) => self.refuse("a count that varies", Plan::E4),
         }
     }
@@ -540,7 +802,6 @@ impl Lowering<'_> {
             (*attached, "attached"),
             (*other, "other"),
             (!not_subtypes.is_empty(), "not_subtypes"),
-            (color.is_some(), "color"),
             (token.is_some(), "token"),
             (not_color.is_some(), "not_color"),
             (number_is.is_some(), "number_is"),
@@ -564,6 +825,7 @@ impl Lowering<'_> {
             supertypes: self.supertypes(supertypes)?,
             not_supertypes: self.supertypes(not_supertypes)?,
             subtypes,
+            color: color.as_deref().map(colors_of),
             controller: filter_rel(*controller),
             owner: filter_rel(*owner),
             zone: zone.map(|z| self.filter_zone(z)).transpose()?.flatten(),
@@ -612,13 +874,10 @@ impl Lowering<'_> {
     /// order (so one mana of any color comes out W, U, B, R, G), as the old
     /// engine's `mana_output` and `expand_bags`.
     fn bags(&self, mana: &ManaSpec) -> Lowered<SmallVec<[ManaBag; 1]>> {
-        /// A unit any of the five colors of mana can fill (CR 106.1a).
-        const ANY_COLOR: u8 = 0b1_1111;
         let amount = |q: &Quantity| match q {
             Quantity::Fixed(n) if (1..=16).contains(n) => {
                 usize::try_from(*n).or_else(|_| self.invalid(&format!("{n} mana")))
             }
-            Quantity::Expr(QuantityExpr::X) => self.refuse("X mana", Plan::E3b),
             _ => self.refuse("an amount of mana that varies", Plan::E4),
         };
         let alternatives: Vec<Vec<u8>> = match mana {
@@ -632,30 +891,7 @@ impl Lowering<'_> {
             ManaSpec::Colorless(q) => vec![vec![1 << ManaType::Colorless.index(); amount(q)?]],
             other => return self.refuse(&format!("mana {}", words(other)), Plan::E4),
         };
-        let mut out: Vec<ManaBag> = Vec::new();
-        for units in &alternatives {
-            let mut bags: Vec<ManaBag> = vec![[0; 6]];
-            for unit in units {
-                let mut next = Vec::new();
-                for bag in &bags {
-                    for t in ManaType::ALL
-                        .iter()
-                        .filter(|t| unit & (1 << t.index()) != 0)
-                    {
-                        let mut b = *bag;
-                        b[t.index()] += 1;
-                        next.push(b);
-                    }
-                }
-                next.sort_unstable();
-                next.dedup();
-                bags = next;
-            }
-            out.extend(bags);
-        }
-        out.sort_unstable_by(|a, b| b.cmp(a));
-        out.dedup();
-        Ok(out.into_iter().collect())
+        Ok(expand_bags(&alternatives))
     }
 
     /// One unit per symbol of mana such as `{B}{B}{B}`: bit i is `ManaType::ALL[i]`.
@@ -672,6 +908,59 @@ impl Lowering<'_> {
             })
             .collect()
     }
+}
+
+/// The outcomes of a mana ability's effect (J12, the old engine's
+/// `ability_mana_output`): those of the one `AddMana` of the effect, which
+/// is the effect or a step of its sequence; none if it adds mana otherwise.
+fn mana_outcomes(e: &Eff) -> Option<SmallVec<[ManaBag; 1]>> {
+    let bags = |e: &Eff| match e {
+        Eff::AddMana { bags, .. } => Some(bags.clone()),
+        _ => None,
+    };
+    match e {
+        Eff::Seq(steps) => {
+            let mut adds = steps.iter().filter_map(bags);
+            let only = adds.next()?;
+            adds.next().is_none().then_some(only)
+        }
+        e => bags(e),
+    }
+}
+
+/// Whether a mana ability's effect needs no choice besides its mana (the
+/// old engine's `choice_free`): mana and, at most, damage, life gained or
+/// life lost for its controller (CR 605.1a; Ancient Tomb, the Talismans).
+fn choice_free(e: &Eff) -> bool {
+    match e {
+        Eff::AddMana { .. } => true,
+        Eff::Seq(steps) => steps.iter().all(choice_free),
+        Eff::If {
+            then, otherwise, ..
+        } => choice_free(then) && otherwise.as_deref().is_none_or(choice_free),
+        Eff::DealDamage {
+            to: Recipient::Player(PlayerSel::You),
+            ..
+        }
+        | Eff::LoseLife {
+            who: PlayerSel::You,
+            ..
+        }
+        | Eff::GainLife {
+            who: PlayerSel::You,
+            ..
+        } => true,
+        _ => false,
+    }
+}
+
+/// The colors a filter's WUBRG letters name; a letter that is none is
+/// skipped, as the old engine's `matches_filter` does.
+fn colors_of(letters: &str) -> Colors {
+    letters
+        .chars()
+        .filter_map(Color::from_letter)
+        .fold(Colors::COLORLESS, |all, c| all.union(Colors::single(c)))
 }
 
 fn rel(r: PlayerRel) -> Rel {

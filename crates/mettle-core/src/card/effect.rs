@@ -6,7 +6,7 @@ use smallvec::SmallVec;
 
 use super::ManaBag;
 use super::filter::{Filter, FilterZone, Rel};
-use crate::cost::CostReq;
+use crate::cost::CostShape;
 use crate::procs::escapes::EscapeId;
 
 /// A node of an effect tree: the child numbers from the root.
@@ -34,8 +34,14 @@ pub(crate) enum Eff {
     /// "[effect] unless [payer] pays [cost]" (CR 118.12a).
     Unless {
         payer: PlayerSel,
-        cost: CostReq,
+        cost: CostShape,
         effect: Box<Eff>,
+    },
+    /// "[who] pays [cost]" as an effect, the action of an "if they do"
+    /// (CR 118.12); paid part by part when it runs (J7).
+    Pay {
+        who: PlayerSel,
+        cost: CostShape,
     },
     /// "Each player …" (CR 101.4).
     ForEachPlayer {
@@ -85,6 +91,13 @@ pub(crate) enum Eff {
         to: Option<PlayerSel>,
         bags: SmallVec<[ManaBag; 1]>,
     },
+    /// CR 106.3, CR 107.3: mana whose amount is X, worked out as the effect
+    /// runs (the old engine's dynamic mana, `effects.rs` `dynamic_mana_bags`).
+    AddManaX {
+        to: Option<PlayerSel>,
+        kind: ManaCount,
+        amount: Qty,
+    },
     /// CR 701.23
     Search {
         who: PlayerSel,
@@ -129,11 +142,22 @@ pub(crate) enum Eff {
     Escape(EscapeId),
 }
 
+/// What an amount of mana is of (J4): the three specs the old engine counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ManaCount {
+    /// Each mana of any one of the five colors (CR 106.1a).
+    AnyColor,
+    /// All mana of one color of choice.
+    AnyOneColor,
+    /// Colorless mana.
+    Colorless,
+}
+
 /// A number (CR 107.1).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Qty {
     Fixed(i64),
-    /// The announced X (CR 107.3); 0 in E3a.
+    /// The announced X (CR 107.3); 0 where none was announced.
     X,
     PowerOf(ObjRef),
     /// The objects matching the filter, in its zone.
@@ -237,6 +261,8 @@ pub(crate) enum RestOrder {
 pub(crate) enum Cond {
     /// left ≥ right.
     AtLeast(Qty, Qty),
+    /// CR 702.33d: the spell was kicked.
+    Kicked,
 }
 
 impl Eff {
@@ -280,9 +306,11 @@ impl Eff {
             Eff::Seq(_) | Eff::May(_) | Eff::Modal { .. } | Eff::ForEachPlayer { .. } => 0,
             Eff::If { cond, .. } => match cond {
                 Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
+                Cond::Kicked => 0,
             },
             Eff::IfDoes { who, .. } => who.target_mask(),
             Eff::Unless { payer, .. } => payer.target_mask(),
+            Eff::Pay { who, .. } => who.target_mask(),
             Eff::DealDamage { to, amount } => to.target_mask() | amount.target_mask(),
             Eff::Destroy(s) | Eff::Exile(s) | Eff::Untap(s) | Eff::Counter(s) => s.target_mask(),
             Eff::Move { what, .. } => what.target_mask(),
@@ -306,7 +334,9 @@ impl Eff {
                         }
                     }
             }
-            Eff::AddMana { to, .. } => to.as_ref().map_or(0, PlayerSel::target_mask),
+            Eff::AddMana { to, .. } | Eff::AddManaX { to, .. } => {
+                to.as_ref().map_or(0, PlayerSel::target_mask)
+            }
             Eff::Search { who, .. }
             | Eff::Shuffle(who)
             | Eff::RevealUntil { who, .. }

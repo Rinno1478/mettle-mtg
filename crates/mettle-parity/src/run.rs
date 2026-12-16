@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::cards::CardSets;
-use crate::decks::{e3_deck, land_deck, policy_seed, spell_deck};
+use crate::decks::{e3_deck, e3b_deck, e3b_rod_deck, land_deck, policy_seed, spell_deck};
 use crate::known::explain;
 use crate::snapshot::{DecisionSnapshot, EndSnapshot, PublicSummary};
 
@@ -33,6 +33,13 @@ pub enum DeckKind {
     /// Lands and the 38 other E3a cards ([`e3_deck`]); needs
     /// [`crate::cards::card_sets_e3`].
     E3 { land_permille: u64 },
+    /// The nine lands and the 50 other E3b cards ([`e3b_deck`]); needs
+    /// [`crate::cards::card_sets_e3b`].
+    E3b { land_permille: u64 },
+    /// [`DeckKind::E3b`] with Test Rod and Test Wall among the spells
+    /// ([`e3b_rod_deck`]); only for the KD-2 test of an activation, which
+    /// needs [`crate::cards::card_sets_e3b_with_rod`].
+    E3bRod { land_permille: u64 },
 }
 
 /// Who decides for the seats on the old engine's view.
@@ -119,6 +126,14 @@ impl Owner {
     }
 }
 
+/// Whether a label is an activated ability's ("Activate <name> ability <n>"),
+/// not a mana ability's ("Activate <name> for <mana>").
+fn is_ability_label(label: &str) -> bool {
+    label.rsplit_once(' ').is_some_and(|(head, n)| {
+        !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && head.ends_with(" ability")
+    })
+}
+
 /// The `old` and `new` texts of a panic: `panic in {owner}: {message}` on the
 /// side that panicked and `no panic` on the other; a panic in the harness
 /// itself is neither engine's, so both sides tell it.
@@ -179,6 +194,16 @@ pub struct GameReport {
     pub decisions: u64,
     pub turns: u32,
     pub tags: BTreeMap<String, u64>,
+    /// Activated (non-mana) abilities activated: a Priority answer whose
+    /// option is "Activate <name> ability <n>". Mana abilities, labelled
+    /// "Tap ..." or "Activate <name> for ...", are not counted.
+    /// Not in the report's bytes; the e3b-smoke test reads it.
+    #[serde(skip)]
+    pub activations: u64,
+    /// Ability items that left the stack between two decisions, one at a time.
+    /// Not in the report's bytes either.
+    #[serde(skip)]
+    pub ability_resolutions: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -198,6 +223,12 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             DeckKind::E3 { land_permille } => {
                 e3_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
+            DeckKind::E3b { land_permille } => {
+                e3b_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
+            DeckKind::E3bRod { land_permille } => {
+                e3b_rod_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
         })
         .collect();
     let mut report = GameReport {
@@ -210,6 +241,8 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
         decisions: 0,
         turns: 0,
         tags: BTreeMap::new(),
+        activations: 0,
+        ability_resolutions: 0,
         end: None,
         divergence: None,
     };
@@ -383,6 +416,7 @@ fn lockstep(
     // Drawn from only when `concede_other_permille > 0`, so the other streams
     // are the same as without it.
     let mut other_rng = GameRng::new(splitmix64(spec.seed ^ 0x00C0_4CEE));
+    let mut ability_items = 0;
     loop {
         let o = calling(owner, KilnEngine, || DecisionSnapshot::of_old(old));
         let n = calling(owner, MettleCore, || DecisionSnapshot::of_new(new));
@@ -416,6 +450,11 @@ fn lockstep(
             Ok(summary) => summary,
             Err(d) => return Some(*d),
         };
+        let abilities = summary.stack.iter().filter(|s| s.ability.is_some()).count();
+        if abilities + 1 == ability_items {
+            report.ability_resolutions += 1;
+        }
+        ability_items = abilities;
 
         let input = script.next().unwrap_or_else(|| {
             if spec.concede_permille > 0 && concede_rng.below(1000) < spec.concede_permille {
@@ -482,6 +521,15 @@ fn lockstep(
                 format!("{input:?}: {rn:?}"),
                 owner,
             ));
+        }
+        if let Input::Choose(option) = input
+            && decision.tag == "Priority"
+            && decision
+                .labels
+                .get(option as usize)
+                .is_some_and(|l| l.starts_with("Activate ") && is_ability_label(l))
+        {
+            report.activations += 1;
         }
         *report.tags.entry(decision.tag).or_default() += 1;
         report.decisions += 1;

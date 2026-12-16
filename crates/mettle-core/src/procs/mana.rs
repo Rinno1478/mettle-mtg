@@ -1,73 +1,125 @@
-//! Mana abilities (CR 605). In E1 only the lands' `{T}: Add` abilities exist;
-//! E3 replaces `activate_mana` with the IR interpreter.
+//! Mana abilities (CR 605). A mana ability runs as an effect task, its cost
+//! first (J12, the old engine's `activate_mana`, `mana.rs:665-694`): no
+//! stack (CR 605.3b), and the cost's mana is paid by a nested `PayMana`
+//! (CR 601.2h). Only the {T}-only ones are payment sources (decided 7).
 
 use crate::card::{AbilityRef, ManaBag};
-use crate::events::Event;
+use crate::engine::Task;
 use crate::game::Game;
 use crate::ids::ObjectId;
-use crate::state::GameObject;
+use crate::procs::effect::{EffectCtx, EffectTask};
+use crate::procs::priority::Refusal;
+use crate::state::{GameObject, ZoneId};
 
 impl Game {
-    /// Whether the mana ability can be activated now. A `{T}` cost needs an
-    /// untapped permanent (a land is no creature, so CR 302.6 is not in play).
-    pub(crate) fn can_activate_mana(&self, source: ObjectId, ability: AbilityRef) -> bool {
-        let Some(m) = self.chars(source).and_then(|c| c.mana_ability(ability)) else {
-            return false;
+    /// J12, the old engine's `can_activate_mana`: why `source`'s mana ability
+    /// `ability` can't be activated by its controller now, if it can't: the
+    /// permanent has no such ability, or its cost can't be paid (CR 118.3,
+    /// CR 119.4 for life, CR 602.2b through CR 601.2h for the rest). The
+    /// timing of a sorcery and "once each turn" are not looked at, as in the
+    /// old engine.
+    pub(crate) fn mana_refusal(&self, source: ObjectId, ability: AbilityRef) -> Option<Refusal> {
+        let (Some(c), Some(o)) = (self.chars(source), self.state().object(source)) else {
+            return Some(Refusal::CannotActivate);
         };
-        let tapped = self.state().object(source).is_some_and(GameObject::tapped);
-        !(m.tap_only && tapped)
+        let Some(m) = c.mana_ability(ability) else {
+            return Some(Refusal::CannotActivate);
+        };
+        // CR 113.6b: it works from the battlefield (E3b's mana abilities).
+        let controller = o.controller();
+        let ctx = EffectCtx::new(source, controller, ability);
+        let payable = self.state().zone_of(source) == Some(ZoneId::Battlefield)
+            && self.can_pay_in(&ctx, controller, &m.cost);
+        (!payable).then_some(Refusal::CannotPay)
     }
 
-    /// CR 605.3b: pays the cost ({T}) and adds the mana to its controller's
-    /// pool; no stack. `bag`: the outcome a payment fixed, which must be one
-    /// of the ability's outcomes (otherwise nothing happens); `None` takes
-    /// the ability's only outcome.
+    /// CR 605.3b: activates `source`'s mana ability `ability`: its cost, then
+    /// its effect, as one effect task and no stack item. `forced`: the
+    /// outcome a payment fixed, which must be one of the ability's outcomes
+    /// (otherwise nothing happens); `None` lets the controller choose among
+    /// them (CR 106.4). The cost's frames go on top of the effect's. Pushes a
+    /// task, so callers push what follows first.
     pub(crate) fn activate_mana(
         &mut self,
         source: ObjectId,
         ability: AbilityRef,
-        bag: Option<ManaBag>,
+        forced: Option<ManaBag>,
     ) {
         let Some(controller) = self.state().object(source).map(GameObject::controller) else {
             return;
         };
-        let Some((tap_only, bag)) = self
+        let Some(cost) = self
             .chars(source)
             .and_then(|c| c.mana_ability(ability))
-            .and_then(|m| {
-                let bag = match bag {
-                    Some(b) => m.bags.contains(&b).then_some(b),
-                    None => m.bags.first().copied(),
-                };
-                bag.map(|b| (m.tap_only, b))
-            })
+            .filter(|m| forced.is_none_or(|b| m.bags.contains(&b)))
+            .map(|m| m.cost.clone())
         else {
             return;
         };
-        if tap_only {
-            self.state_mut().set_tapped(source, true);
-            self.log(Event::Tapped { object: source });
-        }
-        // CR 106.4: the mana goes to the controller's pool.
-        self.state_mut().player_mut(controller).add_mana(bag);
-        self.log(Event::ManaAdded {
-            player: controller,
-            mana: bag,
-        });
+        let mut ctx = EffectCtx::new(source, controller, ability);
+        ctx.forced_mana = forced;
+        let mut task = EffectTask::new(ctx);
+        task.push_costs(controller, cost);
+        self.push_task(Task::Effect(Box::new(task)));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::ids::PlayerId;
-    use crate::state::{GameObject, ZoneId};
-    use crate::testing::{MOUNTAIN, MURDER, main_phase, put};
+    use crate::cost::{CostReq, enumerate_plans, payable};
+    use crate::decision::{Action, DecisionKind, ManaStep};
+    use crate::events::Event;
+    use crate::game::Game;
+    use crate::ids::{ObjectId, PlayerId};
+    use crate::procs::priority::Refusal;
+    use crate::state::{GameObject, PlayerState, ZoneId};
+    use crate::testing::{
+        BLAST, MOUNTAIN, MURDER, choose, def_b, e3b, extra, extra_def, main_phase_in, put,
+        run_pushed,
+    };
 
     const P1: PlayerId = PlayerId(0);
 
+    fn game() -> Game {
+        main_phase_in(e3b(), 2, vec![MURDER; 20])
+    }
+
+    /// The first mana ability of `source`, as an action.
+    fn mana_action(g: &Game, source: ObjectId) -> Action {
+        let c = g.chars(source).unwrap_or_else(|| panic!("no such object"));
+        Action::ActivateMana {
+            source,
+            ability: c.ability(c.mana_abilities()[0].slot),
+        }
+    }
+
+    fn pool(g: &Game) -> [u32; 6] {
+        g.state().player(P1).map_or([0; 6], |p| p.mana_pool().0)
+    }
+
+    fn life(g: &Game) -> i64 {
+        g.state().player(P1).map_or(0, PlayerState::life)
+    }
+
+    /// Checks that the pending decision asks the same when asked again
+    /// (Q55), then applies the option with this label.
+    fn answer(g: &mut Game, label: &str) {
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        choose(g, label);
+    }
+
+    /// The events logged since `from`.
+    fn since(g: &Game, from: usize) -> Vec<Event> {
+        g.events()[from..].to_vec()
+    }
+
+    fn added(mana: [u8; 6]) -> Event {
+        Event::ManaAdded { player: P1, mana }
+    }
+
     #[test] // CR 605.3b, CR 106.4: a fixed outcome must be one the ability makes
     fn activating_with_an_outcome_the_ability_cannot_make_does_nothing() {
-        let mut g = main_phase(2, vec![MURDER; 20]);
+        let mut g = main_phase_in(e3b(), 2, vec![MURDER; 20]);
         let m = put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
         let ability = g
             .chars(m)
@@ -75,12 +127,281 @@ mod tests {
             .unwrap_or_else(|| panic!("no chars"));
         let (state, events) = (g.state().clone(), g.events().len());
         g.activate_mana(m, ability, Some([0, 0, 0, 0, 1, 0]));
+        run_pushed(&mut g);
         assert_eq!((g.state(), g.events().len()), (&state, events));
         g.activate_mana(m, ability, Some([0, 0, 0, 1, 0, 0]));
+        run_pushed(&mut g);
         assert!(g.state().object(m).is_some_and(GameObject::tapped));
+        assert_eq!(pool(&g), [0, 0, 0, 1, 0, 0]);
+    }
+
+    #[test] // CR 605.3a, J12, decided 7: two colorless, and Tomb hurts
+    fn rock_and_tomb_are_payment_sources_with_two_colorless() {
+        let mut g = game();
+        let rock = put(&mut g, def_b("Test Rock"), P1, ZoneId::Battlefield);
+        let mountain = put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        put(&mut g, BLAST, P1, ZoneId::Hand(P1));
+        let sources = g.mana_sources(P1);
         assert_eq!(
-            g.state().player(P1).map(|p| p.mana_pool().0),
-            Some([0, 0, 0, 1, 0, 0])
+            sources.iter().map(|s| s.object).collect::<Vec<_>>(),
+            [rock, mountain]
         );
+        assert_eq!(sources[0].abilities[0].1.as_slice(), [[0, 0, 0, 0, 0, 2]]);
+        // {2}{R}: Rock pays the {2}, Mountain the {R}.
+        answer(&mut g, "Cast Test Blast");
+        answer(&mut g, "Target P2");
+        let Some(DecisionKind::PayMana { plans, .. }) = g.pending().map(|d| d.kind.clone()) else {
+            panic!("{:?}", g.pending());
+        };
+        let tapped: Vec<Vec<ObjectId>> = plans
+            .iter()
+            .map(|p| p.activations.iter().map(|a| a.0).collect())
+            .collect();
+        assert_eq!(tapped, [[rock, mountain]]);
+
+        // Test Tomb: its two damage follow the mana it adds.
+        let mut g = game();
+        let tomb = put(&mut g, def_b("Test Tomb"), P1, ZoneId::Battlefield);
+        let mountain = put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        put(&mut g, BLAST, P1, ZoneId::Hand(P1));
+        answer(&mut g, "Cast Test Blast");
+        answer(&mut g, "Target P2");
+        let before = g.events().len();
+        answer(&mut g, "Pay with Test Tomb, Test Mountain");
+        let colorless = [0, 0, 0, 0, 0, 1];
+        let events = since(&g, before);
+        let at = |f: &dyn Fn(&Event) -> bool| {
+            events
+                .iter()
+                .position(f)
+                .unwrap_or_else(|| panic!("no such event in {events:?}"))
+        };
+        assert_eq!(
+            events[..3],
+            [
+                Event::Tapped { object: tomb },
+                added(colorless),
+                added(colorless)
+            ]
+        );
+        let damage = at(&|e| matches!(e, Event::Damage { amount: 2, .. }));
+        let lost = at(&|e| {
+            *e == Event::LifeLost {
+                player: P1,
+                amount: 2,
+            }
+        });
+        let red = at(&|e| *e == Event::Tapped { object: mountain });
+        assert_eq!((damage, lost, red), (3, 4, 5), "{events:?}");
+        assert_eq!(life(&g), 18);
+        assert_eq!(pool(&g), [0; 6]);
+    }
+
+    #[test] // CR 605.1a, CR 106.4, CR 701.21a, decided 7
+    fn petal_is_sacrificed_and_asks_its_color() {
+        let mut g = game();
+        let petal = put(&mut g, def_b("Test Petal"), P1, ZoneId::Battlefield);
+        assert!(g.mana_sources(P1).is_empty(), "decided 7");
+        assert!(
+            g.option_labels()
+                .contains(&"Activate Test Petal for mana".to_owned())
+        );
+        let before = g.events().len();
+        answer(&mut g, "Activate Test Petal for mana");
+        let events = since(&g, before);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    Event::Tapped { object: t },
+                    Event::Sacrificed { object: s },
+                    Event::ZoneChange { to: ZoneId::Graveyard(_), .. },
+                ] if *t == petal && *s == petal
+            ),
+            "{events:?}"
+        );
+        let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (d.kind.tag(), d.player, d.cr.to_string()),
+            ("ChooseMana", P1, "106.4".to_owned())
+        );
+        assert_eq!(
+            g.option_labels(),
+            ["Add {W}", "Add {U}", "Add {B}", "Add {R}", "Add {G}"]
+        );
+        answer(&mut g, "Add {W}");
+        assert_eq!(pool(&g), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(g.events().last(), Some(&added([1, 0, 0, 0, 0, 0])));
+    }
+
+    #[test] // CR 119.4, CR 601.2h, J12
+    fn confluence_pays_life_and_signet_pays_mana_first() {
+        let mut g = game();
+        let confluence = put(&mut g, def_b("Test Confluence"), P1, ZoneId::Battlefield);
+        let before = g.events().len();
+        answer(&mut g, "Activate Test Confluence for mana");
+        assert_eq!(
+            since(&g, before),
+            [
+                Event::Tapped { object: confluence },
+                Event::LifeLost {
+                    player: P1,
+                    amount: 1
+                }
+            ]
+        );
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("ChooseMana"));
+        assert_eq!(life(&g), 19);
+        answer(&mut g, "Add {R}");
+        assert_eq!(pool(&g), [0, 0, 0, 1, 0, 0]);
+
+        let mut g = game();
+        let signet = put(&mut g, def_b("Test Signet"), P1, ZoneId::Battlefield);
+        let mountain = put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        answer(&mut g, "Activate Test Signet for {W}{U}");
+        // The {1} is asked first: nothing is tapped yet.
+        let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (d.kind.tag(), d.player, d.cr.to_string()),
+            ("PayMana", P1, "601.2h".to_owned())
+        );
+        assert!(
+            matches!(&d.kind, DecisionKind::PayMana { spell, .. } if *spell == signet),
+            "{d:?}"
+        );
+        assert_eq!(
+            g.option_labels(),
+            ["Pay with Test Mountain", "Pay manually"]
+        );
+        assert!(!g.state().object(signet).is_some_and(GameObject::tapped));
+        let before = g.events().len();
+        answer(&mut g, "Pay with Test Mountain");
+        assert_eq!(
+            since(&g, before),
+            [
+                Event::Tapped { object: mountain },
+                added([0, 0, 0, 1, 0, 0]),
+                Event::Tapped { object: signet },
+                added([1, 0, 0, 0, 0, 0]),
+                added([0, 1, 0, 0, 0, 0]),
+            ]
+        );
+        assert_eq!(pool(&g), [1, 1, 0, 0, 0, 0]);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+    }
+
+    #[test] // CR 119.4, CR 118.3, CR 605.3a
+    fn mana_abilities_with_unpayable_costs_are_not_offered() {
+        let mut g = game();
+        let confluence = put(&mut g, def_b("Test Confluence"), P1, ZoneId::Battlefield);
+        let signet = put(&mut g, def_b("Test Signet"), P1, ZoneId::Battlefield);
+        let rock = put(&mut g, def_b("Test Rock"), P1, ZoneId::Battlefield);
+        // The Rock pays the Signet's {1}; tapped, it can't, and is not offered.
+        let labels = g.option_labels();
+        assert!(labels.contains(&"Activate Test Signet for {W}{U}".to_owned()));
+        assert!(labels.contains(&"Tap Test Rock for {C}{C}".to_owned()));
+        g.state_mut().set_tapped(rock, true);
+        g.ask_again();
+        let labels = g.option_labels();
+        assert!(!labels.contains(&"Tap Test Rock for {C}{C}".to_owned()));
+        assert!(!labels.contains(&"Activate Test Signet for {W}{U}".to_owned()));
+        assert_eq!(
+            g.check_action(P1, &mana_action(&g, signet)),
+            [Refusal::CannotPay]
+        );
+        assert_eq!(
+            g.check_action(P1, &mana_action(&g, rock)),
+            [Refusal::CannotPay]
+        );
+        // CR 119.4: with no life, there is none to pay.
+        g.state_mut().player_mut(P1).add_life(-20);
+        assert_eq!(
+            g.check_action(P1, &mana_action(&g, confluence)),
+            [Refusal::CannotPay]
+        );
+    }
+
+    #[test] // J12: only the controller, and only a mana ability the permanent has
+    fn a_mana_ability_is_refused_for_the_wrong_player_or_ability() {
+        let mut g = game();
+        let rock = put(&mut g, def_b("Test Rock"), P1, ZoneId::Battlefield);
+        let mountain = put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        let Action::ActivateMana { ability, .. } = mana_action(&g, rock) else {
+            panic!("not a mana action");
+        };
+        let p2 = PlayerId(1);
+        assert_eq!(
+            g.check_action(p2, &mana_action(&g, rock)),
+            [Refusal::NoPriority, Refusal::NotYourPermanent]
+        );
+        let wrong = Action::ActivateMana {
+            source: mountain,
+            ability,
+        };
+        assert_eq!(g.check_action(P1, &wrong), [Refusal::CannotActivate]);
+    }
+
+    #[test] // Q53, decided 9: a cost can be payable and have no plan
+    fn q53_a_payable_cost_can_have_no_plan() {
+        let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+        let rock = put(&mut g, def_b("Test Rock"), P1, ZoneId::Battlefield);
+        g.state_mut().player_mut(P1).add_mana([0, 0, 0, 0, 0, 1]);
+        let req = CostReq {
+            colored: [0; 5],
+            colorless: 0,
+            generic: 3,
+        };
+        let pool_now = g.pool_of(P1);
+        let sources = g.mana_sources(P1);
+        // The floating {C} and the Rock's {C}{C} pay {3} ...
+        assert!(payable(&req, &pool_now, &sources));
+        // ... but the plans take the pool's mana before the sources', and
+        // never the pool's again: none of them is the whole.
+        assert!(enumerate_plans(&req, &pool_now, &sources).is_empty());
+        // So a spell of {3} offers only "Pay manually", which pays it.
+        put(&mut g, extra_def("Test Triple"), P1, ZoneId::Hand(P1));
+        answer(&mut g, "Cast Test Triple");
+        assert_eq!(g.option_labels(), ["Pay manually"]);
+        answer(&mut g, "Pay manually");
+        assert_eq!(g.option_labels(), ["Spend {C}", "Tap Test Rock for {C}{C}"]);
+        let Some(DecisionKind::ManaStep { steps, .. }) = g.pending().map(|d| d.kind.clone()) else {
+            panic!("{:?}", g.pending());
+        };
+        assert!(matches!(
+            steps[1],
+            ManaStep::Activate { source, bag: [0, 0, 0, 0, 0, 2], .. } if source == rock
+        ));
+        answer(&mut g, "Tap Test Rock for {C}{C}");
+        assert_eq!(pool(&g), [0, 0, 0, 0, 0, 3]);
+        for _ in 0..3 {
+            answer(&mut g, "Spend {C}");
+        }
+        assert_eq!(pool(&g), [0; 6]);
+        assert_eq!(g.state().stack().len(), 1);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+    }
+
+    #[test] // Q55: every decision a mana ability asks is asked the same again
+    fn every_mana_ability_decision_can_be_asked_again() {
+        let mut g = game();
+        for name in ["Test Petal", "Test Confluence", "Test Signet"] {
+            put(&mut g, def_b(name), P1, ZoneId::Battlefield);
+        }
+        put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        for label in [
+            "Activate Test Petal for mana",
+            "Add {U}",
+            "Activate Test Confluence for mana",
+            "Add {G}",
+            "Activate Test Signet for {W}{U}",
+            "Pay manually",
+            "Tap Test Mountain for {R}",
+            "Spend {R}",
+        ] {
+            answer(&mut g, label);
+        }
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(pool(&g), [1, 2, 0, 0, 1, 0]);
     }
 }

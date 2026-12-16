@@ -1,6 +1,6 @@
 //! Test fixtures: the six synthetic lands and the E2 spells (the old engine's
-//! `test_set`), the E3a pool (`e3`, decided 2) and the same with test-only
-//! cards after it (`extra`), ways to reach a game position (`main_phase`,
+//! `test_set`), the E3a pool (`e3`, decided 2), the E3b pool (`e3b`, 59
+//! cards) and the same with test-only cards after it (`extra`), ways to reach a game position (`main_phase`,
 //! `put`, `stack_library`), and ways to play by option label (`choose`,
 //! `cast`, `pass_until_resolved`, `pass_until`, `zone_names`).
 
@@ -11,6 +11,7 @@ use mettle_cards::ir::{self, Ability, ActivatedAbility, CostPart, ManaSpec};
 use mettle_types::{Colors, ManaCost};
 
 use crate::card::{CardInput, CardPool, FaceInput, Layout};
+use crate::engine::Task;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::{GameOptions, GameRules, GameSetup};
@@ -249,7 +250,7 @@ const E3_SYNTHETIC: [&str; 29] = [
 ];
 
 /// Every card of the synthetic YAML (the old engine's `m3_test_set` reads it too).
-fn synthetic_cards() -> &'static [SyntheticCard] {
+pub(crate) fn synthetic_cards() -> &'static [SyntheticCard] {
     static CARDS: OnceLock<Vec<SyntheticCard>> = OnceLock::new();
     CARDS.get_or_init(|| {
         let text = include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml");
@@ -341,9 +342,16 @@ pub(crate) fn def(name: &str) -> DefId {
         .unwrap_or_else(|| panic!("no {name:?} in the E3a pool"))
 }
 
-/// Test-only cards after the E3a pool's, in the synthetic YAML's form; Tasks
+/// Test-only cards after the E3b pool's, in the synthetic YAML's form; Tasks
 /// 3 to 9 add theirs here. Not in the parity pool.
 const TEST_ONLY_YAML: &str = r#"
+- name: Test Triple
+  cost: "{3}"
+  types: Instant
+  abilities:
+    - spell:
+        effect: { gain_life: { who: you, amount: 1 } }
+
 - name: Test Maybe
   cost: "{U}"
   types: Instant
@@ -431,6 +439,83 @@ const TEST_ONLY_YAML: &str = r#"
             modes:
               - destroy: { one: { target: 0 } }
               - deal_damage: { to: { target: 1 }, amount: 1 }
+
+- name: Test Hybrid Bolt
+  cost: "{R/G}"
+  types: Instant
+  abilities:
+    - spell:
+        targets: [{ what: any }]
+        effect: { deal_damage: { to: { target: 0 }, amount: 2 } }
+
+- name: Test Mite
+  cost: "{U/P}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect: { draw: { who: you, amount: 1 } }
+
+- name: Test Burn
+  cost: "{X}{R}"
+  types: Sorcery
+  abilities:
+    - spell:
+        targets: [{ what: any }]
+        effect: { deal_damage: { to: { target: 0 }, amount: x } }
+
+- name: Test Life Toll
+  cost: "{1}{U}"
+  types: Instant
+  abilities:
+    - spell:
+        targets: [{ what: { spell: {} } }]
+        effect:
+          unless:
+            payer: { controller_of: { target: 0 } }
+            cost: [{ pay_life: 2 }]
+            effect: { counter: { one: { target: 0 } } }
+
+- name: Test Bargainer
+  cost: "{B}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ sacrifice: { chosen_from: { who: you, zone: battlefield, filter: { types: [creature] }, count: 1 } } }] } }
+            then: { draw: { who: you, amount: 2 } }
+
+- name: Test Tithe
+  cost: "{B}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ pay_life: 1 }, { mana: "{1}" }, { discard: { chosen: { count: 1 } } }] } }
+            then: { draw: { who: you, amount: 2 } }
+
+- name: Test Tapper
+  cost: "{U}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ tap_untapped: { what: { types: [creature] }, count: 1 } }] } }
+            then: { draw: { who: you, amount: 1 } }
+
+- name: Test Rod
+  cost: "{1}"
+  types: Artifact
+  abilities:
+    - activated:
+        cost: [{ mana: "{1}" }, tap]
+        targets: [{ what: { object: { types: [creature] } } }]
+        effect: { deal_damage: { to: { target: 0 }, amount: 1 } }
 "#;
 
 fn test_only_cards() -> Vec<CardInput> {
@@ -438,11 +523,54 @@ fn test_only_cards() -> Vec<CardInput> {
     cards.iter().map(synthetic_input).collect()
 }
 
-/// [`e3`]'s cards, then the test-only cards (after the last E3a DefId), built once.
+/// Decided 2: the 15 synthetic IR cards plan E3b adds (DefId 44 to 58), in
+/// the order of `tests/fixtures/synthetic-ir-cards.yaml`.
+const E3B_SYNTHETIC: [&str; 15] = [
+    "Test Will",
+    "Test Probe",
+    "Test Flare",
+    "Test Fireball",
+    "Test Offering",
+    "Test Volley",
+    "Test Rock",
+    "Test Petal",
+    "Test Tomb",
+    "Test Confluence",
+    "Test Signet",
+    "Test Fetch",
+    "Test Totem",
+    "Test Kicker Bolt",
+    "Test Split Second",
+];
+
+/// The inputs of the E3b pool (decided 2): the E3a pool, then the 15 cards.
+fn e3b_inputs() -> Vec<CardInput> {
+    let mut inputs = e3_inputs();
+    inputs.extend(E3B_SYNTHETIC.iter().map(|name| synthetic(name)));
+    inputs
+}
+
+/// The E3b pool (decided 2): 59 cards, built once.
+pub(crate) fn e3b() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e3b_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// The DefId of `name` in [`e3b`]; panics if absent.
+pub(crate) fn def_b(name: &str) -> DefId {
+    e3b()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E3b pool"))
+}
+
+/// [`e3b`]'s cards, then the test-only cards (after the last E3b DefId), built once.
 pub(crate) fn extra() -> Arc<CardPool> {
     static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
     POOL.get_or_init(|| {
-        let mut inputs = e3_inputs();
+        let mut inputs = e3b_inputs();
         inputs.extend(test_only_cards());
         Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
     })
@@ -540,6 +668,25 @@ pub(crate) fn stack_library(g: &mut Game, p: PlayerId, top_first: &[&str]) {
     }
 }
 
+/// Runs the effect and spend tasks on top of the task stack to the end,
+/// as the engine would once a decision has been answered; the first other
+/// task stays. For tests that call a procedure which pushes tasks.
+pub(crate) fn run_pushed(g: &mut Game) {
+    loop {
+        match g.state_mut().procedure_mut().pop_task() {
+            Some(Task::Effect(t)) => g.effect_step(t),
+            Some(Task::SpendMana { player, spend }) => {
+                g.state_mut().player_mut(player).spend_mana(spend);
+            }
+            Some(other) => {
+                g.push_task(other);
+                break;
+            }
+            None => break,
+        }
+    }
+}
+
 /// Applies the first option with this label; panics if there is none.
 pub(crate) fn choose(g: &mut Game, label: &str) {
     let labels = g.option_labels();
@@ -617,6 +764,25 @@ mod tests {
         for i in 0..u32::try_from(e3.len()).unwrap_or_else(|e| panic!("{e}")) {
             assert_eq!(extra.card_name(DefId(i)), e3.card_name(DefId(i)));
         }
+    }
+
+    /// Test Rod is also in mettle-parity's `cards/rod.yaml` (plan E3b, task 9).
+    /// mettle-core can't depend on mettle-parity, so it reads the file and
+    /// pins the two copies equal.
+    #[test]
+    fn test_rod_matches_the_parity_copy() {
+        const PARITY: &str = include_str!("../../mettle-parity/cards/rod.yaml");
+        let tail = |s: &'static str| -> Vec<&'static str> {
+            let at = s
+                .find("- name: Test Rod")
+                .unwrap_or_else(|| panic!("no Test Rod"));
+            s[at..]
+                .lines()
+                .map(str::trim_end)
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+        assert_eq!(tail(PARITY), tail(TEST_ONLY_YAML));
     }
 
     #[test]

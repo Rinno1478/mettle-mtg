@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{PlayerId, TurnId};
+use crate::card::AbilitySlot;
+use crate::ids::{ObjectId, PlayerId, TurnId};
 
 /// A step of the turn (CR 501 to 514). Main phases count as one step each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -44,6 +45,10 @@ pub struct TurnState {
     extra: Vec<PlayerId>,
     /// The steps still to come this turn, next first (CR 500.1).
     upcoming: Vec<Step>,
+    /// The abilities with "activate only once each turn" activated this turn
+    /// (CR 602.5b): the object and which of its abilities; emptied as a turn
+    /// begins (decided 14).
+    activated: Vec<(ObjectId, AbilitySlot)>,
 }
 
 impl TurnState {
@@ -60,6 +65,7 @@ impl TurnState {
             regular_owner: None,
             extra: Vec::new(),
             upcoming: Vec::new(),
+            activated: Vec::new(),
         }
     }
 
@@ -102,9 +108,22 @@ impl TurnState {
         self.priority = None;
         self.passes = 0;
         self.upcoming.clear();
+        self.activated.clear();
         if let Some(n) = self.own_turns.get_mut(usize::from(next.0)) {
             *n += 1;
         }
+    }
+
+    /// CR 602.5b: `source`'s ability `slot` has been activated this turn.
+    pub(crate) fn mark_activated(&mut self, source: ObjectId, slot: AbilitySlot) {
+        if !self.activated_this_turn(source, slot) {
+            self.activated.push((source, slot));
+        }
+    }
+
+    /// CR 602.5b: whether `source`'s ability `slot` was activated this turn.
+    pub(crate) fn activated_this_turn(&self, source: ObjectId, slot: AbilitySlot) -> bool {
+        self.activated.contains(&(source, slot))
     }
 
     /// The steps still to come this turn, next first.
@@ -313,6 +332,30 @@ mod tests {
         let mut t = TurnState::new(3);
         t.set_starting(P3);
         assert_eq!((t.number(), t.active(), t.starting_player()), (0, P3, P3));
+    }
+
+    #[test] // CR 602.5b, decided 14
+    fn the_once_per_turn_record_is_kept_per_ability_and_cleared_as_a_turn_begins() {
+        let mut t = TurnState::new(2);
+        t.begin(P1);
+        let (a, b) = (
+            ObjectId {
+                index: 3,
+                generation: 0,
+            },
+            ObjectId {
+                index: 4,
+                generation: 0,
+            },
+        );
+        let (s0, s1) = (AbilitySlot::Printed(0), AbilitySlot::Printed(1));
+        assert!(!t.activated_this_turn(a, s0));
+        t.mark_activated(a, s0);
+        t.mark_activated(a, s0);
+        assert!(t.activated_this_turn(a, s0));
+        assert!(!t.activated_this_turn(a, s1) && !t.activated_this_turn(b, s0));
+        t.begin(P2);
+        assert!(!t.activated_this_turn(a, s0));
     }
 
     #[test]

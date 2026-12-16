@@ -109,6 +109,84 @@ pub const E3_CARDS: [&str; 44] = [
     "Parity Pact",
 ];
 
+/// The E3b cards (plan E3b, decided 2); new and old DefId i is E3B_CARDS[i]:
+/// the E3a cards (0 to 43), then 15 cards of
+/// `tests/fixtures/synthetic-ir-cards.yaml` in the file's order (44 to 58).
+pub const E3B_CARDS: [&str; 59] = [
+    "Test Plains",
+    "Test Island",
+    "Test Swamp",
+    "Test Mountain",
+    "Test Forest",
+    "Test Wastes",
+    "Test Wall",
+    "Test Bolt",
+    "Test Blast",
+    "Test Murder",
+    "Test Insight",
+    "Test Study",
+    "Test Renewal",
+    "Test Tutor",
+    "Test Land Seeker",
+    "Test Seal",
+    "Test Scry",
+    "Test Ponder",
+    "Test Brainstorm",
+    "Test Windfall",
+    "Test Exile",
+    "Test Ritual",
+    "Test Prism",
+    "Test Tax",
+    "Test Consult",
+    "Test Gamble",
+    "Test Purge",
+    "Test Mind Rot",
+    "Test Ascension",
+    "Test Reckoning",
+    "Test Bounce",
+    "Test Bargain",
+    "Test Seer",
+    "Test Sign",
+    "Test Charm",
+    "Test Command",
+    "Test Counterspell",
+    "Test Pierce",
+    "Test Enchantment",
+    "Test Blade",
+    "Test Reversal",
+    "Test Tuck",
+    "Parity Doomsday",
+    "Parity Pact",
+    "Test Will",
+    "Test Probe",
+    "Test Flare",
+    "Test Fireball",
+    "Test Offering",
+    "Test Volley",
+    "Test Rock",
+    "Test Petal",
+    "Test Tomb",
+    "Test Confluence",
+    "Test Signet",
+    "Test Fetch",
+    "Test Totem",
+    "Test Kicker Bolt",
+    "Test Split Second",
+];
+
+/// [`E3B_CARDS`] and Test Rod (DefId 59), the one card only a parity test
+/// uses ([`card_sets_e3b_with_rod`]).
+const E3B_CARDS_WITH_ROD: [&str; 60] = {
+    let mut cards = [""; 60];
+    let mut i = 0;
+    while i < E3B_CARDS.len() {
+        cards[i] = E3B_CARDS[i];
+        i += 1;
+    }
+    cards[59] = "Test Rod";
+    cards
+};
+
 /// Both E3a pools. The old one starts empty and gets E3_CARDS in order: the
 /// E2 cards as copies of the old test set's definitions, the others built by
 /// the old engine from the YAML (`card::synthetic`, `CardDef::new`). The new
@@ -116,10 +194,28 @@ pub const E3_CARDS: [&str; 44] = [
 /// the YAML (`mettle_library::from_synthetic`). The E2 suites keep
 /// [`card_sets`].
 pub fn card_sets_e3() -> Result<CardSets, String> {
+    sets_of(&E3_CARDS)
+}
+
+/// Both E3b pools (decided 2): [`card_sets_e3`]'s 44 cards, then the 15 of
+/// E3b, built the same way.
+pub fn card_sets_e3b() -> Result<CardSets, String> {
+    sets_of(&E3B_CARDS)
+}
+
+/// [`card_sets_e3b`] and Test Rod after its 59 cards (DefId 59), for the
+/// test of an activation with a target (KD-2). No suite uses it.
+pub fn card_sets_e3b_with_rod() -> Result<CardSets, String> {
+    sets_of(&E3B_CARDS_WITH_ROD)
+}
+
+/// Both pools of `names`, whose first 13 are [`E2_CARDS`]; the old DefId i
+/// and the new one are of `names[i]`.
+fn sets_of(names: &[&str]) -> Result<CardSets, String> {
     let e2 = kiln_engine::CardPool::test_set();
     let mut old = kiln_engine::CardPool::new();
-    let mut old_ids = Vec::with_capacity(E3_CARDS.len());
-    let mut inputs = Vec::with_capacity(E3_CARDS.len());
+    let mut old_ids = Vec::with_capacity(names.len());
+    let mut inputs = Vec::with_capacity(names.len());
     for name in E2_CARDS {
         let def = e2.get(
             e2.by_name(name)
@@ -128,7 +224,7 @@ pub fn card_sets_e3() -> Result<CardSets, String> {
         inputs.push(new_input(def)?);
         old_ids.push(old.try_add(def.clone()).map_err(|e| e.to_string())?);
     }
-    for card in e3_synthetic_cards()? {
+    for card in synthetic_cards(&names[E2_CARDS.len()..])? {
         let ch = kiln_engine::card::synthetic(
             &card.name,
             card.cost.as_deref(),
@@ -148,16 +244,17 @@ pub fn card_sets_e3() -> Result<CardSets, String> {
     })
 }
 
-/// The made-up cards of E3_CARDS after the E2 ones (13 to 43), in that order:
-/// from the synthetic YAML and the parity-only `cards/escapes.yaml`.
-fn e3_synthetic_cards() -> Result<Vec<SyntheticCard>, String> {
+/// The made-up cards named `names`, in that order: from the synthetic YAML
+/// and the parity-only `cards/escapes.yaml` and `cards/rod.yaml`.
+fn synthetic_cards(names: &[&str]) -> Result<Vec<SyntheticCard>, String> {
     let read = |text: &str, file: &str| parse_synthetic(text, file).map_err(|e| e.to_string());
     let mut cards = read(
         include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
         "synthetic-ir-cards.yaml",
     )?;
     cards.extend(read(include_str!("../cards/escapes.yaml"), "escapes.yaml")?);
-    E3_CARDS[E2_CARDS.len()..]
+    cards.extend(read(include_str!("../cards/rod.yaml"), "rod.yaml")?);
+    names
         .iter()
         .map(|name| {
             cards
@@ -167,6 +264,12 @@ fn e3_synthetic_cards() -> Result<Vec<SyntheticCard>, String> {
                 .ok_or_else(|| format!("no made-up card named {name:?}"))
         })
         .collect()
+}
+
+/// The made-up cards of E3_CARDS after the E2 ones (13 to 43), in that order.
+#[cfg(test)]
+fn e3_synthetic_cards() -> Result<Vec<SyntheticCard>, String> {
+    synthetic_cards(&E3_CARDS[E2_CARDS.len()..])
 }
 
 /// The new engine's input for an old definition.
@@ -247,5 +350,64 @@ mod tests {
             assert_eq!(old.abilities, card.abilities, "{}", card.name);
             assert_eq!(old.hidden_from, None, "{}", card.name);
         }
+    }
+
+    #[test] // decided 2
+    fn e3b_sets_line_up_59_cards() {
+        let c = card_sets_e3b().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(&E3B_CARDS[..44], &E3_CARDS[..]);
+        assert_eq!(
+            &E3B_CARDS[44..],
+            &[
+                "Test Will",
+                "Test Probe",
+                "Test Flare",
+                "Test Fireball",
+                "Test Offering",
+                "Test Volley",
+                "Test Rock",
+                "Test Petal",
+                "Test Tomb",
+                "Test Confluence",
+                "Test Signet",
+                "Test Fetch",
+                "Test Totem",
+                "Test Kicker Bolt",
+                "Test Split Second",
+            ]
+        );
+        // Building the new pool lowered every card (`CardPool::from_inputs`).
+        assert_eq!((c.new.len(), c.old.len(), c.old_ids.len()), (59, 59, 59));
+        for (i, name) in E3B_CARDS.iter().enumerate() {
+            assert_eq!(c.new.card_name(mettle_core::DefId(def_id(i))), *name);
+            assert_eq!(c.old_ids[i], kiln_engine::DefId(def_id(i)), "{name}");
+            assert_eq!(&c.old.get(c.old_ids[i]).name, name);
+        }
+        // The old definitions add no ability to the YAML's, and the guard
+        // that strips a basic land type's mana abilities finds the same
+        // printed abilities as the new core is given (Q55).
+        let yaml = synthetic_cards(&E3B_CARDS[13..]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(yaml.len(), 46);
+        for (i, card) in yaml.iter().enumerate() {
+            assert_eq!(card.name, E3B_CARDS[13 + i]);
+            let old = c.old.get(c.old_ids[13 + i]);
+            assert_eq!(old.abilities, card.abilities, "{}", card.name);
+            assert_eq!(old.hidden_from, None, "{}", card.name);
+            assert_eq!(
+                printed_abilities(old).unwrap_or_else(|e| panic!("{e}")),
+                card.abilities,
+                "{}",
+                card.name
+            );
+        }
+    }
+
+    #[test] // task 9: the one parity-only card after the 59
+    fn the_rod_pool_adds_one_card_after_the_59() {
+        let c = card_sets_e3b_with_rod().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((c.new.len(), c.old.len(), c.old_ids.len()), (60, 60, 60));
+        assert_eq!(c.new.card_name(mettle_core::DefId(59)), "Test Rod");
+        assert_eq!(c.old.get(c.old_ids[59]).name, "Test Rod");
+        assert_eq!(card_sets_e3b().map(|c| c.new.len()), Ok(59));
     }
 }

@@ -3,10 +3,12 @@
 //! `FaceState` names (CR 712.8); E4 replaces the body with the layers
 //! (CR 613.1) and keeps the methods.
 
-use mettle_types::CardType;
+use mettle_types::{CardType, Color, Colors};
 
-use crate::card::{AbilityRef, AbilitySlot, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef};
-use crate::cost::CostReq;
+use crate::card::{
+    AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef,
+};
+use crate::cost::ManaShape;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId};
 
@@ -57,14 +59,21 @@ impl<'g> Chars<'g> {
         self.def.supertypes
     }
 
+    /// Whether it is any of these colors (CR 105.2).
+    pub(crate) fn has_any_color(&self, wanted: Colors) -> bool {
+        Color::ALL
+            .into_iter()
+            .any(|c| wanted.contains(c) && self.def.colors.contains(c))
+    }
+
     /// Whether it has the subtype with this id of the pool's subtype table.
     pub(crate) fn has_subtype(&self, subtype: u32) -> bool {
         self.def.subtypes.binary_search(&subtype).is_ok()
     }
 
-    /// The mana cost to pay, if the face has one (CR 202.1a).
-    pub(crate) fn cost(&self) -> Option<CostReq> {
-        self.def.cost
+    /// The mana cost's symbols, if the face has a cost (CR 202.1a).
+    pub(crate) fn cost(&self) -> Option<&'g ManaShape> {
+        self.def.cost.as_ref()
     }
 
     pub(crate) fn power(&self) -> Option<i32> {
@@ -75,13 +84,6 @@ impl<'g> Chars<'g> {
         self.def.toughness
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by plan E4: keyword abilities in combat (CR 702.3b)"
-        )
-    )]
     pub(crate) fn keywords(&self) -> Keywords {
         self.def.keywords
     }
@@ -117,6 +119,20 @@ impl<'g> Chars<'g> {
         }
     }
 
+    /// The activated abilities that use the stack, in printed order (J10).
+    pub(crate) fn activated(&self) -> &'g [ActivatedDef] {
+        &self.def.activated
+    }
+
+    /// The activated ability `r` names (one that uses the stack), if the
+    /// object has it.
+    pub(crate) fn activated_ability(&self, r: AbilityRef) -> Option<&'g ActivatedDef> {
+        if r.card != self.card || r.face != self.face {
+            return None;
+        }
+        self.activated().iter().find(|a| a.slot == r.slot)
+    }
+
     /// The mana ability `r` names, if the object has it.
     pub(crate) fn mana_ability(&self, r: AbilityRef) -> Option<&'g ManaAbilityDef> {
         if r.card != self.card || r.face != self.face {
@@ -131,6 +147,7 @@ mod tests {
     use crate::card::effect::{Eff, Qty, Recipient};
     use crate::card::filter::TargetKind;
     use crate::card::{AbilityRef, AbilitySlot, EngineAbility, Keywords, ManaType};
+    use crate::cost::requirement;
     use crate::game::Game;
     use crate::ids::PlayerId;
     use crate::procs::MoveRequest;
@@ -191,7 +208,7 @@ mod tests {
             (Some(0), Some(4), true, None)
         );
         assert!(w.keywords().has(Keywords::DEFENDER) && !b.keywords().has(Keywords::DEFENDER));
-        assert_eq!(w.cost().map(|c| c.total()), Some(2));
+        assert_eq!(w.cost().map(|c| requirement(c, 0, &[]).0.total()), Some(2));
         assert_eq!(b.power(), None);
         assert!(!b.is_permanent());
         let s = b.spell().unwrap_or_else(|| panic!("a spell"));

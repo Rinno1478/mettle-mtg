@@ -1,11 +1,15 @@
-//! The stack (CR 405): the spells on it, bottom first, with what was chosen
-//! as each was cast. The stack zone holds the same objects in the same order;
-//! only the zone-change pipeline adds an item, and an item goes when its
-//! object leaves the zone (Q50).
+//! The stack (CR 405): the spells and abilities on it, bottom first, with
+//! what was chosen as each was cast or activated. The stack zone holds the
+//! spells' objects in the same order; only the zone-change pipeline adds a
+//! spell's item, and it goes when its object leaves the zone (Q50). An
+//! ability is not in the zone (CR 113.7a: it exists independently of its
+//! source); its item names the source and the ability (decided 6).
 
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
+use crate::card::AbilityRef;
+use crate::cost::SymbolPay;
 use crate::ids::{ObjectId, PlayerId};
 use crate::state::ZoneId;
 
@@ -16,7 +20,19 @@ pub enum Target {
     Object(ObjectId),
 }
 
-/// What was chosen as a spell was cast (design §5.2); plan E3b adds costs and X.
+/// Which cost a spell is cast for (CR 601.2b, CR 118.9): its mana cost or
+/// its i-th alternative cost. Plan E4 adds the costs from other zones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CastCost {
+    /// The mana cost (CR 202.1a).
+    Normal,
+    /// The alternative cost with this index among the spell's (CR 118.9).
+    Alternative(u8),
+}
+
+/// What was chosen as a spell was cast (design §5.2): the cost, kicker, X and
+/// how each hybrid or Phyrexian symbol is paid (plan E3b), the targets and
+/// the modes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CastInfo {
     from: ZoneId,
@@ -24,6 +40,10 @@ pub struct CastInfo {
     targets: SmallVec<[Target; 1]>,
     slots: SmallVec<[u8; 1]>,
     modes: SmallVec<[u8; 2]>,
+    cost: CastCost,
+    kicked: bool,
+    x: u32,
+    pays: SmallVec<[SymbolPay; 2]>,
 }
 
 impl CastInfo {
@@ -35,6 +55,10 @@ impl CastInfo {
             targets: SmallVec::new(),
             slots: SmallVec::new(),
             modes: SmallVec::new(),
+            cost: CastCost::Normal,
+            kicked: false,
+            x: 0,
+            pays: SmallVec::new(),
         }
     }
 
@@ -61,6 +85,42 @@ impl CastInfo {
         self.slots.push(slot);
     }
 
+    /// The cost the spell is cast for (CR 601.2b).
+    pub fn cost(&self) -> CastCost {
+        self.cost
+    }
+
+    pub(crate) fn set_cost(&mut self, cost: CastCost) {
+        self.cost = cost;
+    }
+
+    /// Whether its controller paid the kicker cost (CR 702.33d).
+    pub fn kicked(&self) -> bool {
+        self.kicked
+    }
+
+    pub(crate) fn set_kicked(&mut self, kicked: bool) {
+        self.kicked = kicked;
+    }
+
+    /// The announced value of X (CR 107.3a); 0 when there is none.
+    pub fn x(&self) -> u32 {
+        self.x
+    }
+
+    pub(crate) fn set_x(&mut self, x: u32) {
+        self.x = x;
+    }
+
+    /// How each hybrid or Phyrexian symbol is paid, in order (CR 601.2b).
+    pub fn pays(&self) -> &[SymbolPay] {
+        &self.pays
+    }
+
+    pub(crate) fn add_pay(&mut self, pay: SymbolPay) {
+        self.pays.push(pay);
+    }
+
     /// The chosen modes, ascending (CR 700.2a).
     pub fn modes(&self) -> &[u8] {
         &self.modes
@@ -74,12 +134,23 @@ impl CastInfo {
     }
 }
 
-/// A spell on the stack (CR 405.1). Plan E3 adds abilities.
+/// What a stack item is (CR 405.1, CR 113.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StackItemKind {
+    /// A spell: its object is in the stack zone.
+    Spell,
+    /// An activated ability (CR 602.2) of the object `StackItem::object`
+    /// names, which may have left the battlefield since.
+    Ability { ability: AbilityRef },
+}
+
+/// A spell or an ability on the stack (CR 405.1).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StackItem {
     object: ObjectId,
     controller: PlayerId,
     cast: CastInfo,
+    kind: StackItemKind,
 }
 
 impl StackItem {
@@ -88,11 +159,38 @@ impl StackItem {
             object,
             controller,
             cast,
+            kind: StackItemKind::Spell,
         }
     }
 
+    /// An activated ability of `source`, which was in `from` as it was
+    /// activated (CR 602.2a); nothing chosen yet. The ability is no object
+    /// in the stack zone (decided 6).
+    pub(crate) fn new_ability(
+        source: ObjectId,
+        controller: PlayerId,
+        ability: AbilityRef,
+        from: ZoneId,
+    ) -> StackItem {
+        StackItem {
+            object: source,
+            controller,
+            cast: CastInfo::new(from, 0),
+            kind: StackItemKind::Ability { ability },
+        }
+    }
+
+    /// The spell's object, or the ability's source.
     pub fn object(&self) -> ObjectId {
         self.object
+    }
+
+    pub fn kind(&self) -> StackItemKind {
+        self.kind
+    }
+
+    pub fn is_spell(&self) -> bool {
+        self.kind == StackItemKind::Spell
     }
 
     pub fn controller(&self) -> PlayerId {
@@ -128,18 +226,56 @@ impl Stack {
         self.items.last()
     }
 
+    /// The topmost item with this object: a source may have several
+    /// abilities on the stack, and the one being activated is the latest
+    /// (decided 6).
+    pub(crate) fn item(&self, object: ObjectId) -> Option<&StackItem> {
+        self.items.iter().rfind(|i| i.object == object)
+    }
+
     pub(crate) fn item_mut(&mut self, object: ObjectId) -> Option<&mut StackItem> {
-        self.items.iter_mut().find(|i| i.object == object)
+        self.items.iter_mut().rfind(|i| i.object == object)
+    }
+
+    /// A new ability item goes on top (CR 602.2a, CR 405.2). A spell's item
+    /// is the zone-change pipeline's to push.
+    pub(crate) fn push_ability(&mut self, item: StackItem) {
+        debug_assert!(!item.is_spell(), "a spell's item is the pipeline's");
+        self.items.push(item);
     }
 
     pub(crate) fn push(&mut self, item: StackItem) {
         self.items.push(item);
     }
 
-    /// Q50 (3): the object left the stack zone; its item goes with it.
+    /// Q50 (3): the object left the stack zone; its spell item goes with
+    /// it. An ability of the same object stays (CR 113.7a).
     pub(crate) fn forget(&mut self, object: ObjectId) -> Option<StackItem> {
-        let i = self.items.iter().position(|item| item.object == object)?;
+        let i = self
+            .items
+            .iter()
+            .position(|item| item.object == object && item.is_spell())?;
         Some(self.items.remove(i))
+    }
+
+    /// CR 608.2n: the topmost item of `source` for `ability` ceases to exist.
+    pub(crate) fn remove_ability(
+        &mut self,
+        source: ObjectId,
+        ability: AbilityRef,
+    ) -> Option<StackItem> {
+        let kind = StackItemKind::Ability { ability };
+        let i = self
+            .items
+            .iter()
+            .rposition(|item| item.object == source && item.kind == kind)?;
+        Some(self.items.remove(i))
+    }
+
+    /// CR 800.4a: the abilities `player` controls cease to exist.
+    pub(crate) fn forget_abilities_of(&mut self, player: PlayerId) {
+        self.items
+            .retain(|item| item.is_spell() || item.controller != player);
     }
 }
 
@@ -169,6 +305,41 @@ mod tests {
             (ZoneId::Hand(P2), 0, &[Target::Player(P3)][..], &[0][..])
         );
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // decided 6
+    fn the_activating_item_is_the_topmost_of_its_source() {
+        use crate::card::AbilitySlot;
+        use crate::testing::{extra, extra_def, main_phase_in};
+        let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+        let totem = put(
+            &mut g,
+            extra_def("Test Totem"),
+            PlayerId(0),
+            ZoneId::Battlefield,
+        );
+        let c = g.chars(totem).unwrap_or_else(|| panic!("no chars"));
+        let (first, second) = (
+            c.ability(AbilitySlot::Printed(0)),
+            c.ability(AbilitySlot::Printed(1)),
+        );
+        for ability in [first, second] {
+            let item = StackItem::new_ability(totem, PlayerId(0), ability, ZoneId::Battlefield);
+            g.state_mut().push_ability_item(item);
+        }
+        g.state_mut()
+            .stack_item_mut(totem)
+            .unwrap_or_else(|| panic!("no item"))
+            .cast_mut()
+            .add_target(Target::Player(P2), 0);
+        let stack = g.state().stack();
+        assert!(stack[0].cast().targets().is_empty());
+        assert_eq!(stack[1].cast().targets(), [Target::Player(P2)]);
+        assert_eq!(stack[1].kind(), StackItemKind::Ability { ability: second });
+        assert_eq!(
+            g.state().stack_item(totem).map(StackItem::kind),
+            Some(stack[1].kind())
+        );
     }
 
     #[test] // CR 700.2a

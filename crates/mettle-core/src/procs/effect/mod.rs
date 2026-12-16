@@ -7,12 +7,15 @@
 //! So running the task again after a concession asks only that step again
 //! (Q55), and `Game::check_rerun` proves it at every decision.
 
+mod costs;
 mod hands;
 mod library;
 mod mana;
 mod objects;
 mod pick;
 mod refs;
+
+use std::sync::Arc;
 
 use mettle_types::CrRef;
 use smallvec::{SmallVec, smallvec};
@@ -21,10 +24,10 @@ pub(crate) use pick::{AfterPick, Pick};
 
 use crate::card::effect::{Eff, Path};
 use crate::card::{AbilityRef, CardPool, ManaBag};
-use crate::cost::CostReq;
+use crate::cost::{CostReq, CostShape};
 use crate::cr;
 use crate::decision::{DecisionKind, OptionalKind, PendingDecision};
-use crate::engine::Task;
+use crate::engine::{ManualPayTask, Task};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::escapes::{self, EscapeFrame};
@@ -45,6 +48,34 @@ impl EffectTask {
             frames: smallvec![Frame::Run(Path::new())],
         }
     }
+
+    /// A task that pays `shape` for `payer` (J7): mana first, then the other
+    /// parts in printed order. Casting's PayOther pushes it; the mana of
+    /// `shape` has no open symbol (the frame sizes X from the context).
+    pub(crate) fn paying(ctx: EffectCtx, payer: PlayerId, shape: &CostShape) -> EffectTask {
+        EffectTask {
+            ctx,
+            frames: smallvec![Frame::Pay {
+                who: payer,
+                shape: Arc::new(shape.clone()),
+                next: 0,
+            }],
+        }
+    }
+
+    /// Pays `cost` for `who` before the frames already queued (the old
+    /// engine's `push_costs`): the cost's frame goes on top. A mana ability
+    /// pushes its cost over its effect; the frame takes the cost it is given.
+    pub(crate) fn push_costs(&mut self, who: PlayerId, cost: CostShape) {
+        if cost.mana.is_empty() && cost.parts.is_empty() {
+            return;
+        }
+        self.frames.push(Frame::Pay {
+            who,
+            shape: Arc::new(cost),
+            next: 0,
+        });
+    }
 }
 
 /// Everything an effect refers to while it resolves (H1, H4).
@@ -60,10 +91,13 @@ pub(crate) struct EffectCtx {
     pub(crate) targets: SmallVec<[(u8, Target); 2]>,
     /// The chosen modes, ascending (CR 700.2a).
     pub(crate) modes: SmallVec<[u8; 2]>,
-    /// The announced X (CR 107.3); 0 in E3a.
+    /// The announced X (CR 107.3); 0 where none was announced.
     pub(crate) x: u32,
     /// The player "each player" is at (H8).
     pub(crate) each: Option<PlayerId>,
+    /// The outcome a payment fixed for a mana ability (J12, the old engine's
+    /// `forced_mana`): the mana it adds, whatever it could add.
+    pub(crate) forced_mana: Option<ManaBag>,
     /// (name store, name): the card names chosen; `None` names a card that
     /// is not in this game (decided 11).
     pub(crate) names: SmallVec<[(u8, Option<DefId>); 1]>,
@@ -84,6 +118,7 @@ impl EffectCtx {
             modes: SmallVec::new(),
             x: 0,
             each: None,
+            forced_mana: None,
             names: SmallVec::new(),
             lki: SmallVec::new(),
             discarded: SmallVec::new(),
@@ -134,11 +169,21 @@ pub(crate) enum Frame {
         who: PlayerId,
         options: SmallVec<[ManaBag; 5]>,
     },
-    /// Asks PayMana for an Unless cost; asked again after a concession (decided 7).
-    PayUnless {
-        path: Path,
+    /// `who` pays `shape` part by part (J7, CR 601.2h): `next` 0 is the mana,
+    /// `next` i + 1 the part i. The frame of the next part is pushed before
+    /// this one's part is paid, so what asks does so from the top and a
+    /// concession asks it again (decided 7, KD-3).
+    Pay {
         who: PlayerId,
-        cost: CostReq,
+        shape: Arc<CostShape>,
+        next: u8,
+    },
+    /// Asks `who` how to pay the mana `req`; asked again after a concession
+    /// (decided 7). `except` is the source whose {T} is part of the cost.
+    PayMana {
+        who: PlayerId,
+        req: CostReq,
+        except: Option<ObjectId>,
     },
     /// After paying: if `payer` left before paying in full, the cost was
     /// not paid (CR 800.4f) and child 0 runs.
@@ -168,8 +213,22 @@ fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p 
         .get(ability.card)
         .faces()
         .get(usize::from(ability.face))?;
-    let spell = face.spell.as_ref().filter(|s| s.slot == ability.slot)?;
-    path.iter().try_fold(&spell.effect, |e, &i| e.child(i))
+    // A spell's effect, an activated ability's (J11) or a mana ability's
+    // (J12): the slots of a face's abilities are all different.
+    let root = match face.spell.as_ref().filter(|s| s.slot == ability.slot) {
+        Some(spell) => &spell.effect,
+        None => match face.activated.iter().find(|a| a.slot == ability.slot) {
+            Some(a) => &a.effect,
+            None => {
+                &face
+                    .mana_abilities
+                    .iter()
+                    .find(|m| m.slot == ability.slot)?
+                    .effect
+            }
+        },
+    };
+    path.iter().try_fold(root, |e, &i| e.child(i))
 }
 
 impl Game {
@@ -236,7 +295,8 @@ impl Game {
             Frame::Pick(p) => self.pick_step(t, p),
             Frame::ChooseName { who, store } => self.ask_name(t, who, store),
             Frame::Mana { who, options } => self.ask_mana(t, who, options),
-            Frame::PayUnless { path, who, cost } => self.ask_payment(t, path, who, cost),
+            Frame::Pay { who, shape, next } => self.pay_step(t, who, &shape, next),
+            Frame::PayMana { who, req, except } => self.ask_payment(t, who, req, except),
             Frame::UnlessPaid { path, payer } => {
                 self.unless_paid(t, &path, payer);
                 Flow::Continue
@@ -332,7 +392,13 @@ impl Game {
             Eff::Untap(set) => self.untap_set(&t.ctx, set),
             Eff::WinGame(who) => self.win_game(&t.ctx, who),
             Eff::Unless { payer, cost, .. } => self.unless(t, path, payer, cost),
+            // CR 118.12: the payer pays what they can (J7).
+            Eff::Pay { who, cost } => self.pay_effect(t, who, cost),
             Eff::AddMana { to, bags } => self.add_mana(t, to.as_ref(), bags),
+            Eff::AddManaX { to, kind, amount } => {
+                let n = u8::try_from(self.amount(&t.ctx, amount)).unwrap_or(u8::MAX);
+                self.add_mana(t, to.as_ref(), &mana::x_mana_bags(*kind, n));
+            }
             Eff::Draw { who, amount } => {
                 let n = self.amount(&t.ctx, amount);
                 if let Some(p) = self.player_ref(&t.ctx, who) {
@@ -432,6 +498,8 @@ impl Game {
                             t.frames.push(Frame::Run(effect));
                         }
                     }
+                    // CR 702.33a: asked as a spell is cast, never by an effect.
+                    OptionalKind::Kicker => unreachable!("an effect asked for the kicker"),
                 }
             }
             (Some(Frame::Pick(p)), DecisionKind::ChooseCard { cards, .. }) => {
@@ -446,11 +514,18 @@ impl Game {
             // The effect goes back first, so a payment by hand runs above
             // it and the effect goes on once it is done (the old engine's
             // order, E:622-645).
-            (Some(Frame::PayUnless { who, cost, .. }), DecisionKind::PayMana { spell, plans }) => {
+            (Some(Frame::PayMana { who, req, except }), DecisionKind::PayMana { spell, plans }) => {
                 if !t.frames.is_empty() {
                     self.push_task(Task::Effect(t));
                 }
-                return self.pay_mana_answer(who, *spell, plans, option, cost);
+                let pay = ManualPayTask {
+                    spell: *spell,
+                    payer: who,
+                    remaining: req,
+                    for_cast: false,
+                    except,
+                };
+                return self.pay_mana_answer(plans, option, pay);
             }
             // A card-specific procedure answers its own questions (decided 13).
             (Some(Frame::Escape(f)), _) => {

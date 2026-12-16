@@ -1,0 +1,16 @@
+# The card only one parity test uses (plan E3b, task 9): DefId 59, after the
+# 59 cards of the E3b pool, on both engines (`card_sets_e3b_with_rod`). Made-up
+# card, in the `parse_synthetic` form. It lets an activation with a target
+# be played and rewound (KD-2).
+#
+# mettle-core keeps a copy for its unit tests (Test Rod in `TEST_ONLY_YAML`
+# in crates/mettle-core/src/testing.rs). The two must stay equal.
+
+- name: Test Rod
+  cost: "{1}"
+  types: Artifact
+  abilities:
+    - activated:
+        cost: [{ mana: "{1}" }, tap]
+        targets: [{ what: { object: { types: [creature] } } }]
+        effect: { deal_damage: { to: { target: 0 }, amount: 1 } }

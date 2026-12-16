@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::card::ManaBag;
+use crate::card::{AbilityRef, ManaBag};
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::state::{LossReason, Step, Target, ZoneId};
 
@@ -151,4 +151,11 @@ pub enum Event {
         player: PlayerId,
     },
     GameOver,
+    /// CR 602.2b (applying CR 601.2i): the activated ability `ability` of
+    /// `source` became activated, its cost paid.
+    AbilityActivated {
+        player: PlayerId,
+        source: ObjectId,
+        ability: AbilityRef,
+    },
 }

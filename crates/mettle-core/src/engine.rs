@@ -6,6 +6,7 @@
 use mettle_types::CrRef;
 use smallvec::SmallVec;
 
+use crate::card::AbilityRef;
 use crate::cost::CostReq;
 use crate::decision::{DecisionKind, PendingDecision};
 use crate::events::Event;
@@ -63,6 +64,20 @@ pub(crate) enum Task {
     FinishSpell {
         spell: ObjectId,
     },
+    /// CR 608.2n: once its effect is done, the ability ceases to exist: the
+    /// topmost stack item of `source` for `ability` is removed (J11).
+    FinishAbility {
+        source: ObjectId,
+        ability: AbilityRef,
+    },
+    /// CR 601.2h: a payment plan's last step, after its mana abilities have
+    /// run (decided 8): `player` spends `spend` from their pool.
+    SpendMana {
+        player: PlayerId,
+        spend: [u32; 6],
+    },
+    // The test-only variants come last, so the production variants number
+    // the same in every build (the derived hash counts them).
     /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
     /// rule that a procedure changes nothing before it asks.
     #[cfg(test)]
@@ -88,10 +103,21 @@ pub(crate) enum CastStage {
     /// CR 601.2b, CR 700.2a: a modal spell's modes, one per decision until
     /// no more are chosen (H13, decided 12); other spells skip it.
     Modes,
+    /// CR 601.2b, CR 118.9: which cost the spell is cast for (J2).
+    Cost,
+    /// CR 601.2b, CR 702.33a: whether to pay the kicker cost (J3).
+    Kicker,
+    /// CR 601.2b, CR 107.3a: the value of X (J4, plan E3b task 5).
+    X,
+    /// CR 601.2b: how each hybrid and Phyrexian symbol is paid (J5, plan
+    /// E3b task 5).
+    Symbols,
     /// CR 601.2c: target slot `slot` and the slots after it.
     Targets { slot: u8 },
-    /// CR 601.2f–h: the total cost is the mana cost; pay it.
+    /// CR 601.2f–h: the total cost; pay its mana.
     Pay,
+    /// CR 601.2h: pay the other parts of the total cost (J7).
+    PayOther,
     /// CR 601.2i: the spell becomes cast.
     Done,
 }
@@ -104,6 +130,13 @@ pub(crate) struct ManualPayTask {
     pub(crate) spell: ObjectId,
     pub(crate) payer: PlayerId,
     pub(crate) remaining: CostReq,
+    /// The total cost of a spell or ability being cast or activated: running
+    /// out of steps rewinds it (KD-2). An effect's or a mana ability's
+    /// payment never does (decided 10).
+    pub(crate) for_cast: bool,
+    /// The source whose own {T} or {Q} is part of the cost: it can't also
+    /// pay for it (J7).
+    pub(crate) except: Option<ObjectId>,
 }
 
 impl Game {
@@ -135,6 +168,10 @@ impl Game {
                 Task::Resolve => self.resolve_top(),
                 Task::Effect(t) => self.effect_step(t),
                 Task::FinishSpell { spell } => self.finish_spell(spell),
+                Task::FinishAbility { source, ability } => self.finish_ability(source, ability),
+                Task::SpendMana { player, spend } => {
+                    self.state_mut().player_mut(player).spend_mana(spend);
+                }
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
                 #[cfg(test)]
@@ -169,7 +206,9 @@ impl Game {
             | Task::EndStep
             | Task::Sba
             | Task::Resolve
-            | Task::FinishSpell { .. } => {
+            | Task::FinishSpell { .. }
+            | Task::FinishAbility { .. }
+            | Task::SpendMana { .. } => {
                 unreachable!("{task:?} asks no decision")
             }
         }

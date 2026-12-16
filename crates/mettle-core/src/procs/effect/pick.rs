@@ -44,6 +44,8 @@ pub(crate) enum AfterPick {
     Discard,
     Sacrifice,
     Exile,
+    /// Tapping (CR 701.26a), as a cost is paid.
+    Tap,
     /// Searching (CR 701.23): the cards found go to `to`, revealed if `reveal`.
     Search {
         to: Dest,
@@ -94,6 +96,7 @@ impl Pick {
             Purpose::Search => cr::SEARCH,
             Purpose::Discard => cr::DISCARD,
             Purpose::Sacrifice => cr::SACRIFICE,
+            Purpose::Tap => cr::TAP,
             Purpose::PutOnBottom if matches!(self.then, AfterPick::ScryBottom) => cr::SCRY_BOTTOM,
             _ => cr::RESOLUTION_CHOICE,
         }
@@ -196,6 +199,7 @@ impl Game {
             AfterPick::Discard => self.discard_all(&mut t.ctx, who, &p.picked),
             AfterPick::Sacrifice => self.sacrifice_all(&mut t.ctx, &p.picked),
             AfterPick::Exile => self.exile_all(&mut t.ctx, &p.picked),
+            AfterPick::Tap => self.tap_all(&p.picked),
             AfterPick::Search { to, reveal } => self.found(t, who, &p.picked, to, reveal),
             AfterPick::Take { to, rest, looked } => {
                 self.took(t, who, &p.picked, to, rest, looked);

@@ -84,8 +84,14 @@ impl Game {
             }
         }
 
-        // (5) The stack items are the stack zone's objects, in its order (CR 405.2).
-        let items: Vec<ObjectId> = state.stack().iter().map(StackItem::object).collect();
+        // (5) The spell items are the stack zone's objects, in its order (CR
+        // 405.2); an ability is no object in the zone (decided 6).
+        let items: Vec<ObjectId> = state
+            .stack()
+            .iter()
+            .filter(|i| i.is_spell())
+            .map(StackItem::object)
+            .collect();
         if items != state.zone(ZoneId::Stack) {
             return Err(format!(
                 "the stack zone holds {:?} but the stack items are for {items:?}",
@@ -324,6 +330,26 @@ mod tests {
             .set_status(PlayerStatus::Lost(LossReason::Conceded));
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(e.contains("left the game and still owns"), "{e}");
+    }
+
+    #[test] // CR 113.7a, decided 6
+    fn an_ability_item_is_no_object_of_the_stack_zone() {
+        use crate::card::AbilitySlot;
+        use crate::state::StackItem;
+        use crate::testing::{extra, extra_def, main_phase_in};
+        let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+        let totem = put(&mut g, extra_def("Test Totem"), P1, ZoneId::Battlefield);
+        let ability = g
+            .chars(totem)
+            .map(|c| c.ability(AbilitySlot::Printed(0)))
+            .unwrap_or_else(|| panic!("no chars"));
+        g.state_mut().push_ability_item(StackItem::new_ability(
+            totem,
+            P1,
+            ability,
+            ZoneId::Battlefield,
+        ));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
     #[test] // CR 405.1, CR 800.4a, CR 120.3e

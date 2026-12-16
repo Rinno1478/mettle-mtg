@@ -13,9 +13,44 @@ use mettle_types::{CardType, Color, Colors, ManaCost, PlayerId, Supertype};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-use crate::cost::CostReq;
+use crate::cost::{CostShape, ManaShape};
 use crate::ids::{DefId, NameId};
-use effect::Eff;
+use effect::{Cond, Eff};
+
+/// A unit of mana any of the five colors can fill (CR 106.1a): bit i is
+/// `ManaType::ALL[i]`.
+pub(crate) const ANY_COLOR: u8 = 0b1_1111;
+
+/// H12: every outcome of adding mana by one of `alternatives`, each a list
+/// of units (see [`ANY_COLOR`]), in descending [W, U, B, R, G, C] order (so
+/// one mana of any color comes out W, U, B, R, G), as the old engine's
+/// `mana_output` and `expand_bags`.
+pub(crate) fn expand_bags(alternatives: &[Vec<u8>]) -> SmallVec<[ManaBag; 1]> {
+    let mut out: Vec<ManaBag> = Vec::new();
+    for units in alternatives {
+        let mut bags: Vec<ManaBag> = vec![[0; 6]];
+        for unit in units {
+            let mut next = Vec::new();
+            for bag in &bags {
+                for t in ManaType::ALL
+                    .iter()
+                    .filter(|t| unit & (1 << t.index()) != 0)
+                {
+                    let mut b = *bag;
+                    b[t.index()] += 1;
+                    next.push(b);
+                }
+            }
+            next.sort_unstable();
+            next.dedup();
+            bags = next;
+        }
+        out.extend(bags);
+    }
+    out.sort_unstable_by(|a, b| b.cmp(a));
+    out.dedup();
+    out.into_iter().collect()
+}
 use filter::TargetSpec;
 
 pub use input::{CardInput, FaceInput, Layout, Unsupported};
@@ -105,8 +140,13 @@ pub struct ManaAbilityDef {
     pub slot: AbilitySlot,
     /// Every distinct outcome of one activation.
     pub bags: SmallVec<[ManaBag; 1]>,
-    /// The cost is exactly {T} and the effect needs no choices besides the mana.
+    /// J12: the cost is exactly {T} and the effect is only mana and life or
+    /// damage for its controller; only these pay for costs (decided 7).
     pub tap_only: bool,
+    /// What activating it costs (CR 605.3b): paid first, over the effect.
+    pub(crate) cost: CostShape,
+    /// What it does: adds mana (CR 106.3) and maybe more.
+    pub(crate) effect: Eff,
 }
 
 /// One compiled face. Types and subtypes are small integers; names are ids.
@@ -125,12 +165,15 @@ pub struct FaceDef {
     pub(crate) toughness: Option<i32>,
     pub(crate) loyalty: Option<i32>,
     pub(crate) mana_abilities: Vec<ManaAbilityDef>,
-    /// The mana cost, parsed once at lowering (design 5.3). None for lands
-    /// and for faces without a cost (CR 202.1a).
-    pub(crate) cost: Option<CostReq>,
+    /// The mana cost's symbols, parsed once at lowering (design 5.3). None
+    /// for lands and for faces without a cost (CR 202.1a).
+    pub(crate) cost: Option<ManaShape>,
     pub(crate) keywords: Keywords,
     /// What the spell does, for an instant or a sorcery.
     pub(crate) spell: Option<SpellDef>,
+    /// The activated abilities that use the stack (CR 602), in printed order;
+    /// the mana abilities are in `mana_abilities` (CR 605.1a).
+    pub(crate) activated: Vec<ActivatedDef>,
 }
 
 impl FaceDef {
@@ -174,11 +217,9 @@ pub(crate) struct Keywords(u32);
 impl Keywords {
     /// CR 702.3
     pub(crate) const DEFENDER: Keywords = Keywords(1);
+    /// CR 702.61a
+    pub(crate) const SPLIT_SECOND: Keywords = Keywords(2);
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by plan E4: keyword abilities in combat")
-    )]
     pub(crate) fn has(self, k: Keywords) -> bool {
         self.0 & k.0 == k.0
     }
@@ -198,6 +239,44 @@ pub(crate) struct SpellDef {
     pub(crate) effect: Eff,
     /// Per mode, the target slots it uses; empty unless the effect is Modal.
     pub(crate) mode_masks: SmallVec<[u32; 3]>,
+    /// The alternative costs, in printed order (CR 118.9); `Alternative(i)`
+    /// names the i-th.
+    pub(crate) alternatives: Vec<AltCostDef>,
+    /// The additional costs, paid whatever cost is chosen (CR 118.8).
+    pub(crate) additional: CostShape,
+    /// The first kicker cost (CR 702.33a); a later kicker is ignored, as in
+    /// the old engine.
+    pub(crate) kicker: Option<CostShape>,
+}
+
+/// An activated ability that uses the stack (CR 602.2), compiled: its cost,
+/// its targets and effect, and the limits on activating it (J10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivatedDef {
+    /// The printed ability it is: `AbilitySlot::Printed(i)`, `i` the ability's
+    /// index on the face (keywords and static abilities count).
+    pub slot: AbilitySlot,
+    /// The activation cost (CR 602.2b).
+    pub(crate) cost: CostShape,
+    /// The target slots, in order (CR 601.2c via CR 602.2b).
+    pub(crate) targets: Vec<TargetSpec>,
+    pub(crate) effect: Eff,
+    /// Per mode, the target slots it uses; empty unless the effect is Modal.
+    pub(crate) mode_masks: Vec<u32>,
+    /// "Activate only as a sorcery" (CR 602.5d).
+    pub(crate) sorcery: bool,
+    /// "Activate only once each turn" (CR 602.5b).
+    pub(crate) once_per_turn: bool,
+    /// "Activate only if [condition]" (CR 602.1b).
+    pub(crate) condition: Option<Cond>,
+}
+
+/// An alternative cost (CR 118.9): a cost that may be paid rather than the
+/// mana cost, when its condition holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AltCostDef {
+    pub(crate) cost: CostShape,
+    pub(crate) condition: Option<Cond>,
 }
 
 /// A compiled card: its layout and faces.

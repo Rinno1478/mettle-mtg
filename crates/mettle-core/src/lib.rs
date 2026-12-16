@@ -23,9 +23,10 @@ pub(crate) mod testing;
 pub mod view;
 
 pub use card::{
-    AbilityRef, AbilitySlot, CardDef, CardInput, CardPool, EngineAbility, FaceDef, FaceInput,
-    Layout, ManaAbilityDef, ManaBag, ManaType, Unsupported,
+    AbilityRef, AbilitySlot, ActivatedDef, CardDef, CardInput, CardPool, EngineAbility, FaceDef,
+    FaceInput, Layout, ManaAbilityDef, ManaBag, ManaType, Unsupported,
 };
+pub use cost::SymbolPay;
 pub use decision::{
     Action, Choice, ChoiceError, DecisionKind, ManaStep, OptionalKind, PaymentPlan,
     PendingDecision, Purpose,
@@ -35,9 +36,9 @@ pub use game::Game;
 pub use ids::{DecisionId, DefId, NameId, ObjectId, PlayerId, PlayerSet, TurnId};
 pub use options::{GameLimits, GameOptions, GameRules, GameSetup, SetupError};
 pub use state::{
-    AbortReason, CastInfo, DrawReason, Elimination, FaceState, GameObject, GameResult, GameState,
-    Knowledge, LossReason, ManaPool, PlayerState, PlayerStatus, StackItem, Step, Target, TurnState,
-    ZoneId,
+    AbortReason, CastCost, CastInfo, DrawReason, Elimination, FaceState, GameObject, GameResult,
+    GameState, Knowledge, LossReason, ManaPool, PlayerState, PlayerStatus, StackItem,
+    StackItemKind, Step, Target, TurnState, ZoneId,
 };
 pub use view::{
     DecisionSnapshot, ObjectSnapshot, PlayerView, PublicPlayer, SharedView, StackItemSnapshot,

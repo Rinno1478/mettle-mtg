@@ -11,8 +11,9 @@ use smallvec::SmallVec;
 use thiserror::Error;
 
 use crate::card::{AbilityRef, ManaBag, ManaType};
+use crate::cost::SymbolPay;
 use crate::ids::{DecisionId, DefId, ObjectId, PlayerId};
-use crate::state::Target;
+use crate::state::{CastCost, Target};
 
 /// A player's answer: an option of the named decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -32,6 +33,11 @@ pub enum Action {
     Cast { card: ObjectId, face: u8 },
     /// Activate a mana ability (CR 605.3a) of `source`.
     ActivateMana {
+        source: ObjectId,
+        ability: AbilityRef,
+    },
+    /// Activate an ability of `source` that uses the stack (CR 602.2).
+    Activate {
         source: ObjectId,
         ability: AbilityRef,
     },
@@ -68,6 +74,9 @@ pub enum OptionalKind {
     IfDoes,
     /// "… unless [player] pays [cost]" (CR 118.12a): whether to pay.
     PayUnless,
+    /// CR 702.33a: whether to pay a spell's kicker cost; option 0 is
+    /// "Don't kick", option 1 "Kick".
+    Kicker,
 }
 
 /// Why a card is chosen while an effect resolves (H6): the verb of the
@@ -81,6 +90,8 @@ pub enum Purpose {
     /// Sacrifice it (CR 701.21a).
     Sacrifice,
     Exile,
+    /// Tap it (CR 701.26a).
+    Tap,
     /// Put it on top of its owner's library next: the last one placed ends
     /// up on top.
     PutOnTop,
@@ -116,6 +127,13 @@ pub enum DecisionKind {
     ChooseMode {
         spell: ObjectId,
         modes: Vec<Option<u8>>,
+    },
+    /// CR 601.2b, CR 118.9: the cost `spell` is cast for, one option per
+    /// cost that can be paid (there are at least two: with one, it is not
+    /// asked); no option declines.
+    ChooseCost {
+        spell: ObjectId,
+        options: Vec<CastCost>,
     },
     /// CR 601.2c: a target for slot `slot` of `spell`; `None` (option 0) only
     /// once the slot needs no more.
@@ -162,6 +180,21 @@ pub enum DecisionKind {
         source: ObjectId,
         options: Vec<ManaBag>,
     },
+    /// CR 107.3a: the value of X `source` is cast for: option i is
+    /// `min + i`, up to `max` (always asked, even with only X = 0).
+    ChooseNumber {
+        source: ObjectId,
+        min: u32,
+        max: u32,
+    },
+    /// CR 601.2b: how one hybrid or Phyrexian `symbol` of `spell`'s cost is
+    /// paid (CR 107.4e, CR 107.4f); there are at least two options (with
+    /// one, it is not asked).
+    ChooseSymbolPay {
+        spell: ObjectId,
+        symbol: mettle_types::ManaSymbol,
+        options: Vec<SymbolPay>,
+    },
 }
 
 impl DecisionKind {
@@ -173,6 +206,9 @@ impl DecisionKind {
             DecisionKind::Priority { .. } => "Priority",
             DecisionKind::Discard { .. } => "Discard",
             DecisionKind::ChooseMode { .. } => "ChooseMode",
+            DecisionKind::ChooseCost { .. } => "ChooseCost",
+            DecisionKind::ChooseNumber { .. } => "ChooseNumber",
+            DecisionKind::ChooseSymbolPay { .. } => "ChooseSymbolPay",
             DecisionKind::ChooseTarget { .. } => "ChooseTarget",
             DecisionKind::PayMana { .. } => "PayMana",
             DecisionKind::ManaStep { .. } => "ManaStep",
@@ -203,6 +239,11 @@ impl PendingDecision {
             }
             DecisionKind::Priority { actions } => actions.len(),
             DecisionKind::ChooseMode { modes, .. } => modes.len(),
+            DecisionKind::ChooseCost { options, .. } => options.len(),
+            DecisionKind::ChooseNumber { min, max, .. } => {
+                usize::try_from(max.saturating_sub(*min) + 1).unwrap_or(usize::MAX)
+            }
+            DecisionKind::ChooseSymbolPay { options, .. } => options.len(),
             DecisionKind::ChooseTarget { targets, .. } => targets.len(),
             // The last option pays by hand.
             DecisionKind::PayMana { plans, .. } => plans.len() + 1,
@@ -226,6 +267,9 @@ impl PendingDecision {
             DecisionKind::ChooseCard { cards, .. } => cards.first() == Some(&None),
             DecisionKind::BottomCard { .. }
             | DecisionKind::Discard { .. }
+            | DecisionKind::ChooseCost { .. }
+            | DecisionKind::ChooseNumber { .. }
+            | DecisionKind::ChooseSymbolPay { .. }
             | DecisionKind::PayMana { .. }
             | DecisionKind::ManaStep { .. }
             | DecisionKind::ChooseName { .. }
@@ -320,6 +364,24 @@ mod tests {
                     modes: vec![None, Some(1)],
                 },
                 "ChooseMode",
+                2,
+                true,
+            ),
+            (
+                DecisionKind::ChooseCost {
+                    spell: id,
+                    options: vec![CastCost::Normal, CastCost::Alternative(0)],
+                },
+                "ChooseCost",
+                2,
+                false,
+            ),
+            (
+                DecisionKind::Optional {
+                    source: id,
+                    kind: OptionalKind::Kicker,
+                },
+                "Optional",
                 2,
                 true,
             ),

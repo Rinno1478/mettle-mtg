@@ -2,16 +2,21 @@
 //! else, and a lockstep game reproduces it against the old engine (spec
 //! §5.9). KD-3 and KD-4 are reproduced by scripts: an unscripted E3a game's
 //! first inputs, then another seat's concession ([`conceding_at`]), found by
-//! the `#[ignore]`d search [`find_kd_scripts`].
+//! the `#[ignore]`d search [`find_kd_scripts`]. So are KD-2 for an activation
+//! and KD-3 for a mana ability's cost, in E3b games, found by
+//! [`find_e3b_kd_scripts`].
 
-use mettle_parity::cards::{CardSets, card_sets, card_sets_e3};
-use mettle_parity::decks::e3_deck;
+use mettle_parity::cards::{
+    CardSets, card_sets, card_sets_e3, card_sets_e3b, card_sets_e3b_with_rod,
+};
+use mettle_parity::decks::{e3_deck, e3b_deck, e3b_rod_deck};
 use mettle_parity::known::explain;
 use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, Pilots, run_game,
 };
 use mettle_parity::snapshot::{
-    DecisionDetail, DecisionSnapshot, ObjRef, PlayerSummary, PublicSummary, StackSummary, TargetRef,
+    DecisionDetail, DecisionSnapshot, ObjRef, PermanentSummary, PlayerSummary, PublicSummary,
+    StackSummary, TargetRef,
 };
 use mettle_parity::suite::Config;
 use mettle_types::PlayerId;
@@ -265,7 +270,7 @@ fn kd2_refuses_what_is_not_the_exact_rewind() {
     let (old, mut new) = rewound_pair();
     new.players[0].hand.push("Test Island".into());
     refused(old, new);
-    // (d) The old top is an ability, not a spell.
+    // (d) The old top is an ability: no card goes to a hand.
     let (mut old, new) = rewound_pair();
     old.stack[0].ability = Some(0);
     refused(old, new);
@@ -290,6 +295,128 @@ fn kd2_explains_only_decision_and_summary_divergences() {
     for kind in [Setup, Ending] {
         assert_eq!(explain(&divergence(kind, old.clone(), new.clone())), None);
     }
+}
+
+/// P1's Test Rod, untapped, and P2's Test Wall on the battlefield; the old
+/// stack holds P1's activation of the Rod (ability 1) aimed at the Wall.
+fn rewound_activation_pair() -> (PublicSummary, PublicSummary) {
+    let permanent = |name: &str, owner: u8| PermanentSummary {
+        name: name.to_owned(),
+        owner,
+        controller: owner,
+        tapped: false,
+        damage: 0,
+    };
+    let mut new = summary(4, 0, [true, true, false]);
+    new.battlefield = vec![permanent("Test Rod", 0), permanent("Test Island", 0)];
+    let mut old = new.clone();
+    old.stack = vec![StackSummary {
+        name: "Test Rod".into(),
+        controller: 0,
+        targets: vec![TargetRef::Object(obj("Test Wall", "Battlefield", 2))],
+        ability: Some(0),
+        modes: Vec::new(),
+    }];
+    (old, new)
+}
+
+/// The shape of a rewound activation: P3 conceded at the target choice of
+/// P1's Test Rod (the state before is the new one, with P3 still in).
+fn rewound_activation(kind: DivergenceKind) -> Divergence {
+    let (old, new) = rewound_activation_pair();
+    let mut before = new.clone();
+    before.players[2].in_game = true;
+    let target = DecisionDetail::ChooseTarget {
+        spell: obj("Test Rod", "Battlefield", 0),
+        slot: 0,
+        targets: vec![Some(TargetRef::Object(obj("Test Wall", "Battlefield", 2)))],
+    };
+    let mut d = divergence(kind, old, new);
+    d.previous_summary = Some(before);
+    d.last_input = Some(Input::ConcedeSeat(2));
+    d.previous = Some(decision(30, "ChooseTarget", 0, target));
+    d
+}
+
+#[test] // CR 602.2b, 733.1
+fn a_rewound_activation_is_explained_only_as_the_ability_leaving() {
+    use DivergenceKind::{Decision, Ending, Summary};
+    for kind in [Decision, Summary] {
+        assert_eq!(explain(&rewound_activation(kind)), Some("KD-2"));
+    }
+    assert_eq!(explain(&rewound_activation(Ending)), None);
+    let refused = |change: &dyn Fn(&mut Divergence)| {
+        let mut d = rewound_activation(Decision);
+        change(&mut d);
+        assert_eq!(explain(&d), None, "{d:?}");
+    };
+    let summaries = |d: &mut Divergence, f: &dyn Fn(&mut PublicSummary, &mut PublicSummary)| {
+        if let (Some(old), Some(new)) = (&mut d.old_summary, &mut d.new_summary) {
+            f(old, new);
+        }
+    };
+    // The new engine still has the ability on its stack.
+    refused(&|d| summaries(d, &|old, new| new.stack = old.stack.clone()));
+    // The source is not a permanent its controller controls in the new state.
+    refused(&|d| summaries(d, &|_, new| new.battlefield[0].name = "Test Island".into()));
+    refused(&|d| summaries(d, &|_, new| new.battlefield[0].controller = 1));
+    refused(&|d| {
+        summaries(d, &|_, new| {
+            new.battlefield.remove(0);
+        });
+    });
+    // Another Test Rod elsewhere on the battlefield does not stand in for it.
+    refused(&|d| {
+        summaries(d, &|_, new| {
+            new.battlefield[0].name = "Test Island".into();
+            new.battlefield[1].name = "Test Rod".into();
+        });
+    });
+    // The source's definition is not the item's.
+    refused(&|d| summaries(d, &|old, _| old.stack[0].name = "Test Signet".into()));
+    // The source's state differs, or a card went to the hand.
+    refused(&|d| summaries(d, &|_, new| new.battlefield[0].tapped = true));
+    refused(&|d| summaries(d, &|_, new| new.players[0].hand.push("Test Rod".into())));
+    refused(&|d| summaries(d, &|_, new| new.players[1].life = 19));
+    // The old top is not the only difference: another item stays below it.
+    refused(&|d| {
+        summaries(d, &|old, _| {
+            old.stack.insert(0, spell("Test Bolt", 1));
+        });
+    });
+    // No concession was the last input, or the one given at another choice.
+    refused(&|d| d.last_input = None);
+    refused(&|d| d.last_input = Some(Input::Choose(0)));
+    refused(&|d| d.previous = None);
+    refused(&|d| d.previous_summary = None);
+    refused(&|d| d.previous = Some(priority(30, 0)));
+    // The target choice is of another source, or of one not on the battlefield.
+    refused(&|d| {
+        d.previous = Some(decision(
+            30,
+            "ChooseTarget",
+            0,
+            DecisionDetail::ChooseTarget {
+                spell: obj("Test Rod", "Stack", 0),
+                slot: 0,
+                targets: Vec::new(),
+            },
+        ));
+    });
+    refused(&|d| {
+        d.previous = Some(decision(
+            30,
+            "ChooseTarget",
+            0,
+            DecisionDetail::ChooseTarget {
+                spell: obj("Test Island", "Battlefield", 1),
+                slot: 0,
+                targets: Vec::new(),
+            },
+        ));
+    });
+    // The Rod's owner is the conceding seat: it left, so it cannot be here.
+    refused(&|d| d.last_input = Some(Input::ConcedeSeat(0)));
 }
 
 /// A 3-player game of E3a decks with random pilots, where only the script
@@ -326,21 +453,27 @@ fn conceding_at(cards: &CardSets, spec: &GameSpec, len: usize, seat: u8) -> Game
 }
 
 /// The old engine's decision before each of `inputs` and the seats in the
-/// game then, replaying `spec`'s E3a game on the old engine alone.
+/// game then, replaying `spec`'s E3a or E3b game on the old engine alone.
 fn old_decisions(
     cards: &CardSets,
     spec: &GameSpec,
     inputs: &[Input],
 ) -> Vec<(DecisionSnapshot, Vec<u8>)> {
-    let DeckKind::E3 { land_permille } = spec.deck else {
-        panic!("an E3a game")
-    };
     let decks = (0..spec.players)
         .map(|seat| {
-            e3_deck(spec.seed, seat, spec.deck_size, land_permille)
-                .iter()
-                .map(|i| cards.old_ids[*i as usize])
-                .collect()
+            let deck = match spec.deck {
+                DeckKind::E3 { land_permille } => {
+                    e3_deck(spec.seed, seat, spec.deck_size, land_permille)
+                }
+                DeckKind::E3b { land_permille } => {
+                    e3b_deck(spec.seed, seat, spec.deck_size, land_permille)
+                }
+                DeckKind::E3bRod { land_permille } => {
+                    e3b_rod_deck(spec.seed, seat, spec.deck_size, land_permille)
+                }
+                _ => panic!("an E3a or E3b game"),
+            };
+            deck.iter().map(|i| cards.old_ids[*i as usize]).collect()
         })
         .collect();
     let mut g = kiln_engine::Game::new(
@@ -429,6 +562,200 @@ fn find_kd_scripts() {
     for (outcome, n) in &tally {
         println!("{outcome}: {n}");
     }
+}
+
+/// A 3-player game of E3b decks (Test Rod among them if `rod`) with random
+/// pilots, where only the script concedes.
+fn e3b_spec(seed: u64, rod: bool) -> GameSpec {
+    let land_permille = 400;
+    GameSpec {
+        deck: if rod {
+            DeckKind::E3bRod { land_permille }
+        } else {
+            DeckKind::E3b { land_permille }
+        },
+        ..e3_spec(seed)
+    }
+}
+
+/// Finds the seeds and script lengths of the E3b tests, and shows what a
+/// concession does at those places, in unscripted E3b games, every seat in
+/// the game conceding in turn, the decider too: at each target chosen for an
+/// activated ability of Test Rod (`rod`), at each payment nested in a mana
+/// ability (a `PayMana` for a permanent on the battlefield), at each cost
+/// chosen for a spell (`ChooseCost`) and at each target chosen when it is the
+/// only candidate of a spell on the stack. Prints each divergence with what
+/// explains it, and a tally. Run in release: `cargo test --release
+/// -p mettle-parity --test known -- --ignored --nocapture find_e3b_kd_scripts`.
+#[test]
+#[ignore = "a search tool; its finds are pinned below"]
+fn find_e3b_kd_scripts() {
+    const SEEDS: u64 = 120;
+    let rod_cards = card_sets_e3b_with_rod().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e3b().unwrap_or_else(|e| panic!("{e}"));
+    let mut tally: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    for seed in 0..SEEDS {
+        for rod in [true, false] {
+            let cards = if rod { &rod_cards } else { &cards };
+            let spec = e3b_spec(seed, rod);
+            let played = run_game(cards, &spec, &[]);
+            let old = old_decisions(cards, &spec, &played.inputs);
+            for (k, (d, seats)) in old.iter().enumerate() {
+                let activation = rod
+                    && matches!(&d.detail, DecisionDetail::ChooseTarget { spell, .. }
+                        if spell.zone == "Battlefield" && spell.name == "Test Rod");
+                let nested = matches!(&d.detail, DecisionDetail::PayMana { spell, .. }
+                    if spell.zone == "Battlefield");
+                let cost = matches!(&d.detail, DecisionDetail::ChooseCost { .. });
+                let only = matches!(&d.detail, DecisionDetail::ChooseTarget { spell, targets, .. }
+                    if spell.zone == "Stack" && targets.len() == 1);
+                if !activation && !nested && !cost && !only {
+                    continue;
+                }
+                for seat in seats {
+                    let r = conceding_at(cards, &spec, k, *seat);
+                    let kind = if activation {
+                        "rod target"
+                    } else if nested {
+                        "nested payment"
+                    } else if cost {
+                        "cost"
+                    } else {
+                        "only target"
+                    };
+                    let what = format!(
+                        "{kind} {}",
+                        if *seat == d.player {
+                            "decider"
+                        } else {
+                            "other"
+                        }
+                    );
+                    let outcome = r.divergence.as_ref().map_or("none".to_owned(), |x| {
+                        format!("{:?} {:?}", x.kind, x.explained)
+                    });
+                    *tally.entry(format!("{what}: {outcome}")).or_default() += 1;
+                    if let Some(x) = r.divergence.as_ref().filter(|x| x.explained.is_none()) {
+                        println!(
+                            "{what} seed {seed} len {k} seat {seat}: {:?}\n  old: {}\n  new: {}",
+                            x.kind, x.old, x.new
+                        );
+                    } else if let Some(x) = &r.divergence {
+                        println!("{what} seed {seed} len {k} seat {seat}: {:?}", x.explained);
+                    }
+                }
+            }
+        }
+    }
+    for (outcome, n) in &tally {
+        println!("{outcome}: {n}");
+    }
+}
+
+/// `spec`'s game with `seat` conceding after its first `len` inputs
+/// ([`conceding_at`]), on the pool with or without Test Rod.
+fn e3b_conceding_at(spec: &GameSpec, len: usize, seat: u8) -> GameReport {
+    let cards = if matches!(spec.deck, DeckKind::E3bRod { .. }) {
+        card_sets_e3b_with_rod()
+    } else {
+        card_sets_e3b()
+    }
+    .unwrap_or_else(|e| panic!("{e}"));
+    conceding_at(&cards, spec, len, seat)
+}
+
+#[test] // CR 602.2b, 733.1, spec §5.9: a test that reproduces it
+fn kd2_covers_a_rewound_activation() {
+    // Seed 45, with Test Rod in the decks: a player has activated its Test
+    // Rod, whose target must be a creature, and is asked for it with one
+    // candidate, a creature of P3 (the old engine's decision 631), and P3
+    // concedes. The old engine goes on with the ability on the stack;
+    // mettle-core rewinds the activation (CR 733.1), and the Rod stays on the
+    // battlefield.
+    let r = e3b_conceding_at(&e3b_spec(45, true), 631, 2);
+    let d = r
+        .divergence
+        .unwrap_or_else(|| panic!("this game must reach KD-2"));
+    assert_eq!(
+        (d.kind, d.explained),
+        (DivergenceKind::Decision, Some("KD-2")),
+        "{d:?}"
+    );
+    assert_eq!(d.last_input, Some(Input::ConcedeSeat(2)));
+    let previous = d.previous.unwrap_or_else(|| panic!("the target"));
+    let DecisionDetail::ChooseTarget { spell, targets, .. } = &previous.detail else {
+        panic!("{previous:?}")
+    };
+    // The Rod's activation, whose only candidate left.
+    assert_eq!(
+        (spell.name.as_str(), spell.zone.as_str()),
+        ("Test Rod", "Battlefield")
+    );
+    assert_eq!(targets.len(), 1, "{targets:?}");
+    assert_ne!(previous.player, 2);
+    // The old engine's stack still holds the ability, mettle-core's none.
+    let old = d.old_summary.unwrap_or_else(|| panic!("the old state"));
+    let new = d.new_summary.unwrap_or_else(|| panic!("the new state"));
+    assert!(
+        old.stack
+            .iter()
+            .any(|i| i.name == "Test Rod" && i.ability == Some(0))
+    );
+    assert!(new.stack.iter().all(|i| i.ability.is_none()));
+    assert!(new.battlefield.iter().any(|p| p.name == "Test Rod"));
+}
+
+#[test] // CR 605.3b, 601.2h, spec §5.9: a test that reproduces it
+fn kd3_covers_a_mana_abilitys_cost() {
+    // Seed 46: P1 (seat 0) activates its Test Signet, whose cost {1} is paid
+    // inside the activation (decision 257 on the old engine), and P3 (seat
+    // 2) concedes. The old engine skips the nested payment and adds the
+    // mana; mettle-core asks it again.
+    let r = e3b_conceding_at(&e3b_spec(46, false), 257, 2);
+    let d = r
+        .divergence
+        .unwrap_or_else(|| panic!("this game must reach KD-3"));
+    assert_eq!(
+        (d.kind, d.explained),
+        (DivergenceKind::Decision, Some("KD-3")),
+        "{d:?}"
+    );
+    assert_eq!(d.last_input, Some(Input::ConcedeSeat(2)));
+    let previous = d.previous.unwrap_or_else(|| panic!("the payment"));
+    assert!(
+        matches!(&previous.detail, DecisionDetail::PayMana { spell, .. }
+            if spell.name == "Test Signet" && spell.zone == "Battlefield"),
+        "{previous:?}"
+    );
+    let tag = |x: Option<DecisionSnapshot>| x.map(|x| x.tag);
+    assert_ne!(previous.player, 2);
+    assert_eq!(tag(d.old_decision.clone()), Some("Priority".to_owned()));
+    assert_eq!(tag(d.new_decision), Some("PayMana".to_owned()));
+}
+
+#[test] // CR 800.4a, 605.3b, 601.2h
+fn the_payer_leaving_a_mana_abilitys_cost_is_no_difference() {
+    // The same place as `kd3_covers_a_mana_abilitys_cost`, but the Signet's
+    // controller concedes (the payer is the decider): its permanents leave
+    // (CR 800.4a), and both engines go on alike, so nothing needs explaining.
+    // Both add the Signet's {W}{U} to the departed player's pool (the old
+    // engine skips the payment and adds the mana, mettle-core asks the payer,
+    // who is gone, nothing and adds it): the summaries, which show every
+    // seat's pool, are equal on every later step.
+    let spec = e3b_spec(46, false);
+    let cards = card_sets_e3b().unwrap_or_else(|e| panic!("{e}"));
+    let played = run_game(&cards, &spec, &[]);
+    let old = old_decisions(&cards, &spec, &played.inputs);
+    let (d, _) = &old[257];
+    assert!(
+        matches!(&d.detail, DecisionDetail::PayMana { spell, .. }
+        if spell.name == "Test Signet" && spell.zone == "Battlefield"),
+        "{d:?}"
+    );
+    let r = conceding_at(&cards, &spec, 257, d.player);
+    assert!(r.divergence.is_none(), "{:?}", r.divergence);
+    // The game went on past the concession.
+    assert!(r.decisions > 257);
 }
 
 #[test] // CR 601.2h, 118.12a, spec §5.9: a test that reproduces it

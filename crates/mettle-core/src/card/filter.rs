@@ -2,6 +2,7 @@
 //! be targeted, counted, searched for or acted on, with every string
 //! compiled away at lowering. `Game::matches` is its one judge.
 
+use mettle_types::Colors;
 use smallvec::SmallVec;
 
 use crate::ids::PlayerId;
@@ -40,6 +41,9 @@ pub(crate) struct Filter {
     pub(crate) not_supertypes: u8,
     /// Any of these subtypes, ids from the pool's subtype table.
     pub(crate) subtypes: SmallVec<[u32; 2]>,
+    /// Any of these colors (CR 105.2); an empty set matches nothing, as in
+    /// the old engine.
+    pub(crate) color: Option<Colors>,
     pub(crate) controller: Option<Rel>,
     pub(crate) owner: Option<Rel>,
     /// Where the objects are; None = the battlefield.
@@ -69,8 +73,12 @@ pub(crate) enum TargetKind {
     Spell(Filter),
 }
 
-/// One target slot of a spell: exactly one target ("up to" is plan E3b).
+/// One target slot of a spell: exactly one target, or up to `up_to` of them
+/// (CR 115.1, CR 601.2c; J8).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct TargetSpec {
     pub(crate) kind: TargetKind,
+    /// `None` = exactly one target; `Some(n)` = from 0 to n (never 0: lowering
+    /// refuses a slot that allows no target).
+    pub(crate) up_to: Option<u8>,
 }

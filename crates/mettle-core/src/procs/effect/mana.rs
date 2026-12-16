@@ -4,17 +4,39 @@
 //! whether to pay (CR 118.12a), paid with a plan or by hand as a spell's
 //! cost is (CR 601.2g, CR 601.2h).
 
+use std::sync::Arc;
+
 use smallvec::SmallVec;
 
 use super::{EffectTask, Flow, Frame, child, node};
-use crate::card::effect::{Eff, Path, PlayerSel};
-use crate::card::{ManaBag, ManaType};
-use crate::cost::{CostReq, enumerate_plans, payable};
+use crate::card::effect::{Eff, ManaCount, Path, PlayerSel};
+use crate::card::{ANY_COLOR, ManaBag, ManaType, expand_bags};
+use crate::cost::CostShape;
 use crate::cr;
 use crate::decision::{DecisionKind, OptionalKind};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::PlayerId;
+
+/// The outcomes of adding `n` mana of `kind` (CR 106.3), as the old engine's
+/// `dynamic_mana_bags`: in W U B R G order; none for 0 mana.
+pub(super) fn x_mana_bags(kind: ManaCount, n: u8) -> SmallVec<[ManaBag; 1]> {
+    if n == 0 {
+        return SmallVec::new();
+    }
+    match kind {
+        ManaCount::Colorless => SmallVec::from_buf([[0, 0, 0, 0, 0, n]]),
+        ManaCount::AnyOneColor => ManaType::ALL[..5]
+            .iter()
+            .map(|t| {
+                let mut bag = [0; 6];
+                bag[t.index()] = n;
+                bag
+            })
+            .collect(),
+        ManaCount::AnyColor => expand_bags(&[vec![ANY_COLOR; usize::from(n)]]),
+    }
+}
 
 impl Game {
     /// H12, CR 106.3: the mana goes to `to`, else to the player "each
@@ -33,6 +55,9 @@ impl Game {
             },
             None => t.ctx.each.unwrap_or(t.ctx.controller),
         };
+        // J12: a payment fixed the outcome of a mana ability.
+        let forced = t.ctx.forced_mana;
+        let bags = forced.as_ref().map_or(bags, std::slice::from_ref);
         match bags {
             [] => {}
             [only] => self.mana_added(who, only),
@@ -81,10 +106,10 @@ impl Game {
         t: &mut EffectTask,
         path: &Path,
         payer: &PlayerSel,
-        cost: &CostReq,
+        cost: &CostShape,
     ) {
         let frame = match self.player_ref(&t.ctx, payer) {
-            Some(who) if payable(cost, &self.pool_of(who), &self.mana_sources(who)) => Frame::Ask {
+            Some(who) if self.can_pay_in(&t.ctx, who, cost) => Frame::Ask {
                 path: path.clone(),
                 who,
                 kind: OptionalKind::PayUnless,
@@ -101,39 +126,12 @@ impl Game {
         let Some(Eff::Unless { cost, .. }) = node(&pool, t.ctx.ability, &path) else {
             unreachable!("PayUnless asked at {path:?}, which is no Unless node");
         };
-        let cost = *cost;
-        t.frames.push(Frame::UnlessPaid {
-            path: path.clone(),
-            payer: who,
+        t.frames.push(Frame::UnlessPaid { path, payer: who });
+        t.frames.push(Frame::Pay {
+            who,
+            shape: Arc::new(cost.clone()),
+            next: 0,
         });
-        t.frames.push(Frame::PayUnless { path, who, cost });
-    }
-
-    /// Asks `who` how to pay `cost` (H12, CR 601.2h): a plan from their pool
-    /// and sources, or "Pay manually". The frame goes back before asking, so
-    /// another player's concession asks the same payment again (decided 7,
-    /// KD-3). A payer who left is not asked: they pay nothing (CR 800.4f),
-    /// so the effect happens when the `UnlessPaid` frame below runs
-    /// (decided 6). The old engine asks nothing there either, so the
-    /// decision ids stay the same. A cost of nothing is paid at once, as in
-    /// the old engine (E:4112).
-    pub(super) fn ask_payment(
-        &mut self,
-        t: &mut EffectTask,
-        path: Path,
-        who: PlayerId,
-        cost: CostReq,
-    ) -> Flow {
-        if !self.in_game(who) || cost.is_paid() {
-            return Flow::Continue;
-        }
-        let plans = enumerate_plans(&cost, &self.pool_of(who), &self.mana_sources(who));
-        let kind = DecisionKind::PayMana {
-            spell: t.ctx.source,
-            plans,
-        };
-        let frame = Frame::PayUnless { path, who, cost };
-        self.effect_ask(t, frame, who, kind, cr::PAY_MANA)
     }
 
     /// CR 800.4f: a payer who left the game before paying in full didn't
@@ -149,6 +147,8 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{answer, from_resolved, hand, life, pending_tag};
+    use super::x_mana_bags;
+    use crate::card::effect::ManaCount;
     use crate::decision::{DecisionKind, OptionalKind};
     use crate::events::Event;
     use crate::game::Game;
@@ -412,5 +412,29 @@ mod tests {
         assert_eq!(life(&g, P2), 20);
         assert_eq!(pending_tag(&g), Some(("Priority", P1)));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 106.3, CR 107.3: X mana is worked out as the old engine does
+    fn x_mana_comes_out_in_the_old_engines_order() {
+        assert!(x_mana_bags(ManaCount::Colorless, 0).is_empty());
+        assert_eq!(
+            x_mana_bags(ManaCount::Colorless, 3).to_vec(),
+            [[0, 0, 0, 0, 0, 3]]
+        );
+        assert_eq!(
+            x_mana_bags(ManaCount::AnyOneColor, 2).to_vec(),
+            [
+                [2, 0, 0, 0, 0, 0],
+                [0, 2, 0, 0, 0, 0],
+                [0, 0, 2, 0, 0, 0],
+                [0, 0, 0, 2, 0, 0],
+                [0, 0, 0, 0, 2, 0]
+            ]
+        );
+        // Two of any colors: the 15 multisets, W W first.
+        let any = x_mana_bags(ManaCount::AnyColor, 2);
+        assert_eq!(any.len(), 15);
+        assert_eq!(any[0], [2, 0, 0, 0, 0, 0]);
+        assert_eq!(any[14], [0, 0, 0, 0, 2, 0]);
     }
 }

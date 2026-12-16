@@ -10,6 +10,12 @@ pub(crate) const ADD_MANA: CrRef = CrRef::from_parts(106, Some(4), None);
 pub(crate) const PRIORITY: CrRef = CrRef::from_parts(117, Some(1), None);
 /// CR 514.1: cleanup-step discard to maximum hand size.
 pub(crate) const CLEANUP_DISCARD: CrRef = CrRef::from_parts(514, Some(1), None);
+/// CR 601.2b: announcing which cost a spell is cast for (alternative costs).
+pub(crate) const COST: CrRef = CrRef::from_parts(601, Some(2), Some('b'));
+/// CR 702.33a: paying a spell's kicker cost as it is cast.
+pub(crate) const KICKER: CrRef = CrRef::from_parts(702, Some(33), Some('a'));
+/// CR 107.3a: announcing the value of X as a spell is cast.
+pub(crate) const X_VALUE: CrRef = CrRef::from_parts(107, Some(3), Some('a'));
 /// CR 601.2c: choosing a spell's targets.
 pub(crate) const TARGETS: CrRef = CrRef::from_parts(601, Some(2), Some('c'));
 /// CR 601.2h: paying a spell's total cost.
@@ -26,6 +32,8 @@ pub(crate) const SEARCH: CrRef = CrRef::from_parts(701, Some(23), Some('a'));
 pub(crate) const DISCARD: CrRef = CrRef::from_parts(701, Some(9), Some('a'));
 /// CR 701.21a: choosing a permanent to sacrifice.
 pub(crate) const SACRIFICE: CrRef = CrRef::from_parts(701, Some(21), Some('a'));
+/// CR 701.26a: choosing a permanent to tap for a cost.
+pub(crate) const TAP: CrRef = CrRef::from_parts(701, Some(26), Some('a'));
 /// CR 701.22a: choosing a card to put on the bottom while scrying.
 pub(crate) const SCRY_BOTTOM: CrRef = CrRef::from_parts(701, Some(22), Some('a'));
 
@@ -40,6 +48,9 @@ mod tests {
             (ADD_MANA, "106.4"),
             (PRIORITY, "117.1"),
             (CLEANUP_DISCARD, "514.1"),
+            (COST, "601.2b"),
+            (KICKER, "702.33a"),
+            (X_VALUE, "107.3a"),
             (TARGETS, "601.2c"),
             (PAY_MANA, "601.2h"),
             (MANA_STEP, "601.2g"),
@@ -49,6 +60,7 @@ mod tests {
             (DISCARD, "701.9a"),
             (SACRIFICE, "701.21a"),
             (SCRY_BOTTOM, "701.22a"),
+            (TAP, "701.26a"),
         ] {
             assert_eq!(text.parse::<CrRef>().ok(), Some(c));
             assert_eq!(c.to_string(), text);

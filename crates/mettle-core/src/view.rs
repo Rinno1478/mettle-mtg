@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::decision::{Action, DecisionKind, ManaStep, PendingDecision};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
-use crate::state::{GameResult, StackItem, Step, Target, TurnState, ZoneId};
+use crate::state::{GameResult, StackItem, StackItemKind, Step, Target, TurnState, ZoneId};
 
 /// What anyone may know of a player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -182,12 +182,19 @@ impl<'g> PlayerView<'g> {
             .iter()
             .map(|item| StackItemSnapshot {
                 object: item.object(),
-                name: self
-                    .object(item.object())
-                    .map(|o| o.name.to_owned())
-                    .unwrap_or_default(),
+                name: match item.kind() {
+                    StackItemKind::Spell => self
+                        .object(item.object())
+                        .map(|o| o.name.to_owned())
+                        .unwrap_or_default(),
+                    // The source's name, even once the source is gone.
+                    StackItemKind::Ability { ability } => {
+                        game.pool().card_name(ability.card).to_owned()
+                    }
+                },
                 controller: item.controller(),
                 targets: item.cast().targets().to_vec(),
+                ability: !item.is_spell(),
             })
             .collect();
         let decision = self.pending().map(|d| DecisionSnapshot {
@@ -221,13 +228,16 @@ pub struct ObjectSnapshot {
     pub damage: u32,
 }
 
-/// A spell on the stack as a snapshot shows it.
+/// A spell or ability on the stack as a snapshot shows it; an ability is
+/// shown by its source (object and name).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StackItemSnapshot {
     pub object: ObjectId,
     pub name: String,
     pub controller: PlayerId,
     pub targets: Vec<Target>,
+    /// An activated ability rather than a spell.
+    pub ability: bool,
 }
 
 /// The pending decision's tag and option labels.
@@ -309,8 +319,10 @@ impl Game {
     /// (CR 701.22a) or a look (CR 701.20e) shows cards of a library. Until
     /// knowledge comes (plan E4), `me` counts as knowing them.
     fn shown_to(&self, me: PlayerId) -> Vec<ObjectId> {
-        self.view(me)
-            .pending()
+        if self.decider() != Some(me) {
+            return Vec::new();
+        }
+        self.pending()
             .map_or_else(Vec::new, |d| option_objects(&d.kind))
     }
 
@@ -355,7 +367,9 @@ impl Game {
         if v.pending().is_some() && self.decider() != Some(me) {
             return Err(format!("{me} sees a decision that is not theirs"));
         }
-        self.audit_differential(me, |g| g.view(me).snapshot())
+        // The view built above gives the snapshot to compare against; the
+        // swapped copies are viewed the same way.
+        self.differential_from(me, &shown, || v.snapshot(), |g| g.view(me).snapshot())
     }
 
     /// Q52 (3), Q55: `snapshot` must not change when two cards `me` does
@@ -363,12 +377,25 @@ impl Game {
     /// their pending decision shows them (decided 18). Up to three pairs of
     /// such objects (see [`differential_pairs`]) swap their cards, one pair at a
     /// time in one fork (swapped back after each); the first pair that changes the snapshot is the error.
+    #[cfg(test)]
     pub(crate) fn audit_differential<S: PartialEq + fmt::Debug>(
         &self,
         me: PlayerId,
         snapshot: impl Fn(&Game) -> S,
     ) -> Result<(), String> {
         let shown = self.shown_to(me);
+        self.differential_from(me, &shown, || snapshot(self), &snapshot)
+    }
+
+    /// [`Self::audit_differential`] with `shown` already worked out and
+    /// `before`, the snapshot of this game, made only if there is a pair to swap.
+    fn differential_from<S: PartialEq + fmt::Debug>(
+        &self,
+        me: PlayerId,
+        shown: &[ObjectId],
+        before: impl FnOnce() -> S,
+        snapshot: impl Fn(&Game) -> S,
+    ) -> Result<(), String> {
         let unknown: Vec<(ObjectId, DefId)> = self
             .state()
             .objects()
@@ -379,7 +406,7 @@ impl Game {
         if pairs.is_empty() {
             return Ok(());
         }
-        let before = snapshot(self);
+        let before = before();
         // One fork for the whole audit. `swap_cards` only exchanges the
         // `card` of two objects, so a second swap restores them exactly, and
         // nothing caches card characteristics (`Caches` is empty; `chars()`
@@ -403,10 +430,13 @@ impl Game {
 /// the cards and sources of the actions, the objects targeted (decided 18).
 fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
     match kind {
-        // No object among the options (a mode is a number; its spell is on
-        // the stack, in public view).
+        // No object among the options (a mode is a number, a cost is a
+        // number; the spell is on the stack, in public view).
         DecisionKind::Mulligan { .. }
         | DecisionKind::ChooseMode { .. }
+        | DecisionKind::ChooseCost { .. }
+        | DecisionKind::ChooseNumber { .. }
+        | DecisionKind::ChooseSymbolPay { .. }
         | DecisionKind::Optional { .. }
         | DecisionKind::ChooseName { .. }
         | DecisionKind::ChooseMana { .. } => Vec::new(),
@@ -419,7 +449,8 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
                 Action::Pass => None,
                 Action::PlayLand(id)
                 | Action::Cast { card: id, .. }
-                | Action::ActivateMana { source: id, .. } => Some(id),
+                | Action::ActivateMana { source: id, .. }
+                | Action::Activate { source: id, .. } => Some(id),
             })
             .collect(),
         DecisionKind::ChooseTarget { targets, .. } => targets
@@ -484,7 +515,7 @@ fn differential_pairs(unknown: &[(ObjectId, DefId)]) -> Vec<(ObjectId, ObjectId)
 
 #[cfg(test)]
 mod tests {
-    use super::differential_pairs;
+    use super::{differential_pairs, option_objects};
     use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId};
     use crate::state::{Target, ZoneId};
@@ -603,6 +634,27 @@ mod tests {
             g.audit_differential(p, |g| g.view(p).snapshot())
                 .unwrap_or_else(|e| panic!("{e}"));
         }
+    }
+
+    #[test] // decided 18, CR 701.23a
+    fn shown_to_is_what_the_deciders_pending_decision_shows() {
+        let mut g = main_phase_in(e3(), 2, vec![MURDER; 7]);
+        assert!(g.shown_to(P1).is_empty() && g.shown_to(P2).is_empty());
+        stack_library(&mut g, P1, &["Test Bolt", "Test Wall", "Test Island"]);
+        put(&mut g, def("Test Tutor"), P1, ZoneId::Hand(P1));
+        for _ in 0..2 {
+            put(&mut g, SWAMP, P1, ZoneId::Battlefield);
+        }
+        cast(&mut g, "Test Tutor", &[]);
+        pass_until_resolved(&mut g);
+        assert_eq!(g.decider(), Some(P1));
+        let options = g
+            .pending()
+            .map(|d| option_objects(&d.kind))
+            .unwrap_or_else(|| panic!("no decision"));
+        assert_eq!(options.len(), 3);
+        assert_eq!(g.shown_to(P1), options);
+        assert!(g.shown_to(P2).is_empty());
     }
 
     #[test]

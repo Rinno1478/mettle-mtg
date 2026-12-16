@@ -208,7 +208,7 @@ impl Game {
     }
 
     /// The permanents `who` controls matching `f`, in battlefield order.
-    fn own_permanents(
+    pub(crate) fn own_permanents(
         &self,
         ctx: &EffectCtx,
         who: PlayerId,

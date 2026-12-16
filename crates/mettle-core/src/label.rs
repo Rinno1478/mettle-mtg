@@ -2,11 +2,12 @@
 //! and search keys use them, so they are part of the core; until the switch
 //! from the old engine they are the old engine's texts.
 
-use crate::card::{ManaBag, ManaType};
+use crate::card::{AbilitySlot, ManaBag, ManaType};
+use crate::cost::SymbolPay;
 use crate::decision::{Action, DecisionKind, ManaStep, OptionalKind, PendingDecision, Purpose};
 use crate::game::Game;
 use crate::ids::ObjectId;
-use crate::state::{Target, ZoneId};
+use crate::state::{CastCost, Target, ZoneId};
 
 /// Mana symbols in W U B R G C order: `{G}`, `{C}{C}`.
 fn bag_text(bag: &ManaBag) -> String {
@@ -56,12 +57,41 @@ impl Game {
                     };
                     format!("{verb} {} for {what}", self.name_of(source))
                 }
+                // Decided 12: the ability's number is its index on the face
+                // plus one (the old engine's labels count from 1).
+                Action::Activate { source, ability } => {
+                    let n = match ability.slot {
+                        AbilitySlot::Printed(i) | AbilitySlot::Keyword(i) => u32::from(i) + 1,
+                        AbilitySlot::Engine(_) => 0,
+                    };
+                    format!("Activate {} ability {n}", self.name_of(source))
+                }
             },
             // H16: modes count from 1.
             DecisionKind::ChooseMode { modes, .. } => match modes[i] {
                 None => "No more modes".to_owned(),
                 Some(m) => format!("Mode {}", u16::from(m) + 1),
             },
+            // J2: the mana cost, or the alternative cost counted from 1.
+            DecisionKind::ChooseCost { options, .. } => match options[i] {
+                CastCost::Normal => "Pay the mana cost".to_owned(),
+                CastCost::Alternative(a) => format!("Pay alternative cost {}", u16::from(a) + 1),
+            },
+            // J4: the value of X is the option's number plus the least.
+            DecisionKind::ChooseNumber { min, .. } => {
+                format!("Choose {}", usize::try_from(*min).unwrap_or(0) + i)
+            }
+            // J5: `Pay {W/U} with {W}`, `Pay {2/W} with {2}`, `Pay {W/P} with 2 life`.
+            DecisionKind::ChooseSymbolPay {
+                symbol, options, ..
+            } => {
+                let with = match options[i] {
+                    SymbolPay::Mana(t) => t.symbol().to_owned(),
+                    SymbolPay::TwoGeneric => "{2}".to_owned(),
+                    SymbolPay::TwoLife => "2 life".to_owned(),
+                };
+                format!("Pay {symbol} with {with}")
+            }
             DecisionKind::ChooseTarget { targets, .. } => match targets[i] {
                 None => "No more targets".to_owned(),
                 Some(Target::Player(p)) => format!("Target {p}"),
@@ -100,6 +130,8 @@ impl Game {
                 (OptionalKind::May | OptionalKind::IfDoes, _) => "Yes",
                 (OptionalKind::PayUnless, 0) => "Don't pay",
                 (OptionalKind::PayUnless, _) => "Pay",
+                (OptionalKind::Kicker, 0) => "Don't kick",
+                (OptionalKind::Kicker, _) => "Kick",
             }
             .to_owned(),
             // H16: a permanent with its controller; `Stop` declines.
@@ -111,6 +143,7 @@ impl Game {
                         Purpose::Discard => "Discard",
                         Purpose::Sacrifice => "Sacrifice",
                         Purpose::Exile => "Exile",
+                        Purpose::Tap => "Tap",
                         Purpose::PutOnTop => "Put on top",
                         Purpose::PutOnBottom => "Put on bottom",
                         Purpose::Take => "Take",
@@ -273,6 +306,7 @@ mod tests {
             (OptionalKind::May, ["No", "Yes"]),
             (OptionalKind::IfDoes, ["No", "Yes"]),
             (OptionalKind::PayUnless, ["Don't pay", "Pay"]),
+            (OptionalKind::Kicker, ["Don't kick", "Kick"]),
         ] {
             g.decide(
                 P1,
@@ -282,6 +316,76 @@ mod tests {
             );
             assert_eq!(g.option_labels(), labels, "{kind:?}");
         }
+    }
+
+    #[test] // J4, J5, CR 107.3a, CR 601.2b: X counts from its least; symbols name their way
+    fn x_and_symbol_labels() {
+        use mettle_types::{Color, ManaSymbol};
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Stack);
+        let asks = |g: &mut Game, kind| {
+            g.decide(P1, kind, cr::COST, Task::BeginTurn);
+            g.option_labels()
+        };
+        let number = DecisionKind::ChooseNumber {
+            source: bolt,
+            min: 2,
+            max: 4,
+        };
+        assert_eq!(asks(&mut g, number), ["Choose 2", "Choose 3", "Choose 4"]);
+        let two = DecisionKind::ChooseSymbolPay {
+            spell: bolt,
+            symbol: ManaSymbol::TwoHybrid(Color::White),
+            options: vec![SymbolPay::Mana(ManaType::White), SymbolPay::TwoGeneric],
+        };
+        assert_eq!(
+            asks(&mut g, two),
+            ["Pay {2/W} with {W}", "Pay {2/W} with {2}"]
+        );
+        let colorless = DecisionKind::ChooseSymbolPay {
+            spell: bolt,
+            symbol: ManaSymbol::HybridPhyrexian(Color::Blue, Color::Black),
+            options: vec![
+                SymbolPay::Mana(ManaType::Blue),
+                SymbolPay::Mana(ManaType::Black),
+                SymbolPay::TwoLife,
+            ],
+        };
+        assert_eq!(
+            asks(&mut g, colorless),
+            [
+                "Pay {U/B/P} with {U}",
+                "Pay {U/B/P} with {B}",
+                "Pay {U/B/P} with 2 life"
+            ]
+        );
+    }
+
+    #[test] // J2, CR 601.2b: no option declines a cost choice
+    fn cost_labels_count_alternative_costs_from_one() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Stack);
+        g.decide(
+            P1,
+            DecisionKind::ChooseCost {
+                spell: bolt,
+                options: vec![
+                    CastCost::Normal,
+                    CastCost::Alternative(0),
+                    CastCost::Alternative(1),
+                ],
+            },
+            cr::COST,
+            Task::BeginTurn,
+        );
+        assert_eq!(
+            g.option_labels(),
+            [
+                "Pay the mana cost",
+                "Pay alternative cost 1",
+                "Pay alternative cost 2"
+            ]
+        );
     }
 
     #[test] // H16, CR 700.2a
@@ -347,6 +451,7 @@ mod tests {
             (Purpose::Search, "Find"),
             (Purpose::Discard, "Discard"),
             (Purpose::Exile, "Exile"),
+            (Purpose::Tap, "Tap"),
             (Purpose::PutOnTop, "Put on top"),
             (Purpose::PutOnBottom, "Put on bottom"),
             (Purpose::Take, "Take"),

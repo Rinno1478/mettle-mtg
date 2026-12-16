@@ -1,23 +1,36 @@
 //! Casting a spell (CR 601.2): whether a card can be cast (G2), the casting
-//! procedure, a task of stages (modes, targets, payment, cast; G3, H13),
-//! paying by hand, and reversing a cast that can't be completed (KD-2,
-//! decided 12, CR 733.1). The order of the decisions and of their options is
-//! the old engine's (`cast.rs`).
+//! procedure, a task of stages (modes, cost, kicker, X, symbols, targets,
+//! mana, the other costs, cast; G3, H13, J1), paying by hand, and reversing
+//! a cast that can't be completed (KD-2, decided 12, CR 733.1). The order of
+//! the decisions and of their options is the old engine's (`cast.rs`).
 
 use mettle_types::CardType;
 
-use crate::card::effect::Eff;
-use crate::cost::{CostReq, enumerate_plans, payable};
+use crate::card::effect::{Eff, Qty};
+use crate::card::filter::TargetSpec;
+use crate::cost::{
+    CostPart, CostReq, CostShape, ManaShape, SymbolPay, enumerate_plans, requirement,
+    symbol_options,
+};
 use crate::cr;
-use crate::decision::{DecisionKind, ManaStep, PendingDecision};
+use crate::decision::{DecisionKind, ManaStep, OptionalKind, PendingDecision};
 use crate::engine::{CastStage, CastTask, ManualPayTask, Task};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
+use crate::procs::effect::{EffectCtx, EffectTask};
 use crate::procs::priority::Refusal;
 use crate::procs::targets::uses_slot;
 use crate::procs::{MoveCause, MoveRequest};
-use crate::state::{GameObject, ZoneId};
+use crate::state::{GameObject, StackItem, StackItemKind, Target, ZoneId};
+
+/// What the target and mode stages read of a spell ability or an activated
+/// ability.
+struct Casting<'g> {
+    targets: &'g [TargetSpec],
+    effect: &'g Eff,
+    mode_masks: &'g [u32],
+}
 
 impl Game {
     /// G2: why `p` may not cast `card` with face `face` up now.
@@ -39,10 +52,14 @@ impl Game {
             refusals.push(Refusal::IsALand);
             return;
         }
-        let Some(cost) = c.cost() else {
+        // CR 118.6: a card with no mana cost can be cast only for an
+        // alternative cost (CR 118.9); the old engine's `cost_options` finds
+        // none, and so would this one.
+        let alternatives = c.spell().is_some_and(|s| !s.alternatives.is_empty());
+        if c.cost().is_none() && !alternatives {
             refusals.push(Refusal::NoManaCost);
             return;
-        };
+        }
         if face != 0 {
             refusals.push(Refusal::Face);
         }
@@ -56,20 +73,25 @@ impl Game {
             if let Eff::Modal { min, .. } = spell.effect {
                 // H13, CR 700.2a: enough usable modes; the slots count only
                 // through the modes that use them (CR 601.2c).
-                if self.usable_modes(spell, p, None).len() < usize::from(min) {
+                if self
+                    .usable_modes(&spell.targets, &spell.mode_masks, p, None)
+                    .len()
+                    < usize::from(min)
+                {
                     refusals.push(Refusal::NotEnoughModes);
                 }
             } else {
                 for (slot, spec) in spell.targets.iter().enumerate() {
-                    if self.legal_targets(spec, p, None).is_empty() {
+                    if !self.slot_ok(spec, p, None) {
                         let slot = u8::try_from(slot).unwrap_or(u8::MAX);
                         refusals.push(Refusal::NoLegalTarget { slot });
                     }
                 }
             }
         }
-        // The costly check last, and only if nothing else refused the cast.
-        if refusals.is_empty() && !payable(&cost, &self.pool_of(p), &self.mana_sources(p)) {
+        // The costly check last, and only if nothing else refused the cast:
+        // some cost the player can choose has a total cost they can pay (J2).
+        if refusals.is_empty() && self.cost_options(p, card).is_empty() {
             refusals.push(Refusal::CannotPay);
         }
     }
@@ -100,21 +122,21 @@ impl Game {
     /// running it again (after a concession) asks the same decision.
     pub(crate) fn cast_step(&mut self, t: CastTask) {
         // The spell left the stack: its caster left the game (CR 800.4a).
-        let Some(item) = self.state().stack().iter().find(|i| i.object() == t.spell) else {
+        let Some(item) = self.state().stack_item(t.spell) else {
             return;
         };
         match t.stage {
             // H13, CR 601.2b, CR 700.2a: one mode per decision, asked again
             // after each.
             CastStage::Modes => {
-                let spell = self.chars(t.spell).and_then(|c| c.spell());
-                let modal = spell.and_then(|s| match s.effect {
-                    Eff::Modal { min, max, .. } => Some((min, max, s)),
+                let casting = self.casting(item);
+                let modal = casting.as_ref().and_then(|c| match c.effect {
+                    Eff::Modal { min, max, .. } => Some((*min, *max)),
                     _ => None,
                 });
-                let Some((min, max, spell)) = modal else {
+                let Some((min, max)) = modal else {
                     return self.push_task(Task::Cast(CastTask {
-                        stage: CastStage::Targets { slot: 0 },
+                        stage: self.after_modes(t),
                         ..t
                     }));
                 };
@@ -126,7 +148,9 @@ impl Game {
                     modes.push(None);
                 }
                 if chosen.len() < usize::from(max) {
-                    let usable = self.usable_modes(spell, t.caster, Some(t.spell));
+                    let usable = casting.as_ref().map_or_else(Vec::new, |c| {
+                        self.usable_modes(c.targets, c.mode_masks, t.caster, Some(t.spell))
+                    });
                     modes.extend(usable.into_iter().filter(|m| !chosen.contains(m)).map(Some));
                 }
                 if modes.is_empty() {
@@ -140,7 +164,7 @@ impl Game {
                 if modes.iter().all(Option::is_none) {
                     // Nothing to choose but "No more modes": not asked.
                     return self.push_task(Task::Cast(CastTask {
-                        stage: CastStage::Targets { slot: 0 },
+                        stage: self.after_modes(t),
                         ..t
                     }));
                 }
@@ -154,9 +178,136 @@ impl Game {
                     Task::Cast(t),
                 );
             }
+            // J2, CR 601.2b, CR 118.9: the cost the spell is cast for.
+            CastStage::Cost => {
+                let options = self.cost_options(t.caster, t.spell);
+                match options.as_slice() {
+                    // Castability guaranteed a cost; a cast begun without
+                    // that check (or a concession that took the last
+                    // target) can't be completed: reversed (KD-2).
+                    [] => self.rewind_cast(t.spell, t.caster),
+                    // The only cost is not asked.
+                    [only] => {
+                        if let Some(item) = self.state_mut().stack_item_mut(t.spell) {
+                            item.cast_mut().set_cost(*only);
+                        }
+                        self.push_task(Task::Cast(CastTask {
+                            stage: CastStage::Kicker,
+                            ..t
+                        }));
+                    }
+                    _ => self.decide(
+                        t.caster,
+                        DecisionKind::ChooseCost {
+                            spell: t.spell,
+                            options,
+                        },
+                        cr::COST,
+                        Task::Cast(t),
+                    ),
+                }
+            }
+            // J3, CR 702.33a: kicker is asked only if the total cost with it
+            // can be paid.
+            CastStage::Kicker => {
+                let cost = item.cast().cost();
+                let has_kicker = self
+                    .chars(t.spell)
+                    .and_then(|c| c.spell())
+                    .is_some_and(|s| s.kicker.is_some());
+                let kickable = has_kicker
+                    && self
+                        .spell_shape(t.spell, cost, true)
+                        .is_some_and(|shape| self.shape_payable(t.caster, t.spell, &shape, 0, &[]));
+                if !kickable {
+                    return self.push_task(Task::Cast(CastTask {
+                        stage: CastStage::X,
+                        ..t
+                    }));
+                }
+                self.decide(
+                    t.caster,
+                    DecisionKind::Optional {
+                        source: t.spell,
+                        kind: OptionalKind::Kicker,
+                    },
+                    cr::KICKER,
+                    Task::Cast(t),
+                );
+            }
+            // J4, CR 107.3a: X, in the mana cost or an additional cost ("pay
+            // X life"), is announced; with no X, nothing is asked.
+            CastStage::X => {
+                let Some(shape) = self.total_shape(item) else {
+                    return self.rewind_cast(t.spell, t.caster);
+                };
+                if !shape.has_x() {
+                    return self.push_task(Task::Cast(CastTask {
+                        stage: CastStage::Symbols,
+                        ..t
+                    }));
+                }
+                // Always asked, even when only 0 can be paid.
+                let max = self.max_x(t.caster, t.spell, &shape);
+                self.decide(
+                    t.caster,
+                    DecisionKind::ChooseNumber {
+                        source: t.spell,
+                        min: 0,
+                        max,
+                    },
+                    cr::X_VALUE,
+                    Task::Cast(t),
+                );
+            }
+            // J5, CR 601.2b: each hybrid or Phyrexian symbol, one at a time,
+            // paid a way that leaves the whole cost payable; asked only with
+            // a choice.
+            CastStage::Symbols => {
+                let x = item.cast().x();
+                let pays = item.cast().pays();
+                let Some(shape) = self.total_shape(item) else {
+                    return self.rewind_cast(t.spell, t.caster);
+                };
+                let Some(symbol) = shape.open_symbols().nth(pays.len()) else {
+                    return self.push_task(Task::Cast(CastTask {
+                        stage: CastStage::Targets { slot: 0 },
+                        ..t
+                    }));
+                };
+                let options: Vec<SymbolPay> = symbol_options(symbol)
+                    .into_iter()
+                    .filter(|&o| {
+                        let mut with = pays.to_vec();
+                        with.push(o);
+                        self.shape_payable(t.caster, t.spell, &shape, x, &with)
+                    })
+                    .collect();
+                match options.as_slice() {
+                    // The cost was payable, so some way pays the symbol.
+                    [] => self.rewind_cast(t.spell, t.caster),
+                    // The only way is not asked.
+                    [only] => {
+                        if let Some(item) = self.state_mut().stack_item_mut(t.spell) {
+                            item.cast_mut().add_pay(*only);
+                        }
+                        self.push_task(Task::Cast(t));
+                    }
+                    _ => self.decide(
+                        t.caster,
+                        DecisionKind::ChooseSymbolPay {
+                            spell: t.spell,
+                            symbol: symbol.symbol(),
+                            options,
+                        },
+                        cr::COST,
+                        Task::Cast(t),
+                    ),
+                }
+            }
             CastStage::Targets { slot } => {
                 let modes = item.cast().modes();
-                let spec = self.chars(t.spell).and_then(|c| c.spell()).and_then(|s| {
+                let spec = self.casting(item).and_then(|s| {
                     let spec = s.targets.get(usize::from(slot))?;
                     // CR 601.2c: a modal spell requires only the targets of
                     // its chosen modes (H13).
@@ -174,24 +325,48 @@ impl Game {
                         ..t
                     }));
                 };
-                // Each slot takes exactly one target in E3a ("up to" is plan
-                // E3b).
-                if !required || item.cast().slots().contains(&slot) {
-                    return self.push_task(Task::Cast(CastTask {
-                        stage: CastStage::Targets { slot: slot + 1 },
-                        ..t
-                    }));
+                let next = CastTask {
+                    stage: CastStage::Targets { slot: slot + 1 },
+                    ..t
+                };
+                if !required {
+                    return self.push_task(Task::Cast(next));
                 }
-                let targets: Vec<_> = self
+                // J8: a slot takes from `min` to `max` targets: one, or up to
+                // N (none at all is a choice, CR 601.2c).
+                let chosen: Vec<Target> = item
+                    .cast()
+                    .targets()
+                    .iter()
+                    .zip(item.cast().slots())
+                    .filter(|&(_, &s)| s == slot)
+                    .map(|(&target, _)| target)
+                    .collect();
+                let max = usize::from(spec.up_to.unwrap_or(1));
+                let min = usize::from(spec.up_to.is_none());
+                // CR 115.3: the same target can't be chosen twice for one
+                // "target".
+                let candidates: Vec<Target> = self
                     .legal_targets(&spec, t.caster, Some(t.spell))
                     .into_iter()
-                    .map(Some)
+                    .filter(|c| !chosen.contains(c))
                     .collect();
-                if targets.is_empty() {
-                    // Only a concession leaves a required slot with no
-                    // candidate (castability guaranteed one).
+                // The slot is full, or has enough and nothing more to take:
+                // not asked.
+                if chosen.len() >= max || (chosen.len() >= min && candidates.is_empty()) {
+                    return self.push_task(Task::Cast(next));
+                }
+                // Only a concession leaves a slot that needs a target with no
+                // candidate (castability guaranteed one), and so with a choice
+                // of nothing: reversed (KD-2).
+                if candidates.is_empty() {
                     return self.rewind_cast(t.spell, t.caster);
                 }
+                let mut targets: Vec<Option<Target>> = Vec::new();
+                if chosen.len() >= min {
+                    targets.push(None);
+                }
+                targets.extend(candidates.into_iter().map(Some));
                 self.decide(
                     t.caster,
                     DecisionKind::ChooseTarget {
@@ -204,20 +379,23 @@ impl Game {
                 );
             }
             CastStage::Pay => {
-                // CR 601.2f: the total cost is the mana cost. A spell with none
-                // can't be cast (CR 118.6): castability refuses it, so this is
-                // out of reach; the cast is reversed all the same.
-                let Some(req) = self.mana_cost(t.spell) else {
+                // CR 601.2f: the total cost, its mana now. A spell with no
+                // cost to pay can't be cast (CR 118.6): castability refuses
+                // it, so this is out of reach; the cast is reversed all the
+                // same.
+                let Some((req, except)) = self.mana_cost(t.spell) else {
                     return self.rewind_cast(t.spell, t.caster);
                 };
                 if req.is_paid() {
                     return self.push_task(Task::Cast(CastTask {
-                        stage: CastStage::Done,
+                        stage: CastStage::PayOther,
                         ..t
                     }));
                 }
                 let pool = self.pool_of(t.caster);
-                let plans = enumerate_plans(&req, &pool, &self.mana_sources(t.caster));
+                // The source's own {T} or {Q} keeps it from paying (J7).
+                let plans =
+                    enumerate_plans(&req, &pool, &self.mana_sources_except(t.caster, except));
                 self.decide(
                     t.caster,
                     DecisionKind::PayMana {
@@ -228,17 +406,74 @@ impl Game {
                     Task::Cast(t),
                 );
             }
-            CastStage::Done => {
-                // CR 601.2i: the spell becomes cast.
-                let card = self.state().object(t.spell).map(GameObject::card);
-                if let Some(card) = card {
-                    self.log(Event::SpellCast {
-                        player: t.caster,
-                        object: t.spell,
-                        card,
-                    });
+            // J7, CR 601.2h: the other parts of the total cost, then the
+            // Phyrexian life, part by part in the effect's payment frames
+            // (decided 5); what asks goes under `Done`, which comes after.
+            CastStage::PayOther => {
+                let x = item.cast().x();
+                let pays = item.cast().pays();
+                let ctx = match item.kind() {
+                    StackItemKind::Spell => self.cost_ctx(t.caster, t.spell, x),
+                    StackItemKind::Ability { ability } => {
+                        let mut ctx = EffectCtx::new(t.spell, t.caster, ability);
+                        ctx.x = x;
+                        ctx
+                    }
+                };
+                let Some(shape) = self.total_shape(item) else {
+                    return self.push_task(Task::Cast(CastTask {
+                        stage: CastStage::Done,
+                        ..t
+                    }));
+                };
+                let (_, life) = requirement(&shape.mana, x, pays);
+                let mut parts = shape.parts;
+                if life > 0 {
+                    parts.push(CostPart::PayLife(Qty::Fixed(i64::from(life))));
+                }
+                self.push_task(Task::Cast(CastTask {
+                    stage: CastStage::Done,
+                    ..t
+                }));
+                if !parts.is_empty() {
+                    let rest = CostShape {
+                        mana: ManaShape::new(),
+                        parts,
+                    };
+                    self.push_task(Task::Effect(Box::new(EffectTask::paying(
+                        ctx, t.caster, &rest,
+                    ))));
                 }
             }
+            CastStage::Done => match item.kind() {
+                StackItemKind::Spell => {
+                    // CR 601.2i: the spell becomes cast.
+                    let card = self.state().object(t.spell).map(GameObject::card);
+                    if let Some(card) = card {
+                        self.log(Event::SpellCast {
+                            player: t.caster,
+                            object: t.spell,
+                            card,
+                        });
+                    }
+                }
+                // CR 602.2b (applying CR 601.2i): the ability becomes
+                // activated. The source may be gone (it paid itself, CR
+                // 113.7a), so only the ability is read. The once-a-turn
+                // record is made here, as in the old engine (J1).
+                StackItemKind::Ability { ability } => {
+                    if self.activated_def(ability).is_some_and(|d| d.once_per_turn) {
+                        self.state_mut()
+                            .turn_mut()
+                            .mark_activated(t.spell, ability.slot);
+                    }
+                    self.log(Event::AbilityActivated {
+                        player: t.caster,
+                        source: t.spell,
+                        ability,
+                    });
+                }
+            },
         }
     }
 
@@ -247,7 +482,7 @@ impl Game {
         match decision.kind {
             DecisionKind::ChooseMode { modes, .. } => match modes[option] {
                 None => self.push_task(Task::Cast(CastTask {
-                    stage: CastStage::Targets { slot: 0 },
+                    stage: self.after_modes(t),
                     ..t
                 })),
                 Some(m) => {
@@ -258,6 +493,46 @@ impl Game {
                     self.push_task(Task::Cast(t));
                 }
             },
+            DecisionKind::ChooseCost { options, .. } => {
+                if let Some(item) = self.state_mut().stack_item_mut(t.spell) {
+                    item.cast_mut().set_cost(options[option]);
+                }
+                self.push_task(Task::Cast(CastTask {
+                    stage: CastStage::Kicker,
+                    ..t
+                }));
+            }
+            // CR 107.3a: the number is the least plus the option's index.
+            DecisionKind::ChooseNumber { min, .. } => {
+                let x = min.saturating_add(u32::try_from(option).unwrap_or(u32::MAX));
+                if let Some(item) = self.state_mut().stack_item_mut(t.spell) {
+                    item.cast_mut().set_x(x);
+                }
+                self.push_task(Task::Cast(CastTask {
+                    stage: CastStage::Symbols,
+                    ..t
+                }));
+            }
+            // CR 601.2b: the same stage again, for the next symbol.
+            DecisionKind::ChooseSymbolPay { options, .. } => {
+                if let Some(item) = self.state_mut().stack_item_mut(t.spell) {
+                    item.cast_mut().add_pay(options[option]);
+                }
+                self.push_task(Task::Cast(t));
+            }
+            // CR 702.33a: option 1 pays the kicker cost; either way X is next.
+            DecisionKind::Optional {
+                kind: OptionalKind::Kicker,
+                ..
+            } => {
+                if let Some(item) = self.state_mut().stack_item_mut(t.spell) {
+                    item.cast_mut().set_kicked(option == 1);
+                }
+                self.push_task(Task::Cast(CastTask {
+                    stage: CastStage::X,
+                    ..t
+                }));
+            }
             DecisionKind::ChooseTarget { slot, targets, .. } => match targets[option] {
                 None => self.push_task(Task::Cast(CastTask {
                     stage: CastStage::Targets { slot: slot + 1 },
@@ -274,15 +549,22 @@ impl Game {
             DecisionKind::PayMana { plans, .. } => {
                 // The stage after paying runs once the payment is done.
                 self.push_task(Task::Cast(CastTask {
-                    stage: CastStage::Done,
+                    stage: CastStage::PayOther,
                     ..t
                 }));
-                // The plans were made from this spell's mana cost, which
-                // "Pay manually" pays by hand.
-                let Some(remaining) = self.mana_cost(t.spell) else {
+                // The plans were made from this spell's total mana cost,
+                // which "Pay manually" pays by hand.
+                let Some((remaining, except)) = self.mana_cost(t.spell) else {
                     return self.rewind_cast(t.spell, t.caster);
                 };
-                self.pay_mana_answer(t.caster, t.spell, &plans, option, remaining);
+                let pay = ManualPayTask {
+                    spell: t.spell,
+                    payer: t.caster,
+                    remaining,
+                    for_cast: true,
+                    except,
+                };
+                self.pay_mana_answer(&plans, option, pay);
             }
             other => unreachable!("the cast procedure asked {other:?}"),
         }
@@ -303,15 +585,20 @@ impl Game {
         // conceded, the old engine's `manual_pay_step` (kiln `cast.rs`) asks
         // the departed payer an empty ManaStep and `concede` discards the ask.
         // Asking too keeps decision ids equal (CR 800.4a).
-        let steps = self.manual_steps(t.payer, &t.remaining);
+        let steps = self.manual_steps(t.payer, &t.remaining, t.except);
         if steps.is_empty() && self.in_game(t.payer) {
-            // Only a cast's payment may rewind (CR 601.2). An effect's
-            // payment for a resolving spell must not (CF10, Q55: E3b).
+            // Only a cast's payment may rewind (CR 601.2); an effect's or a
+            // mana ability's has no cast to rewind and is out of reach, as
+            // "Pay manually" is offered only for a payable cost (decided 10,
+            // CF10, Q55).
             debug_assert!(
-                !self.state().is_resolving(t.spell),
-                "an effect's manual payment has no next step; it must not rewind a resolving spell"
+                t.for_cast,
+                "an effect's manual payment has no next step; it must not rewind"
             );
-            return self.rewind_cast(t.spell, t.payer);
+            if t.for_cast {
+                self.rewind_cast(t.spell, t.payer);
+            }
+            return;
         }
         self.decide(
             t.payer,
@@ -359,44 +646,108 @@ impl Game {
     /// and the procedure ends. Mana already spent stays spent (it is paid in
     /// the last stage, so only a manual payment under way has spent any).
     fn rewind_cast(&mut self, spell: ObjectId, caster: PlayerId) {
-        // The spell left the stack: its caster left the game (CR 800.4a).
-        let Some(from) = self
+        // The item left the stack: its caster left the game (CR 800.4a).
+        let Some((kind, from)) = self
             .state()
-            .stack()
-            .iter()
-            .find(|i| i.object() == spell)
-            .map(|i| i.cast().from())
+            .stack_item(spell)
+            .map(|i| (i.kind(), i.cast().from()))
         else {
             return;
         };
-        self.move_object(MoveRequest::new(spell, from));
+        match kind {
+            StackItemKind::Spell => {
+                self.move_object(MoveRequest::new(spell, from));
+            }
+            // An ability only ceases to exist; its costs paid stay paid (J11).
+            StackItemKind::Ability { ability } => {
+                self.state_mut().remove_ability_item(spell, ability);
+            }
+        }
         self.log(Event::CastRewound {
             player: caster,
             object: spell,
         });
     }
 
-    /// The total cost of `spell`, which in E2 is its mana cost (CR 601.2f,
-    /// CR 202.1a); `None` when it has none (CR 118.6).
-    fn mana_cost(&self, spell: ObjectId) -> Option<CostReq> {
-        self.chars(spell).and_then(|c| c.cost())
+    /// The mana still to pay of `spell`'s total cost (CR 601.2f): the mana
+    /// of the cost chosen, the additional costs and the kicker, with X and the
+    /// symbols as announced; `None` when it has no such cost (CR 118.6).
+    fn mana_cost(&self, spell: ObjectId) -> Option<(CostReq, Option<ObjectId>)> {
+        let item = self.state().stack_item(spell)?;
+        let shape = self.total_shape(item)?;
+        // The source whose own {T} or {Q} is in the cost can't pay for it.
+        let except = shape.taps_source().then_some(spell);
+        let cast = item.cast();
+        Some((requirement(&shape.mana, cast.x(), cast.pays()).0, except))
+    }
+
+    /// The total cost of the item being cast or activated (J6): a spell's
+    /// chosen cost with its additions, or an ability's activation cost.
+    fn total_shape(&self, item: &StackItem) -> Option<CostShape> {
+        match item.kind() {
+            StackItemKind::Spell => {
+                self.spell_shape(item.object(), item.cast().cost(), item.cast().kicked())
+            }
+            StackItemKind::Ability { ability } => self.ability_shape(ability),
+        }
+    }
+
+    /// The targets, effect and mode masks of the spell ability or activated
+    /// ability the item is: what the target and mode stages ask about.
+    fn casting(&self, item: &StackItem) -> Option<Casting<'_>> {
+        match item.kind() {
+            StackItemKind::Spell => {
+                let s = self.chars(item.object())?.spell()?;
+                Some(Casting {
+                    targets: &s.targets,
+                    effect: &s.effect,
+                    mode_masks: &s.mode_masks,
+                })
+            }
+            StackItemKind::Ability { ability } => {
+                let a = self.activated_def(ability)?;
+                Some(Casting {
+                    targets: &a.targets,
+                    effect: &a.effect,
+                    mode_masks: &a.mode_masks,
+                })
+            }
+        }
+    }
+
+    /// The stage after the modes (CR 601.2b): the cost choice of a spell
+    /// (J1); an activated ability has no cost or kicker to choose and goes to
+    /// X (CR 602.2b). A triggered ability, which has no costs, would go to
+    /// its targets (CR 603.3c; plan E4); all of the exits of the modes come
+    /// here.
+    fn after_modes(&self, t: CastTask) -> CastStage {
+        let item = self.state().stack_item(t.spell);
+        debug_assert!(
+            item.is_some(),
+            "the cast's spell is on the stack, or its caster left"
+        );
+        match item.map(StackItem::kind) {
+            Some(StackItemKind::Ability { .. }) => CastStage::X,
+            _ => CastStage::Cost,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::cost::CostReq;
-    use crate::decision::Action;
+    use crate::cost::{CostReq, SymbolPay};
+    use crate::decision::{Action, DecisionKind, PendingDecision, Purpose};
     use crate::engine::{ManualPayTask, Task};
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::{DefId, PlayerId};
+    use crate::procs::MoveRequest;
     use crate::procs::priority::Refusal;
-    use crate::state::{GameObject, Target, ZoneId};
+    use crate::state::{CastCost, GameObject, PlayerState, Target, ZoneId};
     use crate::testing::{
-        BLAST, BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, SWAMP, WALL, card,
-        cast, choose, def, destroy_creature, draw, e3, extra, extra_def, land, main_phase,
-        main_phase_in, pass_until, pass_until_resolved, put, spells_with, zone_names,
+        BLAST, BOLT, FOREST, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, SWAMP,
+        WALL, card, cast, choose, def, destroy_creature, draw, e3, extra, extra_def, land,
+        main_phase, main_phase_in, pass_until, pass_until_resolved, put, spells_with, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -733,6 +1084,8 @@ mod tests {
                 generic: 5,
                 ..CostReq::default()
             },
+            for_cast: true,
+            except: None,
         }));
         g.run();
         assert!(rewound(&g));
@@ -956,5 +1309,526 @@ mod tests {
             resolved.is_some() && resolved < destroyed && destroyed < gained,
             "{events:?}"
         );
+    }
+
+    // ---- Task 4: the cost choice, kicker and the other costs (J1-J3, J6, J7)
+
+    fn tags(g: &Game) -> Option<&'static str> {
+        g.pending().map(|d| d.kind.tag())
+    }
+
+    /// P1 has `will` and, if asked, Test Insight (a blue card) in hand with
+    /// `islands` untapped Islands; P2's Test Bolt is on the stack (a target
+    /// for Test Will, J2).
+    fn will_game(islands: usize, insight: bool) -> Game {
+        let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+        put(&mut g, BOLT, P2, ZoneId::Stack);
+        put(&mut g, extra_def("Test Will"), P1, ZoneId::Hand(P1));
+        if insight {
+            put(&mut g, INSIGHT, P1, ZoneId::Hand(P1));
+        }
+        for _ in 0..islands {
+            put(&mut g, ISLAND, P1, ZoneId::Battlefield);
+        }
+        g
+    }
+
+    fn top_cost(g: &Game) -> CastCost {
+        g.state()
+            .stack()
+            .last()
+            .unwrap_or_else(|| panic!("an empty stack"))
+            .cast()
+            .cost()
+    }
+
+    #[test] // J2, CR 601.2b, CR 118.9a
+    fn will_offers_its_alternative_cost_only_with_another_blue_card() {
+        // Both costs can be paid: asked, the mana cost first.
+        let mut g = will_game(5, true);
+        choose(&mut g, "Cast Test Will");
+        let d = g.pending().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (d.kind.tag(), d.player, d.cr.to_string()),
+            ("ChooseCost", P1, "601.2b".to_owned())
+        );
+        assert_eq!(
+            g.option_labels(),
+            ["Pay the mana cost", "Pay alternative cost 1"]
+        );
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        // Only the mana cost can be paid: not asked.
+        let mut g = will_game(5, false);
+        choose(&mut g, "Cast Test Will");
+        assert_eq!(tags(&g), Some("ChooseTarget"));
+        assert_eq!(g.option_labels(), ["Target Test Bolt"]);
+        choose(&mut g, "Target Test Bolt");
+        assert_eq!(top_cost(&g), CastCost::Normal);
+        // Only the alternative cost can be paid: not asked.
+        let mut g = will_game(2, true);
+        choose(&mut g, "Cast Test Will");
+        assert_eq!(tags(&g), Some("ChooseTarget"));
+        choose(&mut g, "Target Test Bolt");
+        assert_eq!(top_cost(&g), CastCost::Alternative(0));
+        // Neither: it can't be cast.
+        let g = will_game(2, false);
+        assert!(!g.option_labels().iter().any(|l| l == "Cast Test Will"));
+        let will = g.state().zone(ZoneId::Hand(P1))[g.state().zone(ZoneId::Hand(P1)).len() - 1];
+        assert_eq!(
+            g.check_action(
+                P1,
+                &Action::Cast {
+                    card: will,
+                    face: 0
+                }
+            ),
+            [Refusal::CannotPay]
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // J7, CR 601.2b, CR 601.2c, CR 601.2h, CR 119.4
+    fn will_pays_life_and_exiles_a_blue_card_after_its_target() {
+        let mut g = will_game(5, true);
+        let mut asked = Vec::new();
+        for label in [
+            "Cast Test Will",
+            "Pay alternative cost 1",
+            "Target Test Bolt",
+        ] {
+            asked.push(tags(&g));
+            choose(&mut g, label);
+        }
+        // No mana is asked (the alternative cost has none), and the one blue
+        // card in hand is exiled without asking (H5).
+        assert_eq!(
+            asked,
+            [Some("Priority"), Some("ChooseCost"), Some("ChooseTarget")]
+        );
+        assert_eq!(tags(&g), Some("Priority"));
+        assert_eq!(g.state().player(P1).map(PlayerState::life), Some(19));
+        assert!(g.events().iter().any(|e| matches!(
+            e,
+            Event::LifeLost {
+                player: P1,
+                amount: 1
+            }
+        )));
+        assert_eq!(zone_names(&g, ZoneId::Exile), ["Test Insight"]);
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::SpellCast { player: P1, .. }))
+        );
+        assert_eq!(top_cost(&g), CastCost::Alternative(0));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// P1 has Test Offering in hand and two Swamps; `walls` Walls are in play.
+    fn offering_game(players: usize, walls: usize) -> Game {
+        let mut g = main_phase_in(extra(), players, vec![MURDER; 20]);
+        put(&mut g, extra_def("Test Offering"), P1, ZoneId::Hand(P1));
+        for _ in 0..2 {
+            put(&mut g, SWAMP, P1, ZoneId::Battlefield);
+        }
+        for _ in 0..walls {
+            put(&mut g, WALL, P1, ZoneId::Battlefield);
+        }
+        g
+    }
+
+    #[test] // J7, CR 601.2h, CR 701.21a
+    fn offering_sacrifices_a_creature_after_paying_mana() {
+        let mut g = offering_game(2, 2);
+        choose(&mut g, "Cast Test Offering");
+        // No target: the mana, then the other cost.
+        assert_eq!(tags(&g), Some("PayMana"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        let d = g.pending().unwrap_or_else(|| panic!("over"));
+        assert!(matches!(
+            &d.kind,
+            DecisionKind::ChooseCard { purpose: Purpose::Sacrifice, cards, .. } if cards.len() == 2
+        ));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let hand = hand_size(&g, P1);
+        choose(&mut g, "Sacrifice Test Wall (P1)");
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Wall"]);
+        assert_eq!(tags(&g), Some("Priority"));
+        pass_until_resolved(&mut g);
+        assert_eq!(hand_size(&g, P1), hand + 3);
+        // A creature to sacrifice is needed to cast it at all.
+        let g = offering_game(2, 0);
+        let offering = g.state().zone(ZoneId::Hand(P1))[g.state().zone(ZoneId::Hand(P1)).len() - 1];
+        assert_eq!(
+            g.check_action(
+                P1,
+                &Action::Cast {
+                    card: offering,
+                    face: 0
+                }
+            ),
+            [Refusal::CannotPay]
+        );
+        assert!(!g.option_labels().iter().any(|l| l == "Cast Test Offering"));
+    }
+
+    /// P1 has Test Kicker Bolt in hand and `mountains` Mountains in play.
+    fn kicker_game(mountains: usize) -> Game {
+        let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+        put(&mut g, extra_def("Test Kicker Bolt"), P1, ZoneId::Hand(P1));
+        for _ in 0..mountains {
+            put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        }
+        g
+    }
+
+    fn plan_sources(g: &Game) -> usize {
+        match g.pending().map(|d| &d.kind) {
+            Some(DecisionKind::PayMana { plans, .. }) => plans[0].activations.len(),
+            other => panic!("not a payment: {other:?}"),
+        }
+    }
+
+    #[test] // J3, CR 702.33a, CR 702.33d
+    fn kicker_is_asked_only_when_it_can_be_paid() {
+        let mut g = kicker_game(1);
+        choose(&mut g, "Cast Test Kicker Bolt");
+        assert_eq!(tags(&g), Some("ChooseTarget"));
+        let mut g = kicker_game(3);
+        choose(&mut g, "Cast Test Kicker Bolt");
+        let d = g.pending().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (d.kind.tag(), d.cr.to_string()),
+            ("Optional", "702.33a".to_owned())
+        );
+        assert_eq!(g.option_labels(), ["Don't kick", "Kick"]);
+        assert!(g.pending().is_some_and(PendingDecision::has_decline));
+        choose(&mut g, "Kick");
+        choose(&mut g, "Target P2");
+        // {2}{R}: all three Mountains.
+        assert_eq!(plan_sources(&g), 3);
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        assert!(g.state().stack().last().is_some_and(|i| i.cast().kicked()));
+        pass_until_resolved(&mut g);
+        assert_eq!(g.state().player(P2).map(PlayerState::life), Some(16));
+        // Not kicked: {R} only, 2 damage.
+        let mut g = kicker_game(3);
+        choose(&mut g, "Cast Test Kicker Bolt");
+        choose(&mut g, "Don't kick");
+        choose(&mut g, "Target P2");
+        assert_eq!(plan_sources(&g), 1);
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        assert!(g.state().stack().last().is_some_and(|i| !i.cast().kicked()));
+        pass_until_resolved(&mut g);
+        assert_eq!(g.state().player(P2).map(PlayerState::life), Some(18));
+    }
+
+    #[test] // KD-3, CR 800.4a
+    fn conceding_while_choosing_the_sacrifice_asks_it_again() {
+        let mut g = offering_game(3, 2);
+        choose(&mut g, "Cast Test Offering");
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        let before = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!(before.kind.tag(), "ChooseCard");
+        assert!(g.concede(P3));
+        let after = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!((after.player, &after.kind), (before.player, &before.kind));
+        assert_ne!(after.id, before.id);
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // The caster leaving takes the spell off the stack (CR 800.4a).
+        assert!(g.concede(P1));
+        assert!(g.state().stack().is_empty());
+        assert!(
+            !g.events()
+                .iter()
+                .any(|e| matches!(e, Event::SpellCast { .. }))
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // Q48
+    fn every_cost_decision_can_be_asked_again() {
+        let mut g = will_game(5, true);
+        choose(&mut g, "Cast Test Will");
+        assert_eq!(tags(&g), Some("ChooseCost"));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let mut g = kicker_game(3);
+        choose(&mut g, "Cast Test Kicker Bolt");
+        assert_eq!(tags(&g), Some("Optional"));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let mut g = offering_game(2, 2);
+        for label in ["Cast Test Offering", "Pay with Test Swamp, Test Swamp"] {
+            choose(&mut g, label);
+            g.check_rerun()
+                .unwrap_or_else(|e| panic!("after {label}: {e}"));
+        }
+        assert_eq!(tags(&g), Some("ChooseCard"));
+    }
+
+    // ---- Task 5: X, hybrid and Phyrexian symbols, up to N targets (J4, J5, J8)
+
+    /// P1 has `card` in hand and the lands `lands` in play; P2 has no permanents.
+    fn game_with(card: &str, lands: &[crate::ids::DefId]) -> Game {
+        let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
+        put(&mut g, extra_def(card), P1, ZoneId::Hand(P1));
+        for &l in lands {
+            put(&mut g, l, P1, ZoneId::Battlefield);
+        }
+        g
+    }
+
+    fn damage_events(g: &Game) -> Vec<(Target, u32)> {
+        g.events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Damage { target, amount, .. } => Some((*target, *amount)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test] // J4, CR 107.3a, CR 601.2b, CR 601.2c, CR 601.2f
+    fn fireball_asks_x_before_its_target() {
+        let mut g = game_with("Test Fireball", &[MOUNTAIN; 4]);
+        choose(&mut g, "Cast Test Fireball");
+        let d = g.pending().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (d.kind.tag(), d.player, d.cr.to_string()),
+            ("ChooseNumber", P1, "107.3a".to_owned())
+        );
+        assert_eq!(
+            g.option_labels(),
+            ["Choose 0", "Choose 1", "Choose 2", "Choose 3"]
+        );
+        assert!(!g.pending().is_some_and(PendingDecision::has_decline));
+        choose(&mut g, "Choose 3");
+        assert_eq!(tags(&g), Some("ChooseTarget"));
+        choose(&mut g, "Target P2");
+        // {3}{R}: all four Mountains.
+        assert_eq!(tags(&g), Some("PayMana"));
+        assert_eq!(plan_sources(&g), 4);
+        assert_eq!(
+            g.state().stack().last().map(|i| i.cast().x()),
+            Some(3),
+            "the announced X is kept"
+        );
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        assert_eq!(g.state().player(P2).map(PlayerState::life), Some(17));
+        assert_eq!(damage_events(&g), [(Target::Player(P2), 3)]);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // J4, CR 107.3a
+    fn fireball_with_no_spare_mana_asks_for_x_0() {
+        let mut g = game_with("Test Fireball", &[MOUNTAIN]);
+        choose(&mut g, "Cast Test Fireball");
+        // Asked all the same, with the one option.
+        assert_eq!(tags(&g), Some("ChooseNumber"));
+        assert_eq!(g.option_labels(), ["Choose 0"]);
+        choose(&mut g, "Choose 0");
+        choose(&mut g, "Target P2");
+        assert_eq!(plan_sources(&g), 1);
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        assert_eq!(g.state().player(P2).map(PlayerState::life), Some(20));
+        assert!(damage_events(&g).is_empty(), "{:?}", g.events());
+    }
+
+    #[test] // J5, CR 601.2b, CR 107.4f, CR 119.4
+    fn phyrexian_and_hybrid_symbols_are_asked_only_with_a_choice() {
+        // {U/P} with an Island and 20 life: asked.
+        let mut g = game_with("Test Probe", &[ISLAND]);
+        choose(&mut g, "Cast Test Probe");
+        let d = g.pending().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (d.kind.tag(), d.player, d.cr.to_string()),
+            ("ChooseSymbolPay", P1, "601.2b".to_owned())
+        );
+        assert_eq!(
+            g.option_labels(),
+            ["Pay {U/P} with {U}", "Pay {U/P} with 2 life"]
+        );
+        assert!(!g.pending().is_some_and(PendingDecision::has_decline));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        // The life: no mana is asked, 2 life is lost.
+        choose(&mut g, "Pay {U/P} with 2 life");
+        assert_eq!(tags(&g), Some("Priority"));
+        assert_eq!(g.state().player(P1).map(PlayerState::life), Some(18));
+        assert!(g.events().iter().any(|e| matches!(
+            e,
+            Event::LifeLost {
+                player: P1,
+                amount: 2
+            }
+        )));
+        assert_eq!(
+            g.state().stack().last().map(|i| i.cast().pays().to_vec()),
+            Some(vec![SymbolPay::TwoLife])
+        );
+        // With the mana: it is paid, no life.
+        let mut g = game_with("Test Probe", &[ISLAND]);
+        choose(&mut g, "Cast Test Probe");
+        choose(&mut g, "Pay {U/P} with {U}");
+        assert_eq!(tags(&g), Some("PayMana"));
+        // No Island: not asked, the life is paid.
+        let mut g = game_with("Test Probe", &[MOUNTAIN]);
+        choose(&mut g, "Cast Test Probe");
+        assert_eq!(tags(&g), Some("Priority"));
+        assert_eq!(g.state().player(P1).map(PlayerState::life), Some(18));
+        // {R/G} with only a Mountain: not asked.
+        let mut g = game_with("Test Flare", &[MOUNTAIN]);
+        choose(&mut g, "Cast Test Flare");
+        assert_eq!(tags(&g), Some("ChooseTarget"));
+        choose(&mut g, "Target P2");
+        assert_eq!(tags(&g), Some("PayMana"));
+        // With a Mountain and a Forest: asked, the first color first.
+        let mut g = game_with("Test Flare", &[MOUNTAIN, FOREST]);
+        choose(&mut g, "Cast Test Flare");
+        assert_eq!(tags(&g), Some("ChooseSymbolPay"));
+        assert_eq!(
+            g.option_labels(),
+            ["Pay {R/G} with {R}", "Pay {R/G} with {G}"]
+        );
+        choose(&mut g, "Pay {R/G} with {G}");
+        choose(&mut g, "Target P2");
+        assert_eq!(g.option_labels(), ["Pay with Test Forest", "Pay manually"]);
+    }
+
+    /// P1 has Test Volley and two Mountains; Test Walls are in play for `walls`
+    /// (P2, P1, P2, ...).
+    fn volley_game(walls: usize) -> (Game, Vec<crate::ids::ObjectId>) {
+        let mut g = game_with("Test Volley", &[MOUNTAIN, MOUNTAIN]);
+        let ids = (0..walls)
+            .map(|i| {
+                let owner = if i % 2 == 0 { P2 } else { P1 };
+                put(&mut g, WALL, owner, ZoneId::Battlefield)
+            })
+            .collect();
+        (g, ids)
+    }
+
+    #[test] // J8, CR 601.2c, CR 115.3
+    fn volley_chooses_up_to_two_creatures() {
+        let (mut g, walls) = volley_game(3);
+        choose(&mut g, "Cast Test Volley");
+        assert_eq!(tags(&g), Some("ChooseTarget"));
+        assert_eq!(
+            g.option_labels(),
+            [
+                "No more targets",
+                "Target Test Wall (P2)",
+                "Target Test Wall (P1)",
+                "Target Test Wall (P2)"
+            ]
+        );
+        assert!(g.pending().is_some_and(PendingDecision::has_decline));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        choose(&mut g, "Target Test Wall (P1)");
+        // The second decision for the slot: stop, or one of the two left.
+        assert_eq!(tags(&g), Some("ChooseTarget"));
+        assert_eq!(
+            g.option_labels(),
+            [
+                "No more targets",
+                "Target Test Wall (P2)",
+                "Target Test Wall (P2)"
+            ]
+        );
+        choose(&mut g, "Target Test Wall (P2)");
+        // The slot is full: the payment is next.
+        assert_eq!(tags(&g), Some("PayMana"));
+        assert_eq!(
+            g.state()
+                .stack()
+                .last()
+                .map(|i| i.cast().targets().to_vec()),
+            Some(vec![Target::Object(walls[1]), Target::Object(walls[0])])
+        );
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        // One damage to each.
+        assert_eq!(
+            damage_events(&g),
+            [(Target::Object(walls[1]), 1), (Target::Object(walls[0]), 1)]
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // J8: "No more targets" with none chosen is allowed (min 0)
+    fn volley_can_stop_at_one_or_at_none() {
+        let (mut g, walls) = volley_game(2);
+        choose(&mut g, "Cast Test Volley");
+        choose(&mut g, "Target Test Wall (P2)");
+        choose(&mut g, "No more targets");
+        assert_eq!(tags(&g), Some("PayMana"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        assert_eq!(damage_events(&g), [(Target::Object(walls[0]), 1)]);
+        // Not even one.
+        let (mut g, _) = volley_game(2);
+        choose(&mut g, "Cast Test Volley");
+        choose(&mut g, "No more targets");
+        assert_eq!(tags(&g), Some("PayMana"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        assert!(damage_events(&g).is_empty());
+    }
+
+    #[test] // J8, CR 608.2b
+    fn volley_hits_the_creature_that_is_left() {
+        let (mut g, walls) = volley_game(2);
+        choose(&mut g, "Cast Test Volley");
+        choose(&mut g, "Target Test Wall (P2)");
+        choose(&mut g, "Target Test Wall (P1)");
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        // One of the two leaves the battlefield before it resolves.
+        let gone = g.move_object(MoveRequest::new(walls[0], ZoneId::Graveyard(P2)));
+        assert!(gone.is_some());
+        pass_until_resolved(&mut g);
+        assert_eq!(damage_events(&g), [(Target::Object(walls[1]), 1)]);
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::Resolved { .. })),
+            "it resolved"
+        );
+    }
+
+    #[test] // J8, CR 608.2b: only a spell with targets can fizzle
+    fn volley_can_be_cast_without_a_creature() {
+        let (mut g, _) = volley_game(0);
+        assert!(g.option_labels().iter().any(|l| l == "Cast Test Volley"));
+        choose(&mut g, "Cast Test Volley");
+        // No target decision: straight to the payment.
+        assert_eq!(tags(&g), Some("PayMana"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Volley"]);
+        let events = g.events();
+        assert!(events.iter().any(|e| matches!(e, Event::Resolved { .. })));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::DidNotResolve { .. }))
+        );
+    }
+
+    #[test] // Q48
+    fn every_x_and_symbol_decision_can_be_asked_again() {
+        let mut g = game_with("Test Fireball", &[MOUNTAIN; 3]);
+        choose(&mut g, "Cast Test Fireball");
+        assert_eq!(tags(&g), Some("ChooseNumber"));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let mut g = game_with("Test Probe", &[ISLAND]);
+        choose(&mut g, "Cast Test Probe");
+        assert_eq!(tags(&g), Some("ChooseSymbolPay"));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let (mut g, _) = volley_game(3);
+        choose(&mut g, "Cast Test Volley");
+        choose(&mut g, "Target Test Wall (P1)");
+        assert_eq!(tags(&g), Some("ChooseTarget"));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
     }
 }

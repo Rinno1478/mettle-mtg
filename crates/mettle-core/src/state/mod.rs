@@ -12,6 +12,7 @@ mod triggers;
 mod turn;
 mod zones;
 
+use crate::card::AbilityRef;
 use crate::decision::PendingDecision;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::GameRules;
@@ -27,7 +28,7 @@ pub use players::{Elimination, LossReason, ManaPool, PlayerState, PlayerStatus};
 pub(crate) use procedure::Procedure;
 pub use procedure::{AbortReason, DrawReason, GameResult};
 pub(crate) use stack::Stack;
-pub use stack::{CastInfo, StackItem, Target};
+pub use stack::{CastCost, CastInfo, StackItem, StackItemKind, Target};
 pub(crate) use triggers::Triggers;
 pub use turn::{Step, TurnState};
 pub use zones::ZoneId;
@@ -123,7 +124,8 @@ impl GameState {
         self.stack.is_empty()
     }
 
-    /// The spells on the stack, bottom first (CR 405.2), in the stack zone's order.
+    /// The spells and abilities on the stack, bottom first (CR 405.2); the
+    /// spells are in the stack zone's order.
     pub fn stack(&self) -> &[StackItem] {
         self.stack.items()
     }
@@ -145,8 +147,34 @@ impl GameState {
         &mut self.stack
     }
 
+    /// The topmost stack item of `object`: the spell, or the latest ability
+    /// of that source (decided 6).
+    pub(crate) fn stack_item(&self, object: ObjectId) -> Option<&StackItem> {
+        self.stack.item(object)
+    }
+
     pub(crate) fn stack_item_mut(&mut self, object: ObjectId) -> Option<&mut StackItem> {
         self.stack.item_mut(object)
+    }
+
+    /// CR 602.2a: an activated ability goes on top of the stack. It is no
+    /// object in the stack zone, so no pipeline token is needed.
+    pub(crate) fn push_ability_item(&mut self, item: StackItem) {
+        self.stack.push_ability(item);
+    }
+
+    /// CR 608.2n: the topmost item of `source` for `ability` ceases to exist.
+    pub(crate) fn remove_ability_item(
+        &mut self,
+        source: ObjectId,
+        ability: AbilityRef,
+    ) -> Option<StackItem> {
+        self.stack.remove_ability(source, ability)
+    }
+
+    /// CR 800.4a: the abilities `player` controls cease to exist.
+    pub(crate) fn forget_abilities_of(&mut self, player: PlayerId) {
+        self.stack.forget_abilities_of(player);
     }
 
     /// CR 120.3e: marks damage on an object.
@@ -180,11 +208,6 @@ impl GameState {
 
     pub(crate) fn pending(&self) -> Option<&PendingDecision> {
         self.procedure.pending()
-    }
-
-    /// Whether `spell` is resolving (see [`Procedure::is_finishing`]).
-    pub(crate) fn is_resolving(&self, spell: ObjectId) -> bool {
-        self.procedure.is_finishing(spell)
     }
 
     pub(crate) fn procedure_mut(&mut self) -> &mut Procedure {

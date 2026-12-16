@@ -292,6 +292,8 @@ mod tests {
                 decisions: 1,
                 turns: 1,
                 tags: std::collections::BTreeMap::new(),
+                activations: 0,
+                ability_resolutions: 0,
                 end: None,
                 divergence: explained.map(|explained| Divergence {
                     kind: DivergenceKind::Decision,
