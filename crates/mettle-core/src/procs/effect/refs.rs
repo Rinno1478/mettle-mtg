@@ -179,25 +179,11 @@ impl Game {
         let (Some(o), Some(c)) = (self.state().object(id), self.chars(id)) else {
             return false;
         };
-        let (types, supertypes) = (c.types(), c.supertypes());
-        if (f.types != 0 && types & f.types == 0) || types & f.not_types != 0 {
+        // The characteristics and the controller (CR 109.5).
+        if !c.fits(f, o.controller(), you) {
             return false;
         }
-        if (f.supertypes != 0 && supertypes & f.supertypes == 0)
-            || supertypes & f.not_supertypes != 0
-        {
-            return false;
-        }
-        if !f.subtypes.is_empty() && !f.subtypes.iter().any(|s| c.has_subtype(*s)) {
-            return false;
-        }
-        if f.color.is_some_and(|wanted| !c.has_any_color(wanted)) {
-            return false;
-        }
-        // CR 109.5
-        if f.controller.is_some_and(|r| !r.holds(you, o.controller()))
-            || f.owner.is_some_and(|r| !r.holds(you, o.owner()))
-        {
+        if f.owner.is_some_and(|r| !r.holds(you, o.owner())) {
             return false;
         }
         if let Some(z) = f.zone

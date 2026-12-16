@@ -4,10 +4,10 @@
 //! characteristics of what a protection keyword names.
 
 use crate::card::Keywords;
-use crate::card::filter::Filter;
+use crate::chars::Chars;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
-use mettle_types::{CardType, Color};
+use mettle_types::CardType;
 
 impl Game {
     /// CR 302.6 (K5): it has not been under its controller's control
@@ -46,49 +46,11 @@ impl Game {
         let (Some(o), Some(c)) = (self.state().object(id), self.chars(id)) else {
             return false;
         };
+        // A zone, an owner or a name play no part (the old `card_matches`).
+        let printed = Chars::printed(self.pool(), source);
         c.protection()
             .iter()
-            .any(|f| self.printed_matches(f, source, source_controller, o.controller()))
-    }
-
-    /// Whether a source with `card`'s printed (front face) characteristics
-    /// controlled by `controller` fits `f`, a filter read from the point of
-    /// view of `you` (the old engine's `card_matches`): types, supertypes,
-    /// subtypes, color and the controller's relation; a zone, an owner or a
-    /// name play no part.
-    fn printed_matches(
-        &self,
-        f: &Filter,
-        card: DefId,
-        controller: PlayerId,
-        you: PlayerId,
-    ) -> bool {
-        let face = self.pool().get(card).front();
-        let (types, supertypes) = (face.types, face.supertypes);
-        if (f.types != 0 && types & f.types == 0) || types & f.not_types != 0 {
-            return false;
-        }
-        if (f.supertypes != 0 && supertypes & f.supertypes == 0)
-            || supertypes & f.not_supertypes != 0
-        {
-            return false;
-        }
-        if !f.subtypes.is_empty()
-            && !f
-                .subtypes
-                .iter()
-                .any(|s| face.subtypes.binary_search(s).is_ok())
-        {
-            return false;
-        }
-        if f.color.is_some_and(|wanted| {
-            !Color::ALL
-                .into_iter()
-                .any(|c| wanted.contains(c) && face.colors.contains(c))
-        }) {
-            return false;
-        }
-        f.controller.is_none_or(|r| r.holds(you, controller))
+            .any(|f| printed.fits(f, source_controller, o.controller()))
     }
 }
 

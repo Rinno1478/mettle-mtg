@@ -354,6 +354,12 @@ mod tests {
         // The ability stays on the stack, its source gone.
         assert_eq!(g.state().stack().len(), 1);
         assert_eq!(g.state().object(fetch).map(GameObject::card), None);
+        // CR 113.7a: the activation is still recorded though its source paid itself.
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::AbilityActivated { source, .. } if *source == fetch))
+        );
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
         pass_until(&mut g, |g| {
             g.pending().is_some_and(|d| d.kind.tag() == "ChooseCard")

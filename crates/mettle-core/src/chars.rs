@@ -11,7 +11,7 @@ use crate::card::{
 };
 use crate::cost::ManaShape;
 use crate::game::Game;
-use crate::ids::{DefId, ObjectId};
+use crate::ids::{DefId, ObjectId, PlayerId};
 
 /// An object's characteristics as rule code reads them (CR 109.3).
 #[derive(Debug, Clone, Copy)]
@@ -41,6 +41,41 @@ impl<'g> Chars<'g> {
     /// The definition it is an object of: the source of its targeting checks.
     pub(crate) fn def_id(&self) -> DefId {
         self.card
+    }
+
+    /// The printed characteristics of definition `card`'s front face, as
+    /// protection reads a source (CR 702.16a): no object, so no zone, owner
+    /// or counters.
+    pub(crate) fn printed(pool: &'g CardPool, card: DefId) -> Chars<'g> {
+        Chars {
+            card,
+            face: 0,
+            def: pool.get(card).front(),
+            pool,
+        }
+    }
+
+    /// The characteristics part of the one filter judge (decided 19): types,
+    /// supertypes, subtypes, color, and the controller's relation (CR 109.5),
+    /// for an object controlled by `controller` and a filter read from `you`.
+    /// Types, supertypes and subtypes match any one listed, "not" fields none.
+    pub(crate) fn fits(&self, f: &Filter, controller: PlayerId, you: PlayerId) -> bool {
+        let (types, supertypes) = (self.types(), self.supertypes());
+        if (f.types != 0 && types & f.types == 0) || types & f.not_types != 0 {
+            return false;
+        }
+        if (f.supertypes != 0 && supertypes & f.supertypes == 0)
+            || supertypes & f.not_supertypes != 0
+        {
+            return false;
+        }
+        if !f.subtypes.is_empty() && !f.subtypes.iter().any(|s| self.has_subtype(*s)) {
+            return false;
+        }
+        if f.color.is_some_and(|wanted| !self.has_any_color(wanted)) {
+            return false;
+        }
+        f.controller.is_none_or(|r| r.holds(you, controller))
     }
 
     pub(crate) fn name(&self) -> &'g str {

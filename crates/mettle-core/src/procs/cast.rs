@@ -131,10 +131,18 @@ impl Game {
             return;
         };
         // The definition of the spell, or of the permanent whose ability it
-        // is: the source of its targets' checks (K6). An item goes with its
-        // object (Q50).
-        let Some(source) = self.state().object(t.spell).map(GameObject::card) else {
-            return;
+        // is: the source of its targets' checks (K6). A spell's item goes
+        // with its object (Q50); an ability's item stands alone and names
+        // its definition, whether or not the source is still there (it may
+        // have paid itself, CR 113.7a).
+        let source = match item.kind() {
+            StackItemKind::Ability { ability } => ability.card,
+            StackItemKind::Spell => {
+                let Some(o) = self.state().object(t.spell) else {
+                    return;
+                };
+                o.card()
+            }
         };
         match t.stage {
             // H13, CR 601.2b, CR 700.2a: one mode per decision, asked again
