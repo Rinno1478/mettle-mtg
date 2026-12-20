@@ -2637,3 +2637,71 @@ fn kd6_covers_blocks_of_an_attacker_that_left_in_a_game() {
         );
     }
 }
+
+// ---- KD-8: the old engine proposes a loop shortcut (CR 732.2a); temporary ----
+
+/// The old engine asks P1 for a shortcut where mettle-core gives P1 priority
+/// (the same decision number, the same state).
+fn shortcut_proposed() -> Divergence {
+    let state = summary(66, 0, [true; 3]);
+    Divergence {
+        old_decision: Some(decision(7, "ProposeShortcut", 0, DecisionDetail::Other)),
+        new_decision: Some(priority(7, 0)),
+        ..divergence(DivergenceKind::Decision, state.clone(), state)
+    }
+}
+
+#[test] // CR 732.2a; temporary until plan E4b
+fn kd_8_explains_a_proposed_shortcut_where_mettle_core_gives_priority() {
+    assert_eq!(explain(&shortcut_proposed()), Some("KD-8"));
+}
+
+#[test] // CR 732.2a, 732.2b, 732.4: only the proposal is covered
+fn kd_8_does_not_explain_near_misses() {
+    // A different player asked.
+    let mut d = shortcut_proposed();
+    d.new_decision = Some(priority(7, 1));
+    assert_eq!(explain(&d), None, "a different player");
+    // The states differ.
+    let mut d = shortcut_proposed();
+    if let Some(s) = d.new_summary.as_mut() {
+        s.players[0].life = 21;
+    }
+    assert_eq!(explain(&d), None, "summaries that differ");
+    // mettle-core's decision is not a priority.
+    let mut d = shortcut_proposed();
+    d.new_decision = Some(decision(7, "PayMana", 0, DecisionDetail::Other));
+    assert_eq!(explain(&d), None, "not a priority");
+    // The old decision is a response to a shortcut, not a proposal.
+    let mut d = shortcut_proposed();
+    d.old_decision = Some(decision(7, "RespondShortcut", 0, DecisionDetail::Other));
+    assert_eq!(explain(&d), None, "a response");
+    // The decision numbers differ.
+    let mut d = shortcut_proposed();
+    d.new_decision = Some(priority(8, 0));
+    assert_eq!(explain(&d), None, "an id mismatch");
+    // A state divergence is not covered, nor is a missing decision.
+    let mut d = shortcut_proposed();
+    d.kind = DivergenceKind::Summary;
+    assert_eq!(explain(&d), None, "a summary divergence");
+    let mut d = shortcut_proposed();
+    d.old_decision = None;
+    assert_eq!(explain(&d), None, "no old decision");
+}
+
+#[test] // CR 732.2a: the e4a gate's game 16 (Test Battery's counters removed again and again)
+fn kd_8_the_gates_long_battery_game_is_explained() {
+    let cards = card_sets_e4a().unwrap_or_else(|e| panic!("{e}"));
+    let c = mettle_parity::suite::e4a()
+        .into_iter()
+        .find(|c| c.name == "p3-x100-land600-pass700-keep700-concede0-random")
+        .unwrap_or_else(|| panic!("the e4a row"));
+    let r = run_game(&cards, &c.spec(16), &[]);
+    let d = r
+        .divergence
+        .unwrap_or_else(|| panic!("this game must reach the shortcut"));
+    assert_eq!(
+        (d.kind, d.explained, d.decision),
+        (DivergenceKind::Decision, Some("KD-8"), 2387)
+    );
+}

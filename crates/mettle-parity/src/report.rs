@@ -294,6 +294,8 @@ mod tests {
                 tags: std::collections::BTreeMap::new(),
                 activations: 0,
                 ability_resolutions: 0,
+                attackers_declared: 0,
+                blocks_declared: 0,
                 end: None,
                 divergence: explained.map(|explained| Divergence {
                     kind: DivergenceKind::Decision,

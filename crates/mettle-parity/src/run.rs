@@ -213,6 +213,14 @@ pub struct GameReport {
     /// Not in the report's bytes either.
     #[serde(skip)]
     pub ability_resolutions: u64,
+    /// Attackers declared: a DeclareAttacker answer other than "doesn't
+    /// attack". Not in the report's bytes; the e4a-smoke test reads it.
+    #[serde(skip)]
+    pub attackers_declared: u64,
+    /// Blocks declared: a DeclareBlocker answer other than "doesn't block".
+    /// Not in the report's bytes either.
+    #[serde(skip)]
+    pub blocks_declared: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -255,6 +263,8 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
         tags: BTreeMap::new(),
         activations: 0,
         ability_resolutions: 0,
+        attackers_declared: 0,
+        blocks_declared: 0,
         end: None,
         divergence: None,
     };
@@ -542,6 +552,19 @@ fn lockstep(
                 .is_some_and(|l| l.starts_with("Activate ") && is_ability_label(l))
         {
             report.activations += 1;
+        }
+        if let Input::Choose(option) = input {
+            let label = decision.labels.get(option as usize);
+            if decision.tag == "DeclareAttacker"
+                && label.is_some_and(|l| !l.ends_with(" doesn't attack"))
+            {
+                report.attackers_declared += 1;
+            }
+            if decision.tag == "DeclareBlocker"
+                && label.is_some_and(|l| !l.ends_with(" doesn't block"))
+            {
+                report.blocks_declared += 1;
+            }
         }
         *report.tags.entry(decision.tag).or_default() += 1;
         report.decisions += 1;

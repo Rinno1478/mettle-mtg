@@ -15,7 +15,7 @@ pub struct KnownDifference {
 }
 
 /// Every explained difference.
-pub const KNOWN: &[KnownDifference] = &[KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7];
+pub const KNOWN: &[KnownDifference] = &[KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_8];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
 /// conceded before it, so nobody really takes that turn and every later turn
@@ -619,6 +619,43 @@ fn kd_7(d: &Divergence) -> bool {
         && same_but_step(&ended, new)
         && d.new_unpaired_first_strikers >= 1
         && (old.turn, old.active) == (before.turn, before.active)
+}
+
+/// KD-8. **Temporary, and not an old-engine CR violation.** The old engine
+/// detects loops (CR 732) and, when only the player holding priority made
+/// choices in one, asks them to propose a shortcut (`ProposeShortcut`, CR
+/// 732.2a). mettle-core has no loop handling until plan E4b, so it gives that
+/// player an ordinary priority decision. Plan E4b deletes KD-8 when it brings
+/// CR 732; mettle-core must then match the old engine's `ProposeShortcut`.
+/// Seen in the E4a gate: Test Battery's remove-counter ability repeated by a
+/// random AI in a long game (turns 66 and 103).
+///
+/// Recognised only as that: a decision divergence where the old engine asks
+/// `ProposeShortcut` and mettle-core a `Priority` of the same player, with the
+/// same decision number and equal states. A `RespondShortcut` or a mandatory
+/// loop (CR 732.4) is not covered: if one shows, it stays unexplained.
+pub const KD_8: KnownDifference = KnownDifference {
+    id: "KD-8",
+    cr: "732.2a",
+    summary: "old engine proposes a loop shortcut (CR 732.2a); mettle-core has no loop handling until plan E4b",
+    matches: kd_8,
+};
+
+fn kd_8(d: &Divergence) -> bool {
+    let (Some(old), Some(new), Some(old_state), Some(new_state)) = (
+        &d.old_decision,
+        &d.new_decision,
+        &d.old_summary,
+        &d.new_summary,
+    ) else {
+        return false;
+    };
+    d.kind == DivergenceKind::Decision
+        && old.tag == "ProposeShortcut"
+        && new.tag == "Priority"
+        && old.player == new.player
+        && old.id == new.id
+        && old_state == new_state
 }
 
 /// The id of the first known difference that explains `d`.

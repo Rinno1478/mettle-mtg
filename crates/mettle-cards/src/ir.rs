@@ -181,7 +181,7 @@ pub struct ActivatedAbility {
     /// "Activate only once each turn" (CR 602.5b).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub once_per_turn: bool,
-    /// "Activate only if [condition]" (CR 602.5b; Mox Opal's metalcraft).
+    /// "Activate only if [condition]" (CR 602.1b; Mox Opal's metalcraft).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<Condition>,
     /// The zone the ability works from, if not the battlefield (CR 113.6b,
