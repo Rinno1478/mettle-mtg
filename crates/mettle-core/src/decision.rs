@@ -207,6 +207,15 @@ pub enum DecisionKind {
         creature: ObjectId,
         targets: Vec<Option<PlayerId>>,
     },
+    /// CR 509.1a: whether `creature` blocks, and which attacker. Option 0
+    /// is `None` (it doesn't block) only when that is legal: declining can
+    /// leave a creature with menace blocked by one creature (CR 702.111b).
+    /// The others are the attackers of the defending player that it can
+    /// block, in the order they were declared.
+    DeclareBlocker {
+        creature: ObjectId,
+        attackers: Vec<Option<ObjectId>>,
+    },
 }
 
 impl DecisionKind {
@@ -230,6 +239,7 @@ impl DecisionKind {
             DecisionKind::ChooseMana { .. } => "ChooseMana",
             DecisionKind::LegendRule { .. } => "LegendRule",
             DecisionKind::DeclareAttacker { .. } => "DeclareAttacker",
+            DecisionKind::DeclareBlocker { .. } => "DeclareBlocker",
         }
     }
 }
@@ -268,6 +278,7 @@ impl PendingDecision {
             DecisionKind::ChooseMana { options, .. } => options.len(),
             DecisionKind::LegendRule { candidates } => candidates.len(),
             DecisionKind::DeclareAttacker { targets, .. } => targets.len(),
+            DecisionKind::DeclareBlocker { attackers, .. } => attackers.len(),
         }
     }
 
@@ -281,6 +292,7 @@ impl PendingDecision {
             DecisionKind::ChooseMode { modes, .. } => modes.first() == Some(&None),
             DecisionKind::ChooseTarget { targets, .. } => targets.first() == Some(&None),
             DecisionKind::DeclareAttacker { targets, .. } => targets.first() == Some(&None),
+            DecisionKind::DeclareBlocker { attackers, .. } => attackers.first() == Some(&None),
             DecisionKind::ChooseCard { cards, .. } => cards.first() == Some(&None),
             DecisionKind::BottomCard { .. }
             | DecisionKind::Discard { .. }

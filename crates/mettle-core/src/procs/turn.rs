@@ -141,9 +141,15 @@ impl Game {
                 let declaration = self.attack_task();
                 self.push_task(Task::DeclareAttackers(declaration));
             }
+            Step::DeclareBlockers => {
+                // CR 509.1: the declaration is made first (K1), then
+                // priority (CR 509.2).
+                self.push_task(Task::Priority { checked: false });
+                let declaration = self.block_task();
+                self.push_task(Task::DeclareBlockers(declaration));
+            }
             Step::Upkeep
             | Step::PrecombatMain
-            | Step::DeclareBlockers
             | Step::FirstStrikeDamage
             | Step::CombatDamage
             | Step::EndCombat

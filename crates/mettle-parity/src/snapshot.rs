@@ -438,6 +438,8 @@ impl DecisionSnapshot {
             K::LegendRule { .. } => DecisionDetail::Other,
             // Only the labels show it, as on the old side (task 8 compares it).
             K::DeclareAttacker { .. } => DecisionDetail::Other,
+            // The same: only the labels show it (task 8 compares it).
+            K::DeclareBlocker { .. } => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
             id: d.id.0,

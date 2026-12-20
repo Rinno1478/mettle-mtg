@@ -469,6 +469,8 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
         DecisionKind::LegendRule { candidates } => candidates.clone(),
         // The attacker is the active player's own permanent, in public view.
         DecisionKind::DeclareAttacker { creature, .. } => vec![*creature],
+        // The blocker is the defending player's own permanent, in public view.
+        DecisionKind::DeclareBlocker { creature, .. } => vec![*creature],
         DecisionKind::Priority { actions } => actions
             .iter()
             .filter_map(|a| match *a {

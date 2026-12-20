@@ -79,6 +79,9 @@ pub(crate) enum Task {
     /// CR 508.1: the active player declares their attackers, one creature
     /// at a time (K2).
     DeclareAttackers(AttackTask),
+    /// CR 509.1: each defending player declares their blockers, one
+    /// creature at a time (K3).
+    DeclareBlockers(BlockTask),
     // The test-only variants come last, so the production variants number
     // the same in every build (the derived hash counts them).
     /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
@@ -112,6 +115,28 @@ pub(crate) struct AttackTask {
     pub(crate) next: usize,
     /// The attacks declared so far: the creature and the player it attacks.
     pub(crate) declared: Vec<(ObjectId, PlayerId)>,
+}
+
+/// The declaration of blockers (CR 509.1): the defending players in turn
+/// order, fixed when the step starts, the creatures of the one deciding,
+/// and what the answers chose so far (K3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct BlockTask {
+    /// The players being attacked, from the one after the active player
+    /// (CR 802.4).
+    pub(crate) defenders: Vec<PlayerId>,
+    /// The index in `defenders` of the player deciding.
+    pub(crate) defender: usize,
+    /// Whether `candidates` was found for that player.
+    pub(crate) started: bool,
+    /// The untapped creatures that player controls, in battlefield order,
+    /// found when their turn to declare comes (CR 509.1a).
+    pub(crate) candidates: Vec<ObjectId>,
+    /// The index in `candidates` of the creature asked next.
+    pub(crate) next: usize,
+    /// The blocks chosen so far, every defending player's: the blocker and
+    /// the attacker it blocks, in the order chosen.
+    pub(crate) chosen: Vec<(ObjectId, ObjectId)>,
 }
 
 /// `caster` is casting `spell` (already on the stack, CR 601.2a); `stage` is
@@ -199,6 +224,7 @@ impl Game {
                     self.state_mut().player_mut(player).spend_mana(spend);
                 }
                 Task::DeclareAttackers(t) => self.attack_step(t),
+                Task::DeclareBlockers(t) => self.block_step(t),
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
                 #[cfg(test)]
@@ -226,6 +252,7 @@ impl Game {
             Task::ManualPay(t) => self.manual_pay_answer(*t, decision, option),
             Task::Effect(t) => self.effect_answer(t.clone(), &decision, option),
             Task::DeclareAttackers(t) => self.attack_answer(t.clone(), decision, option),
+            Task::DeclareBlockers(t) => self.block_answer(t.clone(), decision, option),
             #[cfg(test)]
             Task::TestBumpThenAsk | Task::TestLogThenAsk => {}
             Task::OpeningHands

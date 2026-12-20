@@ -514,6 +514,7 @@ mod tests {
         let mut g = main_phase_in(e4a(), 3, vec![champion; 20]);
         let bear = put(&mut g, def_a("Test Bear"), P1, ZoneId::Battlefield);
         crate::testing::ready(&mut g, bear);
+        put(&mut g, def_a("Test Bear"), PlayerId(1), ZoneId::Battlefield);
         crate::testing::pass_until(&mut g, |g| {
             g.pending()
                 .is_some_and(|d| d.kind.tag() == "DeclareAttacker")
@@ -521,6 +522,15 @@ mod tests {
         assert_eq!(g.pending().map(|d| d.kind.tag()), Some("DeclareAttacker"));
         g.check_rerun()
             .unwrap_or_else(|e| panic!("DeclareAttacker: {e}"));
+        // CR 509.1a: and the declaration of a blocker.
+        g.apply_option(1).unwrap_or_else(|e| panic!("{e}"));
+        crate::testing::pass_until(&mut g, |g| {
+            g.pending()
+                .is_some_and(|d| d.kind.tag() == "DeclareBlocker")
+        });
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("DeclareBlocker"));
+        g.check_rerun()
+            .unwrap_or_else(|e| panic!("DeclareBlocker: {e}"));
     }
 
     #[test] // CR 506.4, CR 511.3

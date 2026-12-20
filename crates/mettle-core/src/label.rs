@@ -171,6 +171,18 @@ impl Game {
                 None => format!("{} doesn't attack", self.name_of(*creature)),
                 Some(p) => format!("{} attacks {p}", self.name_of(*creature)),
             },
+            // K3: option 0 is no block, when that is legal.
+            DecisionKind::DeclareBlocker {
+                creature,
+                attackers,
+            } => match attackers[i] {
+                None => format!("{} doesn't block", self.name_of(*creature)),
+                Some(a) => format!(
+                    "{} blocks {}",
+                    self.name_of(*creature),
+                    self.name_and_controller(a)
+                ),
+            },
         }
     }
 

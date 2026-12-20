@@ -61,6 +61,13 @@ pub enum Event {
         object: ObjectId,
         defending: PlayerId,
     },
+    /// CR 509.1: `blocker` was declared as a blocker of `attacker`. Every
+    /// block is logged once every defending player has chosen (CR 802.4),
+    /// in the order chosen.
+    BlockerDeclared {
+        blocker: ObjectId,
+        attacker: ObjectId,
+    },
     ManaAdded {
         player: PlayerId,
         mana: ManaBag,
