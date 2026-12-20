@@ -64,15 +64,18 @@ impl Combat {
     }
 
     /// CR 509.1: `blocker` is declared as a blocker of `attacker`, which
-    /// becomes blocked (CR 509.1h). Nothing happens if `attacker` is not
-    /// attacking.
-    pub(crate) fn block(&mut self, blocker: ObjectId, attacker: ObjectId) {
+    /// becomes blocked (CR 509.1h) even if `blocker` has left since
+    /// (`present` is false: CR 506.4, CR 509.1g, so it is not recorded).
+    /// Nothing happens if `attacker` is not attacking.
+    pub(crate) fn block(&mut self, blocker: ObjectId, attacker: ObjectId, present: bool) {
         let Some(a) = self.attackers.iter_mut().find(|a| a.object == attacker) else {
             return;
         };
         a.blocked = true;
-        a.blockers.push(blocker);
-        self.blocks.push((blocker, attacker));
+        if present {
+            a.blockers.push(blocker);
+            self.blocks.push((blocker, attacker));
+        }
     }
 
     /// CR 506.4: a permanent that leaves the battlefield is removed from

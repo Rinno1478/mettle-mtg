@@ -135,8 +135,11 @@ pub(crate) struct BlockTask {
     /// The index in `candidates` of the creature asked next.
     pub(crate) next: usize,
     /// The blocks chosen so far, every defending player's: the blocker and
-    /// the attacker it blocks, in the order chosen.
+    /// the attacker it blocks, in the order chosen. The first `declared` are
+    /// the finished defenders' (CR 802.4); the rest are the one deciding's.
     pub(crate) chosen: Vec<(ObjectId, ObjectId)>,
+    /// How many of `chosen` belong to defenders who finished.
+    pub(crate) declared: usize,
 }
 
 /// `caster` is casting `spell` (already on the stack, CR 601.2a); `stage` is

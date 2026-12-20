@@ -50,11 +50,16 @@ impl Game {
     pub(crate) fn block_step(&mut self, mut t: BlockTask) {
         while let Some(&d) = t.defenders.get(t.defender) {
             if !self.in_game(d) {
-                // Deviation from the old engine (decided R5, KD-6 in Task 8):
-                // a defending player who left the game, deciding or not yet
-                // turned to, declares no more (CR 800.4a), and the others
-                // still declare theirs (CR 509.1a). The old engine drops the
-                // whole declaration when the one deciding leaves.
+                // Deviation from the old engine (decided R5', KD-6 in Task 8):
+                // a defending player who left the game before finishing
+                // declares nothing (CR 800.4a): their pairs so far are
+                // dropped, and the others still declare theirs (CR 509.1a).
+                // The old engine drops the whole declaration when the one
+                // deciding leaves and a block option exists; it logs pairs
+                // that named an object which left before their defender
+                // finished. A defender who finished keeps their blocks
+                // (below), as the old engine does.
+                t.chosen.truncate(t.declared);
                 t.defender += 1;
                 t.started = false;
                 continue;
@@ -125,41 +130,48 @@ impl Game {
                 );
                 return;
             }
+            self.finish_defender(d, &mut t);
             t.defender += 1;
             t.started = false;
         }
         self.declare_blocks(&t.chosen);
     }
 
-    /// CR 509.1: the blocks are declared, in the order chosen. A block
-    /// whose creature or attacker left the game since it was chosen (a
-    /// player conceded, CR 800.4a) was never declared: no event, no record
-    /// (CR 509.1a, CR 506.4). Deviation from the old engine, which keeps
-    /// such a pair (decided R5, KD-6 in Task 8). An attacker is blocked
-    /// only if a block of it is recorded (CR 509.1h).
-    fn declare_blocks(&mut self, chosen: &[(ObjectId, ObjectId)]) {
+    /// CR 802.4: `d` has answered for every creature, so their blocks are
+    /// declared. A block whose creature or attacker has left the game by
+    /// now (CR 506.4) is not one.
+    fn finish_defender(&self, d: PlayerId, t: &mut BlockTask) {
         let here = |g: &Game, id| g.state().zone_of(id) == Some(ZoneId::Battlefield);
-        let blocks: Vec<(ObjectId, ObjectId)> = chosen
+        let kept: Vec<(ObjectId, ObjectId)> = t.chosen[t.declared..]
             .iter()
             .copied()
             .filter(|&(b, a)| here(self, b) && here(self, a))
             .collect();
         // CR 802.4b: each defending player's blocks are judged apart.
         debug_assert!(
-            self.state().seats().all(|d| {
-                let theirs: Vec<(ObjectId, ObjectId)> = blocks
-                    .iter()
-                    .copied()
-                    .filter(|(b, _)| self.state().object(*b).is_some_and(|o| o.controller() == d))
-                    .collect();
-                self.block_refusals(d, &theirs).is_empty()
-            }),
-            "the declared blockers are illegal: {blocks:?}"
+            self.block_refusals(d, &kept).is_empty(),
+            "the declared blockers are illegal: {kept:?}"
         );
-        for &(blocker, attacker) in &blocks {
+        t.chosen.truncate(t.declared);
+        t.chosen.extend(kept);
+        t.declared = t.chosen.len();
+    }
+
+    /// CR 509.1: every defending player has finished, so the blocks
+    /// declared are logged, in the order chosen, and recorded. A declared
+    /// block stays declared when its creature or attacker leaves the game
+    /// afterwards (a player conceded, CR 800.4a): its attacker, if still in
+    /// combat, is blocked all the same (CR 509.1h), and the pair is
+    /// recorded only if both are still on the battlefield (CR 506.4,
+    /// CR 509.1g). Where mettle-core differs from the old engine is in
+    /// `block_step` (decided R5', KD-6 in Task 8): a defender who left
+    /// before finishing declares nothing, and a block that named an object
+    /// gone before its defender finished is not declared.
+    fn declare_blocks(&mut self, chosen: &[(ObjectId, ObjectId)]) {
+        for &(blocker, attacker) in chosen {
             self.log(Event::BlockerDeclared { blocker, attacker });
         }
-        for &(blocker, attacker) in &blocks {
+        for &(blocker, attacker) in chosen {
             self.state_mut().declare_blocker(blocker, attacker);
         }
     }
@@ -568,27 +580,25 @@ mod tests {
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
-    #[test] // CR 800.4a, CR 506.4: the attacking player concedes
-    fn blocks_of_a_conceding_attackers_creatures_are_not_declared() {
+    #[test] // CR 800.4a, CR 800.4j: the attacking player concedes
+    fn blocks_naming_a_conceding_attackers_creatures_are_not_declared() {
         let (mut g, ..) = pod();
         choose(&mut g, "Test Bear blocks Test Raider (P1)");
         let from = g.events().len();
         assert!(g.concede(P1));
-        // Their attackers are gone: nothing is blocked, and nothing logged.
-        while asks_blocker(&g) {
-            g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
-        }
+        // Right away: their attackers are gone, so no blocker is asked.
+        assert!(!asks_blocker(&g));
         assert_eq!(declared(&g, from), []);
+        assert_eq!(pending_is(&g), Some((P2, "Priority")));
+        assert_eq!(g.state().turn().step(), Step::DeclareBlockers);
         let combat = g.state().combat().unwrap_or_else(|| panic!("no combat"));
         assert!(combat.attackers().is_empty());
-        assert_eq!(g.state().turn().step(), Step::DeclareBlockers);
-        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
-    #[test] // CR 509.1a, CR 800.4a: a block whose creature left is not declared
-    fn a_block_by_a_player_who_then_leaves_is_not_declared() {
-        let (mut g, raider, sentry, [bear2, ..]) = pod();
+    #[test] // CR 802.4, CR 509.1h, CR 506.4: a defender who finished keeps their blocks
+    fn a_defender_who_finished_and_then_leaves_keeps_the_attacker_blocked() {
+        let (mut g, raider, sentry, [bear2, _, wall3, bear3]) = pod();
         choose(&mut g, "Test Bear blocks Test Raider (P1)");
         choose(&mut g, "Test Ogre doesn't block");
         assert_eq!(pending_is(&g), Some((P3, "DeclareBlocker")));
@@ -598,18 +608,19 @@ mod tests {
         g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
         choose(&mut g, "Test Wall doesn't block");
         choose(&mut g, "Test Bear blocks Test Sentry (P1)");
-        let bear3 = g
-            .state()
-            .combat()
-            .and_then(|c| c.attacker(sentry))
-            .map(|a| a.blockers().to_vec());
-        assert_eq!(bear3.map(|b| b.len()), Some(1));
-        let ds = declared(&g, from);
-        assert_eq!(ds.len(), 1);
-        assert_eq!(ds[0].1, sentry);
+        // P2's block was declared before P2 left, and is logged first.
+        assert_eq!(declared(&g, from), [(bear2, raider), (bear3, sentry)]);
         let combat = g.state().combat().unwrap_or_else(|| panic!("no combat"));
+        // The attacker stays blocked (CR 509.1h); its blocker is gone.
+        let at = combat.attacker(raider).unwrap_or_else(|| panic!("gone"));
+        assert!(at.blocked());
+        assert_eq!(at.blockers(), []);
         assert_eq!(combat.blocking(bear2), None);
-        assert!(combat.attacker(raider).is_some_and(|a| !a.blocked()));
+        let at = combat.attacker(sentry).unwrap_or_else(|| panic!("gone"));
+        assert!(at.blocked());
+        assert_eq!(at.blockers(), [bear3]);
+        assert_eq!(combat.blocking(bear3), Some(sentry));
+        let _ = wall3;
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }
