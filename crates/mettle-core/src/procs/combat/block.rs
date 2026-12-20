@@ -49,11 +49,15 @@ impl Game {
     /// defending player has chosen, declares the blocks.
     pub(crate) fn block_step(&mut self, mut t: BlockTask) {
         while let Some(&d) = t.defenders.get(t.defender) {
-            if !self.in_game(d) && t.started {
-                // CR 800.4a: the player deciding left the game, so there is
-                // no one to decide: the declaration ends, as in the old
-                // engine, and nothing is declared.
-                return;
+            if !self.in_game(d) {
+                // Deviation from the old engine (decided R5, KD-6 in Task 8):
+                // a defending player who left the game, deciding or not yet
+                // turned to, declares no more (CR 800.4a), and the others
+                // still declare theirs (CR 509.1a). The old engine drops the
+                // whole declaration when the one deciding leaves.
+                t.defender += 1;
+                t.started = false;
+                continue;
             }
             if !t.started {
                 // CR 509.1a: the untapped creatures the defending player
@@ -127,39 +131,35 @@ impl Game {
         self.declare_blocks(&t.chosen);
     }
 
-    /// CR 509.1: the blocks are declared, in the order chosen. A creature
-    /// or an attacker that left the game since it was chosen (a player
-    /// conceded, CR 800.4a) was declared and is then removed from combat
-    /// (CR 506.4, CR 509.1g, CR 509.1h).
+    /// CR 509.1: the blocks are declared, in the order chosen. A block
+    /// whose creature or attacker left the game since it was chosen (a
+    /// player conceded, CR 800.4a) was never declared: no event, no record
+    /// (CR 509.1a, CR 506.4). Deviation from the old engine, which keeps
+    /// such a pair (decided R5, KD-6 in Task 8). An attacker is blocked
+    /// only if a block of it is recorded (CR 509.1h).
     fn declare_blocks(&mut self, chosen: &[(ObjectId, ObjectId)]) {
-        // CR 802.4b: each defending player's blocks are judged apart. Only
-        // a declaration whose creatures all remain can be judged.
-        #[cfg(debug_assertions)]
-        {
-            let all_here = chosen.iter().all(|&(b, a)| {
-                self.state().zone_of(b) == Some(ZoneId::Battlefield)
-                    && self.state().zone_of(a) == Some(ZoneId::Battlefield)
-            });
-            if all_here {
-                for d in self.state().seats() {
-                    let theirs: Vec<(ObjectId, ObjectId)> = chosen
-                        .iter()
-                        .copied()
-                        .filter(|(b, _)| {
-                            self.state().object(*b).is_some_and(|o| o.controller() == d)
-                        })
-                        .collect();
-                    assert!(
-                        self.block_refusals(d, &theirs).is_empty(),
-                        "the declared blockers are illegal: {theirs:?}"
-                    );
-                }
-            }
-        }
-        for &(blocker, attacker) in chosen {
+        let here = |g: &Game, id| g.state().zone_of(id) == Some(ZoneId::Battlefield);
+        let blocks: Vec<(ObjectId, ObjectId)> = chosen
+            .iter()
+            .copied()
+            .filter(|&(b, a)| here(self, b) && here(self, a))
+            .collect();
+        // CR 802.4b: each defending player's blocks are judged apart.
+        debug_assert!(
+            self.state().seats().all(|d| {
+                let theirs: Vec<(ObjectId, ObjectId)> = blocks
+                    .iter()
+                    .copied()
+                    .filter(|(b, _)| self.state().object(*b).is_some_and(|o| o.controller() == d))
+                    .collect();
+                self.block_refusals(d, &theirs).is_empty()
+            }),
+            "the declared blockers are illegal: {blocks:?}"
+        );
+        for &(blocker, attacker) in &blocks {
             self.log(Event::BlockerDeclared { blocker, attacker });
         }
-        for &(blocker, attacker) in chosen {
+        for &(blocker, attacker) in &blocks {
             self.state_mut().declare_blocker(blocker, attacker);
         }
     }
@@ -488,63 +488,128 @@ mod tests {
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
-    #[test] // CR 800.4a: the deciding defender concedes
-    fn a_defender_who_concedes_ends_the_declaration() {
-        let mut g = game(3);
-        let raider = attacker(&mut g, "Test Raider");
-        attacker(&mut g, "Test Sentry");
-        defender(&mut g, "Test Bear", P2);
-        defender(&mut g, "Test Ogre", P2);
-        defender(&mut g, "Test Wall", P3);
-        to_blocks(
-            &mut g,
-            &["Test Raider attacks P2", "Test Sentry attacks P3"],
-        );
-        choose(&mut g, "Test Bear blocks Test Raider (P1)");
-        assert_eq!(g.pending().map(|d| d.player), Some(P2));
-        let from = g.events().len();
-        assert!(g.concede(P2));
-        // No block is declared, and P3 is not asked: the next is priority.
-        assert_eq!(declared(&g, from), []);
-        assert_eq!(
-            g.pending().map(|d| (d.player, d.kind.tag())),
-            Some((P1, "Priority"))
-        );
-        assert_eq!(g.state().turn().step(), Step::DeclareBlockers);
-        let combat = g.state().combat().unwrap_or_else(|| panic!("no combat"));
-        assert!(combat.attackers().iter().all(|a| !a.blocked()));
-        assert!(combat.attacker(raider).is_some());
-        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
-    }
-
-    #[test] // CR 509.1h, CR 509.1g, CR 800.4a: another defender concedes
-    fn a_block_by_a_player_who_then_leaves_is_declared_and_removed() {
+    /// P1 attacks P2 (Raider) and P3 (Sentry); P2 has a Bear and an Ogre,
+    /// P3 a Wall and a Bear.
+    fn pod() -> (Game, ObjectId, ObjectId, [ObjectId; 4]) {
         let mut g = game(3);
         let raider = attacker(&mut g, "Test Raider");
         let sentry = attacker(&mut g, "Test Sentry");
-        let bear = defender(&mut g, "Test Bear", P2);
-        let ogre = defender(&mut g, "Test Ogre", P3);
+        let bear2 = defender(&mut g, "Test Bear", P2);
+        let ogre2 = defender(&mut g, "Test Ogre", P2);
+        let wall3 = defender(&mut g, "Test Wall", P3);
+        let bear3 = defender(&mut g, "Test Bear", P3);
         to_blocks(
             &mut g,
             &["Test Raider attacks P2", "Test Sentry attacks P3"],
         );
+        (g, raider, sentry, [bear2, ogre2, wall3, bear3])
+    }
+
+    fn pending_is(g: &Game) -> Option<(PlayerId, &'static str)> {
+        g.pending().map(|d| (d.player, d.kind.tag()))
+    }
+
+    #[test] // CR 800.4a, CR 509.1a: the deciding defender concedes
+    fn a_defender_who_concedes_declares_nothing_and_the_others_still_do() {
+        let (mut g, raider, sentry, [bear2, _, wall3, _]) = pod();
         choose(&mut g, "Test Bear blocks Test Raider (P1)");
-        assert_eq!(g.pending().map(|d| d.player), Some(P3));
+        assert_eq!(pending_is(&g), Some((P2, "DeclareBlocker")));
         let from = g.events().len();
         assert!(g.concede(P2));
-        assert_eq!(g.pending().map(|d| d.player), Some(P3));
+        // P3 is asked about their creatures, in battlefield order.
+        assert_eq!(pending_is(&g), Some((P3, "DeclareBlocker")));
+        assert_eq!(
+            g.option_labels(),
+            [
+                "Test Wall doesn't block",
+                "Test Wall blocks Test Sentry (P1)"
+            ]
+        );
         g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
-        choose(&mut g, "Test Ogre blocks Test Sentry (P1)");
-        // P2's block was declared, then its creature left (CR 506.4); the
-        // attacker is blocked all the same (CR 509.1h).
-        assert_eq!(declared(&g, from), [(bear, raider), (ogre, sentry)]);
+        choose(&mut g, "Test Wall blocks Test Sentry (P1)");
+        choose(&mut g, "Test Bear doesn't block");
+        // P2's Bear block was never declared: no event, no record.
+        assert_eq!(declared(&g, from), [(wall3, sentry)]);
         let combat = g.state().combat().unwrap_or_else(|| panic!("no combat"));
-        let at = combat.attacker(raider).unwrap_or_else(|| panic!("gone"));
-        assert!(at.blocked() && at.blockers().is_empty());
-        assert_eq!(combat.blocking(bear), None);
-        let at = combat.attacker(sentry).unwrap_or_else(|| panic!("gone"));
-        assert!(at.blocked());
-        assert_eq!(at.blockers(), [ogre]);
+        assert!(combat.attacker(raider).is_some_and(|a| !a.blocked()));
+        assert!(
+            combat
+                .attacker(sentry)
+                .is_some_and(crate::state::Attacker::blocked)
+        );
+        assert_eq!(combat.blocking(bear2), None);
+        assert_eq!(pending_is(&g), Some((P1, "Priority")));
+        assert_eq!(g.state().turn().step(), Step::DeclareBlockers);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 800.4a, CR 509.1a: a defender yet to decide concedes
+    fn a_defender_who_concedes_before_their_turn_is_not_asked() {
+        let (mut g, raider, _, [bear2, ..]) = pod();
+        choose(&mut g, "Test Bear blocks Test Raider (P1)");
+        assert_eq!(g.option_labels()[0], "Test Ogre doesn't block");
+        let from = g.events().len();
+        assert!(g.concede(P3));
+        // P2 goes on with the Ogre.
+        assert_eq!(pending_is(&g), Some((P2, "DeclareBlocker")));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        choose(&mut g, "Test Ogre doesn't block");
+        // Nothing is asked of P3; P2's block is declared.
+        assert_eq!(declared(&g, from), [(bear2, raider)]);
+        let combat = g.state().combat().unwrap_or_else(|| panic!("no combat"));
+        assert_eq!(combat.blocking(bear2), Some(raider));
+        assert!(
+            combat
+                .attacker(raider)
+                .is_some_and(crate::state::Attacker::blocked)
+        );
+        assert_eq!(pending_is(&g), Some((P1, "Priority")));
+        assert_eq!(g.state().turn().step(), Step::DeclareBlockers);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 800.4a, CR 506.4: the attacking player concedes
+    fn blocks_of_a_conceding_attackers_creatures_are_not_declared() {
+        let (mut g, ..) = pod();
+        choose(&mut g, "Test Bear blocks Test Raider (P1)");
+        let from = g.events().len();
+        assert!(g.concede(P1));
+        // Their attackers are gone: nothing is blocked, and nothing logged.
+        while asks_blocker(&g) {
+            g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert_eq!(declared(&g, from), []);
+        let combat = g.state().combat().unwrap_or_else(|| panic!("no combat"));
+        assert!(combat.attackers().is_empty());
+        assert_eq!(g.state().turn().step(), Step::DeclareBlockers);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 509.1a, CR 800.4a: a block whose creature left is not declared
+    fn a_block_by_a_player_who_then_leaves_is_not_declared() {
+        let (mut g, raider, sentry, [bear2, ..]) = pod();
+        choose(&mut g, "Test Bear blocks Test Raider (P1)");
+        choose(&mut g, "Test Ogre doesn't block");
+        assert_eq!(pending_is(&g), Some((P3, "DeclareBlocker")));
+        let from = g.events().len();
+        assert!(g.concede(P2));
+        assert_eq!(pending_is(&g), Some((P3, "DeclareBlocker")));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        choose(&mut g, "Test Wall doesn't block");
+        choose(&mut g, "Test Bear blocks Test Sentry (P1)");
+        let bear3 = g
+            .state()
+            .combat()
+            .and_then(|c| c.attacker(sentry))
+            .map(|a| a.blockers().to_vec());
+        assert_eq!(bear3.map(|b| b.len()), Some(1));
+        let ds = declared(&g, from);
+        assert_eq!(ds.len(), 1);
+        assert_eq!(ds[0].1, sentry);
+        let combat = g.state().combat().unwrap_or_else(|| panic!("no combat"));
+        assert_eq!(combat.blocking(bear2), None);
+        assert!(combat.attacker(raider).is_some_and(|a| !a.blocked()));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

@@ -63,20 +63,16 @@ impl Combat {
         self.declared = true;
     }
 
-    /// CR 509.1: `blocker` is declared as a blocker of `attacker`. An
-    /// attacker with a blocker declared becomes blocked (CR 509.1h). A
-    /// blocker that has left the game since (`present` is false) is not a
-    /// blocking creature (CR 509.1g, CR 506.4), but its attacker is blocked
-    /// all the same; an attacker that has left is not blocked at all.
-    pub(crate) fn block(&mut self, blocker: ObjectId, attacker: ObjectId, present: bool) {
+    /// CR 509.1: `blocker` is declared as a blocker of `attacker`, which
+    /// becomes blocked (CR 509.1h). Nothing happens if `attacker` is not
+    /// attacking.
+    pub(crate) fn block(&mut self, blocker: ObjectId, attacker: ObjectId) {
         let Some(a) = self.attackers.iter_mut().find(|a| a.object == attacker) else {
             return;
         };
         a.blocked = true;
-        if present {
-            a.blockers.push(blocker);
-            self.blocks.push((blocker, attacker));
-        }
+        a.blockers.push(blocker);
+        self.blocks.push((blocker, attacker));
     }
 
     /// CR 506.4: a permanent that leaves the battlefield is removed from
