@@ -168,7 +168,7 @@ impl Game {
                 .attackers()
                 .iter()
                 .flat_map(|a| std::iter::once(a.object()).chain(a.blockers().iter().copied()));
-            for id in named {
+            for id in named.chain(combat.blocking_creatures().iter().copied()) {
                 if state.zone_of(id) != Some(ZoneId::Battlefield) {
                     return Err(format!("{id} is in combat and not on the battlefield"));
                 }

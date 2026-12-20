@@ -13,6 +13,10 @@ pub struct Combat {
     attackers: Vec<Attacker>,
     /// `(blocker, attacker)` pairs (CR 509.1).
     blocks: Vec<(ObjectId, ObjectId)>,
+    /// CR 509.1g: the blocking creatures, in the order their blocks were
+    /// recorded. A creature stays one until it leaves combat or the combat
+    /// ends, whether or not the attacker it blocked is still there.
+    blocking_creatures: Vec<ObjectId>,
     /// CR 508.8: a creature was declared as an attacker this combat.
     declared: bool,
     /// CR 510.4: the combatants that assigned combat damage in the first
@@ -51,6 +55,22 @@ impl Combat {
             .iter()
             .find(|(blocker, _)| *blocker == id)
             .map(|(_, attacker)| *attacker)
+    }
+
+    /// The blocking creatures (CR 509.1g), in the order recorded: a blocker
+    /// stays one when its attacker leaves, though it then blocks no creature
+    /// (`blocking` is `None`, CR 510.1d).
+    pub(crate) fn blocking_creatures(&self) -> &[ObjectId] {
+        &self.blocking_creatures
+    }
+
+    /// Whether `id` is a blocking creature (CR 509.1g).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "named by R6 for the later tasks' views")
+    )]
+    pub(crate) fn is_blocking(&self, id: ObjectId) -> bool {
+        self.blocking_creatures.contains(&id)
     }
 
     /// Whether any creature was declared as an attacker this combat
@@ -105,12 +125,20 @@ impl Combat {
         if present {
             a.blockers.push(blocker);
             self.blocks.push((blocker, attacker));
+            if !self.blocking_creatures.contains(&blocker) {
+                self.blocking_creatures.push(blocker);
+            }
         }
     }
 
     /// CR 506.4: a permanent that leaves the battlefield is removed from
-    /// combat. An attacker it blocked stays blocked (CR 509.1h).
+    /// combat. An attacker it blocked stays blocked (CR 509.1h). When an
+    /// attacker leaves, its pairs go but its blockers stay blocking
+    /// creatures (CR 509.1g, CR 510.4: they can still add the first strike
+    /// damage step). The old engine drops them with the attacker (KD-7,
+    /// recorded in Task 8).
     pub(crate) fn remove(&mut self, id: ObjectId) {
+        self.blocking_creatures.retain(|b| *b != id);
         self.attackers.retain(|a| a.object != id);
         for a in &mut self.attackers {
             a.blockers.retain(|b| *b != id);

@@ -495,7 +495,9 @@ mod tests {
         let at = combat.attacker(raider).unwrap_or_else(|| panic!("gone"));
         assert!(at.blocked());
         assert_eq!(at.blockers(), []);
-        // Kept as the old engine has it: the pair goes (Q55, CR 509.1g).
+        // CR 506.4: the leaving blocker's pair goes. When an attacker leaves
+        // instead, its blockers stay blocking creatures (CR 509.1g; kiln
+        // drops them, KD-7 in Task 8; tested in damage.rs).
         assert_eq!(combat.blocking(bear), None);
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }

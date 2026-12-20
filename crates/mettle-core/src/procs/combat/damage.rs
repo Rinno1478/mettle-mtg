@@ -28,14 +28,15 @@ impl Game {
         self.state().zone_of(id) == Some(ZoneId::Battlefield)
     }
 
-    /// The attackers in the order declared, then the blockers of the
-    /// recorded block pairs (K4).
+    /// The attackers in the order declared, then the blocking creatures in
+    /// the order recorded (CR 509.1g, decided R6: also those whose attacker
+    /// has left; the old engine drops them, KD-7).
     fn combatants(&self) -> Vec<ObjectId> {
         let Some(c) = self.state().combat() else {
             return Vec::new();
         };
         let mut v: Vec<ObjectId> = c.attackers().iter().map(Attacker::object).collect();
-        v.extend(c.blocks().iter().map(|(blocker, _)| *blocker));
+        v.extend(c.blocking_creatures().iter().copied());
         v
     }
 
@@ -375,6 +376,10 @@ mod tests {
         to_step(&mut g, Step::CombatDamage);
         assert_eq!(dealt(&g), [(ogre, Target::Player(P2), 3)]);
         assert_eq!(life(&g, P2), before - 3);
+        // CR 510.4: no combatant strikes first, so there is no such step.
+        assert!(!g.events().contains(&Event::StepBegan {
+            step: Step::FirstStrikeDamage
+        }));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
@@ -636,6 +641,37 @@ mod tests {
         declare(&mut g, &["Test Ogre attacks P2"]);
         to_step(&mut g, Step::EndCombat);
         assert!(g.state().combat().is_some_and(|c| c.attackers().len() == 1));
+        to_step(&mut g, Step::PostcombatMain);
+        assert!(g.state().combat().is_none());
+    }
+
+    #[test] // CR 509.1g, CR 510.1d, CR 510.4, KD-7
+    fn a_first_strike_blocker_whose_attacker_left_still_adds_the_step() {
+        let mut g = game(2);
+        let bear = attacker(&mut g, "Test Bear");
+        put(&mut g, def_a("Test Mountain"), P1, ZoneId::Battlefield);
+        put(&mut g, def_a("Test Bolt"), P1, ZoneId::Hand(P1));
+        let knight = defender(&mut g, "Test Knight", P2);
+        declare(&mut g, &["Test Bear attacks P2"]);
+        block(&mut g, &["Test Knight blocks Test Bear (P1)"]);
+        assert_eq!(g.state().turn().step(), Step::DeclareBlockers);
+        // Bolt the Bear in the declare blockers step.
+        crate::testing::cast(&mut g, "Test Bolt", &["Target Test Bear (P1)"]);
+        crate::testing::pass_until_resolved(&mut g);
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)).len(), 2);
+        let combat = g.state().combat().unwrap_or_else(|| panic!("no combat"));
+        assert!(combat.attacker(bear).is_none());
+        assert_eq!(combat.blocking(knight), None);
+        assert!(combat.is_blocking(knight));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // The step comes, with its priority, and the Knight deals no damage.
+        to_step(&mut g, Step::FirstStrikeDamage);
+        assert!(dealt(&g).is_empty());
+        to_step(&mut g, Step::CombatDamage);
+        assert!(dealt(&g).is_empty());
+        // It is a blocking creature until combat ends.
+        to_step(&mut g, Step::EndCombat);
+        assert!(g.state().combat().is_some_and(|c| c.is_blocking(knight)));
         to_step(&mut g, Step::PostcombatMain);
         assert!(g.state().combat().is_none());
     }
