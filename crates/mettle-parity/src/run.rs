@@ -187,6 +187,11 @@ pub struct Divergence {
     /// none or its game could not be read.
     pub old_decision: Option<DecisionSnapshot>,
     pub new_decision: Option<DecisionSnapshot>,
+    /// The number of mettle-core's blocking creatures that block no creature
+    /// (`blocking(b)` is `None`, CR 509.1g, 510.1d) and that strike first
+    /// (first or double strike, CR 702.7b, 702.4b); 0 when there is no
+    /// mettle-core game or no combat. KD-7 reads it.
+    pub new_unpaired_first_strikers: u32,
 }
 
 /// One game's outcome. `seed`, `decks` and `inputs` replay it.
@@ -685,7 +690,7 @@ fn diverge(
                 old.and_then(DecisionSnapshot::of_old),
             )
         });
-    let (new_turn, new_step, new_summary, new_events, new_decision) =
+    let (new_turn, new_step, new_summary, new_events, new_decision, new_unpaired) =
         calling(owner, Owner::MettleCore, || {
             (
                 new.map(|g| g.state().turn().number()),
@@ -693,6 +698,7 @@ fn diverge(
                 new.map(PublicSummary::of_new),
                 new.map(|g| last_events(g.events())).unwrap_or_default(),
                 new.and_then(DecisionSnapshot::of_new),
+                new.map_or(0, unpaired_first_strikers),
             )
         });
     Divergence {
@@ -713,7 +719,22 @@ fn diverge(
         previous_summary: None,
         old_decision,
         new_decision,
+        new_unpaired_first_strikers: new_unpaired,
     }
+}
+
+/// mettle-core's blocking creatures that block no creature (CR 509.1g,
+/// 510.1d) and have first or double strike (CR 702.7b, 702.4b).
+fn unpaired_first_strikers(g: &mettle_core::Game) -> u32 {
+    let Some(combat) = g.state().combat() else {
+        return 0;
+    };
+    let n = combat
+        .blocking_creatures()
+        .iter()
+        .filter(|&&b| combat.blocking(b).is_none() && g.strikes_first(b))
+        .count();
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 fn last_events<E: Debug>(events: &[E]) -> Vec<String> {

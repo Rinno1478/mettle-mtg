@@ -19,7 +19,10 @@ impl Game {
             .map_or_else(Keywords::default, |c| c.keywords())
     }
 
-    fn strikes_first(&self, id: ObjectId) -> bool {
+    /// Whether `id` has first strike or double strike, the creatures that
+    /// make a combat have a first strike damage step (CR 702.7b, 702.4b).
+    /// Public for reading only.
+    pub fn strikes_first(&self, id: ObjectId) -> bool {
         let k = self.keywords_of(id);
         k.has(Keywords::FIRST_STRIKE) || k.has(Keywords::DOUBLE_STRIKE)
     }

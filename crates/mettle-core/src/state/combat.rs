@@ -59,8 +59,9 @@ impl Combat {
 
     /// The blocking creatures (CR 509.1g), in the order recorded: a blocker
     /// stays one when its attacker leaves, though it then blocks no creature
-    /// (`blocking` is `None`, CR 510.1d).
-    pub(crate) fn blocking_creatures(&self) -> &[ObjectId] {
+    /// (`blocking` is `None`, CR 510.1d). Public for reading only (the
+    /// lockstep comparison counts the ones that block no creature).
+    pub fn blocking_creatures(&self) -> &[ObjectId] {
         &self.blocking_creatures
     }
 

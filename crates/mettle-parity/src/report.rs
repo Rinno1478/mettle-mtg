@@ -312,6 +312,7 @@ mod tests {
                     previous_summary: None,
                     old_decision: None,
                     new_decision: None,
+                    new_unpaired_first_strikers: 0,
                 }),
             },
         };

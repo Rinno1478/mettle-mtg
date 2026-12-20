@@ -568,18 +568,28 @@ fn event_kind(event: &str) -> &str {
 /// rest of combat even when the attacker it blocks leaves (CR 509.1g), so a
 /// first or double strike blocker still makes the combat have a first strike
 /// combat damage step (CR 510.4). The old engine drops a block when its
-/// attacker leaves and goes on to the regular combat damage step. In the
-/// first strike step such a blocker deals no damage, as it blocks no
-/// creature (CR 510.1d), and no other creature has first or double strike
-/// (else the old engine would have that step too): nothing is dealt.
+/// attacker leaves and goes on to the regular combat damage step.
+///
 /// Recognised only as that: a state divergence where the old engine is in
-/// the combat damage step and mettle-core in the first strike damage step,
-/// the last input answered a priority in the declare blockers step,
-/// mettle-core's state is the state then apart from the step and the mana
-/// that empties as a step ends (CR 500.5), and the old engine's differs from
-/// that only as combat damage changes a state (`only_combat_damage`): the
-/// old engine has dealt the regular damage that mettle-core deals in its
-/// next step.
+/// the combat damage step and mettle-core in the first strike damage step;
+/// the last input answered a priority in the declare blockers step;
+/// mettle-core's state is the state then, apart from the step and the mana
+/// that empties as a step ends (CR 500.5); mettle-core has at least one
+/// blocking creature that blocks no creature and strikes first
+/// (`new_unpaired_first_strikers`); and the old engine is still in the same
+/// turn, with the same active player.
+///
+/// Why that is enough: the states were equal at that priority, and the old
+/// engine opened no first strike step, so no attacking creature and no
+/// blocking creature that still blocks one has first or double strike (CR
+/// 702.7b, 702.4b). A blocking creature that strikes first and blocks no
+/// creature is then the only reason for mettle-core's step (CR 510.4), and
+/// it deals no damage there (CR 510.1d), so nothing is dealt: mettle-core's
+/// state is unchanged. The old engine's state is not checked further:
+/// whatever it did in its combat damage step comes after the first
+/// divergence, and the old engine changes it as it can (a blocker whose
+/// attacker died blocks nothing, the permanents after a dead one move up),
+/// so constraining it rejected real cases.
 pub const KD_7: KnownDifference = KnownDifference {
     id: "KD-7",
     cr: "509.1g, 510.4",
@@ -607,68 +617,8 @@ fn kd_7(d: &Divergence) -> bool {
         && matches!(previous.detail, DecisionDetail::Priority { .. })
         && before.step == "DeclareBlockers"
         && same_but_step(&ended, new)
-        && only_combat_damage(&ended, old)
-}
-
-/// Whether `after` differs from `before`, apart from the step, only as a
-/// combat damage step changes a state (CR 510.2, 120.3): players' life
-/// (damage, and lifelink, CR 702.15b), damage marked on creatures, and
-/// creatures gone from the battlefield (CR 704.5g, 704.5h), each a card put
-/// into its owner's graveyard or a token, which ceases to exist (CR 704.5d).
-/// Nothing else: no player leaves, no permanent but a creature changes or
-/// goes, no ability triggers.
-fn only_combat_damage(before: &PublicSummary, after: &PublicSummary) -> bool {
-    if (before.turn, before.active, &before.exile, &before.stack)
-        != (after.turn, after.active, &after.exile, &after.stack)
-        || before.players.len() != after.players.len()
-    {
-        return false;
-    }
-    // The permanents in order, each the same but for a creature's damage,
-    // or a creature gone; the cards gone by owner.
-    let mut died: Vec<Vec<String>> = vec![Vec::new(); before.players.len()];
-    let mut rest = after.battlefield.iter().peekable();
-    for b in &before.battlefield {
-        let creature = b.power.is_some();
-        let same = rest.peek().is_some_and(|a| {
-            let mut a = (*a).clone();
-            let damaged = a.damage != b.damage;
-            a.damage = b.damage;
-            a == *b && (creature || !damaged)
-        });
-        if same {
-            rest.next();
-        } else if !creature {
-            return false;
-        } else if !b.token {
-            let Some(cards) = died.get_mut(usize::from(b.owner)) else {
-                return false;
-            };
-            cards.push(b.name.clone());
-        }
-    }
-    if rest.next().is_some() {
-        return false;
-    }
-    // Each player: only the life total, and the graveyard gaining the cards
-    // that died.
-    before
-        .players
-        .iter()
-        .zip(&after.players)
-        .zip(&mut died)
-        .all(|((b, a), died)| {
-            let Some(added) = a.graveyard.strip_prefix(b.graveyard.as_slice()) else {
-                return false;
-            };
-            let mut added = added.to_vec();
-            added.sort();
-            died.sort();
-            let mut a = a.clone();
-            a.life = b.life;
-            a.graveyard.clone_from(&b.graveyard);
-            a == *b && added == *died
-        })
+        && d.new_unpaired_first_strikers >= 1
+        && (old.turn, old.active) == (before.turn, before.active)
 }
 
 /// The id of the first known difference that explains `d`.

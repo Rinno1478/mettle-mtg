@@ -123,6 +123,7 @@ fn divergence(kind: DivergenceKind, old: PublicSummary, new: PublicSummary) -> D
         previous_summary: None,
         old_decision: None,
         new_decision: None,
+        new_unpaired_first_strikers: 0,
     }
 }
 
@@ -1894,7 +1895,9 @@ fn knight_left_blocking() -> PublicSummary {
 
 /// KD-7's shape: every player passed in the declare blockers step. The old
 /// engine went on to the combat damage step, mettle-core to the first
-/// strike damage step, where nothing was dealt; here no damage at all.
+/// strike damage step, where nothing was dealt; mettle-core's Knight is a
+/// blocking creature with first strike that blocks no creature (the
+/// diagnostic is 1).
 fn first_strike_step_kept() -> Divergence {
     let mut d = divergence(
         DivergenceKind::Summary,
@@ -1906,16 +1909,28 @@ fn first_strike_step_kept() -> Divergence {
     d.previous_summary = Some(knight_left_blocking());
     d.old_decision = Some(priority(61, 0));
     d.new_decision = Some(priority(61, 0));
+    d.new_unpaired_first_strikers = 1;
     d
 }
 
-/// KD-7 where the old engine's combat damage step dealt damage: P1's
-/// unblocked Test Ogre dealt 3 to P2, P2's Test Sentry blocked P1's Test
-/// Raider, dealing 2 and taking 2, and P2's Beast token blocked P1's Test
-/// Wurm, dealing 3 and taking 6. The Raider (a card) and the token died.
+/// KD-7 where the old engine's combat damage step dealt damage, as it can:
+/// P2's Test Sentry blocked P1's Test Raider, dealing 2 and taking 2, P1's
+/// unblocked Test Ogre dealt 3 to P2, and P2's Test Wall blocked P1's Test
+/// Wurm, dealing 1 and taking 6. The Raider died, so the old engine dropped
+/// its block: the Sentry blocks nothing, and the permanents after the
+/// Raider, the Wurm the Wall blocks among them, are one place lower.
 fn regular_damage_dealt() -> Divergence {
     let mut before = knight_left_blocking();
     before.battlefield.extend([
+        PermanentSummary {
+            attacking: Some(1),
+            tapped: true,
+            ..creature("Test Raider", 0, 2, 1)
+        },
+        PermanentSummary {
+            blocking: Some(obj("Test Raider", "Battlefield", 2)),
+            ..creature("Test Sentry", 1, 2, 3)
+        },
         PermanentSummary {
             attacking: Some(1),
             tapped: true,
@@ -1924,29 +1939,21 @@ fn regular_damage_dealt() -> Divergence {
         PermanentSummary {
             attacking: Some(1),
             tapped: true,
-            ..creature("Test Raider", 0, 2, 1)
-        },
-        PermanentSummary {
-            blocking: Some(obj("Test Raider", "Battlefield", 3)),
-            ..creature("Test Sentry", 1, 2, 3)
-        },
-        PermanentSummary {
-            attacking: Some(1),
-            tapped: true,
             ..creature("Test Wurm", 0, 6, 6)
         },
         PermanentSummary {
             blocking: Some(obj("Test Wurm", "Battlefield", 5)),
-            token: true,
-            ..creature("Beast Token", 1, 3, 3)
+            ..creature("Test Wall", 1, 1, 8)
         },
     ]);
     let mut old = at_step(before.clone(), "CombatDamage");
     old.players[1].life -= 3;
-    old.battlefield[4].damage = 2;
-    old.battlefield[5].damage = 3;
-    old.battlefield.remove(6);
-    old.battlefield.remove(3);
+    old.battlefield[3].damage = 2;
+    old.battlefield[3].blocking = None;
+    old.battlefield[5].damage = 1;
+    old.battlefield[6].damage = 6;
+    old.battlefield[6].blocking = Some(obj("Test Wurm", "Battlefield", 4));
+    old.battlefield.remove(2);
     old.players[0].graveyard.push("Test Raider".into());
     let mut d = first_strike_step_kept();
     d.old_summary = Some(old);
@@ -1965,11 +1972,29 @@ fn mana_emptied() -> Divergence {
     d
 }
 
-#[test] // CR 509.1g, 510.4, 500.5
+#[test] // CR 509.1g, 510.4, 510.1d, 500.5
 fn kd7_is_only_a_first_strike_step_where_nothing_was_dealt() {
     assert_eq!(explain(&first_strike_step_kept()), Some("KD-7"));
     assert_eq!(explain(&regular_damage_dealt()), Some("KD-7"));
     assert_eq!(explain(&mana_emptied()), Some("KD-7"));
+    for fixture in [first_strike_step_kept, regular_damage_dealt, mana_emptied] {
+        // No blocking creature of mettle-core's strikes first and blocks no
+        // creature: its first strike step has no reason (CR 510.4).
+        let mut spurious = fixture();
+        spurious.new_unpaired_first_strikers = 0;
+        assert_eq!(explain(&spurious), None, "{spurious:?}");
+        // The old engine is on another turn, or another player's.
+        let mut later = fixture();
+        if let Some(old) = &mut later.old_summary {
+            old.turn += 1;
+        }
+        assert_eq!(explain(&later), None, "{later:?}");
+        let mut other = fixture();
+        if let Some(old) = &mut other.old_summary {
+            old.active = 1;
+        }
+        assert_eq!(explain(&other), None, "{other:?}");
+    }
     // The mana stayed: not the end of the step.
     let mut kept = mana_emptied();
     if let Some(new) = &mut kept.new_summary {
@@ -1981,8 +2006,9 @@ fn kd7_is_only_a_first_strike_step_where_nothing_was_dealt() {
         change(&mut d);
         assert_eq!(explain(&d), None, "{d:?}");
     };
-    // Damage was dealt in the new first strike step: to a player, or to a
-    // creature.
+    // mettle-core's state differs from the one before in more than the
+    // step: damage dealt in its first strike step, to a player or a
+    // creature, or anything else.
     refused(&|d| {
         if let Some(new) = &mut d.new_summary {
             new.players[0].life = 18;
@@ -1993,58 +2019,16 @@ fn kd7_is_only_a_first_strike_step_where_nothing_was_dealt() {
             new.battlefield[1].damage = 2;
         }
     });
-    // The old engine's state changed in more than combat damage changes.
     refused(&|d| {
-        if let Some(old) = &mut d.old_summary {
-            old.players[1].hand.push("Test Bolt".into());
-        }
-    });
-    refused(&|d| {
-        if let Some(old) = &mut d.old_summary {
-            old.battlefield[1].tapped = true;
+        if let Some(new) = &mut d.new_summary {
+            new.battlefield[0].tapped = true;
         }
     });
     refused(&|d| {
-        if let Some(old) = &mut d.old_summary {
-            old.battlefield[0].damage = 1;
+        if let Some(new) = &mut d.new_summary {
+            new.players[1].hand.push("Test Bolt".into());
         }
     });
-    refused(&|d| {
-        if let Some(old) = &mut d.old_summary {
-            old.battlefield.remove(0);
-            old.players[0].graveyard.push("Test Mountain".into());
-        }
-    });
-    refused(&|d| {
-        if let Some(old) = &mut d.old_summary {
-            old.players[1].in_game = false;
-        }
-    });
-    refused(&|d| {
-        if let Some(old) = &mut d.old_summary {
-            old.stack.push(spell("Test Bolt", 1));
-        }
-    });
-    let refused_dealt = |change: &dyn Fn(&mut PublicSummary)| {
-        let mut d = regular_damage_dealt();
-        if let Some(old) = &mut d.old_summary {
-            change(old);
-        }
-        assert_eq!(explain(&d), None, "{d:?}");
-    };
-    // A creature gone without its card in its owner's graveyard, or a card
-    // there that did not die.
-    refused_dealt(&|old| {
-        old.players[0].graveyard.pop();
-    });
-    refused_dealt(&|old| old.players[1].graveyard.push("Test Raider".into()));
-    refused_dealt(&|old| old.players[1].graveyard.push("Test Bear".into()));
-    refused_dealt(&|old| {
-        old.players[0].graveyard.insert(0, "Test Raider".into());
-        old.players[0].graveyard.pop();
-    });
-    // A permanent appeared.
-    refused_dealt(&|old| old.battlefield.push(creature("Test Bear", 1, 2, 2)));
     // The last decision was in another step, or not a priority.
     refused(&|d| d.previous_summary = Some(at_step(knight_left_blocking(), "DeclareAttackers")));
     refused(&|d| d.previous_summary = Some(at_step(knight_left_blocking(), "FirstStrikeDamage")));
@@ -2418,6 +2402,7 @@ fn kd5_covers_attackers_removed_before_blocks() {
     let step = |s: &Option<PublicSummary>| s.as_ref().map(|s| s.step.clone());
     assert_eq!(step(&d.old_summary).as_deref(), Some("EndCombat"));
     assert_eq!(step(&d.new_summary).as_deref(), Some("DeclareBlockers"));
+    assert_eq!(d.new_unpaired_first_strikers, 0);
     // This combat: the Raider was declared as an attacker, then Test Bolt
     // was cast at it.
     let combat = trace[..at]
@@ -2466,6 +2451,9 @@ fn kd7_covers_a_first_strike_blocker_whose_attacker_left() {
     let step = |s: &Option<PublicSummary>| s.as_ref().map(|s| s.step.clone());
     assert_eq!(step(&d.old_summary).as_deref(), Some("CombatDamage"));
     assert_eq!(step(&d.new_summary).as_deref(), Some("FirstStrikeDamage"));
+    // mettle-core's Knight is a blocking creature with first strike that
+    // blocks no creature (CR 509.1g, 510.1d).
+    assert!(d.new_unpaired_first_strikers >= 1, "{d:?}");
     // This combat: the Knight blocked the Bear, then Test Bolt was cast at
     // the Bear.
     let combat = trace[..at]
@@ -2515,6 +2503,9 @@ fn kd7_covers_a_first_strike_step_after_mana_was_made() {
     let step = |s: &Option<PublicSummary>| s.as_ref().map(|s| s.step.clone());
     assert_eq!(step(&d.old_summary).as_deref(), Some("CombatDamage"));
     assert_eq!(step(&d.new_summary).as_deref(), Some("FirstStrikeDamage"));
+    // The Duelist: a blocking creature with double strike that blocks no
+    // creature (CR 509.1g, 510.1d).
+    assert!(d.new_unpaired_first_strikers >= 1, "{d:?}");
     let before = d.previous_summary.unwrap_or_else(|| panic!("the state"));
     assert_eq!(before.step, "DeclareBlockers");
     assert!(
