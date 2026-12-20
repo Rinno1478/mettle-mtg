@@ -1262,3 +1262,10 @@ git commit -m "mettle dev parity: the E4a gate (89 synthetic cards, creatures an
 - 出口のゲート（Windows のリリースビルド、16 スレッド）。e4a：3,460 試合、4,744,343 判断、説明のつかないずれ 0、説明済み 47（KD-1 6、KD-5 38、KD-7 1、KD-8 2。KD-2、KD-3、KD-4、KD-6 は 0）、186.4 秒。e3b：5,168,439 判断、説明済み 8（KD-1）、240.3 秒。e3：8,164,813 判断、説明済み 12（KD-1 10、KD-2 1、KD-4 1）、438.5 秒。e2：13,573,681 判断、説明済み 15（KD-1）、1,022.3 秒。e1：16,730,467 判断、説明済み 8（KD-1）、1,210.3 秒。E3b、E3a、E2、E1 の判断の数と説明済みの数は E4a の前と同じで、説明のつかないずれはどれも 0。
 - 速さ（`p3-x100-land400-pass300-keep700-concede0-random`、`--threads 1`、ほかに何も動かさずに測った）：E4a の木で 112.5 秒と 111.2 秒。同じ機械で E3b の終わりの木（64ea875）を作って測ると 103.3 秒と 102.9 秒なので、遅くなったのは約 8.5%（Testing Strategy の 99.1 秒に対しては約 13%。この機械では E3b の終わりが 103 秒）。Task 8 が各要約に座席 0 の見え方（P/T とカウンター）を足した分。
 - Task 5〜8 では e1〜e3b のゲート全体を回さなかった（それらのプールには攻撃できるクリーチャーがなく、smoke は通っていた）。Windows の MSVC のビルドとテストも後回しにした。Task 9 で両方を回した。
+- 計画の Interfaces の項に書いていないが作ったインターフェース（理由つき）：
+  - `VisibleObject.token: bool`（Task 3）：座席の見え方がトークンかどうかを示す。照合の要約（決めたことの 15）と見え方の監査が読む。
+  - `GameObject::deathtouched()` を `pub` にした（Task 4）：mettle-parity と mettle-core の外のテストが、接死の印（CR 704.5h）を読み取り専用で確かめる。
+  - `target_ok`、`legal_targets`、`slot_ok`、`usable_modes` が `source: DefId` を取る（Task 1）：保護（CR 702.16）の判定を対象にも使うため。保護の判定は `protected_from` の 1 つだけ（二重の実装をしない）。
+  - `Combat::blocking_creatures()` と `Game::strikes_first()` を `pub` にした（Task 8、R6 と R8）：KD-7 の判定が使う、照合だけの診断（`Divergence.new_unpaired_first_strikers`）の元。どちらも読み取り専用。
+  - `KD_5`、`KD_6`、`KD_7`（Task 8）、`KD_8`（Task 9）を mettle-parity の known.rs で `pub` にした：mettle-parity のテストが判定を直接呼んで、近い形の負の例を固定する。
+- WSL の `cargo test --workspace`：696 件が通り、失敗 0、無視 4。Windows（MSVC）も同じ 696 件、失敗 0、無視 4。
