@@ -183,6 +183,11 @@ impl Game {
                     self.name_and_controller(a)
                 ),
             },
+            // K4: one point to a creature or to the player.
+            DecisionKind::AssignDamage { recipients, .. } => match recipients[i] {
+                Target::Object(id) => format!("1 damage to {}", self.name_and_controller(id)),
+                Target::Player(p) => format!("1 damage to {p}"),
+            },
         }
     }
 

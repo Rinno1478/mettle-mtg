@@ -148,10 +148,15 @@ impl Game {
                 let declaration = self.block_task();
                 self.push_task(Task::DeclareBlockers(declaration));
             }
+            Step::FirstStrikeDamage | Step::CombatDamage => {
+                // CR 510.1: the assignment comes first (K1), then priority
+                // (CR 510.3).
+                self.push_task(Task::Priority { checked: false });
+                let assignment = self.damage_task(step == Step::FirstStrikeDamage);
+                self.push_task(Task::CombatDamage(assignment));
+            }
             Step::Upkeep
             | Step::PrecombatMain
-            | Step::FirstStrikeDamage
-            | Step::CombatDamage
             | Step::EndCombat
             | Step::PostcombatMain
             | Step::End => self.push_task(Task::Priority { checked: false }),
@@ -177,6 +182,17 @@ impl Game {
                     self.state_mut()
                         .turn_mut()
                         .skip_steps(&[Step::DeclareBlockers, Step::CombatDamage]);
+                }
+            }
+            Step::DeclareBlockers => {
+                // CR 510.4: a first strike damage step comes before the
+                // combat damage step if a creature in combat has first
+                // strike or double strike as the declare blockers step ends
+                // (K1).
+                if self.any_first_striker() {
+                    self.state_mut()
+                        .turn_mut()
+                        .add_step_next(Step::FirstStrikeDamage);
                 }
             }
             // CR 511.3: the combat is over, with no event (K1).

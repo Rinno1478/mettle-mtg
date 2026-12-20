@@ -440,6 +440,8 @@ impl DecisionSnapshot {
             K::DeclareAttacker { .. } => DecisionDetail::Other,
             // The same: only the labels show it (task 8 compares it).
             K::DeclareBlocker { .. } => DecisionDetail::Other,
+            // The same (task 8 compares it).
+            K::AssignDamage { .. } => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
             id: d.id.0,

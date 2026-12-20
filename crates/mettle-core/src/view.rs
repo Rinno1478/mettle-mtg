@@ -471,6 +471,8 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
         DecisionKind::DeclareAttacker { creature, .. } => vec![*creature],
         // The blocker is the defending player's own permanent, in public view.
         DecisionKind::DeclareBlocker { creature, .. } => vec![*creature],
+        // The attacker and the blockers are in public view on the battlefield.
+        DecisionKind::AssignDamage { source, .. } => vec![*source],
         DecisionKind::Priority { actions } => actions
             .iter()
             .filter_map(|a| match *a {

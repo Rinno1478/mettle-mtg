@@ -13,7 +13,7 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::effect::EffectTask;
-use crate::state::{GameResult, PlayerState};
+use crate::state::{GameResult, PlayerState, Target};
 
 type Players = SmallVec<[PlayerId; 8]>;
 
@@ -82,6 +82,9 @@ pub(crate) enum Task {
     /// CR 509.1: each defending player declares their blockers, one
     /// creature at a time (K3).
     DeclareBlockers(BlockTask),
+    /// CR 510.1: the creatures assign their combat damage (one point at a
+    /// time when there is a choice), then all of it is dealt (CR 510.2).
+    CombatDamage(DamageTask),
     // The test-only variants come last, so the production variants number
     // the same in every build (the derived hash counts them).
     /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
@@ -140,6 +143,25 @@ pub(crate) struct BlockTask {
     pub(crate) chosen: Vec<(ObjectId, ObjectId)>,
     /// How many of `chosen` belong to defenders who finished.
     pub(crate) declared: usize,
+}
+
+/// One combat damage step's assignment (CR 510.1): the combatants that
+/// assign damage in it, which of the attackers among them is deciding, and
+/// what has been assigned so far. Nothing is dealt until all of it is
+/// assigned (CR 510.2), so asking again changes nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct DamageTask {
+    /// The attackers, then the blockers, that assign damage in this step
+    /// (CR 510.4), fixed when the step starts.
+    pub(crate) participants: Vec<ObjectId>,
+    /// The index among the participants still attacking of the creature
+    /// assigning.
+    pub(crate) idx: usize,
+    /// The points that creature has left to assign, once it has started.
+    pub(crate) remaining: Option<u32>,
+    /// What is assigned: source, recipient and amount, merged per source
+    /// and recipient in the order first assigned.
+    pub(crate) assignments: Vec<(ObjectId, Target, u32)>,
 }
 
 /// `caster` is casting `spell` (already on the stack, CR 601.2a); `stage` is
@@ -228,6 +250,7 @@ impl Game {
                 }
                 Task::DeclareAttackers(t) => self.attack_step(t),
                 Task::DeclareBlockers(t) => self.block_step(t),
+                Task::CombatDamage(t) => self.damage_step(t),
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
                 #[cfg(test)]
@@ -256,6 +279,7 @@ impl Game {
             Task::Effect(t) => self.effect_answer(t.clone(), &decision, option),
             Task::DeclareAttackers(t) => self.attack_answer(t.clone(), decision, option),
             Task::DeclareBlockers(t) => self.block_answer(t.clone(), decision, option),
+            Task::CombatDamage(t) => self.damage_answer(t.clone(), decision, option),
             #[cfg(test)]
             Task::TestBumpThenAsk | Task::TestLogThenAsk => {}
             Task::OpeningHands

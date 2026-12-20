@@ -141,6 +141,14 @@ impl GameState {
         }
     }
 
+    /// CR 510.4: the first strike damage step begins; `strikers` assign
+    /// combat damage in it.
+    pub(crate) fn begin_first_strike_step(&mut self, strikers: Vec<ObjectId>) {
+        if let Some(c) = &mut self.combat {
+            c.begin_first_strike_step(strikers);
+        }
+    }
+
     /// CR 701.15a: `by` goads `id`.
     #[cfg(test)]
     pub(crate) fn goad(&mut self, id: ObjectId, by: PlayerId) {

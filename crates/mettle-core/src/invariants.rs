@@ -531,6 +531,27 @@ mod tests {
         assert_eq!(g.pending().map(|d| d.kind.tag()), Some("DeclareBlocker"));
         g.check_rerun()
             .unwrap_or_else(|e| panic!("DeclareBlocker: {e}"));
+        // CR 510.1c: and the assignment of a trampler's damage.
+        let mut g = main_phase_in(e4a(), 2, vec![champion; 20]);
+        let rhino = put(&mut g, def_a("Test Rhino"), P1, ZoneId::Battlefield);
+        crate::testing::ready(&mut g, rhino);
+        put(&mut g, def_a("Test Bear"), PlayerId(1), ZoneId::Battlefield);
+        crate::testing::pass_until(&mut g, |g| {
+            g.pending()
+                .is_some_and(|d| d.kind.tag() == "DeclareAttacker")
+        });
+        g.apply_option(1).unwrap_or_else(|e| panic!("{e}"));
+        crate::testing::pass_until(&mut g, |g| {
+            g.pending()
+                .is_some_and(|d| d.kind.tag() == "DeclareBlocker")
+        });
+        g.apply_option(1).unwrap_or_else(|e| panic!("{e}"));
+        crate::testing::pass_until(&mut g, |g| {
+            g.pending().is_some_and(|d| d.kind.tag() == "AssignDamage")
+        });
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("AssignDamage"));
+        g.check_rerun()
+            .unwrap_or_else(|e| panic!("AssignDamage: {e}"));
     }
 
     #[test] // CR 506.4, CR 511.3

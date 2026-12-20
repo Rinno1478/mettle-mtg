@@ -180,13 +180,6 @@ impl TurnState {
 
     /// CR 500.9: an added step comes directly after the current one (the most
     /// recently added first).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by plan E4: effects that add steps (CR 500.9)"
-        )
-    )]
     pub(crate) fn add_step_next(&mut self, step: Step) {
         self.upcoming.insert(0, step);
     }

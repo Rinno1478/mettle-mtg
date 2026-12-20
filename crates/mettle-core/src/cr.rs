@@ -40,6 +40,8 @@ pub(crate) const LEGEND_RULE: CrRef = CrRef::from_parts(704, Some(5), Some('j'))
 pub(crate) const DECLARE_ATTACKER: CrRef = CrRef::from_parts(508, Some(1), Some('a'));
 /// CR 509.1a: declaring one blocker.
 pub(crate) const DECLARE_BLOCKER: CrRef = CrRef::from_parts(509, Some(1), Some('a'));
+/// CR 510.1c: assigning one point of a blocked creature's combat damage.
+pub(crate) const ASSIGN_DAMAGE: CrRef = CrRef::from_parts(510, Some(1), Some('c'));
 /// CR 701.22a: choosing a card to put on the bottom while scrying.
 pub(crate) const SCRY_BOTTOM: CrRef = CrRef::from_parts(701, Some(22), Some('a'));
 
@@ -70,6 +72,7 @@ mod tests {
             (LEGEND_RULE, "704.5j"),
             (DECLARE_ATTACKER, "508.1a"),
             (DECLARE_BLOCKER, "509.1a"),
+            (ASSIGN_DAMAGE, "510.1c"),
         ] {
             assert_eq!(text.parse::<CrRef>().ok(), Some(c));
             assert_eq!(c.to_string(), text);

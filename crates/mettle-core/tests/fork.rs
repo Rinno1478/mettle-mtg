@@ -263,6 +263,10 @@ fn maybe() -> CardInput {
 // (CR 701.15a, the players goading it): the state hashes the combat part
 // (here always `None` or empty) and every object hashes its goad marks, so
 // every value here changed again.
+// Task 7 adds Combat.first_strikers and Combat.had_first_strike_step (CR 510.4,
+// the combatants that dealt first strike damage and whether the step took
+// place), hashed with the combat part; these games are never in combat, so
+// their values are as at Task 5.
 const PINNED_AT_MAY: u64 = 17_901_693_765_723_911_252;
 const PINNED_WITH_ACTIONS: u64 = 1_212_892_460_352_481_528;
 const PINNED_WITH_STACK: u64 = 514_934_491_871_629_772;

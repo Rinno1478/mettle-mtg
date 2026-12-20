@@ -216,6 +216,17 @@ pub enum DecisionKind {
         creature: ObjectId,
         attackers: Vec<Option<ObjectId>>,
     },
+    /// CR 510.1c: where the next point of `source`'s combat damage goes,
+    /// with `remaining` points left to assign. `recipients` are the
+    /// creatures blocking it, in the order they blocked, and, for an
+    /// attacker with trample that has assigned lethal damage to every
+    /// blocker, the player it attacks last (CR 702.19b). One point per
+    /// decision; there is no decline.
+    AssignDamage {
+        source: ObjectId,
+        remaining: u32,
+        recipients: Vec<Target>,
+    },
 }
 
 impl DecisionKind {
@@ -240,6 +251,7 @@ impl DecisionKind {
             DecisionKind::LegendRule { .. } => "LegendRule",
             DecisionKind::DeclareAttacker { .. } => "DeclareAttacker",
             DecisionKind::DeclareBlocker { .. } => "DeclareBlocker",
+            DecisionKind::AssignDamage { .. } => "AssignDamage",
         }
     }
 }
@@ -279,6 +291,7 @@ impl PendingDecision {
             DecisionKind::LegendRule { candidates } => candidates.len(),
             DecisionKind::DeclareAttacker { targets, .. } => targets.len(),
             DecisionKind::DeclareBlocker { attackers, .. } => attackers.len(),
+            DecisionKind::AssignDamage { recipients, .. } => recipients.len(),
         }
     }
 
@@ -303,7 +316,8 @@ impl PendingDecision {
             | DecisionKind::ManaStep { .. }
             | DecisionKind::ChooseName { .. }
             | DecisionKind::ChooseMana { .. }
-            | DecisionKind::LegendRule { .. } => false,
+            | DecisionKind::LegendRule { .. }
+            | DecisionKind::AssignDamage { .. } => false,
         }
     }
 }

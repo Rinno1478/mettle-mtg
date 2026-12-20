@@ -1,8 +1,9 @@
 //! Combat (CR 506 to 511): declaring attackers (`attack`) and blockers
-//! (`block`), and the rules that judge a declaration as a whole.
+//! (`block`), their combat damage (`damage`), and the rules that judge a declaration as a whole.
 
 mod attack;
 mod block;
+mod damage;
 
 use mettle_types::CardType;
 

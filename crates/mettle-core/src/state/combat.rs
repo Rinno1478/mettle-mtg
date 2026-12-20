@@ -15,6 +15,13 @@ pub struct Combat {
     blocks: Vec<(ObjectId, ObjectId)>,
     /// CR 508.8: a creature was declared as an attacker this combat.
     declared: bool,
+    /// CR 510.4: the combatants that assigned combat damage in the first
+    /// strike damage step (those with first strike or double strike as it
+    /// began).
+    first_strikers: Vec<ObjectId>,
+    /// CR 510.4: a first strike damage step took place this combat, so the
+    /// combat damage step is the second one.
+    had_first_strike_step: bool,
 }
 
 /// An attacking creature (CR 506.2).
@@ -50,6 +57,29 @@ impl Combat {
     /// (CR 508.8): not whether one still attacks.
     pub fn declared_attackers(&self) -> bool {
         self.declared
+    }
+
+    /// The `(blocker, attacker)` pairs, in the order declared (CR 509.1).
+    pub(crate) fn blocks(&self) -> &[(ObjectId, ObjectId)] {
+        &self.blocks
+    }
+
+    /// CR 510.4: the combatants that assigned damage in the first strike
+    /// damage step.
+    pub(crate) fn first_strikers(&self) -> &[ObjectId] {
+        &self.first_strikers
+    }
+
+    /// CR 510.4: whether a first strike damage step took place.
+    pub(crate) fn had_first_strike_step(&self) -> bool {
+        self.had_first_strike_step
+    }
+
+    /// CR 510.4: the first strike damage step begins; `strikers` are the
+    /// creatures that assign combat damage in it.
+    pub(crate) fn begin_first_strike_step(&mut self, strikers: Vec<ObjectId>) {
+        self.first_strikers = strikers;
+        self.had_first_strike_step = true;
     }
 
     /// CR 508.1: `object` is declared as an attacker of `defending`.
