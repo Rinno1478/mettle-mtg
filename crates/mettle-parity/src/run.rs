@@ -726,7 +726,11 @@ fn diverge(
                 new.map(|g| last_events(g.events())).unwrap_or_default(),
                 new.and_then(DecisionSnapshot::of_new),
                 new.map_or(0, unpaired_first_strikers),
-                new.is_some_and(|g| g.state().combat().is_some_and(|c| c.declared_attackers())),
+                new.is_some_and(|g| {
+                    g.state()
+                        .combat()
+                        .is_some_and(mettle_core::Combat::declared_attackers)
+                }),
             )
         });
     Divergence {
