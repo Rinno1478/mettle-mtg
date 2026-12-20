@@ -1,6 +1,7 @@
 //! Known differences: places where mettle-core follows the Comprehensive Rules
-//! and the old engine does not. Each one is listed with its rule; a divergence
-//! that matches none of them is a bug to fix.
+//! and the old engine does not or, for KD-8, a temporary gap that a named plan
+//! closes. Each one is listed with its rule; a divergence that matches none
+//! of them is a bug to fix.
 
 use crate::run::{Divergence, DivergenceKind, Input, Owner};
 use crate::snapshot::{DecisionDetail, DecisionSnapshot, ObjRef, PublicSummary};
@@ -386,8 +387,10 @@ fn pact_undone(old: &PublicSummary, new: &PublicSummary, asker: u8) -> Option<Pu
 /// only as that: a state divergence (the decisions are the same) where the
 /// old engine is in the end of combat step and mettle-core in the declare
 /// blockers step, the last input answered a priority in the declare
-/// attackers step, no permanent attacks in either state, and the states are
-/// the same apart from the step.
+/// attackers step, no permanent attacks in either state, mettle-core's combat
+/// has had an attacker declared (`new_declared_attackers`; without that
+/// CR 508.8 skips the step, so mettle-core being in it is a bug), and the
+/// states are the same apart from the step.
 pub const KD_5: KnownDifference = KnownDifference {
     id: "KD-5",
     cr: "508.8",
@@ -406,6 +409,7 @@ fn kd_5(d: &Divergence) -> bool {
     };
     let attacks = |s: &PublicSummary| s.battlefield.iter().any(|p| p.attacking.is_some());
     d.kind == DivergenceKind::Summary
+        && d.new_declared_attackers
         && old.step == "EndCombat"
         && new.step == "DeclareBlockers"
         && matches!(previous.detail, DecisionDetail::Priority { .. })
@@ -438,7 +442,8 @@ fn same_but_step(a: &PublicSummary, b: &PublicSummary) -> bool {
 ///   defender had finished before the attacker left, both engines declare
 ///   and log the block, but only the old engine keeps it in its state: the
 ///   attacker left combat with the game (CR 506.4), so in mettle-core the
-///   creature blocks nothing.
+///   creature blocks nothing, though it is still a blocking creature
+///   (CR 509.1g; see KD-7).
 ///
 /// Recognised only as that, after a concession at a `DeclareBlocker`, with
 /// both engines still in the declare blockers step (events compared by

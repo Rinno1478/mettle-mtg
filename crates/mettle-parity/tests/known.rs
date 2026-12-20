@@ -124,6 +124,7 @@ fn divergence(kind: DivergenceKind, old: PublicSummary, new: PublicSummary) -> D
         old_decision: None,
         new_decision: None,
         new_unpaired_first_strikers: 0,
+        new_declared_attackers: false,
     }
 }
 
@@ -1446,6 +1447,7 @@ fn attackers_removed() -> Divergence {
     d.previous_summary = Some(before);
     d.old_decision = Some(priority(41, 0));
     d.new_decision = Some(priority(41, 0));
+    d.new_declared_attackers = true;
     d
 }
 
@@ -1463,6 +1465,9 @@ fn kd5_does_not_cover_other_step_differences() {
             f(new);
         }
     };
+    // Nothing was declared as an attacker in mettle-core: CR 508.8 then
+    // skips the step, so mettle-core must not be in it (a regression, not KD-5).
+    refused(&|d| d.new_declared_attackers = false);
     // An attacking permanent is still there (on either side).
     refused(&|d| both(d, &|s| s.battlefield[2].attacking = Some(1)));
     refused(&|d| {

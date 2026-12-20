@@ -192,6 +192,10 @@ pub struct Divergence {
     /// (first or double strike, CR 702.7b, 702.4b); 0 when there is no
     /// mettle-core game or no combat. KD-7 reads it.
     pub new_unpaired_first_strikers: u32,
+    /// Whether mettle-core's combat has had a creature declared as an
+    /// attacker (CR 508.8: not whether one still attacks); false when there
+    /// is no mettle-core game or no combat. KD-5 reads it.
+    pub new_declared_attackers: bool,
 }
 
 /// One game's outcome. `seed`, `decks` and `inputs` replay it.
@@ -713,7 +717,7 @@ fn diverge(
                 old.and_then(DecisionSnapshot::of_old),
             )
         });
-    let (new_turn, new_step, new_summary, new_events, new_decision, new_unpaired) =
+    let (new_turn, new_step, new_summary, new_events, new_decision, new_unpaired, new_declared) =
         calling(owner, Owner::MettleCore, || {
             (
                 new.map(|g| g.state().turn().number()),
@@ -722,6 +726,7 @@ fn diverge(
                 new.map(|g| last_events(g.events())).unwrap_or_default(),
                 new.and_then(DecisionSnapshot::of_new),
                 new.map_or(0, unpaired_first_strikers),
+                new.is_some_and(|g| g.state().combat().is_some_and(|c| c.declared_attackers())),
             )
         });
     Divergence {
@@ -743,6 +748,7 @@ fn diverge(
         old_decision,
         new_decision,
         new_unpaired_first_strikers: new_unpaired,
+        new_declared_attackers: new_declared,
     }
 }
 

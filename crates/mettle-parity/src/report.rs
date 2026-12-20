@@ -315,6 +315,7 @@ mod tests {
                     old_decision: None,
                     new_decision: None,
                     new_unpaired_first_strikers: 0,
+                    new_declared_attackers: false,
                 }),
             },
         };
