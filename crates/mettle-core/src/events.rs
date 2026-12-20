@@ -81,8 +81,17 @@ pub enum Event {
         object: ObjectId,
         card: DefId,
     },
-    /// CR 120.3: `source` dealt `amount` damage to `target`.
+    /// CR 120.3: `source` dealt `amount` damage to `target`; `combat` is
+    /// combat damage (CR 510.2), as opposed to other damage (CR 120.1).
     Damage {
+        source: ObjectId,
+        target: Target,
+        amount: u32,
+        combat: bool,
+    },
+    /// CR 702.16e: `amount` damage `source` would have dealt to `target` was
+    /// prevented, as `target` has protection from `source`.
+    DamagePrevented {
         source: ObjectId,
         target: Target,
         amount: u32,

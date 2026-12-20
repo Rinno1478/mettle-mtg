@@ -914,7 +914,7 @@ mod tests {
         let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
         let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
         g.state_mut().add_damage(wall, 4);
-        g.sba();
+        g.sba(crate::engine::SbaTask::default());
         let events = g.events();
         let at = events
             .iter()

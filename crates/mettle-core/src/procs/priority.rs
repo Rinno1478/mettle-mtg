@@ -3,7 +3,7 @@
 
 use crate::cr;
 use crate::decision::{Action, DecisionKind, PendingDecision};
-use crate::engine::Task;
+use crate::engine::{SbaTask, Task};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::PlayerId;
@@ -129,7 +129,7 @@ impl Game {
             // CR 117.5, CR 704.3: state-based actions are performed before a
             // player would receive priority.
             self.push_task(Task::Priority { checked: true });
-            self.push_task(Task::Sba);
+            self.push_task(Task::Sba(SbaTask::default()));
             return;
         }
         let turn = self.state().turn();

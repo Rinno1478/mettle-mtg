@@ -415,7 +415,7 @@ mod tests {
         let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
         g.state_mut().add_damage(wall, 4);
         g.state_mut().player_mut(P2).add_life(-20);
-        g.sba();
+        g.sba(crate::engine::SbaTask::default());
         let at = |f: &dyn Fn(&Event) -> bool| g.events().iter().position(f);
         let died = at(
             &|e| matches!(e, Event::ZoneChange { old, to: ZoneId::Graveyard(_), .. } if *old == wall),

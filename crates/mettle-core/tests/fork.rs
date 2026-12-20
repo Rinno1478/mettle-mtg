@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 10_630_721_548_578_708_296);
+    assert_eq!(g.state_hash(), 9_155_410_254_481_796_552);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -255,14 +255,16 @@ fn maybe() -> CardInput {
 // Plan E4a: version 5 hashes GameObject.control_since and TurnState.last_turn
 // (task 1) and GameObject.counters (task 2). Task 3 (tokens) adds nothing to
 // the hashed bytes: a token is an ordinary object of the state, so these
-// games, which create none, keep their values.
-const PINNED_AT_MAY: u64 = 18_077_197_339_092_713_188;
-const PINNED_WITH_ACTIONS: u64 = 5_571_486_454_761_442_170;
-const PINNED_WITH_STACK: u64 = 5_515_500_457_091_716_904;
-const PINNED_MID_PAYMENT: u64 = 4_956_545_897_055_112_539;
-const PINNED_AFTER_CONCESSION: u64 = 12_357_488_684_770_122_777;
-const PINNED_AT_DISCARD: u64 = 908_014_983_555_026_778;
-const PINNED_WITH_MANA: u64 = 11_033_633_934_527_429_153;
+// games, which create none, keep their values. Task 4 adds
+// GameObject.deathtouched (CR 702.2b, the mark of a deathtouch source's
+// damage), which every object hashes, so every value here changed.
+const PINNED_AT_MAY: u64 = 9_470_359_888_768_072_020;
+const PINNED_WITH_ACTIONS: u64 = 8_926_405_903_882_227_192;
+const PINNED_WITH_STACK: u64 = 11_051_327_964_956_095_180;
+const PINNED_MID_PAYMENT: u64 = 7_499_926_159_182_152_589;
+const PINNED_AFTER_CONCESSION: u64 = 348_912_870_304_238_783;
+const PINNED_AT_DISCARD: u64 = 16_237_952_404_144_714_926;
+const PINNED_WITH_MANA: u64 = 15_671_082_746_080_823_203;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

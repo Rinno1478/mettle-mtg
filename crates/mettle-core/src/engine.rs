@@ -41,7 +41,7 @@ pub(crate) enum Task {
     /// CR 514.1: the cleanup step's discard to maximum hand size.
     Cleanup,
     /// CR 704.3: state-based actions are performed, then checked again.
-    Sba,
+    Sba(SbaTask),
     /// CR 500.5: the current step ends.
     EndStep,
     /// CR 117.5: `checked` means state-based actions were already performed
@@ -86,6 +86,17 @@ pub(crate) enum Task {
     /// records nothing.
     #[cfg(test)]
     TestLogThenAsk,
+}
+
+/// One check of state-based actions (CR 704.3): the legend-rule groups
+/// still to ask, then what the answers kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct SbaTask {
+    /// The groups still to ask (controller, same-name legendary permanents),
+    /// found when the check starts; `None` before.
+    pub(crate) groups: Option<Vec<(PlayerId, Vec<ObjectId>)>>,
+    /// The legendary permanents the answers keep.
+    pub(crate) kept: Vec<ObjectId>,
 }
 
 /// `caster` is casting `spell` (already on the stack, CR 601.2a); `stage` is
@@ -161,7 +172,7 @@ impl Game {
                 Task::BeginStep => self.begin_step(),
                 Task::EndStep => self.end_step(),
                 Task::Cleanup => self.cleanup(),
-                Task::Sba => self.sba(),
+                Task::Sba(t) => self.sba(t),
                 Task::Priority { checked } => self.priority(checked),
                 Task::Cast(t) => self.cast_step(t),
                 Task::ManualPay(t) => self.manual_pay_step(t),
@@ -194,6 +205,7 @@ impl Game {
             Task::MulliganBottom { player, remaining } => {
                 self.mulligan_bottom_answer(*player, *remaining, decision, option);
             }
+            Task::Sba(t) => self.sba_answer(t.clone(), decision, option),
             Task::Cast(t) => self.cast_answer(*t, decision, option),
             Task::ManualPay(t) => self.manual_pay_answer(*t, decision, option),
             Task::Effect(t) => self.effect_answer(t.clone(), &decision, option),
@@ -204,7 +216,6 @@ impl Game {
             | Task::BeginTurn
             | Task::BeginStep
             | Task::EndStep
-            | Task::Sba
             | Task::Resolve
             | Task::FinishSpell { .. }
             | Task::FinishAbility { .. }

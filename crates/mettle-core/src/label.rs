@@ -161,6 +161,11 @@ impl Game {
             },
             // H16: `Add {G}`, `Add {B}{B}{B}`.
             DecisionKind::ChooseMana { options, .. } => format!("Add {}", bag_text(&options[i])),
+            // Same-name permanents are told apart by position (1-based,
+            // battlefield order).
+            DecisionKind::LegendRule { candidates } => {
+                format!("Keep {} [{}]", self.name_of(candidates[i]), i + 1)
+            }
         }
     }
 

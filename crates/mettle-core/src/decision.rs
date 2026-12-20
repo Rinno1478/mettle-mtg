@@ -195,6 +195,10 @@ pub enum DecisionKind {
         symbol: mettle_types::ManaSymbol,
         options: Vec<SymbolPay>,
     },
+    /// CR 704.5j: the legendary permanent to keep among `candidates`, the
+    /// ones with one name a player controls, in battlefield order; the rest
+    /// go to their owners' graveyards.
+    LegendRule { candidates: Vec<ObjectId> },
 }
 
 impl DecisionKind {
@@ -216,6 +220,7 @@ impl DecisionKind {
             DecisionKind::ChooseCard { .. } => "ChooseCard",
             DecisionKind::ChooseName { .. } => "ChooseName",
             DecisionKind::ChooseMana { .. } => "ChooseMana",
+            DecisionKind::LegendRule { .. } => "LegendRule",
         }
     }
 }
@@ -252,6 +257,7 @@ impl PendingDecision {
             DecisionKind::ChooseCard { cards, .. } => cards.len(),
             DecisionKind::ChooseName { names, .. } => names.len(),
             DecisionKind::ChooseMana { options, .. } => options.len(),
+            DecisionKind::LegendRule { candidates } => candidates.len(),
         }
     }
 
@@ -273,7 +279,8 @@ impl PendingDecision {
             | DecisionKind::PayMana { .. }
             | DecisionKind::ManaStep { .. }
             | DecisionKind::ChooseName { .. }
-            | DecisionKind::ChooseMana { .. } => false,
+            | DecisionKind::ChooseMana { .. }
+            | DecisionKind::LegendRule { .. } => false,
         }
     }
 }

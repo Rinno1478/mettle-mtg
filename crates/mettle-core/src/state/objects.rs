@@ -31,6 +31,9 @@ pub struct GameObject {
     knowledge: Knowledge,
     damage: u32,
     control_since: u32,
+    /// CR 702.2b: it has been dealt damage by a source with deathtouch since
+    /// the last time state-based actions were checked (CR 704.5h).
+    deathtouched: bool,
     /// CR 122: the counters on it, one entry per kind in kind order, none
     /// with 0 (decided 6).
     counters: SmallVec<[(CounterKind, u32); 2]>,
@@ -62,6 +65,10 @@ impl GameObject {
     /// CR 120.3e: damage marked on it. Reset by a zone change (CR 400.7).
     pub fn damage(&self) -> u32 {
         self.damage
+    }
+    /// CR 702.2b: damaged by a deathtouch source since the last check.
+    pub fn deathtouched(&self) -> bool {
+        self.deathtouched
     }
     /// The number of the turn it came under its controller's control (CR 302.6).
     pub fn control_since(&self) -> u32 {
@@ -98,6 +105,7 @@ impl GameObject {
             knowledge,
             damage: 0,
             control_since,
+            deathtouched: false,
             counters: SmallVec::new(),
         }
     }
@@ -127,6 +135,11 @@ impl GameObject {
 
     pub(crate) fn add_damage(&mut self, amount: u32) {
         self.damage = self.damage.saturating_add(amount);
+    }
+
+    /// CR 702.2b: marks it as damaged by a deathtouch source.
+    pub(crate) fn set_deathtouched(&mut self, marked: bool) {
+        self.deathtouched = marked;
     }
 
     /// CR 122.1: puts `n` counters of kind `k` on it.

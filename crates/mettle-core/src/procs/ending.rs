@@ -124,7 +124,7 @@ mod tests {
         g.push_task(Task::BeginTurn);
         g.run();
         g.state_mut().player_mut(P2).add_life(-20);
-        g.sba();
+        g.sba(crate::engine::SbaTask::default());
         assert_eq!(
             g.state().player(P2).map(PlayerState::status),
             Some(PlayerStatus::Lost(LossReason::ZeroLife))
@@ -146,7 +146,7 @@ mod tests {
             ]
         );
         g.state_mut().player_mut(P3).add_life(-20);
-        g.sba();
+        g.sba(crate::engine::SbaTask::default());
         assert_eq!(
             g.result(),
             Some(&GameResult::Win {

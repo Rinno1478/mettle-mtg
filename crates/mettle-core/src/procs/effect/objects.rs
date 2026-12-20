@@ -22,7 +22,7 @@ impl Game {
     pub(super) fn damage_effect(&mut self, ctx: &EffectCtx, to: &Recipient, amount: &Qty) {
         let amount = self.amount(ctx, amount);
         for target in self.recipients(ctx, to) {
-            self.deal_damage(ctx.source, target, amount);
+            self.deal_damage(ctx.source, target, amount, false);
         }
     }
 

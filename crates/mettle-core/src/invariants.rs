@@ -472,6 +472,16 @@ mod tests {
         for tag in ["Mulligan", "BottomCard", "Priority", "Discard"] {
             assert!(seen.contains(tag), "{tag} not reached: {seen:?}");
         }
+        // CR 704.5j: the legend rule asks, and asking again changes nothing.
+        use crate::testing::{def_a, e4a, main_phase_in, put};
+        let champion = def_a("Test Champion");
+        let mut g = main_phase_in(e4a(), 2, vec![champion; 20]);
+        for _ in 0..2 {
+            put(&mut g, champion, P1, ZoneId::Battlefield);
+        }
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("LegendRule"));
+        g.check_rerun()
+            .unwrap_or_else(|e| panic!("LegendRule: {e}"));
     }
 
     #[test] // Q55: asking must not log events either

@@ -4,6 +4,7 @@
 
 use mettle_types::CardType;
 
+use crate::card::Keywords;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
@@ -11,15 +12,31 @@ use crate::procs::MoveRequest;
 use crate::state::{GameObject, Target, ZoneId};
 
 impl Game {
-    /// G6: `source` deals `amount` damage to `target`. A player in the game
-    /// loses that much life (CR 120.3a); a creature on the battlefield has it
-    /// marked on it (CR 120.3e). Nothing happens for 0 damage, a player who
-    /// left or an object that is no creature on the battlefield (damage to
-    /// planeswalkers and battles, CR 120.3c and CR 120.3h, comes with them).
-    pub(crate) fn deal_damage(&mut self, source: ObjectId, target: Target, amount: u32) {
+    /// K10: `source` deals `amount` damage to `target`; `combat` marks combat
+    /// damage (CR 510.2). A player in the game loses that much life (CR
+    /// 120.3a). A permanent with protection from the source has the damage
+    /// prevented (CR 702.16e, one judge with targeting, decided 19). A
+    /// creature on the battlefield has it marked on it (CR 120.3e), and a
+    /// source with deathtouch marks it too (CR 702.2b). Nothing happens for 0
+    /// damage, a player who left or an object that is no creature on the
+    /// battlefield (damage to planeswalkers and battles, CR 120.3c and CR
+    /// 120.3h, comes with them). Last, damage actually dealt by a source with
+    /// lifelink makes its controller gain that much life (CR 702.15b). The
+    /// source's keywords and controller are read as the damage is dealt,
+    /// from the source as it is now, as the old engine does.
+    pub(crate) fn deal_damage(
+        &mut self,
+        source: ObjectId,
+        target: Target,
+        amount: u32,
+        combat: bool,
+    ) {
         if amount == 0 {
             return;
         }
+        let keywords = self.chars(source).map(|c| c.keywords());
+        let has = |k: Keywords| keywords.is_some_and(|kw| kw.has(k));
+        let (deathtouch, lifelink) = (has(Keywords::DEATHTOUCH), has(Keywords::LIFELINK));
         match target {
             Target::Player(p) => {
                 if !self.in_game(p) {
@@ -29,10 +46,23 @@ impl Game {
                     source,
                     target,
                     amount,
+                    combat,
                 });
                 self.lose_life(p, amount);
             }
             Target::Object(id) => {
+                // CR 702.16e: protection reads the source's definition and
+                // controller; a source that is gone is read as no source.
+                if let Some(src) = self.state().object(source)
+                    && self.protected_from(id, src.card(), src.controller())
+                {
+                    self.log(Event::DamagePrevented {
+                        source,
+                        target,
+                        amount,
+                    });
+                    return;
+                }
                 let creature = self.state().zone_of(id) == Some(ZoneId::Battlefield)
                     && self
                         .chars(id)
@@ -41,12 +71,21 @@ impl Game {
                     return;
                 }
                 self.state_mut().add_damage(id, amount);
+                if deathtouch {
+                    self.state_mut().mark_deathtouch(id);
+                }
                 self.log(Event::Damage {
                     source,
                     target,
                     amount,
+                    combat,
                 });
             }
+        }
+        if lifelink
+            && let Some(controller) = self.state().object(source).map(GameObject::controller)
+        {
+            self.gain_life(controller, amount);
         }
     }
 
@@ -70,10 +109,15 @@ impl Game {
     }
 
     /// CR 701.8a: a permanent is destroyed: it moves from the battlefield to
-    /// its owner's graveyard. Nothing happens to an object that is not on
-    /// the battlefield.
+    /// its owner's graveyard. Nothing happens, and nothing is logged, to an
+    /// object that is not on the battlefield, or that is indestructible
+    /// (CR 702.12b).
     pub(crate) fn destroy(&mut self, id: ObjectId) {
-        if self.state().zone_of(id) != Some(ZoneId::Battlefield) {
+        if self.state().zone_of(id) != Some(ZoneId::Battlefield)
+            || self
+                .chars(id)
+                .is_some_and(|c| c.keywords().has(Keywords::INDESTRUCTIBLE))
+        {
             return;
         }
         let Some(owner) = self.state().object(id).map(GameObject::owner) else {
@@ -81,5 +125,204 @@ impl Game {
         };
         self.log(Event::Destroyed { object: id });
         self.move_object(MoveRequest::new(id, ZoneId::Graveyard(owner)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::counters::CounterKind;
+    use crate::events::Event;
+    use crate::game::Game;
+    use crate::ids::{ObjectId, PlayerId};
+    use crate::state::{GameObject, Target, ZoneId};
+    use crate::testing::{
+        MOUNTAIN, PLAINS, SWAMP, cast, def_a, e4a, main_phase_in, pass_until_resolved, put,
+        zone_names,
+    };
+
+    const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+
+    fn game() -> Game {
+        main_phase_in(e4a(), 2, vec![def_a("Test Beast Gift"); 20])
+    }
+
+    fn on_battlefield(g: &mut Game, name: &str, p: PlayerId) -> ObjectId {
+        put(g, def_a(name), p, ZoneId::Battlefield)
+    }
+
+    /// One check of state-based actions now (CR 117.5).
+    fn run_sba(g: &mut Game) {
+        g.ask_again();
+    }
+
+    fn deathtouched(g: &Game, id: ObjectId) -> bool {
+        g.state().object(id).is_some_and(GameObject::deathtouched)
+    }
+
+    #[test] // CR 702.12b, CR 701.8a
+    fn indestructible_survives_destroy_and_lethal_damage() {
+        let mut g = game();
+        let guardian = on_battlefield(&mut g, "Test Guardian", P2);
+        for land in [SWAMP, SWAMP, PLAINS, MOUNTAIN, MOUNTAIN, MOUNTAIN] {
+            put(&mut g, land, P1, ZoneId::Battlefield);
+        }
+        put(&mut g, def_a("Test Murder"), P1, ZoneId::Hand(P1));
+        put(&mut g, def_a("Test Blast"), P1, ZoneId::Hand(P1));
+        let from = g.events().len();
+        cast(&mut g, "Test Murder", &["Target Test Guardian (P2)"]);
+        pass_until_resolved(&mut g);
+        // Not destroyed, and no event says it was.
+        assert_eq!(g.state().zone_of(guardian), Some(ZoneId::Battlefield));
+        assert!(g.events()[from..].iter().all(|e| !matches!(
+            e,
+            Event::Destroyed { .. }
+                | Event::ZoneChange {
+                    from: ZoneId::Battlefield,
+                    ..
+                }
+        )));
+        // CR 704.5g: 5 damage is lethal to a 1/1, but it stays, damaged.
+        cast(&mut g, "Test Blast", &["Target Test Guardian (P2)"]);
+        pass_until_resolved(&mut g);
+        assert_eq!(g.state().zone_of(guardian), Some(ZoneId::Battlefield));
+        assert_eq!(g.state().object(guardian).map(GameObject::damage), Some(5));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 704.5f, CR 702.12b: toughness 0 puts even an indestructible creature away
+    fn indestructible_does_not_stop_zero_toughness() {
+        let mut g = game();
+        let guardian = on_battlefield(&mut g, "Test Guardian", P2);
+        g.put_counters(guardian, CounterKind::MINUS_ONE, 1);
+        run_sba(&mut g);
+        assert_ne!(g.state().zone_of(guardian), Some(ZoneId::Battlefield));
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P2)), ["Test Guardian"]);
+    }
+
+    #[test] // CR 702.2b, CR 704.5h
+    fn deathtouch_damage_destroys() {
+        let mut g = game();
+        let assassin = on_battlefield(&mut g, "Test Assassin", P1);
+        let wurm = on_battlefield(&mut g, "Test Wurm", P2);
+        let guardian = on_battlefield(&mut g, "Test Guardian", P2);
+        for target in [wurm, guardian] {
+            g.deal_damage(assassin, Target::Object(target), 1, false);
+            assert!(deathtouched(&g, target));
+        }
+        let from = g.events().len();
+        run_sba(&mut g);
+        // 1 damage on a 6/6 is not lethal, but the deathtouch is: destroyed.
+        assert_ne!(g.state().zone_of(wurm), Some(ZoneId::Battlefield));
+        assert!(
+            g.events()[from..]
+                .iter()
+                .any(|e| matches!(e, Event::Destroyed { object } if *object == wurm))
+        );
+        // CR 702.12b: the indestructible one lives, and its mark is gone.
+        assert_eq!(g.state().zone_of(guardian), Some(ZoneId::Battlefield));
+        assert!(!deathtouched(&g, guardian));
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P2)), ["Test Wurm"]);
+    }
+
+    #[test] // CR 702.2b: only damage that was dealt marks
+    fn a_source_without_deathtouch_leaves_no_mark() {
+        let mut g = game();
+        let bear = on_battlefield(&mut g, "Test Bear", P1);
+        let wurm = on_battlefield(&mut g, "Test Wurm", P2);
+        g.deal_damage(bear, Target::Object(wurm), 2, false);
+        assert!(!deathtouched(&g, wurm));
+        // Nor does 0 damage, or damage to a player, from a deathtouch source.
+        let assassin = on_battlefield(&mut g, "Test Assassin", P1);
+        g.deal_damage(assassin, Target::Object(wurm), 0, false);
+        g.deal_damage(assassin, Target::Player(P2), 1, false);
+        assert!(!deathtouched(&g, wurm));
+    }
+
+    #[test] // CR 702.15b
+    fn lifelink_gains_its_controller_life() {
+        let mut g = game();
+        let vampire = on_battlefield(&mut g, "Test Vampire", P1);
+        let life = |g: &Game, p| {
+            g.state()
+                .player(p)
+                .map_or(0, crate::state::PlayerState::life)
+        };
+        let (l1, l2) = (life(&g, P1), life(&g, P2));
+        let from = g.events().len();
+        g.deal_damage(vampire, Target::Player(P2), 2, false);
+        assert_eq!((life(&g, P1), life(&g, P2)), (l1 + 2, l2 - 2));
+        assert_eq!(
+            g.events()[from..],
+            [
+                Event::Damage {
+                    source: vampire,
+                    target: Target::Player(P2),
+                    amount: 2,
+                    combat: false
+                },
+                Event::LifeLost {
+                    player: P2,
+                    amount: 2
+                },
+                Event::LifeGained {
+                    player: P1,
+                    amount: 2
+                },
+            ]
+        );
+    }
+
+    #[test] // CR 702.15b: lifelink needs damage actually dealt
+    fn lifelink_gains_nothing_when_no_damage_is_dealt() {
+        let mut g = game();
+        let vampire = on_battlefield(&mut g, "Test Vampire", P1);
+        let life = g
+            .state()
+            .player(P1)
+            .map_or(0, crate::state::PlayerState::life);
+        let from = g.events().len();
+        // A permanent that is gone takes nothing, nor does 0 damage.
+        let gone = on_battlefield(&mut g, "Test Bear", P2);
+        g.remove_object(gone);
+        g.deal_damage(vampire, Target::Object(gone), 2, false);
+        g.deal_damage(vampire, Target::Player(P2), 0, false);
+        assert_eq!(g.events().len(), from);
+        assert_eq!(
+            g.state()
+                .player(P1)
+                .map_or(0, crate::state::PlayerState::life),
+            life
+        );
+    }
+
+    #[test] // CR 702.16e
+    fn protection_prevents_damage() {
+        let mut g = game();
+        let paladin = on_battlefield(&mut g, "Test Paladin", P1);
+        let ogre = on_battlefield(&mut g, "Test Ogre", P2);
+        let bear = on_battlefield(&mut g, "Test Bear", P2);
+        let from = g.events().len();
+        g.deal_damage(ogre, Target::Object(paladin), 3, false);
+        assert_eq!(
+            g.events()[from..],
+            [Event::DamagePrevented {
+                source: ogre,
+                target: Target::Object(paladin),
+                amount: 3
+            }]
+        );
+        assert_eq!(g.state().object(paladin).map(GameObject::damage), Some(0));
+        g.deal_damage(bear, Target::Object(paladin), 1, true);
+        assert_eq!(g.state().object(paladin).map(GameObject::damage), Some(1));
+        assert_eq!(
+            g.events().last(),
+            Some(&Event::Damage {
+                source: bear,
+                target: Target::Object(paladin),
+                amount: 1,
+                combat: true
+            })
+        );
     }
 }

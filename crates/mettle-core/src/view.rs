@@ -457,6 +457,7 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
         DecisionKind::BottomCard { cards, .. } | DecisionKind::Discard { cards, .. } => {
             cards.clone()
         }
+        DecisionKind::LegendRule { candidates } => candidates.clone(),
         DecisionKind::Priority { actions } => actions
             .iter()
             .filter_map(|a| match *a {

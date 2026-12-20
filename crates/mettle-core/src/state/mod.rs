@@ -185,6 +185,23 @@ impl GameState {
         }
     }
 
+    /// CR 702.2b, CR 704.5h: marks an object as damaged by a deathtouch source.
+    pub(crate) fn mark_deathtouch(&mut self, id: ObjectId) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.set_deathtouched(true);
+        }
+    }
+
+    /// CR 704.5h: every permanent's deathtouch mark is forgotten (each check
+    /// of state-based actions looks at the damage since the last one).
+    pub(crate) fn clear_deathtouch(&mut self) {
+        for &id in self.zones.list(ZoneId::Battlefield) {
+            if let Some(o) = self.objects.get_mut(id) {
+                o.set_deathtouched(false);
+            }
+        }
+    }
+
     /// CR 122.1: puts counters on an object.
     pub(crate) fn add_counters(&mut self, id: ObjectId, k: CounterKind, n: u32) {
         if let Some(o) = self.objects.get_mut(id) {
@@ -413,6 +430,8 @@ mod tests {
         changed(&s, "zones");
         s.add_damage(id, 2);
         changed(&s, "object damage");
+        s.mark_deathtouch(id);
+        changed(&s, "object deathtouch mark");
         s.stack
             .push(StackItem::new(id, P1, CastInfo::new(ZoneId::Hand(P1), 0)));
         changed(&s, "stack");

@@ -434,6 +434,8 @@ impl DecisionSnapshot {
                 symbol: symbol.to_string(),
                 options: options.iter().map(|p| format!("{p:?}")).collect(),
             },
+            // As the old side: only the labels show the candidates.
+            K::LegendRule { .. } => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
             id: d.id.0,
