@@ -1,6 +1,8 @@
 //! The cards for both engines. E2: the old engine's synthetic definitions,
 //! compiled once more by mettle-core. E3a: those, then made-up IR cards from
-//! the synthetic YAML, built by each engine from the same YAML.
+//! the synthetic YAML, built by each engine from the same YAML. E4a: the old
+//! test set's creatures join the cards taken from the old definitions, and
+//! each pool adds the tokens its cards create.
 
 use std::sync::Arc;
 
@@ -174,6 +176,62 @@ pub const E3B_CARDS: [&str; 59] = [
     "Test Split Second",
 ];
 
+/// The E4a cards after the E3b ones (plan E4a, decided 2): the 17 creatures
+/// of the old engine's `CardPool::test_set()` the E3b pool lacks, in its
+/// order (59 to 75), then 13 cards of `tests/fixtures/synthetic-ir-cards.yaml`
+/// in the file's order (76 to 88).
+const E4A_ADDED: [&str; 30] = [
+    "Test Bear",
+    "Test Ogre",
+    "Test Bird",
+    "Test Archer",
+    "Test Knight",
+    "Test Duelist",
+    "Test Assassin",
+    "Test Vampire",
+    "Test Rhino",
+    "Test Sentry",
+    "Test Raider",
+    "Test Brute",
+    "Test Wurm",
+    "Test Drake",
+    "Test Golem",
+    "Test Elf",
+    "Test Champion",
+    "Test Hexproof Bear",
+    "Test Shroud Bear",
+    "Test Flash Bear",
+    "Test Guardian",
+    "Test Prism Bird",
+    "Test Pinger",
+    "Test Treasure Maker",
+    "Test Clue Maker",
+    "Test Beast Gift",
+    "Test Growth Counter",
+    "Test Wither",
+    "Test Battery",
+    "Test Paladin",
+];
+
+/// Decided 2: new DefId i is E4A_CARDS[i] (E3B_CARDS, the 17 test-set creatures, the 13 synthetic cards).
+/// The token definitions the cards create follow them in each pool, so the
+/// old DefIds of the cards after the first token maker differ
+/// ([`CardSets::old_ids`]).
+pub const E4A_CARDS: [&str; 89] = {
+    let mut cards = [""; 89];
+    let mut i = 0;
+    while i < E3B_CARDS.len() {
+        cards[i] = E3B_CARDS[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < E4A_ADDED.len() {
+        cards[E3B_CARDS.len() + j] = E4A_ADDED[j];
+        j += 1;
+    }
+    cards
+};
+
 /// [`E3B_CARDS`] and Test Rod (DefId 59), the one card only a parity test
 /// uses ([`card_sets_e3b_with_rod`]).
 const E3B_CARDS_WITH_ROD: [&str; 60] = {
@@ -205,26 +263,70 @@ pub fn card_sets_e3b() -> Result<CardSets, String> {
 
 /// [`card_sets_e3b`] and Test Rod after its 59 cards (DefId 59), for the
 /// test of an activation with a target (KD-2). No suite uses it.
+#[doc(hidden)]
 pub fn card_sets_e3b_with_rod() -> Result<CardSets, String> {
     sets_of(&E3B_CARDS_WITH_ROD)
 }
 
-/// Both pools of `names`, whose first 13 are [`E2_CARDS`]; the old DefId i
-/// and the new one are of `names[i]`.
+/// Decided 2: the E3b sets, the 17 test-set creatures, then 13 synthetic cards.
+/// Built as [`card_sets_e3`] is (decided 3): a card of the old test set from
+/// its old definition, the others from the YAML. Each pool then has the
+/// tokens its cards create (Treasure, Clue and Beast Token): mettle-core's
+/// after the 89 cards, the old engine's each right after the first card
+/// that creates it (K8).
+pub fn card_sets_e4a() -> Result<CardSets, String> {
+    sets_of(&E4A_CARDS)
+}
+
+/// Both pools of `names`; new DefId i is `names[i]`, and its old DefId is
+/// `old_ids[i]`.
 fn sets_of(names: &[&str]) -> Result<CardSets, String> {
-    let e2 = kiln_engine::CardPool::test_set();
+    let (old, old_ids, inputs) = inputs_of(names)?;
+    let new = mettle_core::CardPool::from_inputs(&inputs).map_err(|e| e.to_string())?;
+    Ok(CardSets {
+        old: Arc::new(old),
+        new: Arc::new(new),
+        old_ids,
+    })
+}
+
+/// The old pool of `names`, the old DefId of each name, and mettle-core's
+/// input for each (decided 3). A name of the old test set (`CardPool::
+/// test_set()`) gives both engines that definition: the old one as it is,
+/// mettle-core's built from its characteristics and IR. Any other name is a
+/// made-up card of the YAML, which each engine builds by itself. The old
+/// pool adds the tokens a card creates right after it (K8), so an old DefId
+/// can be past its index.
+fn inputs_of(
+    names: &[&str],
+) -> Result<
+    (
+        kiln_engine::CardPool,
+        Vec<kiln_engine::DefId>,
+        Vec<CardInput>,
+    ),
+    String,
+> {
+    let test_set = kiln_engine::CardPool::test_set();
     let mut old = kiln_engine::CardPool::new();
     let mut old_ids = Vec::with_capacity(names.len());
     let mut inputs = Vec::with_capacity(names.len());
-    for name in E2_CARDS {
-        let def = e2.get(
-            e2.by_name(name)
-                .ok_or_else(|| format!("the old test set has no {name:?}"))?,
-        );
-        inputs.push(new_input(def)?);
-        old_ids.push(old.try_add(def.clone()).map_err(|e| e.to_string())?);
-    }
-    for card in synthetic_cards(&names[E2_CARDS.len()..])? {
+    let made_up: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| test_set.by_name(name).is_none())
+        .collect();
+    let mut made_up = synthetic_cards(&made_up)?.into_iter();
+    for name in names {
+        if let Some(id) = test_set.by_name(name) {
+            let def = test_set.get(id);
+            inputs.push(new_input(def)?);
+            old_ids.push(old.try_add(def.clone()).map_err(|e| e.to_string())?);
+            continue;
+        }
+        let card = made_up
+            .next()
+            .ok_or_else(|| format!("no made-up card named {name:?}"))?;
         let ch = kiln_engine::card::synthetic(
             &card.name,
             card.cost.as_deref(),
@@ -236,12 +338,7 @@ fn sets_of(names: &[&str]) -> Result<CardSets, String> {
         old_ids.push(old.try_add(def).map_err(|e| e.to_string())?);
         inputs.push(mettle_library::from_synthetic(&card));
     }
-    let new = mettle_core::CardPool::from_inputs(&inputs).map_err(|e| e.to_string())?;
-    Ok(CardSets {
-        old: Arc::new(old),
-        new: Arc::new(new),
-        old_ids,
-    })
+    Ok((old, old_ids, inputs))
 }
 
 /// The made-up cards named `names`, in that order: from the synthetic YAML
@@ -398,6 +495,194 @@ mod tests {
                 card.abilities,
                 "{}",
                 card.name
+            );
+        }
+    }
+
+    /// The old DefId of E4a card `i`: the old pool puts Treasure (83), Clue
+    /// (85) and Beast Token (87) right after the cards that create them.
+    fn e4a_old_id(i: usize) -> u32 {
+        let shift = match i {
+            0..=82 => 0,
+            83 => 1,
+            84 => 2,
+            _ => 3,
+        };
+        def_id(i + shift)
+    }
+
+    #[test] // decided 2, decided 3
+    fn e4a_sets_line_up_89_cards() {
+        let c = card_sets_e4a().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(&E4A_CARDS[..59], &E3B_CARDS[..]);
+        assert_eq!(
+            &E4A_CARDS[59..],
+            &[
+                "Test Bear",
+                "Test Ogre",
+                "Test Bird",
+                "Test Archer",
+                "Test Knight",
+                "Test Duelist",
+                "Test Assassin",
+                "Test Vampire",
+                "Test Rhino",
+                "Test Sentry",
+                "Test Raider",
+                "Test Brute",
+                "Test Wurm",
+                "Test Drake",
+                "Test Golem",
+                "Test Elf",
+                "Test Champion",
+                "Test Hexproof Bear",
+                "Test Shroud Bear",
+                "Test Flash Bear",
+                "Test Guardian",
+                "Test Prism Bird",
+                "Test Pinger",
+                "Test Treasure Maker",
+                "Test Clue Maker",
+                "Test Beast Gift",
+                "Test Growth Counter",
+                "Test Wither",
+                "Test Battery",
+                "Test Paladin",
+            ]
+        );
+        // 89 cards in each pool, then their three tokens; building the new
+        // pool lowered every card and token (`CardPool::from_inputs`).
+        assert_eq!((c.new.len(), c.old.len(), c.old_ids.len()), (92, 92, 89));
+        let new_cards = (0..92)
+            .filter(|i| !c.new.get(mettle_core::DefId(*i)).is_token())
+            .count();
+        let old_cards = (0..92)
+            .filter(|i| !c.old.get(kiln_engine::DefId(*i)).token)
+            .count();
+        assert_eq!((new_cards, old_cards), (89, 89));
+        for (i, name) in E4A_CARDS.iter().enumerate() {
+            let new = c.new.get(mettle_core::DefId(def_id(i)));
+            assert!(!new.is_token(), "{name}");
+            assert_eq!(c.new.card_name(mettle_core::DefId(def_id(i))), *name);
+            // The old DefIds move past each token definition (K8).
+            assert_eq!(c.old_ids[i], kiln_engine::DefId(e4a_old_id(i)), "{name}");
+            let old = c.old.get(c.old_ids[i]);
+            assert_eq!(&old.name, name);
+            assert!(!old.token, "{name}");
+            // The same lowered mana abilities and land-ness.
+            let old_mana: Vec<(Vec<[u8; 6]>, bool)> = old
+                .mana_abilities
+                .iter()
+                .map(|m| (m.bags.to_vec(), m.tap_only))
+                .collect();
+            let new_mana: Vec<(Vec<[u8; 6]>, bool)> = new
+                .front()
+                .mana_abilities()
+                .iter()
+                .map(|m| (m.bags.to_vec(), m.tap_only))
+                .collect();
+            assert_eq!(old_mana, new_mana, "{name}");
+            assert_eq!(
+                old.type_line.has_type(CardType::Land),
+                new.front().is_land(),
+                "{name}"
+            );
+        }
+        for (old, token) in [(83, "Treasure"), (85, "Clue"), (87, "Beast Token")] {
+            let def = c.old.get(kiln_engine::DefId(old));
+            assert_eq!((def.name.as_str(), def.token), (token, true));
+        }
+        // What mettle-core is given is the old definition's characteristics
+        // and printed abilities, in order: the test set's 13 E2 cards and 17
+        // creatures by construction, the YAML's cards as each engine reads
+        // them.
+        let (old, old_ids, inputs) = inputs_of(&E4A_CARDS).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((old_ids.len(), inputs.len()), (89, 89));
+        for (i, input) in inputs.iter().enumerate() {
+            let def = old.get(old_ids[i]);
+            let [face] = input.faces.as_slice() else {
+                panic!("{}: one face", def.name)
+            };
+            assert_eq!(
+                (
+                    &face.name,
+                    &face.mana_cost,
+                    &face.type_line,
+                    face.colors,
+                    face.power,
+                    face.toughness,
+                    face.loyalty
+                ),
+                (
+                    &def.name,
+                    &def.mana_cost,
+                    &def.type_line,
+                    def.colors,
+                    def.power,
+                    def.toughness,
+                    def.loyalty
+                ),
+                "{}",
+                def.name
+            );
+            assert_eq!(
+                printed_abilities(def).unwrap_or_else(|e| panic!("{e}")),
+                face.abilities,
+                "{}",
+                def.name
+            );
+            assert_eq!(def.hidden_from, None, "{}", def.name);
+        }
+        // Test Pinger is in the YAML twice, alike: the first is taken.
+        let pinger = inputs
+            .iter()
+            .find(|i| i.faces[0].name == "Test Pinger")
+            .unwrap_or_else(|| panic!("no Test Pinger"));
+        let yaml = synthetic_cards(&["Test Pinger"]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(pinger.faces[0].abilities, yaml[0].abilities);
+    }
+
+    /// The three token definitions, matched by name (K8, decided 7): the
+    /// same name, type line, power and toughness, and abilities. mettle-core
+    /// shows a definition's characteristics only as it lowered them, so the
+    /// old definition is lowered beside it, in one pool (whose name and
+    /// subtype tables they then share), and the two faces are compared.
+    #[test] // CR 111.4, CR 111.10a, CR 111.10f, decided 7
+    fn e4a_token_defs_match_by_name() {
+        let c = card_sets_e4a().unwrap_or_else(|e| panic!("{e}"));
+        let mut new_tokens: Vec<&str> = (0..92)
+            .map(mettle_core::DefId)
+            .filter(|d| c.new.get(*d).is_token())
+            .map(|d| c.new.card_name(d))
+            .collect();
+        let old_tokens: Vec<&kiln_engine::CardDef> = (0..92)
+            .map(|i| c.old.get(kiln_engine::DefId(i)))
+            .filter(|d| d.token)
+            .collect();
+        let mut old_names: Vec<&str> = old_tokens.iter().map(|d| d.name.as_str()).collect();
+        new_tokens.sort_unstable();
+        old_names.sort_unstable();
+        assert_eq!(new_tokens, ["Beast Token", "Clue", "Treasure"]);
+        assert_eq!(old_names, new_tokens);
+        // The E4a inputs, then each old token definition as a card.
+        let (_, _, mut inputs) = inputs_of(&E4A_CARDS).unwrap_or_else(|e| panic!("{e}"));
+        for def in &old_tokens {
+            inputs.push(new_input(def).unwrap_or_else(|e| panic!("{e}")));
+        }
+        let both = mettle_core::CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(both.len(), 92 + 3);
+        for (j, def) in old_tokens.iter().enumerate() {
+            let as_card = mettle_core::DefId(def_id(89 + j));
+            assert_eq!(both.card_name(as_card), def.name);
+            let token = (92..95)
+                .map(mettle_core::DefId)
+                .find(|d| both.get(*d).is_token() && both.card_name(*d) == def.name)
+                .unwrap_or_else(|| panic!("no token {:?}", def.name));
+            assert_eq!(
+                both.get(token).faces(),
+                both.get(as_card).faces(),
+                "{}",
+                def.name
             );
         }
     }

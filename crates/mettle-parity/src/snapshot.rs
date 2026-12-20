@@ -111,6 +111,30 @@ pub enum DecisionDetail {
         symbol: String,
         options: Vec<String>,
     },
+    /// Whether `creature` attacks and whom (CR 508.1a): `None` (no attack),
+    /// then the seats it may attack. No planeswalker (plan E4a, decided 13).
+    DeclareAttacker {
+        creature: ObjRef,
+        targets: Vec<Option<u8>>,
+    },
+    /// Whether `creature` blocks and which attacker (CR 509.1a), by place;
+    /// `None` (no block) only when it is legal.
+    DeclareBlocker {
+        creature: ObjRef,
+        attackers: Vec<Option<ObjRef>>,
+    },
+    /// Where the next point of `source`'s combat damage goes (CR 510.1c),
+    /// `remaining` points left: blockers by place, or the attacked player.
+    AssignDamage {
+        source: ObjRef,
+        remaining: u32,
+        recipients: Vec<TargetRef>,
+    },
+    /// The legendary permanent to keep among `candidates`, by place
+    /// (CR 704.5j).
+    LegendRule {
+        candidates: Vec<ObjRef>,
+    },
     /// An old-engine kind mettle-core does not have (the tag says which).
     Other,
 }
@@ -289,6 +313,44 @@ impl DecisionSnapshot {
                 symbol: symbol.to_string(),
                 options: options.iter().map(|p| format!("{p:?}")).collect(),
             },
+            K::DeclareAttacker {
+                creature,
+                targets,
+                planeswalkers,
+            } => DecisionDetail::DeclareAttacker {
+                creature: old_ref(g, *creature),
+                targets: old_attack_targets(targets, planeswalkers),
+            },
+            K::DeclareBlocker {
+                creature,
+                attackers,
+            } => DecisionDetail::DeclareBlocker {
+                creature: old_ref(g, *creature),
+                attackers: attackers
+                    .iter()
+                    .map(|a| a.map(|id| old_ref(g, id)))
+                    .collect(),
+            },
+            K::AssignDamage {
+                source,
+                remaining,
+                recipients,
+            } => DecisionDetail::AssignDamage {
+                source: old_ref(g, *source),
+                remaining: *remaining,
+                recipients: recipients
+                    .iter()
+                    .map(|r| match *r {
+                        kiln_engine::DamageRecipient::Creature(id) => {
+                            TargetRef::Object(old_ref(g, id))
+                        }
+                        kiln_engine::DamageRecipient::Player(p) => TargetRef::Player(p.0),
+                    })
+                    .collect(),
+            },
+            K::LegendRule { candidates } => DecisionDetail::LegendRule {
+                candidates: refs(candidates),
+            },
             _ => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
@@ -434,14 +496,32 @@ impl DecisionSnapshot {
                 symbol: symbol.to_string(),
                 options: options.iter().map(|p| format!("{p:?}")).collect(),
             },
-            // As the old side: only the labels show the candidates.
-            K::LegendRule { .. } => DecisionDetail::Other,
-            // Only the labels show it, as on the old side (task 8 compares it).
-            K::DeclareAttacker { .. } => DecisionDetail::Other,
-            // The same: only the labels show it (task 8 compares it).
-            K::DeclareBlocker { .. } => DecisionDetail::Other,
-            // The same (task 8 compares it).
-            K::AssignDamage { .. } => DecisionDetail::Other,
+            K::LegendRule { candidates } => DecisionDetail::LegendRule {
+                candidates: refs(candidates),
+            },
+            K::DeclareAttacker { creature, targets } => DecisionDetail::DeclareAttacker {
+                creature: new_ref(g, *creature),
+                targets: targets.iter().map(|t| t.map(|p| p.0)).collect(),
+            },
+            K::DeclareBlocker {
+                creature,
+                attackers,
+            } => DecisionDetail::DeclareBlocker {
+                creature: new_ref(g, *creature),
+                attackers: attackers
+                    .iter()
+                    .map(|a| a.map(|id| new_ref(g, id)))
+                    .collect(),
+            },
+            K::AssignDamage {
+                source,
+                remaining,
+                recipients,
+            } => DecisionDetail::AssignDamage {
+                source: new_ref(g, *source),
+                remaining: *remaining,
+                recipients: recipients.iter().map(|t| new_target(g, *t)).collect(),
+            },
         };
         Some(DecisionSnapshot {
             id: d.id.0,
@@ -569,6 +649,37 @@ fn old_source(g: &kiln_engine::Game, id: mettle_types::ObjectId) -> ObjRef {
     }
 }
 
+/// The players an old `DeclareAttacker` offers (CR 508.1a, 508.1b). Its
+/// planeswalkers, options after the players, are never offered with E4a's
+/// cards (plan E4a, decided 13): mettle-core offers none until plan E4e, so
+/// one here is an error of the comparison, not a difference to compare.
+fn old_attack_targets(
+    players: &[Option<PlayerId>],
+    planeswalkers: &[mettle_types::ObjectId],
+) -> Vec<Option<u8>> {
+    assert!(
+        planeswalkers.is_empty(),
+        "the old engine offers to attack planeswalkers {planeswalkers:?}, which E4a's cards never make (plan E4a, decided 13)"
+    );
+    players.iter().map(|p| p.map(|p| p.0)).collect()
+}
+
+/// Counters by kind name, in name order (plan E4a, decided 15).
+fn sorted_counters(counters: impl IntoIterator<Item = (String, u32)>) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = counters.into_iter().collect();
+    out.sort();
+    out
+}
+
+/// The name the card IR gives a kind of counter (its serde name), which
+/// mettle-core's `CounterKind::name` gives too.
+fn old_counter_name(kind: mettle_cards::ir::CounterKind) -> String {
+    match serde_json::to_value(kind) {
+        Ok(serde_json::Value::String(name)) => name,
+        _ => format!("{kind:?}"),
+    }
+}
+
 /// An old-engine target. An ability on the stack (never one in E2) is named
 /// by its source, `StackAbility({ability})` and which of the identical ones
 /// it is, so it matches no target mettle-core can give.
@@ -649,7 +760,12 @@ pub struct PlayerSummary {
     pub mulligans: u32,
 }
 
-/// A permanent, in battlefield order, with the damage marked on it (CR 120.3e).
+/// A permanent, in battlefield order, with the damage marked on it (CR 120.3e)
+/// and what anyone sees of it as a creature (plan E4a, decided 15): its
+/// power and toughness now, with its counters (CR 613.4c; `None` without
+/// printed ones), its counters by kind name in name order (CR 122.1),
+/// whether it is a token (CR 111.1), the player it attacks (CR 506.2) and
+/// the attacking creature it blocks, by place (CR 506.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PermanentSummary {
     pub name: String,
@@ -657,6 +773,12 @@ pub struct PermanentSummary {
     pub controller: u8,
     pub tapped: bool,
     pub damage: u32,
+    pub power: Option<i32>,
+    pub toughness: Option<i32>,
+    pub counters: Vec<(String, u32)>,
+    pub token: bool,
+    pub attacking: Option<u8>,
+    pub blocking: Option<ObjRef>,
 }
 
 /// An item on the stack (CR 405.1): its name, its controller, its targets
@@ -711,17 +833,30 @@ impl PublicSummary {
                 }
             })
             .collect();
+        // What any seat sees of a permanent (CR 400.2): the first seat's view.
+        let view = g.view(PlayerId(0));
         let battlefield = g
             .objects_in(ZoneId::Battlefield)
             .into_iter()
             .filter_map(|id| {
                 let o = g.object(id)?;
+                let seen = view.object(id)?;
                 Some(PermanentSummary {
                     name: name(id),
                     owner: o.owner.0,
                     controller: o.controller.0,
                     tapped: o.tapped,
                     damage: o.damage,
+                    power: seen.power,
+                    toughness: seen.toughness,
+                    counters: sorted_counters(
+                        seen.counters
+                            .iter()
+                            .map(|(k, n)| (old_counter_name(*k), *n)),
+                    ),
+                    token: seen.token,
+                    attacking: seen.attacking.map(|p| p.0),
+                    blocking: seen.blocking.map(|a| old_ref(g, a)),
                 })
             })
             .collect();
@@ -774,17 +909,28 @@ impl PublicSummary {
                 })
             })
             .collect();
+        // What any seat sees of a permanent (CR 400.2): the first seat's view.
+        let view = g.view(PlayerId(0));
         let battlefield = s
             .zone(ZoneId::Battlefield)
             .iter()
             .filter_map(|id| {
                 let o = s.object(*id)?;
+                let seen = view.object(*id)?;
                 Some(PermanentSummary {
                     name: name(*id),
                     owner: o.owner().0,
                     controller: o.controller().0,
                     tapped: o.tapped(),
                     damage: o.damage(),
+                    power: seen.power,
+                    toughness: seen.toughness,
+                    counters: sorted_counters(
+                        seen.counters.iter().map(|(k, n)| (k.name().to_owned(), *n)),
+                    ),
+                    token: seen.token,
+                    attacking: seen.attacking.map(|p| p.0),
+                    blocking: seen.blocking.map(|a| new_ref(g, a)),
                 })
             })
             .collect();
@@ -959,7 +1105,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::cards::{CardSets, E3_CARDS, card_sets_e3, card_sets_e3b};
+    use crate::cards::{CardSets, E3_CARDS, card_sets_e3, card_sets_e3b, card_sets_e4a};
 
     /// A two-player game in both engines with these decks (new DefIds).
     fn games(
@@ -1504,5 +1650,388 @@ mod tests {
             apply(&mut old, &mut new, choice);
         }
         assert!(gone_seen && stack_seen, "{gone_seen} {stack_seen}");
+    }
+
+    /// The pilot of the E4a tests below: on its turn with an empty stack, a
+    /// land, else the first of `casts` offered; attacks with every creature
+    /// it may (the first player offered); blocks with every creature that
+    /// can (the first attacker offered); the first target of `targets`'
+    /// labels offered; otherwise the first option.
+    fn creature_pilot(
+        new: &mettle_core::Game,
+        d: &DecisionSnapshot,
+        casts: &[&str],
+        targets: &[&str],
+    ) -> u32 {
+        let s = new.state();
+        let mine = s.turn().active().0 == d.player && s.stack().is_empty();
+        match &d.detail {
+            DecisionDetail::Priority { .. } if mine && s.turn().step().is_main() => {
+                option(d, "Play ")
+                    .or_else(|| casts.iter().find_map(|c| option(d, &format!("Cast {c}"))))
+                    .unwrap_or(0)
+            }
+            DecisionDetail::DeclareAttacker { targets, .. } => {
+                targets.iter().position(Option::is_some).map_or(0, index)
+            }
+            DecisionDetail::DeclareBlocker { attackers, .. } => {
+                attackers.iter().position(Option::is_some).map_or(0, index)
+            }
+            DecisionDetail::ChooseTarget { .. } => targets
+                .iter()
+                .find_map(|t| option(d, &format!("Target {t}")))
+                .unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    fn index(i: usize) -> u32 {
+        u32::try_from(i).unwrap_or(0)
+    }
+
+    /// Games of E4a creatures in both engines, every creature attacking and
+    /// blocking whenever it may: at each decision the snapshots agree, and
+    /// so do the states. The first decision of each combat kind is kept:
+    /// whether a creature attacks and whom (CR 508.1a), whether one blocks
+    /// and what (CR 509.1a), where one point of combat damage goes (CR
+    /// 510.1c), and which legendary permanent stays (CR 704.5j).
+    #[test]
+    fn combat_decisions_snapshot_alike() {
+        let cards = card_sets_e4a().unwrap_or_else(|e| panic!("{e}"));
+        let deck = cycle_deck(
+            &cards,
+            &[
+                "Test Forest",
+                "Test Plains",
+                "Test Bear",
+                "Test Forest",
+                "Test Champion",
+                "Test Plains",
+                "Test Rhino",
+                "Test Forest",
+                "Test Champion",
+                "Test Ogre",
+                "Test Mountain",
+            ],
+        );
+        let casts = ["Test Champion", "Test Rhino", "Test Ogre", "Test Bear"];
+        let keys = [
+            "DeclareAttacker",
+            "DeclareBlocker",
+            "AssignDamage",
+            "LegendRule",
+        ];
+        let mut seen: BTreeMap<&str, (DecisionSnapshot, PublicSummary)> = BTreeMap::new();
+        for seed in 0..40 {
+            if seen.len() == keys.len() {
+                break;
+            }
+            let (mut old, mut new) = games(&cards, &[deck.clone(), deck.clone()], seed);
+            while new.result().is_none() {
+                let d = snapshot(&old, &new);
+                if let Some(k) = keys.iter().find(|k| **k == d.tag) {
+                    seen.entry(k)
+                        .or_insert_with(|| (d.clone(), PublicSummary::of_new(&new)));
+                }
+                let choice = creature_pilot(&new, &d, &casts, &[]);
+                apply(&mut old, &mut new, choice);
+                assert_eq!(
+                    PublicSummary::of_old(&old),
+                    PublicSummary::of_new(&new),
+                    "seed {seed}"
+                );
+            }
+        }
+        let first = |k: &str| seen.get(k).unwrap_or_else(|| panic!("no {k}")).clone();
+        let on_battlefield = |at: &PublicSummary, r: &ObjRef| {
+            r.zone == "Battlefield"
+                && at
+                    .battlefield
+                    .get(r.index)
+                    .is_some_and(|p| p.name == r.name)
+        };
+
+        // An attacker: no attack (option 0), then the one other player
+        // (CR 508.1a, CR 508.1b); no planeswalker in E4a (decided 13).
+        let (attack, at) = first("DeclareAttacker");
+        let DecisionDetail::DeclareAttacker { creature, targets } = &attack.detail else {
+            panic!("{attack:?}")
+        };
+        assert!(on_battlefield(&at, creature), "{attack:?}");
+        assert_eq!(targets, &[None, Some(1 - attack.player)]);
+        assert_eq!(
+            attack.labels,
+            [
+                format!("{} doesn't attack", creature.name),
+                format!("{} attacks {}", creature.name, PlayerId(1 - attack.player)),
+            ]
+        );
+        // A blocker: no block when legal, then attackers by place (CR 509.1a).
+        let (block, at) = first("DeclareBlocker");
+        let DecisionDetail::DeclareBlocker {
+            creature,
+            attackers,
+        } = &block.detail
+        else {
+            panic!("{block:?}")
+        };
+        assert!(on_battlefield(&at, creature), "{block:?}");
+        assert_eq!(attackers.first(), Some(&None));
+        assert!(attackers.len() > 1, "{block:?}");
+        for a in attackers.iter().flatten() {
+            assert!(on_battlefield(&at, a), "{block:?}");
+            assert!(at.battlefield[a.index].attacking.is_some(), "{block:?}");
+        }
+        // One point of damage: its source, what is left, and each
+        // recipient by place, a blocker before the player (CR 510.1c,
+        // CR 702.19b).
+        let (assign, at) = first("AssignDamage");
+        let DecisionDetail::AssignDamage {
+            source,
+            remaining,
+            recipients,
+        } = &assign.detail
+        else {
+            panic!("{assign:?}")
+        };
+        assert!(on_battlefield(&at, source), "{assign:?}");
+        assert!(*remaining > 0);
+        assert_eq!(recipients.len(), assign.labels.len());
+        assert!(
+            recipients.iter().any(|r| matches!(r, TargetRef::Object(b)
+                if on_battlefield(&at, b) && at.battlefield[b.index].blocking.as_ref() == Some(source))),
+            "{assign:?}"
+        );
+        // The legend rule: the same player's two Test Champions, in
+        // battlefield order (CR 704.5j).
+        let (legend, at) = first("LegendRule");
+        let DecisionDetail::LegendRule { candidates } = &legend.detail else {
+            panic!("{legend:?}")
+        };
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates[0].index < candidates[1].index);
+        for c in candidates {
+            assert_eq!(c.name, "Test Champion");
+            assert!(on_battlefield(&at, c), "{legend:?}");
+            assert_eq!(at.battlefield[c.index].controller, legend.player);
+        }
+        assert_eq!(
+            legend.labels,
+            ["Keep Test Champion [1]", "Keep Test Champion [2]"]
+        );
+    }
+
+    /// Games of E4a cards with counters, tokens and combat: at each decision
+    /// both states agree, on the battlefield's power and toughness, counters,
+    /// tokens, attackers and blockers too (decided 15); and each of these
+    /// shows up.
+    #[test] // CR 122.1, CR 111.1, CR 506.2, CR 506.3, CR 613.4c
+    fn summaries_show_creatures() {
+        let cards = card_sets_e4a().unwrap_or_else(|e| panic!("{e}"));
+        let deck = cycle_deck(
+            &cards,
+            &[
+                "Test Forest",
+                "Test Swamp",
+                "Test Bear",
+                "Test Mountain",
+                "Test Growth Counter",
+                "Test Forest",
+                "Test Treasure Maker",
+                "Test Swamp",
+                "Test Wither",
+                "Test Battery",
+                "Test Ogre",
+                "Test Mountain",
+                "Test Forest",
+                "Test Rhino",
+            ],
+        );
+        let mut seen: BTreeMap<&str, PermanentSummary> = BTreeMap::new();
+        for seed in 0..40 {
+            if seen.len() == 7 {
+                break;
+            }
+            let (mut old, mut new) = games(&cards, &[deck.clone(), deck.clone()], seed);
+            while new.result().is_none() {
+                let d = snapshot(&old, &new);
+                // +1/+1 counters go on a creature of the caster's; -1/-1
+                // counters on the other player's Test Rhino, the one
+                // creature here they leave alive (CR 704.5f), so Test
+                // Wither is cast only when there is one.
+                let them = PlayerId(1 - d.player);
+                let rhino = PublicSummary::of_new(&new)
+                    .battlefield
+                    .iter()
+                    .any(|p| p.name == "Test Rhino" && p.controller == them.0);
+                let casts: Vec<&str> = [
+                    "Test Growth Counter",
+                    "Test Wither",
+                    "Test Treasure Maker",
+                    "Test Battery",
+                    "Test Rhino",
+                    "Test Ogre",
+                    "Test Bear",
+                ]
+                .into_iter()
+                .filter(|c| rhino || *c != "Test Wither")
+                .collect();
+                let wither = matches!(&d.detail, DecisionDetail::ChooseTarget { spell, .. }
+                    if spell.name == "Test Wither");
+                let targets = if wither {
+                    vec![format!("Test Rhino ({them})")]
+                } else {
+                    let me = PlayerId(d.player);
+                    vec![format!("Test Ogre ({me})"), format!("Test Bear ({me})")]
+                };
+                let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
+                let mut choice = creature_pilot(&new, &d, &casts, &targets);
+                if d.tag == "Priority" && choice == 0 && new.state().stack().is_empty() {
+                    choice = option(&d, "Activate Test Battery ability 1").unwrap_or(0);
+                }
+                apply(&mut old, &mut new, choice);
+                let (o, n) = (PublicSummary::of_old(&old), PublicSummary::of_new(&new));
+                assert_eq!(o, n, "seed {seed}");
+                for p in n.battlefield {
+                    let mut keys = Vec::new();
+                    for (kind, _) in &p.counters {
+                        keys.push(match kind.as_str() {
+                            "+1/+1" => "+1/+1",
+                            "-1/-1" => "-1/-1",
+                            "charge" => "charge",
+                            _ => "other counter",
+                        });
+                    }
+                    if p.token {
+                        keys.push("token");
+                    }
+                    if p.attacking.is_some() {
+                        keys.push("attacking");
+                    }
+                    if p.blocking.is_some() {
+                        keys.push("blocking");
+                    }
+                    if p.name == "Test Bear" && p.power != Some(2) {
+                        keys.push("changed power");
+                    }
+                    for k in keys {
+                        seen.entry(k).or_insert_with(|| p.clone());
+                    }
+                }
+            }
+        }
+        let first = |k: &str| {
+            seen.get(k)
+                .unwrap_or_else(|| panic!("no {k}: {seen:?}"))
+                .clone()
+        };
+        assert!(!seen.contains_key("other counter"), "{seen:?}");
+        // Two +1/+1 counters: power and toughness with them (CR 613.4c).
+        let grown = first("+1/+1");
+        assert_eq!(grown.counters, [("+1/+1".to_owned(), 2)]);
+        let printed = |name: &str| match name {
+            "Test Bear" => (2, 2),
+            "Test Ogre" => (3, 2),
+            "Test Rhino" => (4, 3),
+            other => panic!("{other}"),
+        };
+        let (p, t) = printed(&grown.name);
+        assert_eq!((grown.power, grown.toughness), (Some(p + 2), Some(t + 2)));
+        let withered = first("-1/-1");
+        assert_eq!(withered.counters, [("-1/-1".to_owned(), 2)]);
+        assert_eq!(
+            (withered.name.as_str(), withered.power, withered.toughness),
+            ("Test Rhino", Some(2), Some(1))
+        );
+        let charged = first("charge");
+        assert_eq!(charged.name, "Test Battery");
+        assert_eq!((charged.power, charged.toughness), (None, None));
+        let changed = first("changed power");
+        assert_ne!(changed.counters, []);
+        // A Treasure is a token (CR 111.1), with no power.
+        let token = first("token");
+        assert_eq!(
+            (token.name.as_str(), token.power, token.counters.len()),
+            ("Treasure", None, 0)
+        );
+        // An attacker shows the player it attacks; a blocker the attacker
+        // it blocks, by place (K11).
+        let attacker = first("attacking");
+        assert!(attacker.attacking.is_some_and(|p| p != attacker.controller));
+        let blocker = first("blocking");
+        let blocked = blocker.blocking.unwrap_or_else(|| panic!("a blocker"));
+        assert_eq!(blocked.zone, "Battlefield");
+    }
+
+    /// Test Treasure Maker's Treasures (CR 111.10a): one is activated at
+    /// priority, sacrificing itself as its cost, and its color is asked with
+    /// the Treasure gone (CR 400.7). The old engine's source follows the
+    /// token into the graveyard until state-based actions (CR 704.5d) and is
+    /// shown as gone too (R12, Q56): the snapshots agree.
+    #[test] // CR 111.10a, CR 106.4, CR 605.3b
+    fn a_treasures_color_choice_snapshots_alike() {
+        let cards = card_sets_e4a().unwrap_or_else(|e| panic!("{e}"));
+        let deck = cycle_deck(
+            &cards,
+            &["Test Mountain", "Test Treasure Maker", "Test Mountain"],
+        );
+        let (mut old, mut new) = games(&cards, &[deck.clone(), deck], 7);
+        let mut asked = None;
+        while new.result().is_none() && asked.is_none() {
+            let d = snapshot(&old, &new);
+            if let DecisionDetail::ChooseMana { .. } = &d.detail {
+                asked = Some(d.clone());
+            }
+            let s = new.state();
+            let mine = s.turn().active().0 == d.player && s.stack().is_empty();
+            let choice = if d.tag == "Priority" && mine && s.turn().step().is_main() {
+                option(&d, "Activate Treasure")
+                    .or_else(|| option(&d, "Play "))
+                    .or_else(|| option(&d, "Cast Test Treasure Maker"))
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            apply(&mut old, &mut new, choice);
+        }
+        let asked = asked.unwrap_or_else(|| panic!("no Treasure was activated"));
+        assert_eq!(
+            asked.detail,
+            DecisionDetail::ChooseMana {
+                source: gone("?".to_owned()),
+                options: (0..5)
+                    .map(|c| {
+                        let mut bag = [0; 6];
+                        bag[c] = 1;
+                        bag
+                    })
+                    .collect(),
+            }
+        );
+    }
+
+    #[test] // decided 15
+    fn counters_are_listed_by_kind_name() {
+        let named = |kinds: &[(&str, u32)]| -> Vec<(String, u32)> {
+            sorted_counters(kinds.iter().map(|(k, n)| ((*k).to_owned(), *n)))
+        };
+        assert_eq!(
+            named(&[("charge", 1), ("-1/-1", 2), ("+1/+1", 3)]),
+            [
+                ("+1/+1".to_owned(), 3),
+                ("-1/-1".to_owned(), 2),
+                ("charge".to_owned(), 1)
+            ]
+        );
+    }
+
+    #[test] // decided 13
+    #[should_panic(expected = "decided 13")]
+    fn an_old_attack_on_a_planeswalker_is_an_error() {
+        let pw = mettle_types::ObjectId {
+            index: 4,
+            generation: 0,
+        };
+        let _ = old_attack_targets(&[None, Some(PlayerId(1))], &[pw]);
     }
 }

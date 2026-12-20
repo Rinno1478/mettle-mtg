@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::cards::CardSets;
-use crate::decks::{e3_deck, e3b_deck, e3b_rod_deck, land_deck, policy_seed, spell_deck};
+use crate::decks::{e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, land_deck, policy_seed, spell_deck};
 use crate::known::explain;
 use crate::snapshot::{DecisionSnapshot, EndSnapshot, PublicSummary};
 
@@ -39,7 +39,11 @@ pub enum DeckKind {
     /// [`DeckKind::E3b`] with Test Rod and Test Wall among the spells
     /// ([`e3b_rod_deck`]); only for the KD-2 test of an activation, which
     /// needs [`crate::cards::card_sets_e3b_with_rod`].
+    #[doc(hidden)]
     E3bRod { land_permille: u64 },
+    /// The nine E3b lands and the 80 other E4a cards ([`e4a_deck`]); needs
+    /// [`crate::cards::card_sets_e4a`].
+    E4a { land_permille: u64 },
 }
 
 /// Who decides for the seats on the old engine's view.
@@ -228,6 +232,9 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             }
             DeckKind::E3bRod { land_permille } => {
                 e3b_rod_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
+            DeckKind::E4a { land_permille } => {
+                e4a_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
         })
         .collect();
@@ -991,6 +998,12 @@ mod tests {
                 controller: 0,
                 tapped,
                 damage: 0,
+                power: None,
+                toughness: None,
+                counters: Vec::new(),
+                token: false,
+                attacking: None,
+                blocking: None,
             }],
             exile: Vec::new(),
             stack: Vec::new(),

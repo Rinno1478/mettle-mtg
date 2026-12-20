@@ -3,7 +3,7 @@
 //! that matches none of them is a bug to fix.
 
 use crate::run::{Divergence, DivergenceKind, Input, Owner};
-use crate::snapshot::{DecisionDetail, DecisionSnapshot, PublicSummary};
+use crate::snapshot::{DecisionDetail, DecisionSnapshot, ObjRef, PublicSummary};
 
 /// One explained difference and how to recognise its divergence.
 #[derive(Debug, Clone, Copy)]
@@ -15,7 +15,7 @@ pub struct KnownDifference {
 }
 
 /// Every explained difference.
-pub const KNOWN: &[KnownDifference] = &[KD_1, KD_2, KD_3, KD_4];
+pub const KNOWN: &[KnownDifference] = &[KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
 /// conceded before it, so nobody really takes that turn and every later turn
@@ -375,6 +375,300 @@ fn pact_undone(old: &PublicSummary, new: &PublicSummary, asker: u8) -> Option<Pu
         undone.stack.push(pact.clone());
     }
     (exiled || ended).then_some(undone)
+}
+
+/// KD-5. A combat in which creatures were declared as attackers has its
+/// declare blockers step even if none of them still attacks: only a combat
+/// with no creature declared as an attacker skips it (CR 508.8). The old
+/// engine looks at the attackers left when the step would begin, and goes on
+/// to the end of combat step when every one has left (killed or bounced in
+/// the declare attackers step, or gone with a player who lost). Recognised
+/// only as that: a state divergence (the decisions are the same) where the
+/// old engine is in the end of combat step and mettle-core in the declare
+/// blockers step, the last input answered a priority in the declare
+/// attackers step, no permanent attacks in either state, and the states are
+/// the same apart from the step.
+pub const KD_5: KnownDifference = KnownDifference {
+    id: "KD-5",
+    cr: "508.8",
+    summary: "old engine skips the declare blockers step when every attacker left before it",
+    matches: kd_5,
+};
+
+fn kd_5(d: &Divergence) -> bool {
+    let (Some(old), Some(new), Some(previous), Some(before)) = (
+        &d.old_summary,
+        &d.new_summary,
+        &d.previous,
+        &d.previous_summary,
+    ) else {
+        return false;
+    };
+    let attacks = |s: &PublicSummary| s.battlefield.iter().any(|p| p.attacking.is_some());
+    d.kind == DivergenceKind::Summary
+        && old.step == "EndCombat"
+        && new.step == "DeclareBlockers"
+        && matches!(previous.detail, DecisionDetail::Priority { .. })
+        && before.step == "DeclareAttackers"
+        && !attacks(old)
+        && !attacks(new)
+        && same_but_step(old, new)
+}
+
+/// Whether `a` and `b` are the same state apart from the step.
+fn same_but_step(a: &PublicSummary, b: &PublicSummary) -> bool {
+    let mut a = a.clone();
+    a.step.clone_from(&b.step);
+    a == *b
+}
+
+/// KD-6. Each defending player declares their blocks in turn (CR 802.4), and
+/// a player who leaves the game takes only their own objects with them
+/// (CR 800.4a): the blocks the others chose, of creatures still there, are
+/// declared (CR 509.1a). The old engine collects every defender's choices and
+/// declares them all at the end, and gets two cases wrong:
+/// - The defender it is asking concedes. The old engine asks that player
+///   again (its decision count moves on by one), finds them gone and ends the
+///   whole declaration: no defender after them is asked, and no block chosen
+///   before is declared. mettle-core goes on to the next defender, or
+///   declares the blocks chosen before.
+/// - Another player concedes, taking an attacker a defender has already
+///   chosen to block. The old engine still declares and logs that block,
+///   which names an object that is gone; mettle-core does not. When the
+///   defender had finished before the attacker left, both engines declare
+///   and log the block, but only the old engine keeps it in its state: the
+///   attacker left combat with the game (CR 506.4), so in mettle-core the
+///   creature blocks nothing.
+///
+/// Recognised only as that, after a concession at a `DeclareBlocker`, with
+/// both engines still in the declare blockers step (events compared by
+/// variant, `extra_blocks`):
+/// - by the player asked, a decision divergence where the old engine gives
+///   priority, and either mettle-core asks another player about a block and
+///   the states are the same, or mettle-core gives the same priority with a
+///   decision number one lower, the old engine shows no block, mettle-core's
+///   state with its blocks taken away is the old engine's, and its events
+///   are the old engine's with one `BlockerDeclared` more for each block it
+///   shows (none when no block was chosen before);
+/// - by another player, a state divergence (the decisions are the same)
+///   where the old engine shows blocks of objects that are gone, its state
+///   with those blocks taken away is mettle-core's, and its events are
+///   mettle-core's with at most one `BlockerDeclared` more for each of them
+///   (none for a block declared before its attacker left). The events'
+///   objects cannot be compared across the engines, so that each extra
+///   event names a gone object is read from the blocks shown.
+pub const KD_6: KnownDifference = KnownDifference {
+    id: "KD-6",
+    cr: "800.4a, 509.1a, 802.4",
+    summary: "old engine ends a declaration of blockers whose defender concedes, and declares blocks of an attacker that left",
+    matches: kd_6,
+};
+
+fn kd_6(d: &Divergence) -> bool {
+    let (Some(input), Some(previous), Some(old), Some(new)) =
+        (d.last_input, &d.previous, &d.old_summary, &d.new_summary)
+    else {
+        return false;
+    };
+    if !matches!(previous.detail, DecisionDetail::DeclareBlocker { .. })
+        || old.step != "DeclareBlockers"
+        || new.step != "DeclareBlockers"
+    {
+        return false;
+    }
+    match input {
+        Input::Concede => declaration_ended(d, previous.player, old, new),
+        Input::ConcedeSeat(seat) if seat == previous.player => {
+            declaration_ended(d, previous.player, old, new)
+        }
+        Input::ConcedeSeat(_) => departed_blocks_declared(d, old, new),
+        Input::Choose(_) => false,
+    }
+}
+
+/// KD-6 when the player asked about a block concedes (see [`KD_6`]).
+fn declaration_ended(d: &Divergence, asked: u8, old: &PublicSummary, new: &PublicSummary) -> bool {
+    let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+        return false;
+    };
+    if d.kind != DivergenceKind::Decision || !matches!(o.detail, DecisionDetail::Priority { .. }) {
+        return false;
+    }
+    // mettle-core asks the next defender.
+    if matches!(n.detail, DecisionDetail::DeclareBlocker { .. }) {
+        return n.player != asked && old == new;
+    }
+    // Both give the same priority, the old engine's one decision later.
+    let mut renumbered = o.clone();
+    renumbered.id = n.id;
+    let shown = blocks_shown(new, |_| true);
+    o.id == n.id + 1
+        && renumbered == *n
+        && blocks_shown(old, |_| true) == 0
+        && extra_blocks(&d.new_events, &d.old_events) == Some(shown)
+        && without_blocks(new, |_| true) == *old
+}
+
+/// KD-6 when another player concedes (see [`KD_6`]).
+fn departed_blocks_declared(d: &Divergence, old: &PublicSummary, new: &PublicSummary) -> bool {
+    let gone = |a: &ObjRef| a.zone == "gone";
+    let shown = blocks_shown(old, gone);
+    d.kind == DivergenceKind::Summary
+        && shown > 0
+        && extra_blocks(&d.old_events, &d.new_events).is_some_and(|extra| extra <= shown)
+        && without_blocks(old, gone) == *new
+}
+
+/// How many permanents of `s` block an attacker `which` holds for.
+fn blocks_shown(s: &PublicSummary, which: impl Fn(&ObjRef) -> bool) -> usize {
+    s.battlefield
+        .iter()
+        .filter(|p| p.blocking.as_ref().is_some_and(&which))
+        .count()
+}
+
+/// `s` with the blocks of attackers `which` holds for taken away.
+fn without_blocks(s: &PublicSummary, which: impl Fn(&ObjRef) -> bool) -> PublicSummary {
+    let mut out = s.clone();
+    for p in &mut out.battlefield {
+        if p.blocking.as_ref().is_some_and(&which) {
+            p.blocking = None;
+        }
+    }
+    out
+}
+
+/// How many `BlockerDeclared` events `more` has besides `fewer`'s, if that
+/// is the only difference between their kinds. Both are an engine's last
+/// events, so they are matched from the end, and the older end of either
+/// may be cut off.
+fn extra_blocks(more: &[String], fewer: &[String]) -> Option<usize> {
+    let (mut i, mut j, mut extra) = (more.len(), fewer.len(), 0);
+    while i > 0 && j > 0 {
+        if event_kind(&more[i - 1]) == event_kind(&fewer[j - 1]) {
+            j -= 1;
+        } else if event_kind(&more[i - 1]) == "BlockerDeclared" {
+            extra += 1;
+        } else {
+            return None;
+        }
+        i -= 1;
+    }
+    Some(extra)
+}
+
+/// An event's variant name: its text up to the first space or bracket. The
+/// engines' events differ in their fields and object numbers, not in their
+/// variants.
+fn event_kind(event: &str) -> &str {
+    event.split([' ', '{', '(']).next().unwrap_or(event)
+}
+
+/// KD-7. A creature declared as a blocker stays a blocking creature for the
+/// rest of combat even when the attacker it blocks leaves (CR 509.1g), so a
+/// first or double strike blocker still makes the combat have a first strike
+/// combat damage step (CR 510.4). The old engine drops a block when its
+/// attacker leaves and goes on to the regular combat damage step. In the
+/// first strike step such a blocker deals no damage, as it blocks no
+/// creature (CR 510.1d), and no other creature has first or double strike
+/// (else the old engine would have that step too): nothing is dealt.
+/// Recognised only as that: a state divergence where the old engine is in
+/// the combat damage step and mettle-core in the first strike damage step,
+/// the last input answered a priority in the declare blockers step,
+/// mettle-core's state is the state then apart from the step and the mana
+/// that empties as a step ends (CR 500.5), and the old engine's differs from
+/// that only as combat damage changes a state (`only_combat_damage`): the
+/// old engine has dealt the regular damage that mettle-core deals in its
+/// next step.
+pub const KD_7: KnownDifference = KnownDifference {
+    id: "KD-7",
+    cr: "509.1g, 510.4",
+    summary: "old engine skips the first strike damage step when a first strike blocker's attacker left",
+    matches: kd_7,
+};
+
+fn kd_7(d: &Divergence) -> bool {
+    let (Some(old), Some(new), Some(previous), Some(before)) = (
+        &d.old_summary,
+        &d.new_summary,
+        &d.previous,
+        &d.previous_summary,
+    ) else {
+        return false;
+    };
+    // Unspent mana empties as the declare blockers step ends (CR 500.5).
+    let mut ended = before.clone();
+    for p in &mut ended.players {
+        p.mana_pool = [0; 6];
+    }
+    d.kind == DivergenceKind::Summary
+        && old.step == "CombatDamage"
+        && new.step == "FirstStrikeDamage"
+        && matches!(previous.detail, DecisionDetail::Priority { .. })
+        && before.step == "DeclareBlockers"
+        && same_but_step(&ended, new)
+        && only_combat_damage(&ended, old)
+}
+
+/// Whether `after` differs from `before`, apart from the step, only as a
+/// combat damage step changes a state (CR 510.2, 120.3): players' life
+/// (damage, and lifelink, CR 702.15b), damage marked on creatures, and
+/// creatures gone from the battlefield (CR 704.5g, 704.5h), each a card put
+/// into its owner's graveyard or a token, which ceases to exist (CR 704.5d).
+/// Nothing else: no player leaves, no permanent but a creature changes or
+/// goes, no ability triggers.
+fn only_combat_damage(before: &PublicSummary, after: &PublicSummary) -> bool {
+    if (before.turn, before.active, &before.exile, &before.stack)
+        != (after.turn, after.active, &after.exile, &after.stack)
+        || before.players.len() != after.players.len()
+    {
+        return false;
+    }
+    // The permanents in order, each the same but for a creature's damage,
+    // or a creature gone; the cards gone by owner.
+    let mut died: Vec<Vec<String>> = vec![Vec::new(); before.players.len()];
+    let mut rest = after.battlefield.iter().peekable();
+    for b in &before.battlefield {
+        let creature = b.power.is_some();
+        let same = rest.peek().is_some_and(|a| {
+            let mut a = (*a).clone();
+            let damaged = a.damage != b.damage;
+            a.damage = b.damage;
+            a == *b && (creature || !damaged)
+        });
+        if same {
+            rest.next();
+        } else if !creature {
+            return false;
+        } else if !b.token {
+            let Some(cards) = died.get_mut(usize::from(b.owner)) else {
+                return false;
+            };
+            cards.push(b.name.clone());
+        }
+    }
+    if rest.next().is_some() {
+        return false;
+    }
+    // Each player: only the life total, and the graveyard gaining the cards
+    // that died.
+    before
+        .players
+        .iter()
+        .zip(&after.players)
+        .zip(&mut died)
+        .all(|((b, a), died)| {
+            let Some(added) = a.graveyard.strip_prefix(b.graveyard.as_slice()) else {
+                return false;
+            };
+            let mut added = added.to_vec();
+            added.sort();
+            died.sort();
+            let mut a = a.clone();
+            a.life = b.life;
+            a.graveyard.clone_from(&b.graveyard);
+            a == *b && added == *died
+        })
 }
 
 /// The id of the first known difference that explains `d`.
