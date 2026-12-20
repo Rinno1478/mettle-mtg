@@ -10,11 +10,12 @@ use mettle_types::CardType;
 use crate::card::Keywords;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
+use crate::state::ZoneId;
 
 /// Why one attack of a declaration is illegal (decided 10, CR 508.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AttackRefusal {
-    /// CR 506.3: only a creature can attack.
+    /// CR 506.3: only a creature can attack, and only a permanent does.
     NotACreature,
     /// CR 508.1a: the attacker is a creature the active player controls.
     NotYours,
@@ -44,8 +45,10 @@ pub(crate) enum BlockRefusal {
     /// CR 702.16f: an attacker with protection can't be blocked by
     /// creatures that have the stated quality.
     Protection,
-    /// CR 802.4b: a defending player blocks only creatures attacking them.
+    /// CR 802.4a: a defending player blocks only creatures attacking them.
     NotAttackingYou,
+    /// CR 509.1a: a creature blocks one creature, so it is in one pair only.
+    BlocksTwice,
     /// CR 702.111b: a creature with menace is blocked by two or more
     /// creatures or not at all.
     Menace,
@@ -63,11 +66,12 @@ impl Game {
         let active = self.state().turn().active();
         let mut refusals = Vec::new();
         for &(id, defending) in attacks {
+            let on_battlefield = self.state().zone_of(id) == Some(ZoneId::Battlefield);
             let Some(chars) = self.chars(id) else {
                 refusals.push(AttackRefusal::NotACreature);
                 continue;
             };
-            if !chars.has_type(CardType::Creature) {
+            if !on_battlefield || !chars.has_type(CardType::Creature) {
                 // Nothing else matters for what can't attack at all.
                 refusals.push(AttackRefusal::NotACreature);
                 continue;
@@ -96,7 +100,8 @@ impl Game {
     }
 
     /// What keeps `blocker` from blocking at all, whichever attacker
-    /// (CR 509.1a): not a creature, not the defending player's, tapped.
+    /// (CR 509.1a): not a creature (or not on the battlefield), not the
+    /// defending player's, tapped.
     pub(super) fn blocker_refusals(
         &self,
         defender: PlayerId,
@@ -107,7 +112,8 @@ impl Game {
             refusals.push(BlockRefusal::NotACreature);
             return;
         };
-        if !chars.has_type(CardType::Creature) {
+        let on_battlefield = self.state().zone_of(blocker) == Some(ZoneId::Battlefield);
+        if !on_battlefield || !chars.has_type(CardType::Creature) {
             // Nothing else matters for what can't block at all.
             refusals.push(BlockRefusal::NotACreature);
             return;
@@ -165,7 +171,7 @@ impl Game {
     /// Decided 10: what makes `defender`'s declaration of blockers illegal,
     /// for the whole of it: every block `(blocker, attacker)` is judged,
     /// then each menace attacker with just one blocker, in the order of the
-    /// blocks (CR 509.1a, CR 509.1b, CR 802.4b). The restrictions and costs
+    /// blocks (CR 509.1a, CR 509.1b, CR 802.4a). The restrictions and costs
     /// of CR 509.1b to CR 509.1d that cards have wait for those cards. The
     /// one judge of blocking: a decision offers only what it accepts.
     pub(crate) fn block_refusals(
@@ -174,8 +180,11 @@ impl Game {
         blocks: &[(ObjectId, ObjectId)],
     ) -> Vec<BlockRefusal> {
         let mut refusals = Vec::new();
-        for &(blocker, attacker) in blocks {
+        for (i, &(blocker, attacker)) in blocks.iter().enumerate() {
             self.pair_refusals(defender, blocker, attacker, &mut refusals);
+            if blocks[..i].iter().any(|&(b, _)| b == blocker) {
+                refusals.push(BlockRefusal::BlocksTwice);
+            }
         }
         refusals.extend(
             self.menace_deficits(blocks)

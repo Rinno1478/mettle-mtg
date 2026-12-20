@@ -171,7 +171,8 @@ pub struct FaceDef {
     pub(crate) cost: Option<ManaShape>,
     pub(crate) keywords: Keywords,
     /// Protection from each of these (CR 702.16a): a source matching one
-    /// can't target, damage, enchant, equip or be blocked by it (CR 702.16b).
+    /// can't target it, damage it, enchant it, equip it or be blocked by it
+    /// (DEBT, CR 702.16b to CR 702.16f).
     pub(crate) protection: Vec<Filter>,
     /// What the spell does, for an instant or a sorcery.
     pub(crate) spell: Option<SpellDef>,

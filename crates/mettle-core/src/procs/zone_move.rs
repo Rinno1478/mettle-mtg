@@ -1,6 +1,7 @@
 //! The one zone-change pipeline (CR 400.7), drawing and shuffling. Every
-//! object is created, moved and removed here: `create_object`, `move_object`
-//! and `remove_object` are the only callers of `GameState::attach`,
+//! object is created, moved and removed here: `create_object`,
+//! `create_tokens`, `move_object` and `remove_object` are the only callers
+//! of `GameState::attach`,
 //! `GameState::detach` and `GameState::push_stack_item`, which take a
 //! [`Pipeline`] that only this module can make. So a stack item is made only
 //! by a cast move, and goes with its object (Q50).
@@ -115,8 +116,8 @@ fn moved_knowledge(old: Knowledge, from: ZoneId, to: ZoneId, seats: usize) -> Kn
 }
 
 impl Game {
-    /// The only way an object comes into being: the libraries at setup
-    /// (CR 103.3); later, tokens (CR 111.2). It enters `zone` under its
+    /// How a card comes into being: the libraries at setup (CR 103.3). (A
+    /// token comes through `create_tokens`, CR 111.2.) It enters `zone` under its
     /// owner's control with the next timestamp (CR 613.7d), known as
     /// [`created_knowledge`] says.
     pub(crate) fn create_object(

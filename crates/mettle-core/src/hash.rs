@@ -71,7 +71,7 @@ pub fn stable_hash<T: Hash + ?Sized>(value: &T) -> u64 {
 mod tests {
     use super::*;
 
-    #[test] // decided 14: plan E4a's version (control_since, last_turn)
+    #[test] // decided 14: plan E4a's version (control_since, last_turn; the counters, combat, goad and deathtouch fields joined it without a bump)
     fn the_state_hash_version_is_five() {
         assert_eq!(STATE_HASH_VERSION, 5);
     }

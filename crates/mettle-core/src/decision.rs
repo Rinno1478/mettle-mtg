@@ -220,8 +220,8 @@ pub enum DecisionKind {
     /// with `remaining` points left to assign. `recipients` are the
     /// creatures blocking it, in the order they blocked, and, for an
     /// attacker with trample that has assigned lethal damage to every
-    /// blocker, the player it attacks last (CR 702.19b). One point per
-    /// decision; there is no decline.
+    /// blocker, the player it attacks last (CR 702.19b) if still in the game
+    /// (CR 800.4e). One point per decision; there is no decline.
     AssignDamage {
         source: ObjectId,
         remaining: u32,

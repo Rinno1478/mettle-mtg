@@ -35,8 +35,8 @@ impl Game {
     /// CR 702.16 (K6): `id` has protection from a source with `source`'s
     /// printed characteristics controlled by `source_controller`. The
     /// controller is judged from `id`'s controller, who the protection
-    /// belongs to. The one judge of protection: targets use it now, damage
-    /// and blocking after.
+    /// belongs to. The one judge of protection: targets, damage and
+    /// blocking use it.
     pub(crate) fn protected_from(
         &self,
         id: ObjectId,

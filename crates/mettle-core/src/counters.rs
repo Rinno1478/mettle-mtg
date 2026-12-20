@@ -14,7 +14,6 @@ use crate::state::ZoneId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CounterKind(u16);
 
-/// The names of the kinds, indexed by id: the IR's serde names.
 /// The wire form is the IR's name, never the id (design 5.7).
 impl Serialize for CounterKind {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

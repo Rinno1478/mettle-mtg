@@ -709,10 +709,9 @@ fn e4a_creatures() -> Vec<CardInput> {
 }
 
 /// Decided 2: the synthetic IR cards of the E4a pool (DefId 76 on), in the
-/// order of `tests/fixtures/synthetic-ir-cards.yaml`; the later tasks of
-/// plan E4a add the rest of its 13 (Test Paladin is the last). The token
-/// definitions follow the inputs (decided 7): Treasure, Clue and Beast
-/// Token, DefId 89 on.
+/// order of `tests/fixtures/synthetic-ir-cards.yaml`, all 13 of plan E4a
+/// (Test Paladin is the last). The token definitions follow the inputs
+/// (decided 7): Treasure, Clue and Beast Token, DefId 89 on.
 const E4A_SYNTHETIC: [&str; 13] = [
     "Test Hexproof Bear",
     "Test Shroud Bear",

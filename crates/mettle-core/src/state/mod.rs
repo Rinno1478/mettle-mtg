@@ -116,7 +116,8 @@ impl GameState {
         self.combat.as_ref()
     }
 
-    /// CR 507.1: the beginning of combat step starts a new combat.
+    /// CR 506.1: the combat phase begins with the beginning of combat step, which
+    /// starts a new combat.
     pub(crate) fn begin_combat(&mut self) {
         self.combat = Some(Combat::default());
     }

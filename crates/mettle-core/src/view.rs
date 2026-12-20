@@ -50,7 +50,7 @@ pub struct VisibleObject<'g> {
     pub toughness: Option<i32>,
     /// CR 506.2: the player it is attacking, if it attacks (K11).
     pub attacking: Option<PlayerId>,
-    /// CR 506.3: the attacking creature it is blocking, if it blocks (K11).
+    /// CR 509.1g: the attacking creature it is blocking, if it blocks (K11).
     pub blocking: Option<ObjectId>,
 }
 

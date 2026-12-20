@@ -371,6 +371,7 @@ mod tests {
         let sick = creature(&mut g, "Test Ogre", false);
         let wall = creature(&mut g, "Test Wall", true);
         let land = put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        let dead = put(&mut g, def_a("Test Bear"), P1, ZoneId::Graveyard(P1));
         // P2 has had no turn: only haste lets theirs attack at all.
         let theirs = put(&mut g, def_a("Test Raider"), P2, ZoneId::Battlefield);
         let r = |g: &Game, who: ObjectId, at: PlayerId| g.attack_refusals(&[(who, at)]);
@@ -382,6 +383,8 @@ mod tests {
         assert_eq!(r(&g, ok, P1), [AttackRefusal::NotAnOpponent]);
         assert_eq!(r(&g, theirs, P3), [AttackRefusal::NotYours]);
         assert_eq!(r(&g, land, P2), [AttackRefusal::NotACreature]);
+        // CR 506.3: a creature card in a graveyard is no attacker.
+        assert_eq!(r(&g, dead, P2), [AttackRefusal::NotACreature]);
         // The whole declaration: every attack in it is judged.
         assert_eq!(
             g.attack_refusals(&[(ok, P2), (tapped, P3), (wall, P2)]),

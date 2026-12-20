@@ -130,7 +130,7 @@ impl Game {
             // No priority in the cleanup step (CR 514.3).
             Step::Cleanup => self.push_task(Task::Cleanup),
             Step::BeginCombat => {
-                // CR 507.1: the combat begins.
+                // CR 506.1: the combat phase begins.
                 self.state_mut().begin_combat();
                 self.push_task(Task::Priority { checked: false });
             }

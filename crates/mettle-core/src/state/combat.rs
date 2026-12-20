@@ -68,7 +68,10 @@ impl Combat {
     /// Whether `id` is a blocking creature (CR 509.1g).
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "named by R6 for the later tasks' views")
+        expect(
+            dead_code,
+            reason = "tests read it; other code reads blocking_creatures"
+        )
     )]
     pub(crate) fn is_blocking(&self, id: ObjectId) -> bool {
         self.blocking_creatures.contains(&id)
@@ -117,8 +120,14 @@ impl Combat {
     /// CR 509.1: `blocker` is declared as a blocker of `attacker`, which
     /// becomes blocked (CR 509.1h) even if `blocker` has left since
     /// (`present` is false: CR 506.4, CR 509.1g, so it is not recorded).
-    /// Nothing happens if `attacker` is not attacking.
+    /// A blocker that is present stays a blocking creature even if
+    /// `attacker` has left (CR 509.1g, ruling R6): it blocks no creature
+    /// then, but it can still add the first strike damage step (CR 510.4).
+    /// An attacker that is not attacking is not blocked.
     pub(crate) fn block(&mut self, blocker: ObjectId, attacker: ObjectId, present: bool) {
+        if present && !self.blocking_creatures.contains(&blocker) {
+            self.blocking_creatures.push(blocker);
+        }
         let Some(a) = self.attackers.iter_mut().find(|a| a.object == attacker) else {
             return;
         };
@@ -126,9 +135,6 @@ impl Combat {
         if present {
             a.blockers.push(blocker);
             self.blocks.push((blocker, attacker));
-            if !self.blocking_creatures.contains(&blocker) {
-                self.blocking_creatures.push(blocker);
-            }
         }
     }
 

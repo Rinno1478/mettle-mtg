@@ -446,6 +446,7 @@ mod tests {
         let tapped = defender(&mut g, "Test Bear", P2);
         let archer = defender(&mut g, "Test Archer", P2);
         let land = put(&mut g, crate::testing::MOUNTAIN, P2, ZoneId::Battlefield);
+        let dead = put(&mut g, def_a("Test Bear"), P2, ZoneId::Graveyard(P2));
         let mine = attacker(&mut g, "Test Bear");
         g.state_mut().set_tapped(tapped, true);
         to_blocks(
@@ -470,6 +471,18 @@ mod tests {
         assert_eq!(r(&g, &[(bear, elsewhere)]), [BlockRefusal::NotAttackingYou]);
         assert_eq!(r(&g, &[(mine, raider)]), [BlockRefusal::NotYours]);
         assert_eq!(r(&g, &[(land, raider)]), [BlockRefusal::NotACreature]);
+        // CR 509.1a: a creature card in a graveyard is no blocker.
+        assert_eq!(r(&g, &[(dead, raider)]), [BlockRefusal::NotACreature]);
+        // CR 509.1a: one creature blocks one creature, so two pairs of it
+        // are one refusal (the second).
+        assert_eq!(
+            r(&g, &[(bear, raider), (bear, bird)]),
+            [BlockRefusal::Flying, BlockRefusal::BlocksTwice]
+        );
+        assert_eq!(
+            r(&g, &[(bear, raider), (bear, raider)]),
+            [BlockRefusal::BlocksTwice]
+        );
         // The whole declaration: every block is judged, then the menace.
         assert_eq!(
             r(&g, &[(bear, bird), (ogre, paladin), (archer, brute)]),
@@ -624,5 +637,31 @@ mod tests {
         assert_eq!(combat.blocking(bear3), Some(sentry));
         let _ = wall3;
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 509.1g, CR 510.4, CR 800.4j: the attacker leaves after its blocker's defender finished
+    fn a_blocker_stays_a_blocking_creature_when_its_attacker_leaves_before_the_declaration_ends() {
+        let mut g = game(3);
+        let raider = attacker(&mut g, "Test Raider");
+        attacker(&mut g, "Test Sentry");
+        let knight = defender(&mut g, "Test Knight", P2);
+        defender(&mut g, "Test Wall", P3);
+        to_blocks(
+            &mut g,
+            &["Test Raider attacks P2", "Test Sentry attacks P3"],
+        );
+        choose(&mut g, "Test Knight blocks Test Raider (P1)");
+        assert_eq!(pending_is(&g), Some((P3, "DeclareBlocker")));
+        assert!(g.concede(P1));
+        // P3 has nothing left to block, so the declaration ends.
+        assert!(!asks_blocker(&g));
+        let combat = g.state().combat().unwrap_or_else(|| panic!("no combat"));
+        assert!(combat.attacker(raider).is_none());
+        assert_eq!(combat.blocking(knight), None);
+        assert!(combat.blocking_creatures().contains(&knight));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // The Knight strikes first, so the first strike damage step comes next.
+        pass_until(&mut g, |g| g.state().turn().step() != Step::DeclareBlockers);
+        assert_eq!(g.state().turn().step(), Step::FirstStrikeDamage);
     }
 }
