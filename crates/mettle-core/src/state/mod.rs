@@ -2,6 +2,7 @@
 //! derives `Hash` over its parts, so a new field is hashed by default and
 //! cannot be forgotten. What is not part of the value lives in the `Runtime`.
 
+mod combat;
 mod commander;
 mod continuous;
 mod objects;
@@ -20,6 +21,7 @@ use crate::options::GameRules;
 use crate::procs::Pipeline;
 use crate::rng::GameRng;
 
+pub use combat::{Attacker, Combat};
 pub(crate) use commander::Commanders;
 pub(crate) use continuous::Continuous;
 pub(crate) use objects::Objects;
@@ -42,6 +44,9 @@ pub struct GameState {
     zones: Zones,
     stack: Stack,
     turn: TurnState,
+    /// CR 506: `Some` from the beginning of combat step to the end of the
+    /// end of combat step (decided 9).
+    combat: Option<Combat>,
     players: Players,
     continuous: Continuous,
     triggers: Triggers,
@@ -58,6 +63,7 @@ impl GameState {
             ("zones", self.zones == other.zones),
             ("stack", self.stack == other.stack),
             ("turn", self.turn == other.turn),
+            ("combat", self.combat == other.combat),
             ("players", self.players == other.players),
             ("continuous", self.continuous == other.continuous),
             ("triggers", self.triggers == other.triggers),
@@ -79,6 +85,7 @@ impl GameState {
             zones: Zones::new(seats),
             stack: Stack::default(),
             turn: TurnState::new(seats),
+            combat: None,
             players,
             continuous: Continuous::default(),
             triggers: Triggers,
@@ -102,6 +109,41 @@ impl GameState {
 
     pub fn turn(&self) -> &TurnState {
         &self.turn
+    }
+
+    /// The combat in progress (CR 506); `None` outside the combat phase.
+    pub fn combat(&self) -> Option<&Combat> {
+        self.combat.as_ref()
+    }
+
+    /// CR 507.1: the beginning of combat step starts a new combat.
+    pub(crate) fn begin_combat(&mut self) {
+        self.combat = Some(Combat::default());
+    }
+
+    /// CR 511.3: the end of combat step ends the combat.
+    pub(crate) fn end_combat(&mut self) {
+        self.combat = None;
+    }
+
+    /// CR 508.1: `id` is declared as an attacker of `defending`.
+    pub(crate) fn declare_attacker(&mut self, id: ObjectId, defending: PlayerId) {
+        if let Some(c) = &mut self.combat {
+            c.declare(id, defending);
+        }
+    }
+
+    /// CR 701.15a: `by` goads `id`.
+    #[cfg(test)]
+    pub(crate) fn goad(&mut self, id: ObjectId, by: PlayerId) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.goad(by);
+        }
+    }
+
+    /// CR 701.15a: every object stops being goaded by these players.
+    pub(crate) fn drop_goad(&mut self, players: &[PlayerId]) {
+        self.objects.for_each_mut(|o| o.drop_goad(players));
     }
 
     pub fn zone(&self, z: ZoneId) -> &[ObjectId] {
@@ -278,6 +320,11 @@ impl GameState {
     pub(crate) fn detach(&mut self, _: Pipeline, id: ObjectId) -> Option<(GameObject, ZoneId)> {
         let zone = self.zones.remove(id)?;
         let object = self.objects.free(id)?;
+        // CR 506.4: a permanent that leaves the battlefield (or the game)
+        // is removed from combat.
+        if let Some(c) = &mut self.combat {
+            c.remove(id);
+        }
         if zone == ZoneId::Stack {
             self.stack.forget(id);
         }
@@ -437,6 +484,12 @@ mod tests {
         changed(&s, "stack");
         s.turn.begin(P1);
         changed(&s, "turn");
+        s.begin_combat();
+        changed(&s, "combat (begun)");
+        s.declare_attacker(id, PlayerId(1));
+        changed(&s, "combat (an attacker)");
+        s.goad(id, PlayerId(1));
+        changed(&s, "object goad mark");
         s.continuous.next_timestamp();
         changed(&s, "continuous");
         s.procedure.rng_mut().next_u64();

@@ -166,6 +166,11 @@ impl Game {
             DecisionKind::LegendRule { candidates } => {
                 format!("Keep {} [{}]", self.name_of(candidates[i]), i + 1)
             }
+            // K2: option 0 is no attack.
+            DecisionKind::DeclareAttacker { creature, targets } => match targets[i] {
+                None => format!("{} doesn't attack", self.name_of(*creature)),
+                Some(p) => format!("{} attacks {p}", self.name_of(*creature)),
+            },
         }
     }
 

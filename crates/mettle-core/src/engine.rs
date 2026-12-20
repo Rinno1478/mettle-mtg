@@ -76,6 +76,9 @@ pub(crate) enum Task {
         player: PlayerId,
         spend: [u32; 6],
     },
+    /// CR 508.1: the active player declares their attackers, one creature
+    /// at a time (K2).
+    DeclareAttackers(AttackTask),
     // The test-only variants come last, so the production variants number
     // the same in every build (the derived hash counts them).
     /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
@@ -97,6 +100,18 @@ pub(crate) struct SbaTask {
     pub(crate) groups: Option<Vec<(PlayerId, Vec<ObjectId>)>>,
     /// The legendary permanents the answers keep.
     pub(crate) kept: Vec<ObjectId>,
+}
+
+/// The declaration of attackers (CR 508.1): the creatures to ask about,
+/// fixed when the step starts, and what the answers declared so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct AttackTask {
+    /// The creatures that can attack, in battlefield order (CR 508.1a).
+    pub(crate) candidates: Vec<ObjectId>,
+    /// The index in `candidates` of the creature asked next.
+    pub(crate) next: usize,
+    /// The attacks declared so far: the creature and the player it attacks.
+    pub(crate) declared: Vec<(ObjectId, PlayerId)>,
 }
 
 /// `caster` is casting `spell` (already on the stack, CR 601.2a); `stage` is
@@ -183,6 +198,7 @@ impl Game {
                 Task::SpendMana { player, spend } => {
                     self.state_mut().player_mut(player).spend_mana(spend);
                 }
+                Task::DeclareAttackers(t) => self.attack_step(t),
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
                 #[cfg(test)]
@@ -209,6 +225,7 @@ impl Game {
             Task::Cast(t) => self.cast_answer(*t, decision, option),
             Task::ManualPay(t) => self.manual_pay_answer(*t, decision, option),
             Task::Effect(t) => self.effect_answer(t.clone(), &decision, option),
+            Task::DeclareAttackers(t) => self.attack_answer(t.clone(), decision, option),
             #[cfg(test)]
             Task::TestBumpThenAsk | Task::TestLogThenAsk => {}
             Task::OpeningHands

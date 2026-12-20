@@ -11,7 +11,9 @@ use crate::counters::CounterKind;
 use crate::decision::{Action, DecisionKind, ManaStep, PendingDecision};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
-use crate::state::{GameResult, StackItem, StackItemKind, Step, Target, TurnState, ZoneId};
+use crate::state::{
+    Attacker, GameResult, StackItem, StackItemKind, Step, Target, TurnState, ZoneId,
+};
 
 /// What anyone may know of a player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -46,6 +48,10 @@ pub struct VisibleObject<'g> {
     pub power: Option<i32>,
     /// CR 613.4c: the toughness it has now, with its counters.
     pub toughness: Option<i32>,
+    /// CR 506.2: the player it is attacking, if it attacks (K11).
+    pub attacking: Option<PlayerId>,
+    /// CR 506.3: the attacking creature it is blocking, if it blocks (K11).
+    pub blocking: Option<ObjectId>,
 }
 
 /// A player's borrowed window on a game.
@@ -140,6 +146,7 @@ impl<'g> PlayerView<'g> {
         let game = self.game;
         let o = game.state().object(id)?;
         let chars = game.chars(id)?;
+        let combat = game.state().combat();
         Some(VisibleObject {
             id,
             card: o.card(),
@@ -153,6 +160,8 @@ impl<'g> PlayerView<'g> {
             counters: o.counters().to_vec(),
             power: chars.power(),
             toughness: chars.toughness(),
+            attacking: combat.and_then(|c| c.attacker(id)).map(Attacker::defending),
+            blocking: combat.and_then(|c| c.blocking(id)),
         })
     }
 
@@ -458,6 +467,8 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
             cards.clone()
         }
         DecisionKind::LegendRule { candidates } => candidates.clone(),
+        // The attacker is the active player's own permanent, in public view.
+        DecisionKind::DeclareAttacker { creature, .. } => vec![*creature],
         DecisionKind::Priority { actions } => actions
             .iter()
             .filter_map(|a| match *a {

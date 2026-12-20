@@ -37,6 +37,9 @@ pub struct GameObject {
     /// CR 122: the counters on it, one entry per kind in kind order, none
     /// with 0 (decided 6).
     counters: SmallVec<[(CounterKind, u32); 2]>,
+    /// CR 701.15a: the players who goad it, sorted, without repeats. A mark
+    /// stays until the goader's next turn begins (decided 9).
+    goaded_by: SmallVec<[PlayerId; 2]>,
 }
 
 impl GameObject {
@@ -87,6 +90,11 @@ impl GameObject {
             .map_or(0, |(_, n)| *n)
     }
 
+    /// CR 701.15a: the players who goad it, in seat order.
+    pub fn goaded_by(&self) -> &[PlayerId] {
+        &self.goaded_by
+    }
+
     pub(crate) fn new(
         card: DefId,
         owner: PlayerId,
@@ -107,6 +115,7 @@ impl GameObject {
             control_since,
             deathtouched: false,
             counters: SmallVec::new(),
+            goaded_by: SmallVec::new(),
         }
     }
 
@@ -169,6 +178,25 @@ impl GameObject {
 
     pub(crate) fn clear_damage(&mut self) {
         self.damage = 0;
+    }
+
+    /// CR 701.15a: `by` goads it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by the plan that adds the goading cards (decided 9); tests use it now"
+        )
+    )]
+    pub(crate) fn goad(&mut self, by: PlayerId) {
+        if let Err(i) = self.goaded_by.binary_search(&by) {
+            self.goaded_by.insert(i, by);
+        }
+    }
+
+    /// CR 701.15a: it is no longer goaded by any of `players`.
+    pub(crate) fn drop_goad(&mut self, players: &[PlayerId]) {
+        self.goaded_by.retain(|p| !players.contains(p));
     }
 }
 
@@ -235,6 +263,15 @@ impl Objects {
         }
     }
 
+    /// Calls `f` on every live object, in slot order.
+    pub(crate) fn for_each_mut(&mut self, mut f: impl FnMut(&mut GameObject)) {
+        for slot in &mut self.slots {
+            if let Some(o) = slot.object.as_mut() {
+                f(o);
+            }
+        }
+    }
+
     /// Live objects in slot order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (ObjectId, &GameObject)> {
         self.slots.iter().enumerate().filter_map(|(i, s)| {
@@ -286,6 +323,17 @@ mod tests {
         a.free(ids[1]);
         let seen: Vec<ObjectId> = a.iter().map(|(i, _)| i).collect();
         assert_eq!(seen, vec![ids[0], ids[2]]);
+    }
+
+    #[test] // CR 701.15a
+    fn goaded_by_stays_sorted_without_repeats_and_drops_players() {
+        let mut o = obj();
+        for p in [2, 0, 2, 1] {
+            o.goad(PlayerId(p));
+        }
+        assert_eq!(o.goaded_by(), [PlayerId(0), PlayerId(1), PlayerId(2)]);
+        o.drop_goad(&[PlayerId(1), PlayerId(3)]);
+        assert_eq!(o.goaded_by(), [PlayerId(0), PlayerId(2)]);
     }
 
     #[test] // CR 122.1, CR 609.3

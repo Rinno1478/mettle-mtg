@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 9_155_410_254_481_796_552);
+    assert_eq!(g.state_hash(), 329_524_919_236_457_896);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -258,13 +258,18 @@ fn maybe() -> CardInput {
 // games, which create none, keep their values. Task 4 adds
 // GameObject.deathtouched (CR 702.2b, the mark of a deathtouch source's
 // damage), which every object hashes, so every value here changed.
-const PINNED_AT_MAY: u64 = 9_470_359_888_768_072_020;
-const PINNED_WITH_ACTIONS: u64 = 8_926_405_903_882_227_192;
-const PINNED_WITH_STACK: u64 = 11_051_327_964_956_095_180;
-const PINNED_MID_PAYMENT: u64 = 7_499_926_159_182_152_589;
-const PINNED_AFTER_CONCESSION: u64 = 348_912_870_304_238_783;
-const PINNED_AT_DISCARD: u64 = 16_237_952_404_144_714_926;
-const PINNED_WITH_MANA: u64 = 15_671_082_746_080_823_203;
+// Task 5 adds GameState.combat (CR 506, `Some` from the beginning of combat
+// step to the end of the end of combat step) and GameObject.goaded_by
+// (CR 701.15a, the players goading it): the state hashes the combat part
+// (here always `None` or empty) and every object hashes its goad marks, so
+// every value here changed again.
+const PINNED_AT_MAY: u64 = 17_901_693_765_723_911_252;
+const PINNED_WITH_ACTIONS: u64 = 1_212_892_460_352_481_528;
+const PINNED_WITH_STACK: u64 = 514_934_491_871_629_772;
+const PINNED_MID_PAYMENT: u64 = 14_930_767_360_701_141_837;
+const PINNED_AFTER_CONCESSION: u64 = 15_125_980_835_671_268_895;
+const PINNED_AT_DISCARD: u64 = 15_212_838_025_855_251_118;
+const PINNED_WITH_MANA: u64 = 9_364_423_352_154_737_923;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

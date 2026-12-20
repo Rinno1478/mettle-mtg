@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
-use crate::state::{PlayerState, PlayerStatus, StackItem, ZoneId};
+use crate::state::{PlayerState, PlayerStatus, StackItem, Step, ZoneId};
 
 impl Game {
     /// Every zone of this game, per-player zones in seat order.
@@ -143,6 +143,34 @@ impl Game {
                 let deck = self.runtime().cards().deck_size(p);
                 if count != deck {
                     return Err(format!("{p} owns {count} objects; their deck has {deck}"));
+                }
+            }
+        }
+
+        // (10) A combat is only in the combat phase (CR 511.3), and every
+        // creature it names is on the battlefield (CR 506.4).
+        if let Some(combat) = state.combat() {
+            if !matches!(
+                state.turn().step(),
+                Step::BeginCombat
+                    | Step::DeclareAttackers
+                    | Step::DeclareBlockers
+                    | Step::FirstStrikeDamage
+                    | Step::CombatDamage
+                    | Step::EndCombat
+            ) {
+                return Err(format!(
+                    "a combat exists outside the combat phase, in {:?}",
+                    state.turn().step()
+                ));
+            }
+            let named = combat
+                .attackers()
+                .iter()
+                .flat_map(|a| std::iter::once(a.object()).chain(a.blockers().iter().copied()));
+            for id in named {
+                if state.zone_of(id) != Some(ZoneId::Battlefield) {
+                    return Err(format!("{id} is in combat and not on the battlefield"));
                 }
             }
         }
@@ -482,6 +510,39 @@ mod tests {
         assert_eq!(g.pending().map(|d| d.kind.tag()), Some("LegendRule"));
         g.check_rerun()
             .unwrap_or_else(|e| panic!("LegendRule: {e}"));
+        // CR 508.1a: so does the declaration of an attacker.
+        let mut g = main_phase_in(e4a(), 3, vec![champion; 20]);
+        let bear = put(&mut g, def_a("Test Bear"), P1, ZoneId::Battlefield);
+        crate::testing::ready(&mut g, bear);
+        crate::testing::pass_until(&mut g, |g| {
+            g.pending()
+                .is_some_and(|d| d.kind.tag() == "DeclareAttacker")
+        });
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("DeclareAttacker"));
+        g.check_rerun()
+            .unwrap_or_else(|e| panic!("DeclareAttacker: {e}"));
+    }
+
+    #[test] // CR 506.4, CR 511.3
+    fn combat_names_only_live_creatures() {
+        use crate::state::Step;
+        use crate::testing::{def_a, e4a, main_phase_in, put};
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Bear"); 20]);
+        let bear = put(&mut g, def_a("Test Bear"), P1, ZoneId::Battlefield);
+        let stray = put(&mut g, def_a("Test Bear"), P1, ZoneId::Graveyard(P1));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // A combat outside the combat phase.
+        g.state_mut().begin_combat();
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("outside the combat phase"), "{e}");
+        // In the combat phase, an attacker on the battlefield is fine.
+        g.state_mut().turn_mut().set_step(Step::DeclareAttackers);
+        g.state_mut().declare_attacker(bear, P2);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // One that is not on the battlefield is not.
+        g.state_mut().declare_attacker(stray, P2);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("not on the battlefield"), "{e}");
     }
 
     #[test] // Q55: asking must not log events either

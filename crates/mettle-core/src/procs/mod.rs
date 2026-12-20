@@ -6,6 +6,7 @@
 mod activate;
 mod cast;
 mod cleanup;
+mod combat;
 mod costs;
 mod creatures;
 mod damage;

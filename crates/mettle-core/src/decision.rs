@@ -199,6 +199,14 @@ pub enum DecisionKind {
     /// ones with one name a player controls, in battlefield order; the rest
     /// go to their owners' graveyards.
     LegendRule { candidates: Vec<ObjectId> },
+    /// CR 508.1a: whether `creature` attacks, and whom. Option 0 is `None`
+    /// (it doesn't attack); the others are the players still in the game
+    /// other than the active player, in turn order from them (CR 802.3,
+    /// CR 903.2). No planeswalker is offered until plan E4e (decided 13).
+    DeclareAttacker {
+        creature: ObjectId,
+        targets: Vec<Option<PlayerId>>,
+    },
 }
 
 impl DecisionKind {
@@ -221,6 +229,7 @@ impl DecisionKind {
             DecisionKind::ChooseName { .. } => "ChooseName",
             DecisionKind::ChooseMana { .. } => "ChooseMana",
             DecisionKind::LegendRule { .. } => "LegendRule",
+            DecisionKind::DeclareAttacker { .. } => "DeclareAttacker",
         }
     }
 }
@@ -258,6 +267,7 @@ impl PendingDecision {
             DecisionKind::ChooseName { names, .. } => names.len(),
             DecisionKind::ChooseMana { options, .. } => options.len(),
             DecisionKind::LegendRule { candidates } => candidates.len(),
+            DecisionKind::DeclareAttacker { targets, .. } => targets.len(),
         }
     }
 
@@ -270,6 +280,7 @@ impl PendingDecision {
             | DecisionKind::Optional { .. } => true,
             DecisionKind::ChooseMode { modes, .. } => modes.first() == Some(&None),
             DecisionKind::ChooseTarget { targets, .. } => targets.first() == Some(&None),
+            DecisionKind::DeclareAttacker { targets, .. } => targets.first() == Some(&None),
             DecisionKind::ChooseCard { cards, .. } => cards.first() == Some(&None),
             DecisionKind::BottomCard { .. }
             | DecisionKind::Discard { .. }

@@ -55,6 +55,12 @@ pub enum Event {
     Untapped {
         object: ObjectId,
     },
+    /// CR 508.1: `object` was declared as an attacker of `defending` (logged
+    /// after it taps, CR 508.1f).
+    AttackerDeclared {
+        object: ObjectId,
+        defending: PlayerId,
+    },
     ManaAdded {
         player: PlayerId,
         mana: ManaBag,

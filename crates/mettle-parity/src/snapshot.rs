@@ -436,6 +436,8 @@ impl DecisionSnapshot {
             },
             // As the old side: only the labels show the candidates.
             K::LegendRule { .. } => DecisionDetail::Other,
+            // Only the labels show it, as on the old side (task 8 compares it).
+            K::DeclareAttacker { .. } => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
             id: d.id.0,
