@@ -3,7 +3,7 @@
 
 use crate::cr;
 use crate::decision::{Action, DecisionKind, PendingDecision};
-use crate::engine::Task;
+use crate::engine::{SbaTask, Task};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::PlayerId;
@@ -59,6 +59,10 @@ pub(crate) enum Refusal {
     /// CR 602.2: the permanent has no activated ability of that name (not a
     /// mana ability, which `ActivateMana` names).
     NoSuchAbility,
+    /// CR 302.6: a creature's {T} or {Q} ability, and it has not been under
+    /// its controller's control since their turn began (and has no haste,
+    /// CR 702.10c).
+    SummoningSick,
 }
 
 impl Game {
@@ -125,7 +129,7 @@ impl Game {
             // CR 117.5, CR 704.3: state-based actions are performed before a
             // player would receive priority.
             self.push_task(Task::Priority { checked: true });
-            self.push_task(Task::Sba);
+            self.push_task(Task::Sba(SbaTask::default()));
             return;
         }
         let turn = self.state().turn();

@@ -6,6 +6,7 @@
 
 use mettle_types::CardType;
 
+use crate::card::Keywords;
 use crate::card::effect::{Eff, Qty};
 use crate::card::filter::TargetSpec;
 use crate::cost::{
@@ -63,18 +64,22 @@ impl Game {
         if face != 0 {
             refusals.push(Refusal::Face);
         }
-        // CR 117.1a: an instant any time the player has priority.
-        if !c.has_type(CardType::Instant) && !self.sorcery_timing(p) {
+        // CR 117.1a, CR 702.8a: an instant, or a spell with flash (read from
+        // its printed keywords, K6), any time the player has priority.
+        if !(c.has_type(CardType::Instant) || c.keywords().has(Keywords::FLASH))
+            && !self.sorcery_timing(p)
+        {
             refusals.push(Refusal::SorceryTiming);
         }
         // The card is in hand, so it isn't a spell that could target itself
-        // (CR 115.5).
+        // (CR 115.5). Its definition is the source of its targets' checks.
+        let source = c.def_id();
         if let Some(spell) = c.spell() {
             if let Eff::Modal { min, .. } = spell.effect {
                 // H13, CR 700.2a: enough usable modes; the slots count only
                 // through the modes that use them (CR 601.2c).
                 if self
-                    .usable_modes(&spell.targets, &spell.mode_masks, p, None)
+                    .usable_modes(&spell.targets, &spell.mode_masks, p, None, source)
                     .len()
                     < usize::from(min)
                 {
@@ -82,7 +87,7 @@ impl Game {
                 }
             } else {
                 for (slot, spec) in spell.targets.iter().enumerate() {
-                    if !self.slot_ok(spec, p, None) {
+                    if !self.slot_ok(spec, p, None, source) {
                         let slot = u8::try_from(slot).unwrap_or(u8::MAX);
                         refusals.push(Refusal::NoLegalTarget { slot });
                     }
@@ -125,6 +130,20 @@ impl Game {
         let Some(item) = self.state().stack_item(t.spell) else {
             return;
         };
+        // The definition of the spell, or of the permanent whose ability it
+        // is: the source of its targets' checks (K6). A spell's item goes
+        // with its object (Q50); an ability's item stands alone and names
+        // its definition, whether or not the source is still there (it may
+        // have paid itself, CR 113.7a).
+        let source = match item.kind() {
+            StackItemKind::Ability { ability } => ability.card,
+            StackItemKind::Spell => {
+                let Some(o) = self.state().object(t.spell) else {
+                    return;
+                };
+                o.card()
+            }
+        };
         match t.stage {
             // H13, CR 601.2b, CR 700.2a: one mode per decision, asked again
             // after each.
@@ -149,7 +168,7 @@ impl Game {
                 }
                 if chosen.len() < usize::from(max) {
                     let usable = casting.as_ref().map_or_else(Vec::new, |c| {
-                        self.usable_modes(c.targets, c.mode_masks, t.caster, Some(t.spell))
+                        self.usable_modes(c.targets, c.mode_masks, t.caster, Some(t.spell), source)
                     });
                     modes.extend(usable.into_iter().filter(|m| !chosen.contains(m)).map(Some));
                 }
@@ -347,7 +366,7 @@ impl Game {
                 // CR 115.3: the same target can't be chosen twice for one
                 // "target".
                 let candidates: Vec<Target> = self
-                    .legal_targets(&spec, t.caster, Some(t.spell))
+                    .legal_targets(&spec, t.caster, Some(t.spell), source)
                     .into_iter()
                     .filter(|c| !chosen.contains(c))
                     .collect();
@@ -1830,5 +1849,25 @@ mod tests {
         choose(&mut g, "Target Test Wall (P1)");
         assert_eq!(tags(&g), Some("ChooseTarget"));
         g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 702.8a, CR 117.1a (K6)
+    fn flash_creatures_cast_at_instant_speed() {
+        use crate::testing::{FOREST, def_a, e4a};
+        let mut g = main_phase_in(e4a(), 2, vec![MURDER; 20]);
+        // P2's turn, P1 with priority.
+        pass_until(&mut g, |g| {
+            g.state().turn().number() == 2 && g.pending().is_some_and(|d| d.player == P1)
+        });
+        put(&mut g, FOREST, P1, ZoneId::Battlefield);
+        put(&mut g, FOREST, P1, ZoneId::Battlefield);
+        let flash = put(&mut g, def_a("Test Flash Bear"), P1, ZoneId::Hand(P1));
+        let bear = put(&mut g, def_a("Test Bear"), P1, ZoneId::Hand(P1));
+        let cast = |card| Action::Cast { card, face: 0 };
+        assert!(g.check_action(P1, &cast(flash)).is_empty());
+        assert_eq!(g.check_action(P1, &cast(bear)), [Refusal::SorceryTiming]);
+        let labels = g.option_labels();
+        assert!(labels.contains(&"Cast Test Flash Bear".to_owned()));
+        assert!(!labels.contains(&"Cast Test Bear".to_owned()));
     }
 }

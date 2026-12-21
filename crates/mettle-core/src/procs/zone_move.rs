@@ -1,6 +1,7 @@
 //! The one zone-change pipeline (CR 400.7), drawing and shuffling. Every
-//! object is created, moved and removed here: `create_object`, `move_object`
-//! and `remove_object` are the only callers of `GameState::attach`,
+//! object is created, moved and removed here: `create_object`,
+//! `create_tokens`, `move_object` and `remove_object` are the only callers
+//! of `GameState::attach`,
 //! `GameState::detach` and `GameState::push_stack_item`, which take a
 //! [`Pipeline`] that only this module can make. So a stack item is made only
 //! by a cast move, and goes with its object (Q50).
@@ -8,6 +9,9 @@
 //! Later milestones add replacement effects, last-known information and
 //! triggers at the marked places in `move_object`.
 
+use smallvec::SmallVec;
+
+use crate::card::CardDef;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId, PlayerSet};
@@ -112,8 +116,8 @@ fn moved_knowledge(old: Knowledge, from: ZoneId, to: ZoneId, seats: usize) -> Kn
 }
 
 impl Game {
-    /// The only way an object comes into being: the libraries at setup
-    /// (CR 103.3); later, tokens (CR 111.2). It enters `zone` under its
+    /// How a card comes into being: the libraries at setup (CR 103.3). (A
+    /// token comes through `create_tokens`, CR 111.2.) It enters `zone` under its
     /// owner's control with the next timestamp (CR 613.7d), known as
     /// [`created_knowledge`] says.
     pub(crate) fn create_object(
@@ -127,6 +131,42 @@ impl Game {
         // (E2+: the created-object event and triggers go here.)
         self.state_mut()
             .attach(Pipeline(()), card, owner, owner, knowledge, zone, place)
+    }
+
+    /// K8: `n` tokens of `def` for `p` (CR 111.2); none for a player who left
+    /// (CR 800.4d).
+    pub(crate) fn create_tokens(
+        &mut self,
+        def: DefId,
+        p: PlayerId,
+        n: u32,
+    ) -> SmallVec<[ObjectId; 2]> {
+        let mut made = SmallVec::new();
+        if !self.in_game(p) {
+            return made;
+        }
+        let knowledge = created_knowledge(ZoneId::Battlefield, self.state().player_count());
+        for _ in 0..n {
+            // CR 111.2: its owner and controller are the player who creates
+            // it. CR 111.1: it enters with no zone change, so replacement
+            // effects of entering don't see it (K8; CR 614.1c is plan E4c).
+            let id = self.state_mut().attach(
+                Pipeline(()),
+                def,
+                p,
+                p,
+                knowledge,
+                ZoneId::Battlefield,
+                Place::Top,
+            );
+            self.log(Event::TokenCreated {
+                player: p,
+                object: id,
+                card: def,
+            });
+            made.push(id);
+        }
+        made
     }
 
     /// CR 800.4a: an object leaves the game with its owner. It goes to no
@@ -169,6 +209,11 @@ impl Game {
         let seats = self.state().player_count();
         let old = self.state().object(id)?;
         let (card, owner, old_knowledge) = (old.card(), old.owner(), old.knowledge());
+        // CR 111.8: a token that has left the battlefield stays where it is
+        // until it ceases to exist (CR 704.5d).
+        if self.is_token_card(card) && self.state().zone_of(id) != Some(ZoneId::Battlefield) {
+            return None;
+        }
         let new_controller = match to {
             ZoneId::Battlefield | ZoneId::Stack => controller.unwrap_or(owner),
             _ => owner,
@@ -217,6 +262,11 @@ impl Game {
         });
         // (E4: zone-change triggers go here.)
         Some(new)
+    }
+
+    /// Whether `card` is a token's definition (CR 111.1).
+    pub(crate) fn is_token_card(&self, card: DefId) -> bool {
+        self.pool().find(card).is_some_and(CardDef::is_token)
     }
 
     /// CR 121.1: the top card of the library goes to the end of the hand.
@@ -504,5 +554,27 @@ mod tests {
             .unwrap_or_else(|| panic!("no move"));
         let t3 = g.state().object(c).map(GameObject::timestamp).unwrap_or(0);
         assert!(t1 < t2 && t2 < t3);
+    }
+
+    #[test] // CR 800.4a, CR 800.4d
+    fn a_player_leaving_takes_their_tokens() {
+        use crate::testing::{def_a, e4a, main_phase_in};
+        let treasure = def_a("Treasure");
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Treasure Maker"); 20]);
+        assert_eq!(g.create_tokens(treasure, P2, 2).len(), 2);
+        assert_eq!(g.create_tokens(treasure, P1, 1).len(), 1);
+        g.ask_again();
+        assert!(g.concede(P2));
+        let on_field = |g: &Game, p: PlayerId| {
+            g.state()
+                .zone(ZoneId::Battlefield)
+                .iter()
+                .filter(|id| g.state().object(**id).is_some_and(|o| o.owner() == p))
+                .count()
+        };
+        assert_eq!((on_field(&g, P2), on_field(&g, P1)), (0, 1));
+        // Nothing is created for a player who left (CR 800.4d).
+        assert!(g.create_tokens(treasure, P2, 1).is_empty());
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

@@ -7,10 +7,13 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use crate::counters::CounterKind;
 use crate::decision::{Action, DecisionKind, ManaStep, PendingDecision};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
-use crate::state::{GameResult, StackItem, StackItemKind, Step, Target, TurnState, ZoneId};
+use crate::state::{
+    Attacker, GameResult, StackItem, StackItemKind, Step, Target, TurnState, ZoneId,
+};
 
 /// What anyone may know of a player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -24,7 +27,7 @@ pub struct PublicPlayer {
 }
 
 /// An object as its viewer may see it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisibleObject<'g> {
     pub id: ObjectId,
     pub card: DefId,
@@ -34,8 +37,21 @@ pub struct VisibleObject<'g> {
     pub controller: PlayerId,
     pub zone: ZoneId,
     pub tapped: bool,
+    /// CR 111.1: it is a token, not a card.
+    pub token: bool,
     /// CR 120.3e: damage marked on it.
     pub damage: u32,
+    /// CR 122.1: its counters, in kind order.
+    pub counters: Vec<(CounterKind, u32)>,
+    /// CR 613.4c: the power it has now, with its counters (CR 208.1); none
+    /// for an object with no power.
+    pub power: Option<i32>,
+    /// CR 613.4c: the toughness it has now, with its counters.
+    pub toughness: Option<i32>,
+    /// CR 506.2: the player it is attacking, if it attacks (K11).
+    pub attacking: Option<PlayerId>,
+    /// CR 509.1g: the attacking creature it is blocking, if it blocks (K11).
+    pub blocking: Option<ObjectId>,
 }
 
 /// A player's borrowed window on a game.
@@ -130,6 +146,7 @@ impl<'g> PlayerView<'g> {
         let game = self.game;
         let o = game.state().object(id)?;
         let chars = game.chars(id)?;
+        let combat = game.state().combat();
         Some(VisibleObject {
             id,
             card: o.card(),
@@ -138,7 +155,13 @@ impl<'g> PlayerView<'g> {
             controller: o.controller(),
             zone: game.state().zone_of(id)?,
             tapped: o.tapped(),
+            token: game.is_token_card(o.card()),
             damage: o.damage(),
+            counters: o.counters().to_vec(),
+            power: chars.power(),
+            toughness: chars.toughness(),
+            attacking: combat.and_then(|c| c.attacker(id)).map(Attacker::defending),
+            blocking: combat.and_then(|c| c.blocking(id)),
         })
     }
 
@@ -443,6 +466,13 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
         DecisionKind::BottomCard { cards, .. } | DecisionKind::Discard { cards, .. } => {
             cards.clone()
         }
+        DecisionKind::LegendRule { candidates } => candidates.clone(),
+        // The attacker is the active player's own permanent, in public view.
+        DecisionKind::DeclareAttacker { creature, .. } => vec![*creature],
+        // The blocker is the defending player's own permanent, in public view.
+        DecisionKind::DeclareBlocker { creature, .. } => vec![*creature],
+        // The attacker and the blockers are in public view on the battlefield.
+        DecisionKind::AssignDamage { source, .. } => vec![*source],
         DecisionKind::Priority { actions } => actions
             .iter()
             .filter_map(|a| match *a {

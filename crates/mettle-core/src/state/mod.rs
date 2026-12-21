@@ -2,6 +2,7 @@
 //! derives `Hash` over its parts, so a new field is hashed by default and
 //! cannot be forgotten. What is not part of the value lives in the `Runtime`.
 
+mod combat;
 mod commander;
 mod continuous;
 mod objects;
@@ -13,12 +14,14 @@ mod turn;
 mod zones;
 
 use crate::card::AbilityRef;
+use crate::counters::CounterKind;
 use crate::decision::PendingDecision;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::GameRules;
 use crate::procs::Pipeline;
 use crate::rng::GameRng;
 
+pub use combat::{Attacker, Combat};
 pub(crate) use commander::Commanders;
 pub(crate) use continuous::Continuous;
 pub(crate) use objects::Objects;
@@ -41,6 +44,9 @@ pub struct GameState {
     zones: Zones,
     stack: Stack,
     turn: TurnState,
+    /// CR 506: `Some` from the beginning of combat step to the end of the
+    /// end of combat step (decided 9).
+    combat: Option<Combat>,
     players: Players,
     continuous: Continuous,
     triggers: Triggers,
@@ -57,6 +63,7 @@ impl GameState {
             ("zones", self.zones == other.zones),
             ("stack", self.stack == other.stack),
             ("turn", self.turn == other.turn),
+            ("combat", self.combat == other.combat),
             ("players", self.players == other.players),
             ("continuous", self.continuous == other.continuous),
             ("triggers", self.triggers == other.triggers),
@@ -78,6 +85,7 @@ impl GameState {
             zones: Zones::new(seats),
             stack: Stack::default(),
             turn: TurnState::new(seats),
+            combat: None,
             players,
             continuous: Continuous::default(),
             triggers: Triggers,
@@ -101,6 +109,58 @@ impl GameState {
 
     pub fn turn(&self) -> &TurnState {
         &self.turn
+    }
+
+    /// The combat in progress (CR 506); `None` outside the combat phase.
+    pub fn combat(&self) -> Option<&Combat> {
+        self.combat.as_ref()
+    }
+
+    /// CR 506.1: the combat phase begins with the beginning of combat step, which
+    /// starts a new combat.
+    pub(crate) fn begin_combat(&mut self) {
+        self.combat = Some(Combat::default());
+    }
+
+    /// CR 511.3: the end of combat step ends the combat.
+    pub(crate) fn end_combat(&mut self) {
+        self.combat = None;
+    }
+
+    /// CR 508.1: `id` is declared as an attacker of `defending`.
+    pub(crate) fn declare_attacker(&mut self, id: ObjectId, defending: PlayerId) {
+        if let Some(c) = &mut self.combat {
+            c.declare(id, defending);
+        }
+    }
+
+    /// CR 509.1: `blocker` is declared as a blocker of `attacker`.
+    pub(crate) fn declare_blocker(&mut self, blocker: ObjectId, attacker: ObjectId) {
+        let present = self.zone_of(blocker) == Some(ZoneId::Battlefield);
+        if let Some(c) = &mut self.combat {
+            c.block(blocker, attacker, present);
+        }
+    }
+
+    /// CR 510.4: the first strike damage step begins; `strikers` assign
+    /// combat damage in it.
+    pub(crate) fn begin_first_strike_step(&mut self, strikers: Vec<ObjectId>) {
+        if let Some(c) = &mut self.combat {
+            c.begin_first_strike_step(strikers);
+        }
+    }
+
+    /// CR 701.15a: `by` goads `id`.
+    #[cfg(test)]
+    pub(crate) fn goad(&mut self, id: ObjectId, by: PlayerId) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.goad(by);
+        }
+    }
+
+    /// CR 701.15a: every object stops being goaded by these players.
+    pub(crate) fn drop_goad(&mut self, players: &[PlayerId]) {
+        self.objects.for_each_mut(|o| o.drop_goad(players));
     }
 
     pub fn zone(&self, z: ZoneId) -> &[ObjectId] {
@@ -184,6 +244,45 @@ impl GameState {
         }
     }
 
+    /// CR 702.2b, CR 704.5h: marks an object as damaged by a deathtouch source.
+    pub(crate) fn mark_deathtouch(&mut self, id: ObjectId) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.set_deathtouched(true);
+        }
+    }
+
+    /// CR 704.5h: every permanent's deathtouch mark is forgotten (each check
+    /// of state-based actions looks at the damage since the last one).
+    pub(crate) fn clear_deathtouch(&mut self) {
+        for &id in self.zones.list(ZoneId::Battlefield) {
+            if let Some(o) = self.objects.get_mut(id) {
+                o.set_deathtouched(false);
+            }
+        }
+    }
+
+    /// CR 122.1: puts counters on an object.
+    pub(crate) fn add_counters(&mut self, id: ObjectId, k: CounterKind, n: u32) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.add_counters(k, n);
+        }
+    }
+
+    /// CR 609.3: takes up to `n` counters off an object; how many went.
+    pub(crate) fn remove_counters(&mut self, id: ObjectId, k: CounterKind, n: u32) -> u32 {
+        self.objects
+            .get_mut(id)
+            .map_or(0, |o| o.remove_counters(k, n))
+    }
+
+    /// Sets the turn an object came under its controller's control (CR 302.6).
+    #[cfg(test)]
+    pub(crate) fn set_control_since(&mut self, id: ObjectId, turn: u32) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.set_control_since(turn);
+        }
+    }
+
     /// CR 514.2: damage on every permanent wears off.
     pub(crate) fn clear_damage(&mut self) {
         for &id in self.zones.list(ZoneId::Battlefield) {
@@ -238,6 +337,11 @@ impl GameState {
     pub(crate) fn detach(&mut self, _: Pipeline, id: ObjectId) -> Option<(GameObject, ZoneId)> {
         let zone = self.zones.remove(id)?;
         let object = self.objects.free(id)?;
+        // CR 506.4: a permanent that leaves the battlefield (or the game)
+        // is removed from combat.
+        if let Some(c) = &mut self.combat {
+            c.remove(id);
+        }
         if zone == ZoneId::Stack {
             self.stack.forget(id);
         }
@@ -263,8 +367,10 @@ impl GameState {
         place: Place,
     ) -> ObjectId {
         let timestamp = self.continuous.next_timestamp();
+        // CR 302.6: it comes under its controller's control this turn.
+        let since = self.turn.number();
         let id = self.objects.alloc(GameObject::new(
-            card, owner, controller, timestamp, knowledge,
+            card, owner, controller, timestamp, knowledge, since,
         ));
         self.zones.insert(id, zone, place);
         id
@@ -375,19 +481,32 @@ mod tests {
 
         s.players.get_mut(P1).add_life(-3);
         changed(&s, "players");
-        let id = s
-            .objects
-            .alloc(GameObject::new(DefId(0), P1, P1, 0, Knowledge::default()));
+        let id = s.objects.alloc(GameObject::new(
+            DefId(0),
+            P1,
+            P1,
+            0,
+            Knowledge::default(),
+            0,
+        ));
         changed(&s, "objects");
         s.zones.insert(id, ZoneId::Hand(P1), Place::Top);
         changed(&s, "zones");
         s.add_damage(id, 2);
         changed(&s, "object damage");
+        s.mark_deathtouch(id);
+        changed(&s, "object deathtouch mark");
         s.stack
             .push(StackItem::new(id, P1, CastInfo::new(ZoneId::Hand(P1), 0)));
         changed(&s, "stack");
         s.turn.begin(P1);
         changed(&s, "turn");
+        s.begin_combat();
+        changed(&s, "combat (begun)");
+        s.declare_attacker(id, PlayerId(1));
+        changed(&s, "combat (an attacker)");
+        s.goad(id, PlayerId(1));
+        changed(&s, "object goad mark");
         s.continuous.next_timestamp();
         changed(&s, "continuous");
         s.procedure.rng_mut().next_u64();

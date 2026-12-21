@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 10_903_063_526_374_894_270);
+    assert_eq!(g.state_hash(), 329_524_919_236_457_896);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -252,13 +252,28 @@ fn maybe() -> CardInput {
     spell_card("Test Maybe", "{U}", "Instant", None, vec![spell])
 }
 
-const PINNED_AT_MAY: u64 = 8_874_098_027_852_852_654; // plan E3b task 8: EffectCtx.forced_mana
-const PINNED_WITH_ACTIONS: u64 = 14_711_095_824_859_789_943;
-const PINNED_WITH_STACK: u64 = 7_645_070_000_772_093_142;
-const PINNED_MID_PAYMENT: u64 = 5_805_155_435_108_220_475;
-const PINNED_AFTER_CONCESSION: u64 = 7_448_280_815_940_302_326;
-const PINNED_AT_DISCARD: u64 = 8_481_734_685_272_742_602;
-const PINNED_WITH_MANA: u64 = 3_512_797_890_500_460_628;
+// Plan E4a: version 5 hashes GameObject.control_since and TurnState.last_turn
+// (task 1) and GameObject.counters (task 2). Task 3 (tokens) adds nothing to
+// the hashed bytes: a token is an ordinary object of the state, so these
+// games, which create none, keep their values. Task 4 adds
+// GameObject.deathtouched (CR 702.2b, the mark of a deathtouch source's
+// damage), which every object hashes, so every value here changed.
+// Task 5 adds GameState.combat (CR 506, `Some` from the beginning of combat
+// step to the end of the end of combat step) and GameObject.goaded_by
+// (CR 701.15a, the players goading it): the state hashes the combat part
+// (here always `None` or empty) and every object hashes its goad marks, so
+// every value here changed again.
+// Task 7 adds Combat.first_strikers and Combat.had_first_strike_step (CR 510.4,
+// the combatants that dealt first strike damage and whether the step took
+// place), hashed with the combat part; these games are never in combat, so
+// their values are as at Task 5.
+const PINNED_AT_MAY: u64 = 17_901_693_765_723_911_252;
+const PINNED_WITH_ACTIONS: u64 = 1_212_892_460_352_481_528;
+const PINNED_WITH_STACK: u64 = 514_934_491_871_629_772;
+const PINNED_MID_PAYMENT: u64 = 14_930_767_360_701_141_837;
+const PINNED_AFTER_CONCESSION: u64 = 15_125_980_835_671_268_895;
+const PINNED_AT_DISCARD: u64 = 15_212_838_025_855_251_118;
+const PINNED_WITH_MANA: u64 = 9_364_423_352_154_737_923;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

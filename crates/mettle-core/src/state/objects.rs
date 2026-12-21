@@ -1,7 +1,9 @@
 //! Game objects (CR 109) in a generational arena (CR 400.7).
 
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 
+use crate::counters::CounterKind;
 use crate::ids::{DefId, ObjectId, PlayerId, PlayerSet};
 
 /// Who knows what an object is, and where it is.
@@ -28,6 +30,16 @@ pub struct GameObject {
     face: FaceState,
     knowledge: Knowledge,
     damage: u32,
+    control_since: u32,
+    /// CR 702.2b: it has been dealt damage by a source with deathtouch since
+    /// the last time state-based actions were checked (CR 704.5h).
+    deathtouched: bool,
+    /// CR 122: the counters on it, one entry per kind in kind order, none
+    /// with 0 (decided 6).
+    counters: SmallVec<[(CounterKind, u32); 2]>,
+    /// CR 701.15a: the players who goad it, sorted, without repeats. A mark
+    /// stays until the goader's next turn begins (decided 9).
+    goaded_by: SmallVec<[PlayerId; 2]>,
 }
 
 impl GameObject {
@@ -57,6 +69,31 @@ impl GameObject {
     pub fn damage(&self) -> u32 {
         self.damage
     }
+    /// CR 702.2b: damaged by a deathtouch source since the last check.
+    pub fn deathtouched(&self) -> bool {
+        self.deathtouched
+    }
+    /// The number of the turn it came under its controller's control (CR 302.6).
+    pub fn control_since(&self) -> u32 {
+        self.control_since
+    }
+
+    /// CR 122.1: the counters on it, in kind order.
+    pub fn counters(&self) -> &[(CounterKind, u32)] {
+        &self.counters
+    }
+    /// The number of counters of kind `k` on it.
+    pub fn counter(&self, k: CounterKind) -> u32 {
+        self.counters
+            .iter()
+            .find(|(kind, _)| *kind == k)
+            .map_or(0, |(_, n)| *n)
+    }
+
+    /// CR 701.15a: the players who goad it, in seat order.
+    pub fn goaded_by(&self) -> &[PlayerId] {
+        &self.goaded_by
+    }
 
     pub(crate) fn new(
         card: DefId,
@@ -64,6 +101,7 @@ impl GameObject {
         controller: PlayerId,
         timestamp: u64,
         knowledge: Knowledge,
+        control_since: u32,
     ) -> GameObject {
         GameObject {
             card,
@@ -74,7 +112,22 @@ impl GameObject {
             face: FaceState::default(),
             knowledge,
             damage: 0,
+            control_since,
+            deathtouched: false,
+            counters: SmallVec::new(),
+            goaded_by: SmallVec::new(),
         }
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by plan E4d: a change of control (decided 4); tests use it now"
+        )
+    )]
+    pub(crate) fn set_control_since(&mut self, turn: u32) {
+        self.control_since = turn;
     }
 
     pub(crate) fn set_card(&mut self, card: DefId) {
@@ -93,8 +146,57 @@ impl GameObject {
         self.damage = self.damage.saturating_add(amount);
     }
 
+    /// CR 702.2b: marks it as damaged by a deathtouch source.
+    pub(crate) fn set_deathtouched(&mut self, marked: bool) {
+        self.deathtouched = marked;
+    }
+
+    /// CR 122.1: puts `n` counters of kind `k` on it.
+    pub(crate) fn add_counters(&mut self, k: CounterKind, n: u32) {
+        if n == 0 {
+            return;
+        }
+        match self.counters.binary_search_by_key(&k, |(kind, _)| *kind) {
+            Ok(i) => self.counters[i].1 = self.counters[i].1.saturating_add(n),
+            Err(i) => self.counters.insert(i, (k, n)),
+        }
+    }
+
+    /// CR 609.3: removes up to `n` counters of kind `k`; returns how many it
+    /// removed. A kind with none left is forgotten.
+    pub(crate) fn remove_counters(&mut self, k: CounterKind, n: u32) -> u32 {
+        let Ok(i) = self.counters.binary_search_by_key(&k, |(kind, _)| *kind) else {
+            return 0;
+        };
+        let removed = self.counters[i].1.min(n);
+        self.counters[i].1 -= removed;
+        if self.counters[i].1 == 0 {
+            self.counters.remove(i);
+        }
+        removed
+    }
+
     pub(crate) fn clear_damage(&mut self) {
         self.damage = 0;
+    }
+
+    /// CR 701.15a: `by` goads it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by the plan that adds the goading cards (decided 9); tests use it now"
+        )
+    )]
+    pub(crate) fn goad(&mut self, by: PlayerId) {
+        if let Err(i) = self.goaded_by.binary_search(&by) {
+            self.goaded_by.insert(i, by);
+        }
+    }
+
+    /// CR 701.15a: it is no longer goaded by any of `players`.
+    pub(crate) fn drop_goad(&mut self, players: &[PlayerId]) {
+        self.goaded_by.retain(|p| !players.contains(p));
     }
 }
 
@@ -161,6 +263,15 @@ impl Objects {
         }
     }
 
+    /// Calls `f` on every live object, in slot order.
+    pub(crate) fn for_each_mut(&mut self, mut f: impl FnMut(&mut GameObject)) {
+        for slot in &mut self.slots {
+            if let Some(o) = slot.object.as_mut() {
+                f(o);
+            }
+        }
+    }
+
     /// Live objects in slot order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (ObjectId, &GameObject)> {
         self.slots.iter().enumerate().filter_map(|(i, s)| {
@@ -182,7 +293,14 @@ mod tests {
     use super::*;
 
     fn obj() -> GameObject {
-        GameObject::new(DefId(0), PlayerId(0), PlayerId(0), 0, Knowledge::default())
+        GameObject::new(
+            DefId(0),
+            PlayerId(0),
+            PlayerId(0),
+            0,
+            Knowledge::default(),
+            0,
+        )
     }
 
     #[test]
@@ -207,6 +325,34 @@ mod tests {
         assert_eq!(seen, vec![ids[0], ids[2]]);
     }
 
+    #[test] // CR 701.15a
+    fn goaded_by_stays_sorted_without_repeats_and_drops_players() {
+        let mut o = obj();
+        for p in [2, 0, 2, 1] {
+            o.goad(PlayerId(p));
+        }
+        assert_eq!(o.goaded_by(), [PlayerId(0), PlayerId(1), PlayerId(2)]);
+        o.drop_goad(&[PlayerId(1), PlayerId(3)]);
+        assert_eq!(o.goaded_by(), [PlayerId(0), PlayerId(2)]);
+    }
+
+    #[test] // CR 122.1, CR 609.3
+    fn counters_stay_sorted_and_zero_kinds_vanish() {
+        let mut o = obj();
+        o.add_counters(CounterKind::MINUS_ONE, 1);
+        o.add_counters(CounterKind::PLUS_ONE, 2);
+        o.add_counters(CounterKind::PLUS_ONE, 1);
+        o.add_counters(CounterKind::CHARGE, 0);
+        assert_eq!(
+            o.counters(),
+            [(CounterKind::PLUS_ONE, 3), (CounterKind::MINUS_ONE, 1)]
+        );
+        assert_eq!(o.remove_counters(CounterKind::PLUS_ONE, 5), 3);
+        assert_eq!(o.remove_counters(CounterKind::CHARGE, 1), 0);
+        assert_eq!(o.counters(), [(CounterKind::MINUS_ONE, 1)]);
+        assert_eq!(o.counter(CounterKind::PLUS_ONE), 0);
+    }
+
     #[test]
     fn setters_change_the_object() {
         let mut o = obj();
@@ -218,5 +364,26 @@ mod tests {
         assert!(o.tapped());
         assert_eq!(o.knowledge().identity, PlayerSet::all(2));
         assert_eq!(o.face(), FaceState::default());
+    }
+
+    #[test] // CR 302.6, CR 400.7: the turn it came under its controller's control
+    fn objects_remember_when_their_controller_got_them() {
+        use crate::procs::MoveRequest;
+        use crate::state::ZoneId;
+        use crate::testing::{MURDER, def_a, e4a, main_phase_in, pass_until, put};
+        let mut g = main_phase_in(e4a(), 2, vec![MURDER; 20]);
+        pass_until(&mut g, |g| g.state().turn().number() == 3);
+        let bear = put(&mut g, def_a("Test Bear"), PlayerId(0), ZoneId::Battlefield);
+        let since = |g: &crate::game::Game, id| g.state().object(id).map(GameObject::control_since);
+        assert_eq!(since(&g, bear), Some(3));
+        // A new object each time it changes zone: the turn it came back.
+        let dead = g
+            .move_object(MoveRequest::new(bear, ZoneId::Graveyard(PlayerId(0))))
+            .unwrap_or_else(|| panic!("no move"));
+        pass_until(&mut g, |g| g.state().turn().number() == 4);
+        let back = g
+            .move_object(MoveRequest::new(dead, ZoneId::Battlefield))
+            .unwrap_or_else(|| panic!("no move"));
+        assert_eq!(since(&g, back), Some(4));
     }
 }

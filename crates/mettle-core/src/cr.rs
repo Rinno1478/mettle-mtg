@@ -34,6 +34,14 @@ pub(crate) const DISCARD: CrRef = CrRef::from_parts(701, Some(9), Some('a'));
 pub(crate) const SACRIFICE: CrRef = CrRef::from_parts(701, Some(21), Some('a'));
 /// CR 701.26a: choosing a permanent to tap for a cost.
 pub(crate) const TAP: CrRef = CrRef::from_parts(701, Some(26), Some('a'));
+/// CR 704.5j: the legend rule.
+pub(crate) const LEGEND_RULE: CrRef = CrRef::from_parts(704, Some(5), Some('j'));
+/// CR 508.1a: declaring one attacker.
+pub(crate) const DECLARE_ATTACKER: CrRef = CrRef::from_parts(508, Some(1), Some('a'));
+/// CR 509.1a: declaring one blocker.
+pub(crate) const DECLARE_BLOCKER: CrRef = CrRef::from_parts(509, Some(1), Some('a'));
+/// CR 510.1c: assigning one point of a blocked creature's combat damage.
+pub(crate) const ASSIGN_DAMAGE: CrRef = CrRef::from_parts(510, Some(1), Some('c'));
 /// CR 701.22a: choosing a card to put on the bottom while scrying.
 pub(crate) const SCRY_BOTTOM: CrRef = CrRef::from_parts(701, Some(22), Some('a'));
 
@@ -61,6 +69,10 @@ mod tests {
             (SACRIFICE, "701.21a"),
             (SCRY_BOTTOM, "701.22a"),
             (TAP, "701.26a"),
+            (LEGEND_RULE, "704.5j"),
+            (DECLARE_ATTACKER, "508.1a"),
+            (DECLARE_BLOCKER, "509.1a"),
+            (ASSIGN_DAMAGE, "510.1c"),
         ] {
             assert_eq!(text.parse::<CrRef>().ok(), Some(c));
             assert_eq!(c.to_string(), text);

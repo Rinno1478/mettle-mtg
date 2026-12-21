@@ -34,7 +34,9 @@ impl Game {
             let Some(o) = self.state().object(id) else {
                 continue;
             };
-            if o.controller() != p || o.tapped() {
+            // CR 302.6: a creature that is summoning sick can't be tapped for
+            // mana (the old engine skips the whole object, K5).
+            if o.controller() != p || o.tapped() || self.tap_sick(id) {
                 continue;
             }
             let Some(c) = self.chars(id) else {

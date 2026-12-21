@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
-use crate::state::{PlayerState, PlayerStatus, StackItem, ZoneId};
+use crate::state::{PlayerState, PlayerStatus, StackItem, Step, ZoneId};
 
 impl Game {
     /// Every zone of this game, per-player zones in seat order.
@@ -40,7 +40,9 @@ impl Game {
                 }
             }
         }
+        // Per seat: the objects that are cards (for 7), and every object (for 8).
         let mut owned = vec![0usize; seats];
+        let mut owned_all = vec![0usize; seats];
         for (id, o) in state.objects() {
             let Some(zone) = listed.get(&id) else {
                 return Err(format!("{id} is alive but in no zone"));
@@ -78,9 +80,21 @@ impl Game {
                     "{id} has damage outside the battlefield, in {zone:?}"
                 ));
             }
-            match owned.get_mut(usize::from(o.owner().0)) {
-                Some(n) => *n += 1,
-                None => return Err(format!("{id} has the unknown owner {}", o.owner())),
+            // (4b) Only a permanent has counters (decided 6, CR 122.2).
+            if !o.counters().is_empty() && *zone != ZoneId::Battlefield {
+                return Err(format!(
+                    "{id} has counters outside the battlefield, in {zone:?}"
+                ));
+            }
+            // (7a) A token is no card of its owner's deck (CR 111.1).
+            let token = self.is_token_card(o.card());
+            let seat = usize::from(o.owner().0);
+            match (owned.get_mut(seat), owned_all.get_mut(seat)) {
+                (Some(n), Some(all)) => {
+                    *n += usize::from(!token);
+                    *all += 1;
+                }
+                _ => return Err(format!("{id} has the unknown owner {}", o.owner())),
             }
         }
 
@@ -113,20 +127,50 @@ impl Game {
             }
         }
 
-        // (7) a player in the game owns all their deck, (8) one who left owns nothing (CR 800.4a).
+        // (7) a player in the game owns all their deck (the objects that are no
+        // tokens), (8) one who left owns nothing, tokens included (CR 800.4a).
         for p in state.seats() {
             let count = owned[usize::from(p.0)];
             if matches!(
                 state.player(p).map(PlayerState::status),
                 Some(PlayerStatus::Lost(_))
             ) {
-                if count != 0 {
-                    return Err(format!("{p} left the game and still owns {count} objects"));
+                let all = owned_all[usize::from(p.0)];
+                if all != 0 {
+                    return Err(format!("{p} left the game and still owns {all} objects"));
                 }
             } else {
                 let deck = self.runtime().cards().deck_size(p);
                 if count != deck {
                     return Err(format!("{p} owns {count} objects; their deck has {deck}"));
+                }
+            }
+        }
+
+        // (10) A combat is only in the combat phase (CR 511.3), and every
+        // creature it names is on the battlefield (CR 506.4).
+        if let Some(combat) = state.combat() {
+            if !matches!(
+                state.turn().step(),
+                Step::BeginCombat
+                    | Step::DeclareAttackers
+                    | Step::DeclareBlockers
+                    | Step::FirstStrikeDamage
+                    | Step::CombatDamage
+                    | Step::EndCombat
+            ) {
+                return Err(format!(
+                    "a combat exists outside the combat phase, in {:?}",
+                    state.turn().step()
+                ));
+            }
+            let named = combat
+                .attackers()
+                .iter()
+                .flat_map(|a| std::iter::once(a.object()).chain(a.blockers().iter().copied()));
+            for id in named.chain(combat.blocking_creatures().iter().copied()) {
+                if state.zone_of(id) != Some(ZoneId::Battlefield) {
+                    return Err(format!("{id} is in combat and not on the battlefield"));
                 }
             }
         }
@@ -227,6 +271,7 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    use crate::counters::CounterKind;
     use crate::engine::Task;
     use crate::game::Game;
     use crate::ids::{DefId, PlayerId, PlayerSet};
@@ -384,6 +429,19 @@ mod tests {
         assert!(e.contains("damage outside the battlefield"), "{e}");
     }
 
+    #[test] // CR 122.2, decided 6
+    fn counters_live_only_on_the_battlefield() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let wall = put(&mut g, WALL, P1, ZoneId::Battlefield);
+        g.state_mut().add_counters(wall, CounterKind::CHARGE, 1);
+        assert_eq!(g.check_invariants(), Ok(()));
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let wall = put(&mut g, WALL, P1, ZoneId::Hand(P1));
+        g.state_mut().add_counters(wall, CounterKind::CHARGE, 1);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("counters outside the battlefield"), "{e}");
+    }
+
     #[test] // CR 104.2a, CR 800.4a
     fn a_game_won_with_the_winners_spell_on_the_stack_is_consistent() {
         let mut g = main_phase(2, vec![MURDER; 20]);
@@ -442,6 +500,80 @@ mod tests {
         for tag in ["Mulligan", "BottomCard", "Priority", "Discard"] {
             assert!(seen.contains(tag), "{tag} not reached: {seen:?}");
         }
+        // CR 704.5j: the legend rule asks, and asking again changes nothing.
+        use crate::testing::{def_a, e4a, main_phase_in, put};
+        let champion = def_a("Test Champion");
+        let mut g = main_phase_in(e4a(), 2, vec![champion; 20]);
+        for _ in 0..2 {
+            put(&mut g, champion, P1, ZoneId::Battlefield);
+        }
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("LegendRule"));
+        g.check_rerun()
+            .unwrap_or_else(|e| panic!("LegendRule: {e}"));
+        // CR 508.1a: so does the declaration of an attacker.
+        let mut g = main_phase_in(e4a(), 3, vec![champion; 20]);
+        let bear = put(&mut g, def_a("Test Bear"), P1, ZoneId::Battlefield);
+        crate::testing::ready(&mut g, bear);
+        put(&mut g, def_a("Test Bear"), PlayerId(1), ZoneId::Battlefield);
+        crate::testing::pass_until(&mut g, |g| {
+            g.pending()
+                .is_some_and(|d| d.kind.tag() == "DeclareAttacker")
+        });
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("DeclareAttacker"));
+        g.check_rerun()
+            .unwrap_or_else(|e| panic!("DeclareAttacker: {e}"));
+        // CR 509.1a: and the declaration of a blocker.
+        g.apply_option(1).unwrap_or_else(|e| panic!("{e}"));
+        crate::testing::pass_until(&mut g, |g| {
+            g.pending()
+                .is_some_and(|d| d.kind.tag() == "DeclareBlocker")
+        });
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("DeclareBlocker"));
+        g.check_rerun()
+            .unwrap_or_else(|e| panic!("DeclareBlocker: {e}"));
+        // CR 510.1c: and the assignment of a trampler's damage.
+        let mut g = main_phase_in(e4a(), 2, vec![champion; 20]);
+        let rhino = put(&mut g, def_a("Test Rhino"), P1, ZoneId::Battlefield);
+        crate::testing::ready(&mut g, rhino);
+        put(&mut g, def_a("Test Bear"), PlayerId(1), ZoneId::Battlefield);
+        crate::testing::pass_until(&mut g, |g| {
+            g.pending()
+                .is_some_and(|d| d.kind.tag() == "DeclareAttacker")
+        });
+        g.apply_option(1).unwrap_or_else(|e| panic!("{e}"));
+        crate::testing::pass_until(&mut g, |g| {
+            g.pending()
+                .is_some_and(|d| d.kind.tag() == "DeclareBlocker")
+        });
+        g.apply_option(1).unwrap_or_else(|e| panic!("{e}"));
+        crate::testing::pass_until(&mut g, |g| {
+            g.pending().is_some_and(|d| d.kind.tag() == "AssignDamage")
+        });
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("AssignDamage"));
+        g.check_rerun()
+            .unwrap_or_else(|e| panic!("AssignDamage: {e}"));
+    }
+
+    #[test] // CR 506.4, CR 511.3
+    fn combat_names_only_live_creatures() {
+        use crate::state::Step;
+        use crate::testing::{def_a, e4a, main_phase_in, put};
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Bear"); 20]);
+        let bear = put(&mut g, def_a("Test Bear"), P1, ZoneId::Battlefield);
+        let stray = put(&mut g, def_a("Test Bear"), P1, ZoneId::Graveyard(P1));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // A combat outside the combat phase.
+        g.state_mut().begin_combat();
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("outside the combat phase"), "{e}");
+        // In the combat phase, an attacker on the battlefield is fine.
+        g.state_mut().turn_mut().set_step(Step::DeclareAttackers);
+        g.state_mut().declare_attacker(bear, P2);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // One that is not on the battlefield is not.
+        g.state_mut().declare_attacker(stray, P2);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("not on the battlefield"), "{e}");
     }
 
     #[test] // Q55: asking must not log events either
@@ -461,5 +593,52 @@ mod tests {
         g.push_task(Task::TestBumpThenAsk);
         g.run();
         assert!(g.check_rerun().is_err());
+    }
+
+    #[test] // CR 111.1, decided 7: the deck is the non-token objects
+    fn token_objects_are_not_counted_with_the_deck() {
+        use crate::testing::{def_a, e4a, main_phase_in};
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Treasure Maker"); 20]);
+        g.create_tokens(def_a("Treasure"), P1, 2);
+        assert_eq!(g.check_invariants(), Ok(()));
+    }
+
+    #[test] // CR 800.4a, decided 7: only (7) leaves tokens out
+    fn a_player_who_left_owns_no_token_either() {
+        use crate::testing::{def_a, e4a, main_phase_in};
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Treasure Maker"); 20]);
+        g.create_tokens(def_a("Treasure"), P2, 1);
+        // The deck's cards are gone with the player, so only the token is left.
+        let cards: Vec<_> = g
+            .state()
+            .objects()
+            .filter(|(_, o)| o.owner() == P2 && !g.is_token_card(o.card()))
+            .map(|(id, _)| id)
+            .collect();
+        for id in cards {
+            g.remove_object(id);
+        }
+        g.state_mut()
+            .player_mut(P2)
+            .set_status(PlayerStatus::Lost(LossReason::Conceded));
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("left the game and still owns 1 objects"), "{e}");
+    }
+
+    #[test] // CR 111.1, decided 7
+    fn a_token_object_has_a_token_definition() {
+        use crate::testing::{def_a, e4a, main_phase_in};
+        let maker = def_a("Test Treasure Maker");
+        let mut g = main_phase_in(e4a(), 2, vec![maker; 20]);
+        // A "token" of a card that is not a token's definition is one more
+        // object of the deck.
+        g.create_tokens(maker, P1, 1);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("owns 21 objects; their deck has 20"), "{e}");
+        // A token no deck card creates is not in the game's set.
+        let mut g = main_phase_in(e4a(), 2, vec![maker; 20]);
+        g.create_tokens(def_a("Clue"), P1, 1);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("not in the game"), "{e}");
     }
 }

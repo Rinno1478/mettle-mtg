@@ -42,7 +42,7 @@ impl Game {
             let legal: SmallVec<[(u8, Target); 2]> = chosen
                 .filter(|&(&t, &slot)| {
                     def.and_then(|d| d.targets.get(usize::from(slot)))
-                        .is_some_and(|spec| self.target_ok(spec, t, you))
+                        .is_some_and(|spec| self.target_ok(spec, t, you, card))
                 })
                 .map(|(&t, &slot)| (slot, t))
                 .collect();
@@ -97,7 +97,7 @@ impl Game {
                 .zip(item.cast().slots())
                 .filter(|&(&t, &slot)| {
                     def.and_then(|d| d.targets.get(usize::from(slot)))
-                        .is_some_and(|spec| self.target_ok(spec, t, you))
+                        .is_some_and(|spec| self.target_ok(spec, t, you, ability.card))
                 })
                 .map(|(&t, &slot)| (slot, t))
                 .collect()
@@ -415,7 +415,7 @@ mod tests {
         let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
         g.state_mut().add_damage(wall, 4);
         g.state_mut().player_mut(P2).add_life(-20);
-        g.sba();
+        g.sba(crate::engine::SbaTask::default());
         let at = |f: &dyn Fn(&Event) -> bool| g.events().iter().position(f);
         let died = at(
             &|e| matches!(e, Event::ZoneChange { old, to: ZoneId::Graveyard(_), .. } if *old == wall),

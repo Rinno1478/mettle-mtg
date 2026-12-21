@@ -3,8 +3,8 @@
 use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
-use crate::ids::{ObjectId, PlayerSet};
-use crate::state::{AbortReason, GameResult, Step, ZoneId};
+use crate::ids::{ObjectId, PlayerId, PlayerSet};
+use crate::state::{AbortReason, Combat, GameResult, Step, ZoneId};
 
 impl Game {
     /// CR 500.1: the next turn begins, unless the game's turn limit is
@@ -51,6 +51,24 @@ impl Game {
             });
             return;
         }
+        // CR 701.15a, CR 800.4m: what `next` goaded stops now; so does what a
+        // player who left would have goaded, once their turn would have begun
+        // (the seats between the last turn's player and `next`).
+        let mut over = vec![next];
+        if number > 0 {
+            let previous = self.state().turn().active();
+            let seats = self.state().player_count();
+            if previous != next {
+                let seat = |p: PlayerId| usize::from(p.0);
+                over.extend(
+                    (1..seats)
+                        .map(|i| PlayerId(u8::try_from((seat(previous) + i) % seats).unwrap_or(0)))
+                        .take_while(|p| *p != next)
+                        .filter(|p| !self.in_game(*p)),
+                );
+            }
+        }
+        self.state_mut().drop_goad(&over);
         self.state_mut().turn_mut().begin(next);
         self.state_mut().turn_mut().schedule_turn();
         for p in self.state().seats() {
@@ -111,13 +129,34 @@ impl Game {
             }
             // No priority in the cleanup step (CR 514.3).
             Step::Cleanup => self.push_task(Task::Cleanup),
+            Step::BeginCombat => {
+                // CR 506.1: the combat phase begins.
+                self.state_mut().begin_combat();
+                self.push_task(Task::Priority { checked: false });
+            }
+            Step::DeclareAttackers => {
+                // CR 508.1: the declaration is made first (K1), then
+                // priority (CR 508.2).
+                self.push_task(Task::Priority { checked: false });
+                let declaration = self.attack_task();
+                self.push_task(Task::DeclareAttackers(declaration));
+            }
+            Step::DeclareBlockers => {
+                // CR 509.1: the declaration is made first (K1), then
+                // priority (CR 509.2).
+                self.push_task(Task::Priority { checked: false });
+                let declaration = self.block_task();
+                self.push_task(Task::DeclareBlockers(declaration));
+            }
+            Step::FirstStrikeDamage | Step::CombatDamage => {
+                // CR 510.1: the assignment comes first (K1), then priority
+                // (CR 510.3).
+                self.push_task(Task::Priority { checked: false });
+                let assignment = self.damage_task(step == Step::FirstStrikeDamage);
+                self.push_task(Task::CombatDamage(assignment));
+            }
             Step::Upkeep
             | Step::PrecombatMain
-            | Step::BeginCombat
-            | Step::DeclareAttackers
-            | Step::DeclareBlockers
-            | Step::FirstStrikeDamage
-            | Step::CombatDamage
             | Step::EndCombat
             | Step::PostcombatMain
             | Step::End => self.push_task(Task::Priority { checked: false }),
@@ -130,12 +169,35 @@ impl Game {
         for p in self.state().seats() {
             self.state_mut().player_mut(p).empty_pool();
         }
-        if self.state().turn().step() == Step::DeclareAttackers {
-            // CR 508.8: with no attackers the declare blockers and combat
-            // damage steps are skipped. Nothing attacks until plan E4.
-            self.state_mut()
-                .turn_mut()
-                .skip_steps(&[Step::DeclareBlockers, Step::CombatDamage]);
+        match self.state().turn().step() {
+            Step::DeclareAttackers => {
+                // CR 508.8: if no creature was declared as an attacker, the
+                // declare blockers and combat damage steps are skipped. One
+                // declared and since gone does not skip them (KD-5, decided 11).
+                if !self
+                    .state()
+                    .combat()
+                    .is_some_and(Combat::declared_attackers)
+                {
+                    self.state_mut()
+                        .turn_mut()
+                        .skip_steps(&[Step::DeclareBlockers, Step::CombatDamage]);
+                }
+            }
+            Step::DeclareBlockers => {
+                // CR 510.4: a first strike damage step comes before the
+                // combat damage step if a creature in combat has first
+                // strike or double strike as the declare blockers step ends
+                // (K1).
+                if self.any_first_striker() {
+                    self.state_mut()
+                        .turn_mut()
+                        .add_step_next(Step::FirstStrikeDamage);
+                }
+            }
+            // CR 511.3: the combat is over, with no event (K1).
+            Step::EndCombat => self.state_mut().end_combat(),
+            _ => {}
         }
         let Some(next) = self.state_mut().turn_mut().next_step() else {
             self.push_task(Task::BeginTurn);

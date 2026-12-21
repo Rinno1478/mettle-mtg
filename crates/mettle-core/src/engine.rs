@@ -13,7 +13,7 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::effect::EffectTask;
-use crate::state::{GameResult, PlayerState};
+use crate::state::{GameResult, PlayerState, Target};
 
 type Players = SmallVec<[PlayerId; 8]>;
 
@@ -41,7 +41,7 @@ pub(crate) enum Task {
     /// CR 514.1: the cleanup step's discard to maximum hand size.
     Cleanup,
     /// CR 704.3: state-based actions are performed, then checked again.
-    Sba,
+    Sba(SbaTask),
     /// CR 500.5: the current step ends.
     EndStep,
     /// CR 117.5: `checked` means state-based actions were already performed
@@ -76,6 +76,15 @@ pub(crate) enum Task {
         player: PlayerId,
         spend: [u32; 6],
     },
+    /// CR 508.1: the active player declares their attackers, one creature
+    /// at a time (K2).
+    DeclareAttackers(AttackTask),
+    /// CR 509.1: each defending player declares their blockers, one
+    /// creature at a time (K3).
+    DeclareBlockers(BlockTask),
+    /// CR 510.1: the creatures assign their combat damage (one point at a
+    /// time when there is a choice), then all of it is dealt (CR 510.2).
+    CombatDamage(DamageTask),
     // The test-only variants come last, so the production variants number
     // the same in every build (the derived hash counts them).
     /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
@@ -86,6 +95,73 @@ pub(crate) enum Task {
     /// records nothing.
     #[cfg(test)]
     TestLogThenAsk,
+}
+
+/// One check of state-based actions (CR 704.3): the legend-rule groups
+/// still to ask, then what the answers kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct SbaTask {
+    /// The groups still to ask (controller, same-name legendary permanents),
+    /// found when the check starts; `None` before.
+    pub(crate) groups: Option<Vec<(PlayerId, Vec<ObjectId>)>>,
+    /// The legendary permanents the answers keep.
+    pub(crate) kept: Vec<ObjectId>,
+}
+
+/// The declaration of attackers (CR 508.1): the creatures to ask about,
+/// fixed when the step starts, and what the answers declared so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct AttackTask {
+    /// The creatures that can attack, in battlefield order (CR 508.1a).
+    pub(crate) candidates: Vec<ObjectId>,
+    /// The index in `candidates` of the creature asked next.
+    pub(crate) next: usize,
+    /// The attacks declared so far: the creature and the player it attacks.
+    pub(crate) declared: Vec<(ObjectId, PlayerId)>,
+}
+
+/// The declaration of blockers (CR 509.1): the defending players in turn
+/// order, fixed when the step starts, the creatures of the one deciding,
+/// and what the answers chose so far (K3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct BlockTask {
+    /// The players being attacked, from the one after the active player
+    /// (CR 802.4).
+    pub(crate) defenders: Vec<PlayerId>,
+    /// The index in `defenders` of the player deciding.
+    pub(crate) defender: usize,
+    /// Whether `candidates` was found for that player.
+    pub(crate) started: bool,
+    /// The untapped creatures that player controls, in battlefield order,
+    /// found when their turn to declare comes (CR 509.1a).
+    pub(crate) candidates: Vec<ObjectId>,
+    /// The index in `candidates` of the creature asked next.
+    pub(crate) next: usize,
+    /// The blocks chosen so far, every defending player's: the blocker and
+    /// the attacker it blocks, in the order chosen. The first `declared` are
+    /// the finished defenders' (CR 802.4); the rest are the one deciding's.
+    pub(crate) chosen: Vec<(ObjectId, ObjectId)>,
+    /// How many of `chosen` belong to defenders who finished.
+    pub(crate) declared: usize,
+}
+
+/// One combat damage step's assignment (CR 510.1): the combatants that
+/// assign damage in it, which of the attackers among them is deciding, and
+/// what has been assigned so far. Nothing is dealt until all of it is
+/// assigned (CR 510.2), so asking again changes nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct DamageTask {
+    /// The attackers, then the blockers, that assign damage in this step
+    /// (CR 510.4), fixed when the step starts.
+    pub(crate) participants: Vec<ObjectId>,
+    /// The index among the participants still attacking of the creature
+    /// assigning.
+    pub(crate) idx: usize,
+    /// The points that creature has left to assign, once it has started.
+    pub(crate) remaining: Option<u32>,
+    /// What is assigned: source, recipient and amount, merged per source
+    /// and recipient in the order first assigned.
+    pub(crate) assignments: Vec<(ObjectId, Target, u32)>,
 }
 
 /// `caster` is casting `spell` (already on the stack, CR 601.2a); `stage` is
@@ -161,7 +237,7 @@ impl Game {
                 Task::BeginStep => self.begin_step(),
                 Task::EndStep => self.end_step(),
                 Task::Cleanup => self.cleanup(),
-                Task::Sba => self.sba(),
+                Task::Sba(t) => self.sba(t),
                 Task::Priority { checked } => self.priority(checked),
                 Task::Cast(t) => self.cast_step(t),
                 Task::ManualPay(t) => self.manual_pay_step(t),
@@ -172,6 +248,9 @@ impl Game {
                 Task::SpendMana { player, spend } => {
                     self.state_mut().player_mut(player).spend_mana(spend);
                 }
+                Task::DeclareAttackers(t) => self.attack_step(t),
+                Task::DeclareBlockers(t) => self.block_step(t),
+                Task::CombatDamage(t) => self.damage_step(t),
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
                 #[cfg(test)]
@@ -194,9 +273,13 @@ impl Game {
             Task::MulliganBottom { player, remaining } => {
                 self.mulligan_bottom_answer(*player, *remaining, decision, option);
             }
+            Task::Sba(t) => self.sba_answer(t.clone(), decision, option),
             Task::Cast(t) => self.cast_answer(*t, decision, option),
             Task::ManualPay(t) => self.manual_pay_answer(*t, decision, option),
             Task::Effect(t) => self.effect_answer(t.clone(), &decision, option),
+            Task::DeclareAttackers(t) => self.attack_answer(t.clone(), decision, option),
+            Task::DeclareBlockers(t) => self.block_answer(t.clone(), decision, option),
+            Task::CombatDamage(t) => self.damage_answer(t.clone(), decision, option),
             #[cfg(test)]
             Task::TestBumpThenAsk | Task::TestLogThenAsk => {}
             Task::OpeningHands
@@ -204,7 +287,6 @@ impl Game {
             | Task::BeginTurn
             | Task::BeginStep
             | Task::EndStep
-            | Task::Sba
             | Task::Resolve
             | Task::FinishSpell { .. }
             | Task::FinishAbility { .. }

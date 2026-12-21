@@ -195,6 +195,38 @@ pub enum DecisionKind {
         symbol: mettle_types::ManaSymbol,
         options: Vec<SymbolPay>,
     },
+    /// CR 704.5j: the legendary permanent to keep among `candidates`, the
+    /// ones with one name a player controls, in battlefield order; the rest
+    /// go to their owners' graveyards.
+    LegendRule { candidates: Vec<ObjectId> },
+    /// CR 508.1a: whether `creature` attacks, and whom. Option 0 is `None`
+    /// (it doesn't attack); the others are the players still in the game
+    /// other than the active player, in turn order from them (CR 802.3,
+    /// CR 903.2). No planeswalker is offered until plan E4e (decided 13).
+    DeclareAttacker {
+        creature: ObjectId,
+        targets: Vec<Option<PlayerId>>,
+    },
+    /// CR 509.1a: whether `creature` blocks, and which attacker. Option 0
+    /// is `None` (it doesn't block) only when that is legal: declining can
+    /// leave a creature with menace blocked by one creature (CR 702.111b).
+    /// The others are the attackers of the defending player that it can
+    /// block, in the order they were declared.
+    DeclareBlocker {
+        creature: ObjectId,
+        attackers: Vec<Option<ObjectId>>,
+    },
+    /// CR 510.1c: where the next point of `source`'s combat damage goes,
+    /// with `remaining` points left to assign. `recipients` are the
+    /// creatures blocking it, in the order they blocked, and, for an
+    /// attacker with trample that has assigned lethal damage to every
+    /// blocker, the player it attacks last (CR 702.19b) if still in the game
+    /// (CR 800.4e). One point per decision; there is no decline.
+    AssignDamage {
+        source: ObjectId,
+        remaining: u32,
+        recipients: Vec<Target>,
+    },
 }
 
 impl DecisionKind {
@@ -216,6 +248,10 @@ impl DecisionKind {
             DecisionKind::ChooseCard { .. } => "ChooseCard",
             DecisionKind::ChooseName { .. } => "ChooseName",
             DecisionKind::ChooseMana { .. } => "ChooseMana",
+            DecisionKind::LegendRule { .. } => "LegendRule",
+            DecisionKind::DeclareAttacker { .. } => "DeclareAttacker",
+            DecisionKind::DeclareBlocker { .. } => "DeclareBlocker",
+            DecisionKind::AssignDamage { .. } => "AssignDamage",
         }
     }
 }
@@ -252,6 +288,10 @@ impl PendingDecision {
             DecisionKind::ChooseCard { cards, .. } => cards.len(),
             DecisionKind::ChooseName { names, .. } => names.len(),
             DecisionKind::ChooseMana { options, .. } => options.len(),
+            DecisionKind::LegendRule { candidates } => candidates.len(),
+            DecisionKind::DeclareAttacker { targets, .. } => targets.len(),
+            DecisionKind::DeclareBlocker { attackers, .. } => attackers.len(),
+            DecisionKind::AssignDamage { recipients, .. } => recipients.len(),
         }
     }
 
@@ -264,6 +304,8 @@ impl PendingDecision {
             | DecisionKind::Optional { .. } => true,
             DecisionKind::ChooseMode { modes, .. } => modes.first() == Some(&None),
             DecisionKind::ChooseTarget { targets, .. } => targets.first() == Some(&None),
+            DecisionKind::DeclareAttacker { targets, .. } => targets.first() == Some(&None),
+            DecisionKind::DeclareBlocker { attackers, .. } => attackers.first() == Some(&None),
             DecisionKind::ChooseCard { cards, .. } => cards.first() == Some(&None),
             DecisionKind::BottomCard { .. }
             | DecisionKind::Discard { .. }
@@ -273,7 +315,9 @@ impl PendingDecision {
             | DecisionKind::PayMana { .. }
             | DecisionKind::ManaStep { .. }
             | DecisionKind::ChooseName { .. }
-            | DecisionKind::ChooseMana { .. } => false,
+            | DecisionKind::ChooseMana { .. }
+            | DecisionKind::LegendRule { .. }
+            | DecisionKind::AssignDamage { .. } => false,
         }
     }
 }

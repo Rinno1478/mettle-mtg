@@ -16,12 +16,14 @@ use super::effect::{
     Take,
 };
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
-use super::lower::{Plan, cost_req, mana_shape, words};
+use super::lower::{Plan, cost_req, lower, mana_shape, words};
+use super::tokens::token_def_input;
 use super::{
     ANY_COLOR, AbilitySlot, ActivatedDef, AltCostDef, ManaAbilityDef, ManaBag, ManaType, Names,
     SpellDef, expand_bags, supertype_bit, type_bit,
 };
 use crate::cost::{CostPart as Part, CostShape, ManaSym, symbol_options};
+use crate::counters::CounterKind;
 use crate::procs::escapes;
 
 /// Compiles spell ability `ability` (its index on the face), or says why it
@@ -67,6 +69,21 @@ pub(super) fn mana_ability_def(
         stores: Vec::new(),
     }
     .mana_ability(a)
+}
+
+/// Compiles the filter of a protection keyword (CR 702.16a) of ability
+/// `ability` (its index on the face).
+pub(super) fn protection_filter(
+    ability: usize,
+    f: &ObjectFilter,
+    names: &mut Names,
+) -> Result<Filter, String> {
+    Lowering {
+        ability,
+        names,
+        stores: Vec::new(),
+    }
+    .filter(f)
 }
 
 /// Compiles the cost `parts` of ability `ability` (its index on the face):
@@ -332,9 +349,11 @@ impl Lowering<'_> {
                 },
                 // CR 606.4
                 CostPart::Loyalty(_) => return self.refuse("a loyalty cost", Plan::E4),
-                CostPart::RemoveCounters { .. } => {
-                    return self.refuse("a cost of removing counters", Plan::E4);
-                }
+                // CR 118.1, CR 122.1
+                CostPart::RemoveCounters { counter, amount } => Part::RemoveCounters {
+                    counter: CounterKind::of_ir(*counter),
+                    amount: *amount,
+                },
                 // CR 702.24a
                 CostPart::ManaRepeated { .. } => {
                     return self.refuse("a repeated mana cost", Plan::E4);
@@ -450,6 +469,52 @@ impl Lowering<'_> {
             } => return self.refuse("exiling face down", Plan::E4),
             Effect::Exile { .. } => return self.refuse("remembering exiled cards", Plan::E4),
             Effect::Untap(s) => Eff::Untap(self.set(s)?),
+            // CR 508.4: it enters tapped and attacking (plan E4b).
+            Effect::CreateToken {
+                attacking: true, ..
+            } => return self.refuse("a token that enters attacking", Plan::E4),
+            // CR 111.2: the token's definition is the pool's (decided 7).
+            Effect::CreateToken {
+                token,
+                count,
+                controller,
+                attacking: false,
+            } => {
+                self.check_token(token)?;
+                Eff::CreateToken {
+                    token: self.names.token(token),
+                    count: self.qty(count)?,
+                    controller: self.player(controller)?,
+                }
+            }
+            // CR 122.1: counters on objects chosen as the effect runs would
+            // be a pick the engine doesn't ask for yet.
+            Effect::PutCounters {
+                what: ObjectSet::ChosenFrom { .. },
+                ..
+            }
+            | Effect::RemoveCounters {
+                what: ObjectSet::ChosenFrom { .. },
+                ..
+            } => return self.refuse("counters on chosen objects", Plan::E4),
+            Effect::PutCounters {
+                what,
+                counter,
+                amount,
+            } => Eff::PutCounters {
+                what: self.set(what)?,
+                counter: CounterKind::of_ir(*counter),
+                amount: self.qty(amount)?,
+            },
+            Effect::RemoveCounters {
+                what,
+                counter,
+                amount,
+            } => Eff::RemoveCounters {
+                what: self.set(what)?,
+                counter: CounterKind::of_ir(*counter),
+                amount: self.qty(amount)?,
+            },
             // CR 701.6a: a target spell, as in the old engine ("that spell"
             // of a trigger is plan E4).
             Effect::Counter(s @ ObjectSet::One(ObjectRef::Target(_))) => Eff::Counter(self.set(s)?),
@@ -605,6 +670,21 @@ impl Lowering<'_> {
             },
             other => return self.refuse(&format!("effect {}", words(other)), Plan::E4),
         })
+    }
+
+    /// Whether the pool can define the token `spec` makes: a predefined token
+    /// the engine doesn't define, or a creature token with something it can't
+    /// run yet (a keyword), is refused by the card that makes it (decided 7).
+    fn check_token(&self, spec: &ir::TokenSpec) -> Lowered<()> {
+        let Some(input) = token_def_input(spec) else {
+            let ir::TokenSpec::Predefined(name) = spec else {
+                return self.invalid("a token with no definition");
+            };
+            return self.refuse(&format!("predefined token {name}"), Plan::E4);
+        };
+        lower(&input, &mut Names::default())
+            .map(drop)
+            .map_err(|e| format!("ability {}: token {}: {}", self.ability, e.name, e.reason))
     }
 
     fn cond(&mut self, c: &Condition) -> Lowered<Cond> {
@@ -974,4 +1054,132 @@ fn rel(r: PlayerRel) -> Rel {
 /// A filter's relation: None when any player will do.
 fn filter_rel(r: PlayerRel) -> Option<Rel> {
     Some(rel(r)).filter(|r| *r != Rel::Any)
+}
+
+#[cfg(test)]
+mod tests {
+    use mettle_cards::ir::{self, Ability, ObjectRef, ObjectSet};
+
+    use crate::card::effect::{Eff, ObjRef, ObjSet, PlayerSel, Qty};
+    use crate::card::{CardInput, CardPool};
+    use crate::ids::DefId;
+    use crate::testing::{def_a, e4a, synthetic};
+
+    fn reason(input: CardInput) -> String {
+        CardPool::from_inputs(&[input])
+            .err()
+            .map(|e| e.reason)
+            .unwrap_or_else(|| panic!("it lowered"))
+    }
+
+    /// "Test Treasure Maker" with its effect replaced.
+    fn maker_of(effect: ir::Effect) -> CardInput {
+        let mut input = synthetic("Test Treasure Maker");
+        let Some(Ability::Spell(s)) = input.faces[0].abilities.get_mut(0) else {
+            panic!("no spell");
+        };
+        s.effect = effect;
+        input
+    }
+
+    fn create(token: ir::TokenSpec, attacking: bool) -> ir::Effect {
+        ir::Effect::CreateToken {
+            token,
+            count: ir::Quantity::Fixed(1),
+            controller: ir::PlayerRef::You,
+            attacking,
+        }
+    }
+
+    #[test] // CR 111.2, K8: the token is a definition of the pool, named by its DefId
+    fn token_makers_lower() {
+        let pool = e4a();
+        let effect = |name: &str| {
+            pool.get(def_a(name))
+                .front()
+                .spell
+                .clone()
+                .unwrap_or_else(|| panic!("{name} has no spell"))
+                .effect
+        };
+        assert_eq!(
+            effect("Test Treasure Maker"),
+            Eff::CreateToken {
+                token: DefId(89),
+                count: Qty::Fixed(2),
+                controller: PlayerSel::You
+            }
+        );
+        assert_eq!(
+            effect("Test Clue Maker"),
+            Eff::CreateToken {
+                token: DefId(90),
+                count: Qty::Fixed(1),
+                controller: PlayerSel::You
+            }
+        );
+        let Eff::Seq(steps) = effect("Test Beast Gift") else {
+            panic!("not a sequence");
+        };
+        assert_eq!(
+            steps[1],
+            Eff::CreateToken {
+                token: DefId(91),
+                count: Qty::Fixed(1),
+                controller: PlayerSel::ControllerOf(ObjRef::Target(0))
+            }
+        );
+        assert_eq!(
+            steps[0],
+            Eff::Destroy(ObjSet::One(ObjRef::Target(0))),
+            "the destroy comes first"
+        );
+    }
+
+    #[test] // CR 111.10: a token the engine doesn't define is refused by the card that makes it
+    fn an_undefined_predefined_token_is_refused() {
+        let blood = create(ir::TokenSpec::Predefined("Blood".into()), false);
+        assert_eq!(
+            reason(maker_of(blood)),
+            "ability 0: predefined token Blood (plan E4)"
+        );
+    }
+
+    #[test] // CR 508.4, CR 701.47, CR 707.9, decided 7
+    fn attacking_tokens_amass_and_copies_name_plan_e4() {
+        let beast = ir::TokenSpec::Creature {
+            power: 1,
+            toughness: 1,
+            colors: "G".into(),
+            subtypes: vec!["Beast".into()],
+            keywords: Vec::new(),
+            name: None,
+        };
+        let attacking = reason(maker_of(create(beast, true)));
+        assert!(attacking.ends_with("(plan E4)"), "{attacking}");
+        assert!(attacking.contains("attacking"), "{attacking}");
+        let amass = reason(maker_of(ir::Effect::Amass {
+            subtype: "Orc".into(),
+            amount: ir::Quantity::Fixed(1),
+        }));
+        assert!(amass.ends_with("(plan E4)"), "{amass}");
+        let copy = reason(maker_of(ir::Effect::CreateTokenCopy {
+            of: ObjectSet::One(ObjectRef::This),
+            except: ir::CopyExcept::default(),
+            remember: None,
+        }));
+        assert!(copy.ends_with("(plan E4)"), "{copy}");
+    }
+
+    #[test] // K8: the same token form is one definition
+    fn a_token_form_is_defined_once() {
+        let mut twin = synthetic("Test Treasure Maker");
+        twin.faces[0].name = "Test Treasure Twin".into();
+        let pool = CardPool::from_inputs(&[synthetic("Test Treasure Maker"), twin])
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(pool.len(), 3);
+        for i in 0..2 {
+            assert_eq!(pool.get(DefId(i)).creates(), [DefId(2)]);
+        }
+    }
 }

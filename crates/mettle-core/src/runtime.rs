@@ -110,7 +110,9 @@ mod tests {
             log_events: true,
             ..GameOptions::default()
         };
-        let mut rt = Runtime::new(lands(), GameCards::from_decks(&[mixed(3)]), options);
+        let pool = lands();
+        let cards = GameCards::from_decks(&pool, &[mixed(3)]);
+        let mut rt = Runtime::new(pool, cards, options);
         rt.emit(Event::GameOver);
         rt.count_decision();
         let mut f = rt.fork();

@@ -1,7 +1,9 @@
-use mettle_parity::cards::{card_sets, card_sets_e3, card_sets_e3b};
+use mettle_parity::cards::{card_sets, card_sets_e3, card_sets_e3b, card_sets_e4a};
 use mettle_parity::report::render_json;
 use mettle_parity::run::DeckKind;
-use mettle_parity::suite::{e1, e2, e2_smoke, e3_smoke, e3b_smoke, run_suite, select, smoke};
+use mettle_parity::suite::{
+    e1, e2, e2_smoke, e3_smoke, e3b_smoke, e4a_smoke, run_suite, select, smoke,
+};
 
 #[test]
 fn e1_has_the_planned_shape() {
@@ -125,6 +127,38 @@ fn e3b_smoke_has_no_unexplained_divergence() {
         "Optional",
         "ChooseCard",
     ] {
+        assert!(tags.contains_key(tag), "{tag}: {tags:?}");
+    }
+}
+
+#[test]
+fn e4a_smoke_has_no_unexplained_divergence() {
+    let cards = card_sets_e4a().unwrap_or_else(|e| panic!("{e}"));
+    let r = run_suite(&cards, &e4a_smoke(), Some(2));
+    assert_eq!(r.games.len(), 120);
+    let unexplained: Vec<String> = r
+        .games
+        .iter()
+        .filter_map(|g| {
+            let d = g.report.divergence.as_ref()?;
+            d.explained.is_none().then(|| {
+                format!(
+                    "{} game {}: {:?} at decision {}: old {} / new {}",
+                    g.config, g.index, d.kind, d.decision, d.old, d.new
+                )
+            })
+        })
+        .collect();
+    assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
+    // Declared attackers and blocks are answers to DeclareAttacker and
+    // DeclareBlocker; the tags count the decisions, the reports the answers.
+    // AssignDamage and LegendRule are pinned by Task 8's tests, not required here.
+    let attackers: u64 = r.games.iter().map(|g| g.report.attackers_declared).sum();
+    let blocks: u64 = r.games.iter().map(|g| g.report.blocks_declared).sum();
+    assert!(attackers > 0, "no attacker was declared");
+    assert!(blocks > 0, "no block was declared");
+    let tags = r.tags();
+    for tag in ["DeclareAttacker", "DeclareBlocker"] {
         assert!(tags.contains_key(tag), "{tag}: {tags:?}");
     }
 }

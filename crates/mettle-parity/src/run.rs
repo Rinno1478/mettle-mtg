@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::cards::CardSets;
-use crate::decks::{e3_deck, e3b_deck, e3b_rod_deck, land_deck, policy_seed, spell_deck};
+use crate::decks::{e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, land_deck, policy_seed, spell_deck};
 use crate::known::explain;
 use crate::snapshot::{DecisionSnapshot, EndSnapshot, PublicSummary};
 
@@ -39,7 +39,11 @@ pub enum DeckKind {
     /// [`DeckKind::E3b`] with Test Rod and Test Wall among the spells
     /// ([`e3b_rod_deck`]); only for the KD-2 test of an activation, which
     /// needs [`crate::cards::card_sets_e3b_with_rod`].
+    #[doc(hidden)]
     E3bRod { land_permille: u64 },
+    /// The nine E3b lands and the 80 other E4a cards ([`e4a_deck`]); needs
+    /// [`crate::cards::card_sets_e4a`].
+    E4a { land_permille: u64 },
 }
 
 /// Who decides for the seats on the old engine's view.
@@ -183,6 +187,15 @@ pub struct Divergence {
     /// none or its game could not be read.
     pub old_decision: Option<DecisionSnapshot>,
     pub new_decision: Option<DecisionSnapshot>,
+    /// The number of mettle-core's blocking creatures that block no creature
+    /// (`blocking(b)` is `None`, CR 509.1g, 510.1d) and that strike first
+    /// (first or double strike, CR 702.7b, 702.4b); 0 when there is no
+    /// mettle-core game or no combat. KD-7 reads it.
+    pub new_unpaired_first_strikers: u32,
+    /// Whether mettle-core's combat has had a creature declared as an
+    /// attacker (CR 508.8: not whether one still attacks); false when there
+    /// is no mettle-core game or no combat. KD-5 reads it.
+    pub new_declared_attackers: bool,
 }
 
 /// One game's outcome. `seed`, `decks` and `inputs` replay it.
@@ -204,6 +217,14 @@ pub struct GameReport {
     /// Not in the report's bytes either.
     #[serde(skip)]
     pub ability_resolutions: u64,
+    /// Attackers declared: a DeclareAttacker answer other than "doesn't
+    /// attack". Not in the report's bytes; the e4a-smoke test reads it.
+    #[serde(skip)]
+    pub attackers_declared: u64,
+    /// Blocks declared: a DeclareBlocker answer other than "doesn't block".
+    /// Not in the report's bytes either.
+    #[serde(skip)]
+    pub blocks_declared: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -229,6 +250,9 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             DeckKind::E3bRod { land_permille } => {
                 e3b_rod_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
+            DeckKind::E4a { land_permille } => {
+                e4a_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
         })
         .collect();
     let mut report = GameReport {
@@ -243,6 +267,8 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
         tags: BTreeMap::new(),
         activations: 0,
         ability_resolutions: 0,
+        attackers_declared: 0,
+        blocks_declared: 0,
         end: None,
         divergence: None,
     };
@@ -531,6 +557,19 @@ fn lockstep(
         {
             report.activations += 1;
         }
+        if let Input::Choose(option) = input {
+            let label = decision.labels.get(option as usize);
+            if decision.tag == "DeclareAttacker"
+                && label.is_some_and(|l| !l.ends_with(" doesn't attack"))
+            {
+                report.attackers_declared += 1;
+            }
+            if decision.tag == "DeclareBlocker"
+                && label.is_some_and(|l| !l.ends_with(" doesn't block"))
+            {
+                report.blocks_declared += 1;
+            }
+        }
         *report.tags.entry(decision.tag).or_default() += 1;
         report.decisions += 1;
     }
@@ -678,7 +717,7 @@ fn diverge(
                 old.and_then(DecisionSnapshot::of_old),
             )
         });
-    let (new_turn, new_step, new_summary, new_events, new_decision) =
+    let (new_turn, new_step, new_summary, new_events, new_decision, new_unpaired, new_declared) =
         calling(owner, Owner::MettleCore, || {
             (
                 new.map(|g| g.state().turn().number()),
@@ -686,6 +725,12 @@ fn diverge(
                 new.map(PublicSummary::of_new),
                 new.map(|g| last_events(g.events())).unwrap_or_default(),
                 new.and_then(DecisionSnapshot::of_new),
+                new.map_or(0, unpaired_first_strikers),
+                new.is_some_and(|g| {
+                    g.state()
+                        .combat()
+                        .is_some_and(mettle_core::Combat::declared_attackers)
+                }),
             )
         });
     Divergence {
@@ -706,7 +751,23 @@ fn diverge(
         previous_summary: None,
         old_decision,
         new_decision,
+        new_unpaired_first_strikers: new_unpaired,
+        new_declared_attackers: new_declared,
     }
+}
+
+/// mettle-core's blocking creatures that block no creature (CR 509.1g,
+/// 510.1d) and have first or double strike (CR 702.7b, 702.4b).
+fn unpaired_first_strikers(g: &mettle_core::Game) -> u32 {
+    let Some(combat) = g.state().combat() else {
+        return 0;
+    };
+    let n = combat
+        .blocking_creatures()
+        .iter()
+        .filter(|&&b| combat.blocking(b).is_none() && g.strikes_first(b))
+        .count();
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 fn last_events<E: Debug>(events: &[E]) -> Vec<String> {
@@ -991,6 +1052,12 @@ mod tests {
                 controller: 0,
                 tapped,
                 damage: 0,
+                power: None,
+                toughness: None,
+                counters: Vec::new(),
+                token: false,
+                attacking: None,
+                blocking: None,
             }],
             exile: Vec::new(),
             stack: Vec::new(),

@@ -390,6 +390,31 @@ impl Game {
             Eff::Move { what, to } => self.move_set(t, what, *to),
             Eff::Counter(set) => self.counter(&mut t.ctx, set),
             Eff::Untap(set) => self.untap_set(&t.ctx, set),
+            Eff::PutCounters {
+                what,
+                counter,
+                amount,
+            } => {
+                let n = self.amount(&t.ctx, amount);
+                for id in self.set_now(&t.ctx, what) {
+                    self.put_counters(id, *counter, n);
+                }
+            }
+            Eff::RemoveCounters {
+                what,
+                counter,
+                amount,
+            } => {
+                let n = self.amount(&t.ctx, amount);
+                for id in self.set_now(&t.ctx, what) {
+                    self.take_counters(id, *counter, n);
+                }
+            }
+            Eff::CreateToken {
+                token,
+                count,
+                controller,
+            } => self.create_token_effect(&t.ctx, *token, count, controller),
             Eff::WinGame(who) => self.win_game(&t.ctx, who),
             Eff::Unless { payer, cost, .. } => self.unless(t, path, payer, cost),
             // CR 118.12: the payer pays what they can (J7).
@@ -889,7 +914,7 @@ mod tests {
         let mut g = main_phase_in(extra(), 2, vec![MURDER; 20]);
         let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
         g.state_mut().add_damage(wall, 4);
-        g.sba();
+        g.sba(crate::engine::SbaTask::default());
         let events = g.events();
         let at = events
             .iter()

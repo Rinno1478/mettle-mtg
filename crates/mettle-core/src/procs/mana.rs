@@ -25,6 +25,10 @@ impl Game {
         let Some(m) = c.mana_ability(ability) else {
             return Some(Refusal::CannotActivate);
         };
+        // CR 302.6: a sick creature's {T} ability.
+        if m.cost.taps_source() && self.tap_sick(source) {
+            return Some(Refusal::SummoningSick);
+        }
         // CR 113.6b: it works from the battlefield (E3b's mana abilities).
         let controller = o.controller();
         let ctx = EffectCtx::new(source, controller, ability);
@@ -403,5 +407,45 @@ mod tests {
         g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(pool(&g), [1, 2, 0, 0, 1, 0]);
+    }
+
+    #[test] // CR 302.6, CR 605.3a (K5)
+    fn a_sick_mana_creature_is_no_payment_source() {
+        use crate::cost::requirement;
+        use crate::testing::{BOLT, def_a, e4a, pass_until};
+        let mut g = main_phase_in(e4a(), 2, vec![MURDER; 20]);
+        let elf = put(&mut g, def_a("Test Elf"), P1, ZoneId::Battlefield);
+        let bird = put(&mut g, def_a("Test Prism Bird"), P1, ZoneId::Battlefield);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        let req = g
+            .chars(bolt)
+            .and_then(|c| c.cost().map(|s| requirement(s, 0, &[]).0))
+            .unwrap_or_else(|| panic!("no cost"));
+        let cast = Action::Cast {
+            card: bolt,
+            face: 0,
+        };
+        let tap_elf = "Tap Test Elf for {G}".to_owned();
+        // This turn: not a payment source in a plan or by hand, and not offered.
+        assert!(g.mana_sources(P1).is_empty());
+        assert!(g.manual_steps(P1, &req, None).is_empty());
+        assert!(!g.option_labels().contains(&tap_elf));
+        assert_eq!(g.check_action(P1, &cast), [Refusal::CannotPay]);
+        assert_eq!(
+            g.check_action(P1, &mana_action(&g, elf)),
+            [Refusal::SummoningSick]
+        );
+        assert_eq!(
+            g.check_action(P1, &mana_action(&g, bird)),
+            [Refusal::SummoningSick]
+        );
+        // P1's next turn: both are sources, offered, and pay.
+        pass_until(&mut g, |g| g.state().turn().number() == 3);
+        let sources: Vec<ObjectId> = g.mana_sources(P1).iter().map(|s| s.object).collect();
+        assert_eq!(sources, [elf, bird]);
+        assert!(!g.manual_steps(P1, &req, None).is_empty());
+        assert!(g.option_labels().contains(&tap_elf));
+        assert!(g.check_action(P1, &cast).is_empty());
+        assert!(g.check_action(P1, &mana_action(&g, bird)).is_empty());
     }
 }

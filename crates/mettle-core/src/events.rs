@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::card::{AbilityRef, ManaBag};
+use crate::counters::CounterKind;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::state::{LossReason, Step, Target, ZoneId};
 
@@ -54,6 +55,19 @@ pub enum Event {
     Untapped {
         object: ObjectId,
     },
+    /// CR 508.1: `object` was declared as an attacker of `defending` (logged
+    /// after it taps, CR 508.1f).
+    AttackerDeclared {
+        object: ObjectId,
+        defending: PlayerId,
+    },
+    /// CR 509.1: `blocker` was declared as a blocker of `attacker`. Every
+    /// block is logged once every defending player has chosen (CR 802.4),
+    /// in the order chosen.
+    BlockerDeclared {
+        blocker: ObjectId,
+        attacker: ObjectId,
+    },
     ManaAdded {
         player: PlayerId,
         mana: ManaBag,
@@ -80,8 +94,17 @@ pub enum Event {
         object: ObjectId,
         card: DefId,
     },
-    /// CR 120.3: `source` dealt `amount` damage to `target`.
+    /// CR 120.3: `source` dealt `amount` damage to `target`; `combat` is
+    /// combat damage (CR 510.2), as opposed to other damage (CR 120.1).
     Damage {
+        source: ObjectId,
+        target: Target,
+        amount: u32,
+        combat: bool,
+    },
+    /// CR 702.16e: `amount` damage `source` would have dealt to `target` was
+    /// prevented, as `target` has protection from `source`.
+    DamagePrevented {
         source: ObjectId,
         target: Target,
         amount: u32,
@@ -95,6 +118,25 @@ pub enum Event {
     LifeGained {
         player: PlayerId,
         amount: u32,
+    },
+    /// CR 122.1: `amount` counters of kind `counter` were put on `object`.
+    CountersPut {
+        object: ObjectId,
+        counter: CounterKind,
+        amount: u32,
+    },
+    /// CR 122.1: `amount` counters were removed from `object`; never 0.
+    CountersRemoved {
+        object: ObjectId,
+        counter: CounterKind,
+        amount: u32,
+    },
+    /// CR 111.2: `player` created the token `object` of definition `card`;
+    /// it enters the battlefield with no zone change (CR 111.1).
+    TokenCreated {
+        player: PlayerId,
+        object: ObjectId,
+        card: DefId,
     },
     /// CR 701.8a: `object` was destroyed, by an effect or by lethal damage
     /// (CR 704.5g).

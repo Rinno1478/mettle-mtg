@@ -5,12 +5,14 @@
 
 use mettle_types::{CardType, Color, Colors};
 
+use crate::card::filter::Filter;
 use crate::card::{
     AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef,
 };
 use crate::cost::ManaShape;
+use crate::counters::CounterKind;
 use crate::game::Game;
-use crate::ids::{DefId, ObjectId};
+use crate::ids::{DefId, ObjectId, PlayerId};
 
 /// An object's characteristics as rule code reads them (CR 109.3).
 #[derive(Debug, Clone, Copy)]
@@ -19,6 +21,8 @@ pub(crate) struct Chars<'g> {
     face: u8,
     def: &'g FaceDef,
     pool: &'g CardPool,
+    /// CR 613.4c: the +1/+1 counters less the -1/-1 counters on it.
+    counter_pt: i32,
 }
 
 impl Game {
@@ -27,16 +31,60 @@ impl Game {
         let o = self.state().object(id)?;
         let face = o.face().face;
         let def = self.pool().get(o.card()).faces().get(usize::from(face))?;
+        let net = i64::from(o.counter(CounterKind::PLUS_ONE))
+            - i64::from(o.counter(CounterKind::MINUS_ONE));
         Some(Chars {
             card: o.card(),
             face,
             def,
             pool: self.pool(),
+            counter_pt: i32::try_from(net).unwrap_or(0),
         })
     }
 }
 
 impl<'g> Chars<'g> {
+    /// The definition it is an object of: the source of its targeting checks.
+    pub(crate) fn def_id(&self) -> DefId {
+        self.card
+    }
+
+    /// The printed characteristics of definition `card`'s front face, as
+    /// protection reads a source (CR 702.16a): no object, so no zone, owner
+    /// or counters.
+    pub(crate) fn printed(pool: &'g CardPool, card: DefId) -> Chars<'g> {
+        Chars {
+            card,
+            face: 0,
+            def: pool.get(card).front(),
+            pool,
+            counter_pt: 0,
+        }
+    }
+
+    /// The characteristics part of the one filter judge (decided 19): types,
+    /// supertypes, subtypes, color, and the controller's relation (CR 109.5),
+    /// for an object controlled by `controller` and a filter read from `you`.
+    /// Types, supertypes and subtypes match any one listed, "not" fields none.
+    pub(crate) fn fits(&self, f: &Filter, controller: PlayerId, you: PlayerId) -> bool {
+        let (types, supertypes) = (self.types(), self.supertypes());
+        if (f.types != 0 && types & f.types == 0) || types & f.not_types != 0 {
+            return false;
+        }
+        if (f.supertypes != 0 && supertypes & f.supertypes == 0)
+            || supertypes & f.not_supertypes != 0
+        {
+            return false;
+        }
+        if !f.subtypes.is_empty() && !f.subtypes.iter().any(|s| self.has_subtype(*s)) {
+            return false;
+        }
+        if f.color.is_some_and(|wanted| !self.has_any_color(wanted)) {
+            return false;
+        }
+        f.controller.is_none_or(|r| r.holds(you, controller))
+    }
+
     pub(crate) fn name(&self) -> &'g str {
         self.pool.name(self.def.name())
     }
@@ -76,16 +124,26 @@ impl<'g> Chars<'g> {
         self.def.cost.as_ref()
     }
 
+    /// The printed power and the counters' change (CR 613.4c; layers come in
+    /// E4d); none if it has no printed power.
     pub(crate) fn power(&self) -> Option<i32> {
-        self.def.power
+        self.def.power.map(|p| p.saturating_add(self.counter_pt))
     }
 
+    /// The printed toughness and the counters' change (CR 613.4c).
     pub(crate) fn toughness(&self) -> Option<i32> {
-        self.def.toughness
+        self.def
+            .toughness
+            .map(|t| t.saturating_add(self.counter_pt))
     }
 
     pub(crate) fn keywords(&self) -> Keywords {
         self.def.keywords
+    }
+
+    /// CR 702.16a: the qualities it has protection from.
+    pub(crate) fn protection(&self) -> &'g [Filter] {
+        &self.def.protection
     }
 
     pub(crate) fn spell(&self) -> Option<&'g SpellDef> {

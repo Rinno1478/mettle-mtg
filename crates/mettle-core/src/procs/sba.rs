@@ -1,12 +1,23 @@
-//! State-based actions (CR 704), in the old engine's order (G7). E2 has
-//! four: a player with 0 or less life loses (CR 704.5a), and so does one who
-//! drew from an empty library (CR 704.5b); a creature with toughness 0 or
-//! less goes to its owner's graveyard (CR 704.5f), and one with lethal
-//! damage is destroyed (CR 704.5g).
+//! State-based actions (CR 704), in the old engine's order (G7, K9). A check
+//! asks the legend rule's choices first (CR 704.5j), then finds the losers
+//! and the dying creatures from the state at that moment, and does
+//! everything at once (CR 704.3): the empty-library draws are forgotten, the
+//! tokens off the battlefield cease to exist (CR 704.5d), +1/+1 and -1/-1
+//! counters cancel (CR 704.5q), the dying creatures move, the legend rule's
+//! losers move, the deathtouch marks wear off, then the losers lose
+//! (CR 704.5a, CR 704.5b). A creature with toughness 0 or less goes to its
+//! owner's graveyard (CR 704.5f); one with lethal damage (CR 704.5g) or
+//! damage from a deathtouch source (CR 704.5h) is destroyed, unless it is
+//! indestructible (CR 702.12b).
 
-use mettle_types::CardType;
+use std::collections::BTreeMap;
 
-use crate::engine::Task;
+use mettle_types::{CardType, Supertype};
+
+use crate::card::{Keywords, supertype_bit};
+use crate::counters::CounterKind;
+use crate::decision::DecisionKind;
+use crate::engine::{SbaTask, Task};
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
@@ -17,17 +28,27 @@ use crate::state::{GameObject, LossReason, ZoneId};
 enum Death {
     /// CR 704.5f: put into its owner's graveyard, not destroyed.
     ZeroToughness,
-    /// CR 704.5g: destroyed.
-    LethalDamage,
+    /// CR 704.5g, CR 704.5h: destroyed.
+    Destroyed,
 }
 
 impl Game {
-    /// CR 704.3: perform every applicable action at once, and check again if
-    /// any was performed and the game goes on. The checks: players in the
-    /// game in seat order, then creatures in battlefield order. The actions:
-    /// the empty-library draws are forgotten, the dying creatures move, then
-    /// the losers lose.
-    pub(crate) fn sba(&mut self) {
+    /// CR 704.3: one check. The legend-rule groups are asked one by one
+    /// (nothing changes while asking, so asking again asks the same); once
+    /// the answers are in, everything applicable is performed at once, and
+    /// the check is made again if any action was performed and the game
+    /// goes on.
+    pub(crate) fn sba(&mut self, mut t: SbaTask) {
+        let groups = t.groups.get_or_insert_with(|| self.legend_groups());
+        if let Some((p, candidates)) = groups.first().cloned() {
+            self.decide(
+                p,
+                DecisionKind::LegendRule { candidates },
+                crate::cr::LEGEND_RULE,
+                Task::Sba(t),
+            );
+            return;
+        }
         let losers: Vec<(PlayerId, LossReason)> = self
             .state()
             .seats()
@@ -49,26 +70,109 @@ impl Game {
             .iter()
             .filter_map(|&id| self.death(id).map(|d| (id, d)))
             .collect();
+        let tokens = self.tokens_off_battlefield();
+        let pairs = self.counter_pairs();
+        // CR 704.5j: the rest of each group go to their owners' graveyards,
+        // not destroyed.
+        let legend_out: Vec<ObjectId> = self
+            .legend_groups()
+            .into_iter()
+            .flat_map(|(_, group)| group)
+            .filter(|id| !t.kept.contains(id))
+            .collect();
         // CR 704.5b looks at the draws since the last check.
         for p in self.state().seats().collect::<Vec<_>>() {
             self.state_mut().player_mut(p).clear_empty_draw();
         }
+        // CR 704.5d, as the old engine (K9): a token in a zone other than
+        // the battlefield ceases to exist, with no event.
+        for &id in &tokens {
+            self.remove_object(id);
+        }
+        // CR 704.5q: +1/+1 first.
+        for &(id, n) in &pairs {
+            self.take_counters(id, CounterKind::PLUS_ONE, n);
+            self.take_counters(id, CounterKind::MINUS_ONE, n);
+        }
         for &(id, death) in &dying {
             match death {
-                Death::ZeroToughness => {
-                    if let Some(owner) = self.state().object(id).map(GameObject::owner) {
-                        self.move_object(MoveRequest::new(id, ZoneId::Graveyard(owner)));
-                    }
-                }
-                Death::LethalDamage => self.destroy(id),
+                Death::ZeroToughness => self.put_in_graveyard(id),
+                Death::Destroyed => self.destroy(id),
             }
         }
+        for &id in &legend_out {
+            self.put_in_graveyard(id);
+        }
+        // CR 704.5h looks at the damage since the last check.
+        self.state_mut().clear_deathtouch();
         if !losers.is_empty() {
             self.players_lose(&losers);
         }
-        if (!losers.is_empty() || !dying.is_empty()) && self.result().is_none() {
-            self.push_task(Task::Sba);
+        let performed = !losers.is_empty()
+            || !dying.is_empty()
+            || !pairs.is_empty()
+            || !tokens.is_empty()
+            || !legend_out.is_empty();
+        if performed && self.result().is_none() {
+            self.push_task(Task::Sba(SbaTask::default()));
         }
+    }
+
+    /// The answer to a legend-rule question: the chosen permanent stays.
+    pub(crate) fn sba_answer(
+        &mut self,
+        mut t: SbaTask,
+        decision: crate::decision::PendingDecision,
+        option: usize,
+    ) {
+        let DecisionKind::LegendRule { candidates } = decision.kind else {
+            unreachable!("state-based actions asked {:?}", decision.kind);
+        };
+        t.kept.push(candidates[option]);
+        if let Some(groups) = &mut t.groups {
+            groups.remove(0);
+        }
+        self.push_task(Task::Sba(t));
+    }
+
+    /// Puts `id` into its owner's graveyard; nothing if it is gone already.
+    fn put_in_graveyard(&mut self, id: ObjectId) {
+        if let Some(owner) = self.state().object(id).map(GameObject::owner) {
+            self.move_object(MoveRequest::new(id, ZoneId::Graveyard(owner)));
+        }
+    }
+
+    /// CR 704.5j: the groups of two or more legendary permanents with the
+    /// same name and controller, by controller then name (the old engine's
+    /// `BTreeMap` order); each in battlefield order.
+    fn legend_groups(&self) -> Vec<(PlayerId, Vec<ObjectId>)> {
+        let legendary = supertype_bit(Supertype::Legendary);
+        let mut by: BTreeMap<(PlayerId, &str), Vec<ObjectId>> = BTreeMap::new();
+        for &id in self.state().zone(ZoneId::Battlefield) {
+            let (Some(o), Some(c)) = (self.state().object(id), self.chars(id)) else {
+                continue;
+            };
+            if c.supertypes() & legendary != 0 {
+                by.entry((o.controller(), c.name())).or_default().push(id);
+            }
+        }
+        by.into_iter()
+            .filter(|(_, group)| group.len() > 1)
+            .map(|((p, _), group)| (p, group))
+            .collect()
+    }
+
+    /// CR 704.5d: the tokens in a zone other than the battlefield, in arena
+    /// order.
+    fn tokens_off_battlefield(&self) -> Vec<ObjectId> {
+        self.state()
+            .objects()
+            .filter(|(id, o)| {
+                self.is_token_card(o.card())
+                    && self.state().zone_of(*id) != Some(ZoneId::Battlefield)
+            })
+            .map(|(id, _)| id)
+            .collect()
     }
 
     /// Whether the permanent `id` dies to CR 704.5f or CR 704.5g: only a
@@ -82,10 +186,265 @@ impl Game {
         let damage = i64::from(self.state().object(id)?.damage());
         if toughness <= 0 {
             Some(Death::ZeroToughness)
-        } else if damage >= toughness {
-            Some(Death::LethalDamage)
+        } else if (damage >= toughness || self.state().object(id)?.deathtouched())
+            && !c.keywords().has(Keywords::INDESTRUCTIBLE)
+        {
+            Some(Death::Destroyed)
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::counters::CounterKind;
+    use crate::events::Event;
+    use crate::game::Game;
+    use crate::ids::{DefId, ObjectId, PlayerId};
+    use crate::procs::MoveRequest;
+    use crate::state::{Place, ZoneId};
+    use crate::testing::{
+        cast, choose, def_a, e4a, main_phase_in, pass_until_resolved, put, zone_names,
+    };
+
+    const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
+
+    /// A game of decks of Test Beast Gift (so Beast Token is in the game),
+    /// P1's first main phase, and a Beast Token of P2's on the battlefield.
+    fn with_beast() -> (Game, DefId) {
+        let beast = def_a("Beast Token");
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Beast Gift"); 20]);
+        assert_eq!(g.create_tokens(beast, P2, 1).len(), 1);
+        g.ask_again();
+        (g, beast)
+    }
+
+    /// A permanent of `p`'s on the battlefield; unlike `put`, it asks
+    /// nothing again, so no check of state-based actions runs until the
+    /// test's `g.ask_again()` (CR 117.5).
+    fn place(g: &mut Game, card: DefId, p: PlayerId) -> ObjectId {
+        g.runtime_mut().cards_mut().add(card, p);
+        g.create_object(card, p, ZoneId::Battlefield, Place::Top)
+    }
+
+    fn two_champions(g: &mut Game, p: PlayerId) -> (ObjectId, ObjectId) {
+        {
+            let champion = def_a("Test Champion");
+            (place(g, champion, p), place(g, champion, p))
+        }
+    }
+
+    #[test] // CR 704.5j
+    fn two_champions_ask_which_to_keep() {
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Beast Gift"); 20]);
+        let (first, second) = two_champions(&mut g, P1);
+        let logged = g.events().len();
+        g.ask_again();
+        let d = g
+            .pending()
+            .cloned()
+            .unwrap_or_else(|| panic!("no decision"));
+        assert_eq!(
+            (d.player, d.kind.tag(), d.cr.to_string()),
+            (P1, "LegendRule", "704.5j".to_owned())
+        );
+        assert_eq!(
+            g.option_labels(),
+            ["Keep Test Champion [1]", "Keep Test Champion [2]"]
+        );
+        // Asking changed nothing: both are still there, nothing logged.
+        assert_eq!(g.events().len(), logged);
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        choose(&mut g, "Keep Test Champion [2]");
+        let bf = g.state().zone(ZoneId::Battlefield).to_vec();
+        assert!(bf.contains(&second) && !bf.contains(&first), "{bf:?}");
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Champion"]);
+        // The legend rule puts them into the graveyard, not destroys (CR 704.5j).
+        assert!(
+            g.events()[logged..]
+                .iter()
+                .all(|e| !matches!(e, Event::Destroyed { .. }))
+        );
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 704.5j: one group per controller and name
+    fn legend_groups_go_by_controller_then_name() {
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Beast Gift"); 20]);
+        // P2's pair is first on the battlefield, but P1's group is asked first.
+        let (p2a, _) = two_champions(&mut g, P2);
+        let (p1a, p1b) = two_champions(&mut g, P1);
+        g.ask_again();
+        assert_eq!(
+            g.pending().map(|d| (d.player, d.kind.tag())),
+            Some((P1, "LegendRule"))
+        );
+        choose(&mut g, "Keep Test Champion [1]");
+        assert_eq!(
+            g.pending().map(|d| (d.player, d.kind.tag())),
+            Some((P2, "LegendRule"))
+        );
+        // Nothing moved before the last group is answered (K9).
+        assert!(g.state().zone(ZoneId::Battlefield).contains(&p1b));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        choose(&mut g, "Keep Test Champion [2]");
+        let bf = g.state().zone(ZoneId::Battlefield).to_vec();
+        assert!(bf.contains(&p1a) && !bf.contains(&p1b), "{bf:?}");
+        assert!(!bf.contains(&p2a) && bf.len() == 2, "{bf:?}");
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+    }
+
+    #[test] // K9, CR 704.3: one check follows the old engine's order
+    fn one_check_follows_the_old_order() {
+        let mut g = main_phase_in(e4a(), 3, vec![def_a("Test Beast Gift"); 20]);
+        let (beast, bear, ogre, wurm) = (
+            def_a("Beast Token"),
+            def_a("Test Bear"),
+            def_a("Test Ogre"),
+            def_a("Test Wurm"),
+        );
+        // A token in P2's graveyard.
+        let token = g.create_tokens(beast, P2, 1)[0];
+        g.move_object(MoveRequest::new(token, ZoneId::Graveyard(P2)))
+            .unwrap_or_else(|| panic!("no move"));
+        // Two creatures with lethal damage, in battlefield order.
+        let bear = place(&mut g, bear, P1);
+        let ogre = place(&mut g, ogre, P2);
+        g.state_mut().add_damage(bear, 2);
+        g.state_mut().add_damage(ogre, 2);
+        // A pair of counters (CR 704.5q) on a creature that stays.
+        let wurm = place(&mut g, wurm, P3);
+        g.put_counters(wurm, CounterKind::PLUS_ONE, 1);
+        g.put_counters(wurm, CounterKind::MINUS_ONE, 1);
+        // A legend rule loser, and a player with no life.
+        let (_, second) = two_champions(&mut g, P1);
+        let life = g
+            .state()
+            .player(P3)
+            .map_or(0, crate::state::PlayerState::life);
+        g.state_mut().player_mut(P3).add_life(-life);
+        let who = |id: ObjectId| if id == bear { "Test Bear" } else { "Test Ogre" };
+        let from = g.events().len();
+        g.ask_again();
+        // Nothing happened yet: the choice comes first.
+        assert_eq!(g.events().len(), from);
+        choose(&mut g, "Keep Test Champion [2]");
+        let seen: Vec<String> = g.events()[from..]
+            .iter()
+            .filter_map(|e| match e {
+                Event::CountersRemoved { counter, .. } if *counter == CounterKind::PLUS_ONE => {
+                    Some("remove +1/+1".to_owned())
+                }
+                Event::CountersRemoved { .. } => Some("remove -1/-1".to_owned()),
+                Event::Destroyed { object } => Some(format!("destroy {}", who(*object))),
+                Event::ZoneChange {
+                    card,
+                    to: ZoneId::Graveyard(owner),
+                    ..
+                } => Some(format!(
+                    "{} to {owner}'s graveyard",
+                    g.pool().card_name(*card)
+                )),
+                Event::PlayerLost { player, .. } => Some(format!("{player} loses")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                "remove +1/+1",
+                "remove -1/-1",
+                "destroy Test Bear",
+                "Test Bear to P1's graveyard",
+                "destroy Test Ogre",
+                "Test Ogre to P2's graveyard",
+                "Test Champion to P1's graveyard",
+                "P3 loses",
+            ]
+        );
+        assert_eq!(
+            zone_names(&g, ZoneId::Graveyard(P1)),
+            ["Test Bear", "Test Champion"]
+        );
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P2)), ["Test Ogre"]);
+        // The token ceased to exist, with no event.
+        assert!(g.state().object(token).is_none());
+        assert!(g.state().zone(ZoneId::Battlefield).contains(&second));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 704.5d, CR 111.8
+    fn a_token_that_left_ceases_to_exist() {
+        let (mut g, beast) = with_beast();
+        put(&mut g, def_a("Test Murder"), P1, ZoneId::Hand(P1));
+        for land in [
+            crate::testing::SWAMP,
+            crate::testing::SWAMP,
+            crate::testing::PLAINS,
+        ] {
+            put(&mut g, land, P1, ZoneId::Battlefield);
+        }
+        cast(&mut g, "Test Murder", &["Target Beast Token (P2)"]);
+        pass_until_resolved(&mut g);
+        // It was put into the graveyard (a zone change was logged) …
+        let moved = |e: &Event| {
+            matches!(
+                e,
+                Event::ZoneChange {
+                    card,
+                    from: ZoneId::Battlefield,
+                    to: ZoneId::Graveyard(P2),
+                    ..
+                } if *card == beast
+            )
+        };
+        let at = g
+            .events()
+            .iter()
+            .position(moved)
+            .unwrap_or_else(|| panic!("no zone change: {:?}", g.events()));
+        // … and then ceased to exist, with no event of its own.
+        assert!(zone_names(&g, ZoneId::Graveyard(P2)).is_empty());
+        assert!(
+            zone_names(&g, ZoneId::Battlefield)
+                .iter()
+                .all(|n| n != "Beast Token")
+        );
+        assert!(
+            g.events()[at + 1..]
+                .iter()
+                .all(|e| !matches!(e, Event::ZoneChange { card, .. } if *card == beast))
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 111.8, CR 704.5d
+    fn a_token_off_the_battlefield_stays_until_the_check() {
+        let (mut g, _) = with_beast();
+        let id = *g
+            .state()
+            .zone(ZoneId::Battlefield)
+            .last()
+            .unwrap_or_else(|| panic!("empty"));
+        let dead = g
+            .move_object(MoveRequest::new(id, ZoneId::Graveyard(P2)))
+            .unwrap_or_else(|| panic!("no move"));
+        // It can't move again before it ceases to exist.
+        let logged = g.events().len();
+        for to in [ZoneId::Hand(P2), ZoneId::Exile, ZoneId::Battlefield] {
+            assert_eq!(g.move_object(MoveRequest::new(dead, to)), None, "{to:?}");
+        }
+        assert_eq!(g.state().zone_of(dead), Some(ZoneId::Graveyard(P2)));
+        assert_eq!(g.events().len(), logged);
+        // The next check removes it from every zone, with no event.
+        g.sba(crate::engine::SbaTask::default());
+        assert!(g.state().object(dead).is_none());
+        assert!(g.state().zone(ZoneId::Graveyard(P2)).is_empty());
+        assert_eq!(g.events().len(), logged);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

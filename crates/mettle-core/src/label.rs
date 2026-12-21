@@ -161,6 +161,33 @@ impl Game {
             },
             // H16: `Add {G}`, `Add {B}{B}{B}`.
             DecisionKind::ChooseMana { options, .. } => format!("Add {}", bag_text(&options[i])),
+            // Same-name permanents are told apart by position (1-based,
+            // battlefield order).
+            DecisionKind::LegendRule { candidates } => {
+                format!("Keep {} [{}]", self.name_of(candidates[i]), i + 1)
+            }
+            // K2: option 0 is no attack.
+            DecisionKind::DeclareAttacker { creature, targets } => match targets[i] {
+                None => format!("{} doesn't attack", self.name_of(*creature)),
+                Some(p) => format!("{} attacks {p}", self.name_of(*creature)),
+            },
+            // K3: option 0 is no block, when that is legal.
+            DecisionKind::DeclareBlocker {
+                creature,
+                attackers,
+            } => match attackers[i] {
+                None => format!("{} doesn't block", self.name_of(*creature)),
+                Some(a) => format!(
+                    "{} blocks {}",
+                    self.name_of(*creature),
+                    self.name_and_controller(a)
+                ),
+            },
+            // K4: one point to a creature or to the player.
+            DecisionKind::AssignDamage { recipients, .. } => match recipients[i] {
+                Target::Object(id) => format!("1 damage to {}", self.name_and_controller(id)),
+                Target::Player(p) => format!("1 damage to {p}"),
+            },
         }
     }
 

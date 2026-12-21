@@ -57,9 +57,14 @@ impl Game {
         {
             refusals.push(Refusal::OncePerTurn);
         }
+        // CR 302.6, CR 702.10c: a creature that is summoning sick can't use
+        // an ability with {T} or {Q} in its cost.
+        if def.cost.taps_source() && self.tap_sick(source) {
+            refusals.push(Refusal::SummoningSick);
+        }
         // CR 601.2c via CR 602.2b.
         for (slot, spec) in def.targets.iter().enumerate() {
-            if !self.slot_ok(spec, p, None) {
+            if !self.slot_ok(spec, p, None, ability.card) {
                 let slot = u8::try_from(slot).unwrap_or(u8::MAX);
                 refusals.push(Refusal::NoLegalTarget { slot });
             }
@@ -134,7 +139,7 @@ mod tests {
     use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId};
     use crate::procs::priority::Refusal;
-    use crate::state::{GameObject, StackItem, StackItemKind, Step, ZoneId};
+    use crate::state::{GameObject, PlayerState, StackItem, StackItemKind, Step, ZoneId};
     use crate::testing::{
         BOLT, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, cast, choose, extra, extra_def,
         main_phase_in, pass_until, pass_until_resolved, put, stack_library, zone_names,
@@ -349,6 +354,12 @@ mod tests {
         // The ability stays on the stack, its source gone.
         assert_eq!(g.state().stack().len(), 1);
         assert_eq!(g.state().object(fetch).map(GameObject::card), None);
+        // CR 113.7a: the activation is still recorded though its source paid itself.
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::AbilityActivated { source, .. } if *source == fetch))
+        );
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
         pass_until(&mut g, |g| {
             g.pending().is_some_and(|d| d.kind.tag() == "ChooseCard")
@@ -501,7 +512,7 @@ mod tests {
             kind: TargetKind::Spell(Filter::default()),
             up_to: None,
         };
-        assert!(g.legal_targets(&spec, P1, None).is_empty());
+        assert!(g.legal_targets(&spec, P1, None, MURDER).is_empty());
     }
 
     #[test] // CR 602.2
@@ -528,5 +539,69 @@ mod tests {
         );
         // Step has not moved.
         assert_eq!(g.state().turn().step(), Step::PrecombatMain);
+    }
+
+    #[test] // CR 302.6, CR 702.10c (K5)
+    fn sick_creatures_offer_no_tap_abilities() {
+        use crate::testing::{def_a, e4a, ready};
+        let mut g = main_phase_in(e4a(), 2, vec![MURDER; 20]);
+        let pinger = put(&mut g, def_a("Test Pinger"), P1, ZoneId::Battlefield);
+        let label = "Activate Test Pinger ability 1".to_owned();
+        assert!(!g.option_labels().contains(&label));
+        assert_eq!(
+            g.check_action(P1, &activate(&g, pinger, 0)),
+            [Refusal::SummoningSick]
+        );
+        ready(&mut g, pinger);
+        g.ask_again();
+        assert!(g.option_labels().contains(&label));
+        assert!(g.check_action(P1, &activate(&g, pinger, 0)).is_empty());
+        choose(&mut g, &label);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("ChooseTarget"));
+        choose(&mut g, "Target P2");
+        pass_until_resolved(&mut g);
+        assert_eq!(g.state().player(P2).map(PlayerState::life), Some(19));
+        assert!(g.state().object(pinger).is_some_and(GameObject::tapped));
+    }
+
+    #[test] // K7, CR 122.1, CR 118.1, CR 602.2b
+    fn battery_charges_and_spends_counters() {
+        use crate::counters::CounterKind;
+        use crate::testing::{def_a, e4a};
+        let mut g = main_phase_in(e4a(), 2, vec![MURDER; 20]);
+        let battery = put(&mut g, def_a("Test Battery"), P1, ZoneId::Battlefield);
+        let (charge, spend) = (
+            "Activate Test Battery ability 1".to_owned(),
+            "Activate Test Battery ability 2".to_owned(),
+        );
+        let charges = |g: &Game| {
+            g.state()
+                .object(battery)
+                .map(|o| o.counter(CounterKind::CHARGE))
+        };
+        // No counters: the second ability can't be paid, so it is not offered.
+        assert_eq!(
+            g.check_action(P1, &activate(&g, battery, 1)),
+            [Refusal::CannotPay]
+        );
+        assert!(g.option_labels().contains(&charge) && !g.option_labels().contains(&spend));
+        // {T}: a charge counter. Paying it asks nothing (K7).
+        choose(&mut g, &charge);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        pass_until_resolved(&mut g);
+        assert_eq!(charges(&g), Some(1));
+        // Now the second ability is offered; paying removes the counter at once.
+        assert!(g.check_action(P1, &activate(&g, battery, 1)).is_empty());
+        choose(&mut g, &spend);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        assert_eq!(charges(&g), Some(0));
+        assert_eq!(
+            g.state().object(battery).map(|o| o.counters().len()),
+            Some(0)
+        );
+        assert_eq!(g.state().player(P1).map(PlayerState::life), Some(20));
+        pass_until_resolved(&mut g);
+        assert_eq!(g.state().player(P1).map(PlayerState::life), Some(22));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }
