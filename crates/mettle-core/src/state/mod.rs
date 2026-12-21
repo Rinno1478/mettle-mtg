@@ -252,10 +252,13 @@ impl GameState {
     }
 
     /// CR 704.5h: every permanent's deathtouch mark is forgotten (each check
-    /// of state-based actions looks at the damage since the last one).
+    /// of state-based actions looks at the damage since the last one). Only
+    /// a marked permanent is written.
     pub(crate) fn clear_deathtouch(&mut self) {
         for &id in self.zones.list(ZoneId::Battlefield) {
-            if let Some(o) = self.objects.get_mut(id) {
+            if let Some(o) = self.objects.get_mut(id)
+                && o.deathtouched()
+            {
                 o.set_deathtouched(false);
             }
         }

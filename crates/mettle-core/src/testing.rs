@@ -833,8 +833,8 @@ pub(crate) fn main_phase_in(pool: Arc<CardPool>, players: usize, deck: Vec<DefId
 pub(crate) fn put(g: &mut Game, card: DefId, owner: PlayerId, zone: ZoneId) -> ObjectId {
     // The card joins its owner's deck, so the invariants still hold.
     let creates = g.pool().get(card).creates().to_vec();
-    g.runtime_mut().cards_mut().add(card, owner);
-    g.runtime_mut().cards_mut().add_creates(&creates);
+    g.runtime_mut().add_card(card, owner);
+    g.runtime_mut().add_creates(&creates);
     let id = if zone == ZoneId::Stack {
         let in_hand = g.create_object(card, owner, ZoneId::Hand(owner), Place::Top);
         let cast = MoveCause::Cast {

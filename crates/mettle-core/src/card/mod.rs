@@ -350,11 +350,36 @@ impl CardDef {
 }
 
 /// The definitions in play in one game: the decks' cards (sorted, no
-/// duplicates) and each seat's deck size.
+/// duplicates), each seat's deck size, and the order of their names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GameCards {
     defs: BTreeSet<DefId>,
     deck_sizes: Vec<usize>,
+    /// Every name of a face of `defs`, with its place among them in the
+    /// order of the names as strings; sorted by `NameId` (design 5.3: no
+    /// string is compared while the game runs).
+    name_ranks: Vec<(NameId, u32)>,
+}
+
+/// The names of the faces of `defs` with their places in string order,
+/// sorted by `NameId`.
+fn rank_names(pool: &CardPool, defs: &BTreeSet<DefId>) -> Vec<(NameId, u32)> {
+    let mut names: Vec<NameId> = defs
+        .iter()
+        .filter_map(|d| pool.find(*d))
+        .flat_map(|d| d.faces().iter().map(FaceDef::name))
+        .collect();
+    // One string per NameId (the pool interns them), so equal names are
+    // equal ids and sit side by side.
+    names.sort_unstable_by(|a, b| pool.name(*a).cmp(pool.name(*b)));
+    names.dedup();
+    let mut ranks: Vec<(NameId, u32)> = names
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| (name, u32::try_from(i).unwrap_or(u32::MAX)))
+        .collect();
+    ranks.sort_unstable();
+    ranks
 }
 
 impl GameCards {
@@ -370,6 +395,7 @@ impl GameCards {
             .collect();
         defs.extend(made);
         GameCards {
+            name_ranks: rank_names(pool, &defs),
             defs,
             deck_sizes: decks.iter().map(Vec::len).collect(),
         }
@@ -377,6 +403,16 @@ impl GameCards {
 
     pub(crate) fn contains(&self, def: DefId) -> bool {
         self.defs.contains(&def)
+    }
+
+    /// The place of `name` among the names of the game's definitions in
+    /// the order of the strings, so ranks compare as the names do. Every
+    /// object's card is in the game (invariant (2)), so every name an
+    /// object has is ranked; any other name is `u32::MAX`.
+    pub(crate) fn name_rank(&self, name: NameId) -> u32 {
+        let found = self.name_ranks.binary_search_by_key(&name, |(n, _)| *n);
+        debug_assert!(found.is_ok(), "{name:?} is no name of the game's cards");
+        found.map_or(u32::MAX, |i| self.name_ranks[i].1)
     }
 
     pub(crate) fn deck_size(&self, seat: PlayerId) -> usize {
@@ -389,17 +425,57 @@ impl GameCards {
     /// Test only: the tokens a card put into a game by `testing::put` can
     /// create.
     #[cfg(test)]
-    pub(crate) fn add_creates(&mut self, tokens: &[DefId]) {
+    pub(crate) fn add_creates(&mut self, pool: &CardPool, tokens: &[DefId]) {
         self.defs.extend(tokens.iter().copied());
+        self.name_ranks = rank_names(pool, &self.defs);
     }
 
     /// Test only: one more `def` in `seat`'s deck, for an object a test
     /// creates in the middle of a game (`testing::put`).
     #[cfg(test)]
-    pub(crate) fn add(&mut self, def: DefId, seat: PlayerId) {
+    pub(crate) fn add(&mut self, pool: &CardPool, def: DefId, seat: PlayerId) {
         self.defs.insert(def);
         if let Some(n) = self.deck_sizes.get_mut(usize::from(seat.0)) {
             *n += 1;
         }
+        self.name_ranks = rank_names(pool, &self.defs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FaceDef;
+    use crate::game::Game;
+    use crate::ids::{DefId, NameId, PlayerId};
+    use crate::testing::{e4a, setup};
+
+    #[test] // design 5.3
+    fn name_rank_orders_like_the_names() {
+        let pool = e4a();
+        let deck: Vec<DefId> = pool.nameable().collect();
+        let g = Game::setup(e4a(), &setup(vec![deck; 2], Some(PlayerId(0))))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let cards = g.runtime().cards();
+        // Every name of the game's definitions, the tokens' too.
+        let mut names: Vec<NameId> = (0..pool.len())
+            .map(|i| DefId(u32::try_from(i).unwrap_or_else(|e| panic!("{e}"))))
+            .filter(|d| cards.contains(*d))
+            .flat_map(|d| pool.get(d).faces().iter().map(FaceDef::name))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert!(names.iter().any(|n| pool.name(*n) == "Treasure"));
+        let mut by_string = names.clone();
+        by_string.sort_by(|a, b| pool.name(*a).cmp(pool.name(*b)));
+        // The ids alone are in another order, so the ranks are not the ids.
+        assert_ne!(names, by_string);
+        let mut by_rank = names.clone();
+        by_rank.sort_by_key(|n| cards.name_rank(*n));
+        assert_eq!(by_rank, by_string);
+        // One rank per name, from 0 on.
+        let mut ranks: Vec<u32> = names.iter().map(|n| cards.name_rank(*n)).collect();
+        ranks.sort_unstable();
+        let count = u32::try_from(names.len()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(ranks, (0..count).collect::<Vec<_>>());
     }
 }

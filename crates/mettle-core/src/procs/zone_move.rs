@@ -209,9 +209,10 @@ impl Game {
         let seats = self.state().player_count();
         let old = self.state().object(id)?;
         let (card, owner, old_knowledge) = (old.card(), old.owner(), old.knowledge());
+        let token = self.is_token_card(card);
         // CR 111.8: a token that has left the battlefield stays where it is
         // until it ceases to exist (CR 704.5d).
-        if self.is_token_card(card) && self.state().zone_of(id) != Some(ZoneId::Battlefield) {
+        if token && self.state().zone_of(id) != Some(ZoneId::Battlefield) {
             return None;
         }
         let new_controller = match to {
@@ -251,6 +252,11 @@ impl Game {
             // CR 601.2a: the spell's controller is its caster.
             let item = StackItem::new(new, new_controller, CastInfo::new(from, face));
             self.state_mut().push_stack_item(Pipeline(()), item);
+        }
+        // K9: the next check of state-based actions finds it here and it
+        // ceases to exist (CR 704.5d), without a scan of every object.
+        if token && from == ZoneId::Battlefield && to != ZoneId::Battlefield {
+            self.runtime_mut().caches_mut().token_left(new);
         }
         self.log(Event::ZoneChange {
             card,

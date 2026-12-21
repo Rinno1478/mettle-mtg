@@ -43,6 +43,8 @@ impl Game {
         // Per seat: the objects that are cards (for 7), and every object (for 8).
         let mut owned = vec![0usize; seats];
         let mut owned_all = vec![0usize; seats];
+        // The tokens off the battlefield, in arena order (for 11).
+        let mut tokens_off: Vec<ObjectId> = Vec::new();
         for (id, o) in state.objects() {
             let Some(zone) = listed.get(&id) else {
                 return Err(format!("{id} is alive but in no zone"));
@@ -88,6 +90,9 @@ impl Game {
             }
             // (7a) A token is no card of its owner's deck (CR 111.1).
             let token = self.is_token_card(o.card());
+            if token && *zone != ZoneId::Battlefield {
+                tokens_off.push(id);
+            }
             let seat = usize::from(o.owner().0);
             match (owned.get_mut(seat), owned_all.get_mut(seat)) {
                 (Some(n), Some(all)) => {
@@ -173,6 +178,25 @@ impl Game {
                     return Err(format!("{id} is in combat and not on the battlefield"));
                 }
             }
+        }
+
+        // (11) The tokens off the battlefield are the cache's objects that
+        // still exist (K9, CR 704.5d): every token that left the battlefield
+        // since the last check of state-based actions is cached, and none
+        // else; one that left the game with its owner (CR 800.4a) is gone.
+        let mut cached: Vec<ObjectId> = self
+            .runtime()
+            .caches()
+            .tokens_left()
+            .iter()
+            .copied()
+            .filter(|id| state.object(*id).is_some())
+            .collect();
+        cached.sort_unstable();
+        if cached != tokens_off {
+            return Err(format!(
+                "the tokens off the battlefield are {tokens_off:?}, but the cache holds {cached:?}"
+            ));
         }
 
         // (9) The game is over or waiting for a player who is in it.
@@ -406,7 +430,7 @@ mod tests {
         };
         // An object on the stack without its stack item.
         let mut g = main_phase(2, vec![MURDER; 20]);
-        g.runtime_mut().cards_mut().add(BOLT, P1);
+        g.runtime_mut().add_card(BOLT, P1);
         g.create_object_known_by(BOLT, P1, everyone(), ZoneId::Stack);
         let e = first_error(&g);
         assert!(e.contains("the stack zone holds"), "{e}");
@@ -623,6 +647,92 @@ mod tests {
             .set_status(PlayerStatus::Lost(LossReason::Conceded));
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(e.contains("left the game and still owns 1 objects"), "{e}");
+    }
+
+    #[test] // K9, CR 704.5d, CR 111.10a, CR 800.4a
+    fn the_token_cache_matches_a_scan() {
+        use crate::procs::MoveRequest;
+        use crate::testing::{choose, def_a, e4a, main_phase_in};
+        let treasure = def_a("Treasure");
+        // Three players, so the game goes on when P2 concedes.
+        let mut g = main_phase_in(e4a(), 3, vec![def_a("Test Treasure Maker"); 20]);
+        for land in [MOUNTAIN, MOUNTAIN] {
+            put(&mut g, land, P1, ZoneId::Battlefield);
+        }
+        cast(&mut g, "Test Treasure Maker", &[]);
+        pass_until_resolved(&mut g);
+        let treasures = |g: &Game, z: ZoneId| {
+            zone_names(g, z)
+                .iter()
+                .filter(|n| n.as_str() == "Treasure")
+                .count()
+        };
+        assert_eq!(treasures(&g, ZoneId::Battlefield), 2);
+        // The cached objects that still exist, and all the cache holds.
+        let cached = |g: &Game| {
+            let all = g.runtime().caches().tokens_left();
+            let live = all
+                .iter()
+                .filter(|id| g.state().object(**id).is_some())
+                .count();
+            (live, all.len())
+        };
+        assert_eq!(cached(&g), (0, 0));
+        // A Treasure is sacrificed to pay for its own ability (CR 111.10a)
+        // and its color is asked before state-based actions are checked:
+        // the token is in the graveyard, and in the cache.
+        choose(&mut g, "Activate Treasure for mana");
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("ChooseMana"));
+        assert_eq!(treasures(&g, ZoneId::Graveyard(P1)), 1);
+        assert_eq!(cached(&g), (1, 1));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // A fork keeps the cache (design §5.2).
+        g.fork()
+            .check_invariants()
+            .unwrap_or_else(|e| panic!("fork: {e}"));
+        // The next check removes the token (CR 704.5d) and empties the cache.
+        choose(&mut g, "Add {R}");
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        assert_eq!(treasures(&g, ZoneId::Graveyard(P1)), 0);
+        assert_eq!(cached(&g), (0, 0));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // The other Treasure goes the same way. While its color is asked, P2
+        // concedes with a token of theirs in their graveyard: the concession
+        // removes it (CR 800.4a), and the id the cache keeps is skipped.
+        choose(&mut g, "Activate Treasure for mana");
+        let theirs = g.create_tokens(treasure, P2, 1)[0];
+        let gone = g
+            .move_object(MoveRequest::new(theirs, ZoneId::Graveyard(P2)))
+            .unwrap_or_else(|| panic!("no move"));
+        assert_eq!(cached(&g), (2, 2));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        assert!(g.concede(P2));
+        assert!(g.state().object(gone).is_none());
+        assert_eq!(
+            g.pending().map(|d| (d.player, d.kind.tag())),
+            Some((P1, "ChooseMana"))
+        );
+        assert_eq!(cached(&g), (1, 2));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        choose(&mut g, "Add {R}");
+        assert_eq!(cached(&g), (0, 0));
+        assert_eq!(treasures(&g, ZoneId::Battlefield), 0);
+        assert_eq!(treasures(&g, ZoneId::Graveyard(P1)), 0);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // K9, CR 704.5d
+    fn a_token_the_cache_lost_breaks_the_invariant() {
+        use crate::procs::MoveRequest;
+        use crate::testing::{def_a, e4a, main_phase_in};
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Treasure Maker"); 20]);
+        let token = g.create_tokens(def_a("Treasure"), P1, 1)[0];
+        g.move_object(MoveRequest::new(token, ZoneId::Graveyard(P1)))
+            .unwrap_or_else(|| panic!("no move"));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        g.runtime_mut().caches_mut().take_tokens_left();
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("tokens off the battlefield"), "{e}");
     }
 
     #[test] // CR 111.1, decided 7

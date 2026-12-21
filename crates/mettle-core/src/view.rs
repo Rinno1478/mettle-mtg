@@ -12,7 +12,7 @@ use crate::decision::{Action, DecisionKind, ManaStep, PendingDecision};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::state::{
-    Attacker, GameResult, StackItem, StackItemKind, Step, Target, TurnState, ZoneId,
+    Attacker, GameObject, GameResult, StackItem, StackItemKind, Step, Target, TurnState, ZoneId,
 };
 
 /// What anyone may know of a player.
@@ -131,20 +131,27 @@ impl<'g> PlayerView<'g> {
     /// Whether this player may know what the object is: it is in a public zone
     /// (CR 400.2) or its identity mask names them.
     pub fn can_see(&self, id: ObjectId) -> bool {
-        let state = self.game.state();
-        let (Some(o), Some(zone)) = (state.object(id), state.zone_of(id)) else {
-            return false;
-        };
-        zone.is_public() || o.knowledge().identity.contains(self.me)
+        self.seen(id).is_some()
+    }
+
+    /// The object and its zone, if this player may know what it is (see
+    /// [`Self::can_see`]); each looked up once.
+    fn seen(&self, id: ObjectId) -> Option<(&'g GameObject, ZoneId)> {
+        let zone = self.game.state().zone_of(id)?;
+        Some((self.seen_in(id, zone)?, zone))
+    }
+
+    /// [`Self::seen`] for an object of `zone`'s list, which is the zone
+    /// `zone_of` names (invariant (1)), so it is not looked up again.
+    fn seen_in(&self, id: ObjectId, zone: ZoneId) -> Option<&'g GameObject> {
+        let o = self.game.state().object(id)?;
+        (zone.is_public() || o.knowledge().identity.contains(self.me)).then_some(o)
     }
 
     /// The object, if this player can see it.
     pub fn object(&self, id: ObjectId) -> Option<VisibleObject<'g>> {
-        if !self.can_see(id) {
-            return None;
-        }
+        let (o, zone) = self.seen(id)?;
         let game = self.game;
-        let o = game.state().object(id)?;
         let chars = game.chars(id)?;
         let combat = game.state().combat();
         Some(VisibleObject {
@@ -153,7 +160,7 @@ impl<'g> PlayerView<'g> {
             name: chars.name(),
             owner: o.owner(),
             controller: o.controller(),
-            zone: game.state().zone_of(id)?,
+            zone,
             tapped: o.tapped(),
             token: game.is_token_card(o.card()),
             damage: o.damage(),
@@ -183,17 +190,20 @@ impl<'g> PlayerView<'g> {
         let players = state.seats().filter_map(|p| self.player(p)).collect();
         let mut zones = Vec::new();
         for z in game.all_zones() {
+            // What `object` shows, without the parts a snapshot leaves out.
             let objects: Vec<ObjectSnapshot> = state
                 .zone(z)
                 .iter()
-                .filter_map(|id| self.object(*id))
-                .map(|o| ObjectSnapshot {
-                    id: o.id,
-                    name: o.name.to_owned(),
-                    owner: o.owner,
-                    controller: o.controller,
-                    tapped: o.tapped,
-                    damage: o.damage,
+                .filter_map(|&id| {
+                    let o = self.seen_in(id, z)?;
+                    Some(ObjectSnapshot {
+                        id,
+                        name: game.chars(id)?.name().to_owned(),
+                        owner: o.owner(),
+                        controller: o.controller(),
+                        tapped: o.tapped(),
+                        damage: o.damage(),
+                    })
                 })
                 .collect();
             if !objects.is_empty() {
@@ -432,8 +442,9 @@ impl Game {
         let before = before();
         // One fork for the whole audit. `swap_cards` only exchanges the
         // `card` of two objects, so a second swap restores them exactly, and
-        // nothing caches card characteristics (`Caches` is empty; `chars()`
-        // reads the pool directly).
+        // nothing caches card characteristics (`Caches` holds only the ids
+        // of tokens that left the battlefield; `chars()` reads the pool
+        // directly).
         let mut swapped = self.fork();
         for (a, b) in pairs {
             swapped.state_mut().swap_cards(a, b);

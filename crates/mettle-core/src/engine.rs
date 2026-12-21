@@ -97,14 +97,15 @@ pub(crate) enum Task {
     TestLogThenAsk,
 }
 
-/// One check of state-based actions (CR 704.3): the legend-rule groups
-/// still to ask, then what the answers kept.
+/// One check of state-based actions (CR 704.3): the legend-rule groups to
+/// ask, then what the answers kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct SbaTask {
-    /// The groups still to ask (controller, same-name legendary permanents),
-    /// found when the check starts; `None` before.
+    /// The groups to ask (controller, same-name legendary permanents), found
+    /// once, when the check starts; `None` before.
     pub(crate) groups: Option<Vec<(PlayerId, Vec<ObjectId>)>>,
-    /// The legendary permanents the answers keep.
+    /// The legendary permanents the answers keep, one per group in order:
+    /// the group asked next is `groups[kept.len()]`.
     pub(crate) kept: Vec<ObjectId>,
 }
 

@@ -12,7 +12,7 @@ use crate::card::{
 use crate::cost::ManaShape;
 use crate::counters::CounterKind;
 use crate::game::Game;
-use crate::ids::{DefId, ObjectId, PlayerId};
+use crate::ids::{DefId, NameId, ObjectId, PlayerId};
 
 /// An object's characteristics as rule code reads them (CR 109.3).
 #[derive(Debug, Clone, Copy)]
@@ -87,6 +87,12 @@ impl<'g> Chars<'g> {
 
     pub(crate) fn name(&self) -> &'g str {
         self.pool.name(self.def.name())
+    }
+
+    /// The name's id in the pool's table (rule code compares names by
+    /// `GameCards::name_rank`, not as strings: design 5.3).
+    pub(crate) fn name_id(&self) -> NameId {
+        self.def.name()
     }
 
     pub(crate) fn is_land(&self) -> bool {

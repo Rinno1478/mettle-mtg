@@ -2,7 +2,8 @@
 //! asks the legend rule's choices first (CR 704.5j), then finds the losers
 //! and the dying creatures from the state at that moment, and does
 //! everything at once (CR 704.3): the empty-library draws are forgotten, the
-//! tokens off the battlefield cease to exist (CR 704.5d), +1/+1 and -1/-1
+//! tokens off the battlefield cease to exist (CR 704.5d; the zone-change
+//! pipeline caches them, so no check scans every object), +1/+1 and -1/-1
 //! counters cancel (CR 704.5q), the dying creatures move, the legend rule's
 //! losers move, the deathtouch marks wear off, then the losers lose
 //! (CR 704.5a, CR 704.5b). A creature with toughness 0 or less goes to its
@@ -33,14 +34,14 @@ enum Death {
 }
 
 impl Game {
-    /// CR 704.3: one check. The legend-rule groups are asked one by one
-    /// (nothing changes while asking, so asking again asks the same); once
-    /// the answers are in, everything applicable is performed at once, and
-    /// the check is made again if any action was performed and the game
-    /// goes on.
+    /// CR 704.3: one check. The legend-rule groups are found once, when the
+    /// check starts, and asked one by one (nothing changes while asking, so
+    /// asking again asks the same); once the answers are in, everything
+    /// applicable is performed at once, and the check is made again if any
+    /// action was performed and the game goes on.
     pub(crate) fn sba(&mut self, mut t: SbaTask) {
         let groups = t.groups.get_or_insert_with(|| self.legend_groups());
-        if let Some((p, candidates)) = groups.first().cloned() {
+        if let Some((p, candidates)) = groups.get(t.kept.len()).cloned() {
             self.decide(
                 p,
                 DecisionKind::LegendRule { candidates },
@@ -70,14 +71,15 @@ impl Game {
             .iter()
             .filter_map(|&id| self.death(id).map(|d| (id, d)))
             .collect();
-        let tokens = self.tokens_off_battlefield();
+        let tokens = self.take_tokens_off_battlefield();
         let pairs = self.counter_pairs();
         // CR 704.5j: the rest of each group go to their owners' graveyards,
         // not destroyed.
-        let legend_out: Vec<ObjectId> = self
-            .legend_groups()
-            .into_iter()
-            .flat_map(|(_, group)| group)
+        let legend_out: Vec<ObjectId> = t
+            .groups
+            .iter()
+            .flatten()
+            .flat_map(|(_, group)| group.iter().copied())
             .filter(|id| !t.kept.contains(id))
             .collect();
         // CR 704.5b looks at the draws since the last check.
@@ -128,10 +130,8 @@ impl Game {
         let DecisionKind::LegendRule { candidates } = decision.kind else {
             unreachable!("state-based actions asked {:?}", decision.kind);
         };
+        // The answer to the group `t.kept.len()`; the next is asked next.
         t.kept.push(candidates[option]);
-        if let Some(groups) = &mut t.groups {
-            groups.remove(0);
-        }
         self.push_task(Task::Sba(t));
     }
 
@@ -144,16 +144,19 @@ impl Game {
 
     /// CR 704.5j: the groups of two or more legendary permanents with the
     /// same name and controller, by controller then name (the old engine's
-    /// `BTreeMap` order); each in battlefield order.
+    /// `BTreeMap` order; a name's rank orders as the name does); each in
+    /// battlefield order.
     fn legend_groups(&self) -> Vec<(PlayerId, Vec<ObjectId>)> {
         let legendary = supertype_bit(Supertype::Legendary);
-        let mut by: BTreeMap<(PlayerId, &str), Vec<ObjectId>> = BTreeMap::new();
+        let cards = self.runtime().cards();
+        let mut by: BTreeMap<(PlayerId, u32), Vec<ObjectId>> = BTreeMap::new();
         for &id in self.state().zone(ZoneId::Battlefield) {
             let (Some(o), Some(c)) = (self.state().object(id), self.chars(id)) else {
                 continue;
             };
             if c.supertypes() & legendary != 0 {
-                by.entry((o.controller(), c.name())).or_default().push(id);
+                let name = cards.name_rank(c.name_id());
+                by.entry((o.controller(), name)).or_default().push(id);
             }
         }
         by.into_iter()
@@ -163,16 +166,14 @@ impl Game {
     }
 
     /// CR 704.5d: the tokens in a zone other than the battlefield, in arena
-    /// order.
-    fn tokens_off_battlefield(&self) -> Vec<ObjectId> {
-        self.state()
-            .objects()
-            .filter(|(id, o)| {
-                self.is_token_card(o.card())
-                    && self.state().zone_of(*id) != Some(ZoneId::Battlefield)
-            })
-            .map(|(id, _)| id)
-            .collect()
+    /// order: those the cache holds (K9), less those that left the game
+    /// with their owner (CR 800.4a). It empties the cache.
+    fn take_tokens_off_battlefield(&mut self) -> Vec<ObjectId> {
+        let mut tokens = self.runtime_mut().caches_mut().take_tokens_left();
+        tokens.retain(|id| self.state().object(*id).is_some());
+        // Live objects have slots of their own, so id order is arena order.
+        tokens.sort_unstable();
+        tokens
     }
 
     /// Whether the permanent `id` dies to CR 704.5f or CR 704.5g: only a
@@ -226,7 +227,7 @@ mod tests {
     /// nothing again, so no check of state-based actions runs until the
     /// test's `g.ask_again()` (CR 117.5).
     fn place(g: &mut Game, card: DefId, p: PlayerId) -> ObjectId {
-        g.runtime_mut().cards_mut().add(card, p);
+        g.runtime_mut().add_card(card, p);
         g.create_object(card, p, ZoneId::Battlefield, Place::Top)
     }
 

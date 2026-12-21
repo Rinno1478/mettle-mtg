@@ -833,20 +833,21 @@ impl PublicSummary {
                 }
             })
             .collect();
-        // What any seat sees of a permanent (CR 400.2): the first seat's view.
+        // What any seat sees of a permanent (CR 400.2), read once from the
+        // first seat's view: the old engine tells who attacks and blocks
+        // only there. Its name is `old_name`'s, the object's name now.
         let view = g.view(PlayerId(0));
         let battlefield = g
             .objects_in(ZoneId::Battlefield)
             .into_iter()
             .filter_map(|id| {
-                let o = g.object(id)?;
                 let seen = view.object(id)?;
                 Some(PermanentSummary {
-                    name: name(id),
-                    owner: o.owner.0,
-                    controller: o.controller.0,
-                    tapped: o.tapped,
-                    damage: o.damage,
+                    name: seen.name,
+                    owner: seen.owner.0,
+                    controller: seen.controller.0,
+                    tapped: seen.tapped,
+                    damage: seen.damage,
                     power: seen.power,
                     toughness: seen.toughness,
                     counters: sorted_counters(
@@ -909,20 +910,21 @@ impl PublicSummary {
                 })
             })
             .collect();
-        // What any seat sees of a permanent (CR 400.2): the first seat's view.
+        // What any seat sees of a permanent (CR 400.2), read once from the
+        // first seat's view: mettle-core tells a permanent's power and
+        // toughness only there. Its name is the card's, as `new_name` gives.
         let view = g.view(PlayerId(0));
         let battlefield = s
             .zone(ZoneId::Battlefield)
             .iter()
             .filter_map(|id| {
-                let o = s.object(*id)?;
                 let seen = view.object(*id)?;
                 Some(PermanentSummary {
-                    name: name(*id),
-                    owner: o.owner().0,
-                    controller: o.controller().0,
-                    tapped: o.tapped(),
-                    damage: o.damage(),
+                    name: g.pool().card_name(seen.card).to_owned(),
+                    owner: seen.owner.0,
+                    controller: seen.controller.0,
+                    tapped: seen.tapped,
+                    damage: seen.damage,
                     power: seen.power,
                     toughness: seen.toughness,
                     counters: sorted_counters(
@@ -1101,7 +1103,7 @@ fn new_activated_index(r: mettle_core::AbilityRef) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
     use super::*;
@@ -1821,12 +1823,14 @@ mod tests {
         );
     }
 
-    /// Games of E4a cards with counters, tokens and combat: at each decision
-    /// both states agree, on the battlefield's power and toughness, counters,
-    /// tokens, attackers and blockers too (decided 15); and each of these
-    /// shows up.
-    #[test] // CR 122.1, CR 111.1, CR 506.2, CR 506.3, CR 613.4c
-    fn summaries_show_creatures() {
+    /// Games of E4a cards with counters, tokens and combat, seeds 0 to 39 in
+    /// both engines: +1/+1 counters go on a creature of the caster's, -1/-1
+    /// counters on the other player's Test Rhino, Test Battery's ability is
+    /// activated when nothing else is done, and every creature attacks and
+    /// blocks whenever it may. `each` gets the seed and both games after
+    /// every answer; once it returns true, the games stop at the end of
+    /// that one.
+    fn creature_games(mut each: impl FnMut(u64, &kiln_engine::Game, &mettle_core::Game) -> bool) {
         let cards = card_sets_e4a().unwrap_or_else(|e| panic!("{e}"));
         let deck = cycle_deck(
             &cards,
@@ -1847,9 +1851,9 @@ mod tests {
                 "Test Rhino",
             ],
         );
-        let mut seen: BTreeMap<&str, PermanentSummary> = BTreeMap::new();
+        let mut stop = false;
         for seed in 0..40 {
-            if seen.len() == 7 {
+            if stop {
                 break;
             }
             let (mut old, mut new) = games(&cards, &[deck.clone(), deck.clone()], seed);
@@ -1890,36 +1894,49 @@ mod tests {
                     choice = option(&d, "Activate Test Battery ability 1").unwrap_or(0);
                 }
                 apply(&mut old, &mut new, choice);
-                let (o, n) = (PublicSummary::of_old(&old), PublicSummary::of_new(&new));
-                assert_eq!(o, n, "seed {seed}");
-                for p in n.battlefield {
-                    let mut keys = Vec::new();
-                    for (kind, _) in &p.counters {
-                        keys.push(match kind.as_str() {
-                            "+1/+1" => "+1/+1",
-                            "-1/-1" => "-1/-1",
-                            "charge" => "charge",
-                            _ => "other counter",
-                        });
-                    }
-                    if p.token {
-                        keys.push("token");
-                    }
-                    if p.attacking.is_some() {
-                        keys.push("attacking");
-                    }
-                    if p.blocking.is_some() {
-                        keys.push("blocking");
-                    }
-                    if p.name == "Test Bear" && p.power != Some(2) {
-                        keys.push("changed power");
-                    }
-                    for k in keys {
-                        seen.entry(k).or_insert_with(|| p.clone());
-                    }
-                }
+                stop |= each(seed, &old, &new);
             }
         }
+    }
+
+    /// Games of E4a cards with counters, tokens and combat: at each decision
+    /// both states agree, on the battlefield's power and toughness, counters,
+    /// tokens, attackers and blockers too (decided 15); and each of these
+    /// shows up.
+    #[test] // CR 122.1, CR 111.1, CR 506.2, CR 506.3, CR 613.4c
+    fn summaries_show_creatures() {
+        let mut seen: BTreeMap<&str, PermanentSummary> = BTreeMap::new();
+        creature_games(|seed, old, new| {
+            let (o, n) = (PublicSummary::of_old(old), PublicSummary::of_new(new));
+            assert_eq!(o, n, "seed {seed}");
+            for p in n.battlefield {
+                let mut keys = Vec::new();
+                for (kind, _) in &p.counters {
+                    keys.push(match kind.as_str() {
+                        "+1/+1" => "+1/+1",
+                        "-1/-1" => "-1/-1",
+                        "charge" => "charge",
+                        _ => "other counter",
+                    });
+                }
+                if p.token {
+                    keys.push("token");
+                }
+                if p.attacking.is_some() {
+                    keys.push("attacking");
+                }
+                if p.blocking.is_some() {
+                    keys.push("blocking");
+                }
+                if p.name == "Test Bear" && p.power != Some(2) {
+                    keys.push("changed power");
+                }
+                for k in keys {
+                    seen.entry(k).or_insert_with(|| p.clone());
+                }
+            }
+            seen.len() == 7
+        });
         let first = |k: &str| {
             seen.get(k)
                 .unwrap_or_else(|| panic!("no {k}: {seen:?}"))
@@ -1961,6 +1978,98 @@ mod tests {
         let blocker = first("blocking");
         let blocked = blocker.blocking.unwrap_or_else(|| panic!("a blocker"));
         assert_eq!(blocked.zone, "Battlefield");
+    }
+
+    /// The battlefield as the summaries showed it until plan E4b: what
+    /// seat 0's view shows of each permanent (plan E4a, decided 15), read
+    /// for every summary. The summaries now read the engines directly
+    /// (plan E4b, Task 1) and must say the same.
+    fn battlefield_from_view_old(g: &kiln_engine::Game) -> Vec<PermanentSummary> {
+        let view = g.view(PlayerId(0));
+        g.objects_in(kiln_engine::ZoneId::Battlefield)
+            .into_iter()
+            .filter_map(|id| {
+                let o = g.object(id)?;
+                let seen = view.object(id)?;
+                Some(PermanentSummary {
+                    name: old_name(g, id),
+                    owner: o.owner.0,
+                    controller: o.controller.0,
+                    tapped: o.tapped,
+                    damage: o.damage,
+                    power: seen.power,
+                    toughness: seen.toughness,
+                    counters: sorted_counters(
+                        seen.counters
+                            .iter()
+                            .map(|(k, n)| (old_counter_name(*k), *n)),
+                    ),
+                    token: seen.token,
+                    attacking: seen.attacking.map(|p| p.0),
+                    blocking: seen.blocking.map(|a| old_ref(g, a)),
+                })
+            })
+            .collect()
+    }
+
+    /// [`battlefield_from_view_old`] for mettle-core.
+    fn battlefield_from_view_new(g: &mettle_core::Game) -> Vec<PermanentSummary> {
+        let s = g.state();
+        let view = g.view(PlayerId(0));
+        s.zone(mettle_core::ZoneId::Battlefield)
+            .iter()
+            .filter_map(|id| {
+                let o = s.object(*id)?;
+                let seen = view.object(*id)?;
+                Some(PermanentSummary {
+                    name: new_name(g, *id),
+                    owner: o.owner().0,
+                    controller: o.controller().0,
+                    tapped: o.tapped(),
+                    damage: o.damage(),
+                    power: seen.power,
+                    toughness: seen.toughness,
+                    counters: sorted_counters(
+                        seen.counters.iter().map(|(k, n)| (k.name().to_owned(), *n)),
+                    ),
+                    token: seen.token,
+                    attacking: seen.attacking.map(|p| p.0),
+                    blocking: seen.blocking.map(|a| new_ref(g, a)),
+                })
+            })
+            .collect()
+    }
+
+    /// Plan E4b, Task 1: in the games of [`summaries_show_creatures`], with
+    /// counters, tokens, attackers and blockers on the battlefield, each
+    /// engine's summary is the one built from seat 0's view.
+    #[test] // CR 122.1, CR 111.1, CR 506.2, CR 506.3, CR 613.4c
+    fn summaries_are_the_same_as_from_the_view() {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        creature_games(|seed, old, new| {
+            let (o, n) = (PublicSummary::of_old(old), PublicSummary::of_new(new));
+            assert_eq!(o.battlefield, battlefield_from_view_old(old), "seed {seed}");
+            assert_eq!(n.battlefield, battlefield_from_view_new(new), "seed {seed}");
+            for p in &n.battlefield {
+                if !p.counters.is_empty() {
+                    seen.insert("counters");
+                }
+                if p.power.is_some() {
+                    seen.insert("power");
+                }
+                if p.token {
+                    seen.insert("token");
+                }
+                if p.attacking.is_some() {
+                    seen.insert("attacking");
+                }
+                if p.blocking.is_some() {
+                    seen.insert("blocking");
+                }
+            }
+            seen.len() == 5
+        });
+        assert_eq!(seen.len(), 5, "{seen:?}");
     }
 
     /// Test Treasure Maker's Treasures (CR 111.10a): one is activated at

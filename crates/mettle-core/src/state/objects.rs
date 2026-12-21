@@ -20,7 +20,9 @@ pub struct FaceState {
     pub face_down: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// A game object. `Clone` is written out (below) for speed; the other
+/// traits are derived.
+#[derive(Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct GameObject {
     card: DefId,
     owner: PlayerId,
@@ -40,6 +42,44 @@ pub struct GameObject {
     /// CR 701.15a: the players who goad it, sorted, without repeats. A mark
     /// stays until the goader's next turn begins (decided 9).
     goaded_by: SmallVec<[PlayerId; 2]>,
+}
+
+/// Every fork clones every object (look-ahead, `check_rerun`, the view
+/// audit), so this is hot. The counters and the goad marks are copied as
+/// slices (their items are `Copy`), which the derived clone does item by
+/// item through an iterator even when they are empty, as they mostly are.
+/// The pattern names every field, so a new one cannot be forgotten.
+impl Clone for GameObject {
+    fn clone(&self) -> GameObject {
+        let GameObject {
+            card,
+            owner,
+            controller,
+            tapped,
+            timestamp,
+            face,
+            knowledge,
+            damage,
+            control_since,
+            deathtouched,
+            counters,
+            goaded_by,
+        } = self;
+        GameObject {
+            card: *card,
+            owner: *owner,
+            controller: *controller,
+            tapped: *tapped,
+            timestamp: *timestamp,
+            face: *face,
+            knowledge: *knowledge,
+            damage: *damage,
+            control_since: *control_since,
+            deathtouched: *deathtouched,
+            counters: SmallVec::from_slice(counters),
+            goaded_by: SmallVec::from_slice(goaded_by),
+        }
+    }
 }
 
 impl GameObject {
@@ -351,6 +391,34 @@ mod tests {
         assert_eq!(o.remove_counters(CounterKind::CHARGE, 1), 0);
         assert_eq!(o.counters(), [(CounterKind::MINUS_ONE, 1)]);
         assert_eq!(o.counter(CounterKind::PLUS_ONE), 0);
+    }
+
+    #[test] // the written-out Clone copies every field
+    fn a_clone_is_equal_and_hashes_alike() {
+        use crate::hash::stable_hash;
+        let mut o = obj();
+        let clean = o.clone();
+        assert_eq!(clean, o);
+        o.set_tapped(true);
+        o.add_damage(2);
+        o.set_deathtouched(true);
+        o.set_knowledge(Knowledge {
+            identity: PlayerSet::all(3),
+            position: PlayerSet::empty(),
+        });
+        // Three kinds of counters: more than the inline room.
+        for k in [
+            CounterKind::PLUS_ONE,
+            CounterKind::MINUS_ONE,
+            CounterKind::CHARGE,
+        ] {
+            o.add_counters(k, 1);
+        }
+        o.goad(PlayerId(2));
+        let copy = o.clone();
+        assert_eq!(copy, o);
+        assert_eq!(stable_hash(&copy), stable_hash(&o));
+        assert_ne!(copy, clean);
     }
 
     #[test]
