@@ -107,8 +107,9 @@ pub(crate) struct ShortcutTask {
 
 impl Game {
     /// Decided 18: the loop key of the state: its hash without the
-    /// quantities a loop may change, the timestamps, the ids' generations,
-    /// the decision ids and the loop tracker.
+    /// quantities a loop may change, the timestamps, who knows each object
+    /// (as kiln's key), the ids' generations, the decision ids and the loop
+    /// tracker.
     pub(crate) fn loop_key(&self) -> u64 {
         hash_ids_by_slot(|| {
             let mut h = StableHasher::default();
@@ -410,7 +411,7 @@ mod tests {
     use crate::counters::CounterKind;
     use crate::events::Event;
     use crate::game::Game;
-    use crate::ids::{ObjectId, PlayerId};
+    use crate::ids::{ObjectId, PlayerId, PlayerSet};
     use crate::procs::MoveRequest;
     use crate::state::{DrawReason, GameResult, LossReason, PlayerState, PlayerStatus, ZoneId};
     use crate::testing::{PLAINS, RENEWAL, cast, choose, def_e4b, e4b, main_phase_in, put};
@@ -771,6 +772,23 @@ mod tests {
         assert_eq!(back.index, battery.index);
         assert_ne!(back, battery);
         assert_eq!(moved.loop_key(), bare);
+        // Who knows a card is not in the key, as kiln's has no knowledge
+        // (kiln loops.rs 141-154): a card in its owner's hand, and the
+        // same card back from a public zone, known to everyone (CR 400.2).
+        let mut seen = game(2);
+        let card = put(&mut seen, def_e4b("Test Battery"), P1, ZoneId::Hand(P1));
+        let hidden = seen.fork();
+        let shown = seen
+            .move_object(MoveRequest::new(card, ZoneId::Graveyard(P1)))
+            .unwrap_or_else(|| panic!("no move"));
+        let again = seen
+            .move_object(MoveRequest::new(shown, ZoneId::Hand(P1)))
+            .unwrap_or_else(|| panic!("no move"));
+        let identity = |g: &Game, id| g.state().object(id).map(|o| o.knowledge().identity);
+        assert_eq!(identity(&hidden, card), Some(PlayerSet::empty().with(P1)));
+        assert_eq!(identity(&seen, again), Some(PlayerSet::all(2)));
+        assert_ne!(seen.state_hash(), hidden.state_hash());
+        assert_eq!(seen.loop_key(), hidden.loop_key());
     }
 
     #[test] // Q48, L13

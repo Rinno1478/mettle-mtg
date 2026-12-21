@@ -242,9 +242,9 @@ impl GameObject {
     }
 
     /// Decided 18: hashes what a loop's key takes of the object: all but its
-    /// timestamp (a loop makes objects again with later ones, CR 613.7d)
-    /// and the number of each kind of counter on it (which kinds it has
-    /// count; a kind with none is never kept).
+    /// timestamp (a loop makes objects again with later ones, CR 613.7d),
+    /// who knows it, and the number of each kind of counter on it (which
+    /// kinds it has count; a kind with none is never kept).
     fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
         let GameObject {
             card,
@@ -253,7 +253,11 @@ impl GameObject {
             tapped,
             timestamp: _,
             face,
-            knowledge,
+            // Not who knows it: the old engine's key has no knowledge (kiln
+            // loops.rs 141-154), and decided 18 keeps its equivalence. A card
+            // that goes from a public zone back to a hand is known to all
+            // after the first iteration; the loop is found as kiln finds it.
+            knowledge: _,
             damage,
             control_since,
             deathtouched,
@@ -266,7 +270,6 @@ impl GameObject {
             controller,
             tapped,
             face,
-            knowledge,
             damage,
             control_since,
             deathtouched,
