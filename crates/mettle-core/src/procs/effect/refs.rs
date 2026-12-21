@@ -7,6 +7,7 @@ use smallvec::{SmallVec, smallvec};
 use super::{EffectCtx, Known};
 use crate::card::effect::{Cond, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
 use crate::card::filter::{Filter, FilterZone};
+use crate::chars::Chars;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::state::{PlayerState, Target, ZoneId};
@@ -40,8 +41,8 @@ impl Game {
                 let n = self.quantity(ctx, q);
                 n / 2 + n % 2
             }
-            // Nothing triggers yet, so no context has a trigger event.
-            Qty::TriggeringAmount => 0,
+            // "That much" (CR 119.9, CR 119.3): what the trigger saw.
+            Qty::TriggeringAmount => ctx.trigger.as_ref().map_or(0, |t| i64::from(t.amount)),
         }
     }
 
@@ -66,8 +67,8 @@ impl Game {
                 .first()
                 .and_then(|id| self.known(ctx, *id))
                 .map(|k| k.controller),
-            // Nothing triggers yet, so no context has a trigger event.
-            PlayerSel::Triggering => None,
+            // "That player": the one the trigger saw.
+            PlayerSel::Triggering => ctx.trigger.as_ref().and_then(|t| t.player),
         };
         who.filter(|p| self.in_game(*p))
     }
@@ -84,8 +85,13 @@ impl Game {
                     _ => None,
                 })
                 .collect(),
-            // Nothing triggers yet, so no context has a trigger event.
-            ObjRef::Triggering => SmallVec::new(),
+            // "That spell", "that creature": the object the trigger saw.
+            ObjRef::Triggering => ctx
+                .trigger
+                .as_ref()
+                .and_then(|t| t.object)
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -147,11 +153,18 @@ impl Game {
     }
 
     /// What the effect knows of `id` (CR 608.2h): its values now while it
-    /// exists, else what was recorded as the effect moved it, else nothing.
+    /// exists, else what was recorded as the effect moved it, else what its
+    /// dies trigger saw it last was (CR 603.10a), else nothing.
     pub(crate) fn known(&self, ctx: &EffectCtx, id: ObjectId) -> Option<Known> {
-        let Some(o) = self.state().object(id) else {
-            return ctx.lki.iter().find(|(k, _)| *k == id).map(|&(_, k)| k);
-        };
+        self.known_of(id)
+            .or_else(|| ctx.lki.iter().find(|(k, _)| *k == id).map(|&(_, k)| k))
+            .or_else(|| ctx.looked_back_at(id))
+    }
+
+    /// What `id` is now, while it exists: what will be its last known
+    /// information once it is gone (CR 608.2h, CR 603.10a).
+    pub(crate) fn known_of(&self, id: ObjectId) -> Option<Known> {
+        let o = self.state().object(id)?;
         let c = self.chars(id);
         Some(Known {
             power: c.and_then(|c| c.power()).unwrap_or(0),
@@ -177,7 +190,11 @@ impl Game {
     /// name in the store, nothing matches. "This" and "other" are about the
     /// context's source (E4b decided 10): without a context there is no
     /// source, so "this" matches nothing and "other" excludes nothing, as
-    /// the old `matches_filter` with no source.
+    /// the old `matches_filter` with no source. An object that is gone
+    /// matches nothing, but the one a dies trigger looks back at (CR
+    /// 603.10a): it is judged on what it last was, its printed
+    /// characteristics and last controller (decided 6, the old
+    /// `def_matches`), on the battlefield.
     pub(crate) fn matches(
         &self,
         f: &Filter,
@@ -185,30 +202,42 @@ impl Game {
         you: PlayerId,
         ctx: Option<&EffectCtx>,
     ) -> bool {
-        let (Some(o), Some(c)) = (self.state().object(id), self.chars(id)) else {
-            return false;
+        let (c, controller, owner, card, gone) = match (self.state().object(id), self.chars(id)) {
+            (Some(o), Some(c)) => (c, o.controller(), o.owner(), o.card(), false),
+            _ => match ctx.and_then(|ctx| ctx.looked_back_at(id)) {
+                Some(k) => {
+                    let printed = Chars::printed(self.pool(), k.card);
+                    (printed, k.controller, k.owner, k.card, true)
+                }
+                None => return false,
+            },
         };
         let source = ctx.map(|ctx| ctx.source);
         if (f.this && source != Some(id)) || (f.other && source == Some(id)) {
             return false;
         }
         // The characteristics and the controller (CR 109.5).
-        if !c.fits(f, o.controller(), you) {
+        if !c.fits(f, controller, you) {
             return false;
         }
-        if f.owner.is_some_and(|r| !r.holds(you, o.owner())) {
+        if f.owner.is_some_and(|r| !r.holds(you, owner)) {
             return false;
         }
-        if let Some(z) = f.zone
-            && !in_filter_zone(z, self.state().zone_of(id))
-        {
-            return false;
+        if let Some(z) = f.zone {
+            let at = if gone {
+                Some(ZoneId::Battlefield)
+            } else {
+                self.state().zone_of(id)
+            };
+            if !in_filter_zone(z, at) {
+                return false;
+            }
         }
         if let Some(store) = f.named {
             let chosen = ctx
                 .and_then(|ctx| ctx.names.iter().find(|(s, _)| *s == store))
                 .and_then(|&(_, name)| name);
-            if chosen != Some(o.card()) {
+            if chosen != Some(card) {
                 return false;
             }
         }

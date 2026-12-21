@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 329_524_919_236_457_896);
+    assert_eq!(g.state_hash(), 12_026_905_085_189_245_289);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -267,13 +267,18 @@ fn maybe() -> CardInput {
 // the combatants that dealt first strike damage and whether the step took
 // place), hashed with the combat part; these games are never in combat, so
 // their values are as at Task 5.
-const PINNED_AT_MAY: u64 = 17_901_693_765_723_911_252;
-const PINNED_WITH_ACTIONS: u64 = 1_212_892_460_352_481_528;
-const PINNED_WITH_STACK: u64 = 514_934_491_871_629_772;
-const PINNED_MID_PAYMENT: u64 = 14_930_767_360_701_141_837;
-const PINNED_AFTER_CONCESSION: u64 = 15_125_980_835_671_268_895;
-const PINNED_AT_DISCARD: u64 = 15_212_838_025_855_251_118;
-const PINNED_WITH_MANA: u64 = 9_364_423_352_154_737_923;
+// Plan E4b: version 6 hashes the pending triggers (CR 603.3, the triggered
+// abilities waiting to be put on the stack; task 3), which were an empty part
+// before, and TurnState's mark of whether the active player has drawn in the
+// draw step (CR 504.1, read by "except the first one you draw in each of your
+// draw steps"; task 3). Every value here changed, the first one's too.
+const PINNED_AT_MAY: u64 = 11_219_882_606_884_061_215;
+const PINNED_WITH_ACTIONS: u64 = 10_591_003_933_007_006_067;
+const PINNED_WITH_STACK: u64 = 3_865_123_487_201_129_418;
+const PINNED_MID_PAYMENT: u64 = 18_067_582_940_790_919_839;
+const PINNED_AFTER_CONCESSION: u64 = 16_105_238_859_733_402_822;
+const PINNED_AT_DISCARD: u64 = 6_111_321_911_929_039_716;
+const PINNED_WITH_MANA: u64 = 2_373_481_250_036_502_546;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

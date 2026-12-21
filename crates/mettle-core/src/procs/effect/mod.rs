@@ -31,7 +31,7 @@ use crate::engine::{ManualPayTask, Task};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::escapes::{self, EscapeFrame};
-use crate::state::Target;
+use crate::state::{Target, TriggerInfo};
 
 /// A resumable effect: its context and its frames, the last on top.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -105,6 +105,10 @@ pub(crate) struct EffectCtx {
     pub(crate) lki: SmallVec<[(ObjectId, Known); 2]>,
     /// The cards each seat discarded during this effect, by seat.
     pub(crate) discarded: SmallVec<[u32; 8]>,
+    /// What a triggered ability saw as it triggered (CR 603.2, L6, L7):
+    /// "that player", "that spell", "that much". Boxed: most effects are no
+    /// triggered ability's.
+    pub(crate) trigger: Option<Box<TriggerInfo>>,
 }
 
 impl EffectCtx {
@@ -122,7 +126,29 @@ impl EffectCtx {
             names: SmallVec::new(),
             lki: SmallVec::new(),
             discarded: SmallVec::new(),
+            trigger: None,
         }
+    }
+
+    /// The context of a triggered ability that saw `info` as it triggered
+    /// (the old engine's `trigger_ctx`), nothing chosen.
+    pub(crate) fn triggered(
+        source: ObjectId,
+        controller: PlayerId,
+        ability: AbilityRef,
+        info: TriggerInfo,
+    ) -> EffectCtx {
+        EffectCtx {
+            trigger: Some(Box::new(info)),
+            ..EffectCtx::new(source, controller, ability)
+        }
+    }
+
+    /// What `id` last was on the battlefield, when it is the object this
+    /// dies trigger looked back at (CR 603.10a).
+    pub(crate) fn looked_back_at(&self, id: ObjectId) -> Option<Known> {
+        let (seen, known) = self.trigger.as_ref()?.lki?;
+        (seen == id).then_some(known)
     }
 }
 

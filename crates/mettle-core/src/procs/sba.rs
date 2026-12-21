@@ -5,7 +5,9 @@
 //! tokens off the battlefield cease to exist (CR 704.5d; the zone-change
 //! pipeline caches them, so no check scans every object), +1/+1 and -1/-1
 //! counters cancel (CR 704.5q), the dying creatures move, the legend rule's
-//! losers move, the deathtouch marks wear off, then the losers lose
+//! losers move (leaving together, so a dies ability of one that went first
+//! still sees the rest go, CR 603.10a), the deathtouch marks wear off, then
+//! the losers lose
 //! (CR 704.5a, CR 704.5b). A creature with toughness 0 or less goes to its
 //! owner's graveyard (CR 704.5f); one with lethal damage (CR 704.5g) or
 //! damage from a deathtouch source (CR 704.5h) is destroyed, unless it is
@@ -96,6 +98,13 @@ impl Game {
             self.take_counters(id, CounterKind::PLUS_ONE, n);
             self.take_counters(id, CounterKind::MINUS_ONE, n);
         }
+        // CR 603.10a, L3: what this check puts into graveyards leaves at once.
+        let leaving: Vec<ObjectId> = dying
+            .iter()
+            .map(|&(id, _)| id)
+            .chain(legend_out.iter().copied())
+            .collect();
+        self.begin_leaving(&leaving);
         for &(id, death) in &dying {
             match death {
                 Death::ZeroToughness => self.put_in_graveyard(id),
@@ -107,6 +116,7 @@ impl Game {
         }
         // CR 704.5h looks at the damage since the last check.
         self.state_mut().clear_deathtouch();
+        self.end_leaving();
         if !losers.is_empty() {
             self.players_lose(&losers);
         }

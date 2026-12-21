@@ -32,7 +32,7 @@ pub(crate) use procedure::Procedure;
 pub use procedure::{AbortReason, DrawReason, GameResult};
 pub(crate) use stack::Stack;
 pub use stack::{CastCost, CastInfo, StackItem, StackItemKind, Target};
-pub(crate) use triggers::Triggers;
+pub(crate) use triggers::{PendingTrigger, TriggerInfo, Triggers};
 pub use turn::{Step, TurnState};
 pub use zones::ZoneId;
 pub(crate) use zones::{Place, Zones};
@@ -88,7 +88,7 @@ impl GameState {
             combat: None,
             players,
             continuous: Continuous::default(),
-            triggers: Triggers,
+            triggers: Triggers::default(),
             commander: Commanders,
             procedure: Procedure::new(rng),
         }
@@ -232,9 +232,30 @@ impl GameState {
         self.stack.remove_ability(source, ability)
     }
 
-    /// CR 800.4a: the abilities `player` controls cease to exist.
+    /// CR 800.4a: the abilities `player` controls cease to exist, on the
+    /// stack and waiting to go on it.
     pub(crate) fn forget_abilities_of(&mut self, player: PlayerId) {
         self.stack.forget_abilities_of(player);
+        self.triggers.forget_controlled_by(player);
+    }
+
+    /// CR 603.2: a triggered ability triggered; it waits to be put on the
+    /// stack (CR 603.3) after those that triggered before it.
+    pub(crate) fn push_pending_trigger(&mut self, t: PendingTrigger) {
+        self.triggers.push(t);
+    }
+
+    /// The triggered abilities waiting to be put on the stack, in the order
+    /// they triggered.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by plan E4b's putting triggers on the stack (Task 4); tests read it now"
+        )
+    )]
+    pub(crate) fn pending_triggers(&self) -> &[PendingTrigger] {
+        self.triggers.pending()
     }
 
     /// CR 120.3e: marks damage on an object.

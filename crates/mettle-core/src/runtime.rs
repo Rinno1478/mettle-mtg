@@ -8,6 +8,7 @@ use crate::card::{CardPool, GameCards};
 use crate::events::Event;
 use crate::ids::ObjectId;
 use crate::options::GameOptions;
+use crate::procs::effect::Known;
 
 /// Derived data that can be rebuilt from the state.
 #[derive(Debug, Clone, Default)]
@@ -43,6 +44,12 @@ pub(crate) struct Runtime {
     /// Shared with forks: it does not change while the game runs.
     cards: Arc<GameCards>,
     caches: Caches,
+    /// CR 603.10a, L3: the permanents leaving the battlefield together (in
+    /// a check of state-based actions, or as an effect destroys or
+    /// sacrifices several), each with what it last was there, while they
+    /// move. A work area: nothing is asked while they move, so it is empty
+    /// between decisions and a fork starts without it.
+    leaving: Vec<(ObjectId, Known)>,
     events: Option<Vec<Event>>,
     options: GameOptions,
     decisions_applied: u64,
@@ -54,6 +61,7 @@ impl Runtime {
             pool,
             cards: Arc::new(cards),
             caches: Caches::default(),
+            leaving: Vec::new(),
             events: options.log_events.then(Vec::new),
             options,
             decisions_applied: 0,
@@ -67,6 +75,7 @@ impl Runtime {
             pool: Arc::clone(&self.pool),
             cards: Arc::clone(&self.cards),
             caches: self.caches.clone(),
+            leaving: Vec::new(),
             events: None,
             options: GameOptions {
                 log_events: false,
@@ -109,6 +118,22 @@ impl Runtime {
 
     pub(crate) fn caches_mut(&mut self) -> &mut Caches {
         &mut self.caches
+    }
+
+    /// The permanents leaving the battlefield together, with what each last
+    /// was there; empty outside such a group.
+    pub(crate) fn leaving(&self) -> &[(ObjectId, Known)] {
+        &self.leaving
+    }
+
+    /// A group of permanents begins to leave the battlefield together.
+    pub(crate) fn set_leaving(&mut self, group: Vec<(ObjectId, Known)>) {
+        self.leaving = group;
+    }
+
+    /// The group has left.
+    pub(crate) fn clear_leaving(&mut self) {
+        self.leaving.clear();
     }
 
     pub(crate) fn options(&self) -> &GameOptions {

@@ -4,7 +4,7 @@
 use std::hash::{Hash, Hasher};
 
 /// Bumped whenever the hashed byte layout changes.
-pub const STATE_HASH_VERSION: u32 = 5;
+pub const STATE_HASH_VERSION: u32 = 6;
 
 /// FNV-1a 64-bit hasher, identical across platforms and Rust versions.
 #[derive(Debug, Clone, Copy)]
@@ -71,9 +71,9 @@ pub fn stable_hash<T: Hash + ?Sized>(value: &T) -> u64 {
 mod tests {
     use super::*;
 
-    #[test] // decided 14: plan E4a's version (control_since, last_turn; the counters, combat, goad and deathtouch fields joined it without a bump)
-    fn the_state_hash_version_is_five() {
-        assert_eq!(STATE_HASH_VERSION, 5);
+    #[test] // plan E4b's version: the pending triggers fill the triggers part and the turn keeps whether its player drew in the draw step (plan E4a's 5 added control_since and last_turn)
+    fn the_state_hash_version_is_six() {
+        assert_eq!(STATE_HASH_VERSION, 6);
     }
 
     #[test]

@@ -6,15 +6,18 @@
 //! [`Pipeline`] that only this module can make. So a stack item is made only
 //! by a cast move, and goes with its object (Q50).
 //!
-//! Later milestones add replacement effects, last-known information and
-//! triggers at the marked places in `move_object`.
+//! Every event is logged through `log` (or `log_left`, for a move from the
+//! battlefield), which finds the triggered abilities it triggers first
+//! (decided 6). Plan E4c adds replacement effects at the marked place in
+//! `move_object`.
 
 use smallvec::SmallVec;
 
-use crate::card::CardDef;
+use crate::card::{CardDef, TriggerKinds};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId, PlayerSet};
+use crate::procs::effect::Known;
 use crate::state::{CastInfo, Knowledge, Place, StackItem, ZoneId};
 
 /// Proof that the caller is the zone-change pipeline. Its field is private
@@ -236,8 +239,14 @@ impl Game {
             return Some(id);
         }
         // (E4: replacement effects go here, CR 614.1.)
+        // CR 603.10a: what a permanent last was on the battlefield, for the
+        // abilities that look back as it leaves (decided 6).
+        let left = if self.state().zone_of(id) == Some(ZoneId::Battlefield) {
+            self.known_of(id)
+        } else {
+            None
+        };
         let (_, from) = self.state_mut().detach(Pipeline(()), id)?;
-        // (E4: last-known information goes here.)
         let knowledge = moved_knowledge(old_knowledge, from, to, seats);
         let new = self.state_mut().attach(
             Pipeline(()),
@@ -258,15 +267,18 @@ impl Game {
         if token && from == ZoneId::Battlefield && to != ZoneId::Battlefield {
             self.runtime_mut().caches_mut().token_left(new);
         }
-        self.log(Event::ZoneChange {
+        let moved = Event::ZoneChange {
             card,
             owner,
             from,
             to,
             old: id,
             new,
-        });
-        // (E4: zone-change triggers go here.)
+        };
+        match left {
+            Some(left) => self.log_left(moved, left),
+            None => self.log(moved),
+        }
         Some(new)
     }
 
@@ -277,16 +289,21 @@ impl Game {
 
     /// CR 121.1: the top card of the library goes to the end of the hand.
     /// CR 121.4: drawing from an empty library flags the player (checked as
-    /// a state-based action, CR 704.5b).
+    /// a state-based action, CR 704.5b). L2: the first card the active
+    /// player draws in their draw step is marked as such: the one of the
+    /// turn-based action (CR 504.1), or, when that draw was skipped (CR
+    /// 103.8a), the first other one, as in the old engine.
     pub(crate) fn draw(&mut self, p: PlayerId) -> Option<ObjectId> {
         let Some(&top) = self.state().zone(ZoneId::Library(p)).last() else {
             self.state_mut().player_mut(p).flag_empty_draw();
             return None;
         };
+        let first_in_draw_step = self.state_mut().turn_mut().first_draw_in_draw_step(p);
         let new = self.move_object(MoveRequest::new(top, ZoneId::Hand(p)))?;
         self.log(Event::Drew {
             player: p,
             object: new,
+            first_in_draw_step,
         });
         Some(new)
     }
@@ -297,9 +314,49 @@ impl Game {
         self.log(Event::Shuffled { player: p });
     }
 
-    /// Records an event when logging is on.
+    /// Records an event when logging is on, once the triggered abilities it
+    /// triggers are found: so their `Triggered` events come before it
+    /// (decided 6, L2). An event triggers abilities whether or not it is
+    /// logged (CR 603.2).
     pub(crate) fn log(&mut self, e: Event) {
+        self.detect_triggers(&e, None);
         self.runtime_mut().emit(e);
+    }
+
+    /// [`Game::log`] for a zone change from the battlefield: `left` is what
+    /// the object last was there, which the abilities that look back see
+    /// (CR 603.10a).
+    pub(crate) fn log_left(&mut self, e: Event, left: Known) {
+        self.detect_triggers(&e, Some(left));
+        self.runtime_mut().emit(e);
+    }
+
+    /// CR 603.10a, L3: the permanents of `ids` on the battlefield begin to
+    /// leave it together (a check of state-based actions, or an effect that
+    /// destroys or sacrifices several): until [`Game::end_leaving`], a dies
+    /// ability of one that has gone still sees the others leave after it.
+    /// Only a dies ability looks back, so a game whose cards have none
+    /// keeps no group.
+    pub(crate) fn begin_leaving(&mut self, ids: &[ObjectId]) {
+        if !self
+            .runtime()
+            .cards()
+            .trigger_kinds()
+            .has(TriggerKinds::DIES)
+        {
+            return;
+        }
+        let group: Vec<(ObjectId, Known)> = ids
+            .iter()
+            .filter(|id| self.state().zone_of(**id) == Some(ZoneId::Battlefield))
+            .filter_map(|id| Some((*id, self.known_of(*id)?)))
+            .collect();
+        self.runtime_mut().set_leaving(group);
+    }
+
+    /// The group that began with [`Game::begin_leaving`] has left.
+    pub(crate) fn end_leaving(&mut self) {
+        self.runtime_mut().clear_leaving();
     }
 
     /// Test only: an object with any knowledge, to build broken states.
@@ -371,7 +428,8 @@ mod tests {
         );
         assert!(g.events().contains(&Event::Drew {
             player: P1,
-            object: new
+            object: new,
+            first_in_draw_step: false,
         }));
     }
 

@@ -27,14 +27,18 @@ impl Game {
     }
 
     /// CR 701.8a: each object of the set that is on the battlefield, in the
-    /// set's order (battlefield order for "all", H9).
+    /// set's order (battlefield order for "all", H9). They leave together
+    /// (CR 603.10a, L3; the old engine groups every set it destroys).
     pub(super) fn destroy_set(&mut self, ctx: &mut EffectCtx, set: &ObjSet) {
-        for id in self.set_now(ctx, set) {
+        let ids = self.set_now(ctx, set);
+        self.begin_leaving(&ids);
+        for id in ids {
             if self.state().zone_of(id) == Some(ZoneId::Battlefield) {
                 self.record_known(ctx, id);
                 self.destroy(id);
             }
         }
+        self.end_leaving();
     }
 
     /// CR 111.2: the tokens of `token`, as many as `count` says, for the
@@ -125,8 +129,10 @@ impl Game {
     }
 
     /// CR 701.21a: each permanent still on the battlefield goes to its
-    /// owner's graveyard, in this order, with `Sacrificed` before its move (H9).
+    /// owner's graveyard, in this order, with `Sacrificed` before its move
+    /// (H9). They leave together (CR 603.10a, L3).
     pub(super) fn sacrifice_all(&mut self, ctx: &mut EffectCtx, ids: &[ObjectId]) {
+        self.begin_leaving(ids);
         for &id in ids {
             if self.state().zone_of(id) != Some(ZoneId::Battlefield) {
                 continue;
@@ -138,6 +144,7 @@ impl Game {
             self.record_known(ctx, id);
             self.move_object(MoveRequest::new(id, ZoneId::Graveyard(owner)));
         }
+        self.end_leaving();
     }
 
     /// H7: whether `who` can sacrifice `what` for an "if they do" action

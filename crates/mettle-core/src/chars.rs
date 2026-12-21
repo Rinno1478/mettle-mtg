@@ -191,13 +191,6 @@ impl<'g> Chars<'g> {
 
     /// The triggered abilities (CR 603.1): the printed ones in printed order,
     /// then the ones keywords make (L1).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by plan E4b's detection of triggers (Task 3); tests use it now"
-        )
-    )]
     pub(crate) fn triggered(&self) -> &'g [TriggeredDef] {
         &self.def.triggered
     }

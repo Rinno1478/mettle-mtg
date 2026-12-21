@@ -428,13 +428,6 @@ impl TriggerKinds {
     pub(crate) const BECOMES_TARGET: TriggerKinds = TriggerKinds(1 << 8);
 
     /// Whether every kind of `k` is here.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by plan E4b's detection of triggers (Task 3); tests use it now"
-        )
-    )]
     pub(crate) fn has(self, k: TriggerKinds) -> bool {
         self.0 & k.0 == k.0
     }
@@ -558,13 +551,6 @@ impl GameCards {
 
     /// The kinds of trigger the game's cards have, tokens included (decided
     /// 5): an event of another kind triggers nothing.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by plan E4b's detection of triggers (Task 3); tests use it now"
-        )
-    )]
     pub(crate) fn trigger_kinds(&self) -> TriggerKinds {
         self.trigger_kinds
     }

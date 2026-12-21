@@ -69,7 +69,8 @@ impl Game {
     /// hold no mana and no priority.
     pub(crate) fn remove_from_game(&mut self, p: PlayerId) {
         self.remove_objects_owned_by(p);
-        // CR 800.4a: the abilities they control on the stack cease to exist.
+        // CR 800.4a: the abilities they control on the stack and waiting to
+        // go on it cease to exist (L11).
         self.state_mut().forget_abilities_of(p);
         self.state_mut().player_mut(p).empty_pool();
         self.state_mut().turn_mut().reset_passes();

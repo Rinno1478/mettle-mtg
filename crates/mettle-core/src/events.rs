@@ -38,9 +38,14 @@ pub enum Event {
         old: ObjectId,
         new: ObjectId,
     },
+    /// CR 121.1: `player` drew the card that is now `object`;
+    /// `first_in_draw_step` marks the first card the active player drew in
+    /// their draw step (CR 504.1), the one "except the first one they draw
+    /// in each of their draw steps" leaves out (L2).
     Drew {
         player: PlayerId,
         object: ObjectId,
+        first_in_draw_step: bool,
     },
     Shuffled {
         player: PlayerId,
@@ -199,5 +204,13 @@ pub enum Event {
         player: PlayerId,
         source: ObjectId,
         ability: AbilityRef,
+    },
+    /// CR 603.2: the triggered ability `ability` of `source` triggered,
+    /// controlled by `controller` (CR 603.3a). It is logged before the event
+    /// that triggered it (L2); `source` may be gone (CR 603.10a).
+    Triggered {
+        source: ObjectId,
+        ability: AbilityRef,
+        controller: PlayerId,
     },
 }
