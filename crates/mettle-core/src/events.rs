@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::card::{AbilityRef, ManaBag};
 use crate::counters::CounterKind;
 use crate::ids::{DefId, ObjectId, PlayerId};
-use crate::state::{LossReason, Step, Target, ZoneId};
+use crate::state::{LossReason, ManaPool, Step, Target, ZoneId};
 
 /// One thing that happened. Logging never changes the game's value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,7 +159,8 @@ pub enum Event {
         object: ObjectId,
     },
     /// CR 701.6a: the spell `object` was countered (logged before it moves
-    /// to its owner's graveyard, H9).
+    /// to its owner's graveyard, H9), or an ability whose source is
+    /// `object` was (logged once it has left the stack, L10).
     Countered {
         object: ObjectId,
     },
@@ -220,5 +221,26 @@ pub enum Event {
     TriggerRemoved {
         source: ObjectId,
         ability: AbilityRef,
+    },
+    /// CR 106.12a: `player` tapped `source` for mana, a mana ability with
+    /// {T} in its cost (CR 106.12), and it added `produced`. Logged after
+    /// that mana, each time the ability adds mana, and only in a game whose
+    /// cards can trigger on it, as in the old engine (L9).
+    TappedForMana {
+        player: PlayerId,
+        source: ObjectId,
+        produced: ManaPool,
+    },
+    /// CR 115.1, CR 702.21a: the permanent `target` became a target of a
+    /// spell or ability `controller` controls: the spell `source`
+    /// (`ability` is `None`), or the ability `ability` of `source`. Logged
+    /// once per permanent it targets, as the spell becomes cast or the
+    /// ability activated or put on the stack, and only in a game whose
+    /// cards can trigger on it, as in the old engine (L5).
+    BecameTarget {
+        target: ObjectId,
+        source: ObjectId,
+        ability: Option<AbilityRef>,
+        controller: PlayerId,
     },
 }

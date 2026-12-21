@@ -120,6 +120,13 @@ pub(crate) enum Eff {
         kind: ManaCount,
         amount: Qty,
     },
+    /// CR 106.3, CR 605.1b: one mana of a type the mana ability that
+    /// triggered this one produced (the old engine's "type produced by
+    /// trigger", `effects.rs` 1446-1461, L9): an outcome per type, in
+    /// W U B R G C order, worked out as the effect runs.
+    AddManaProduced {
+        to: Option<PlayerSel>,
+    },
     /// CR 701.23
     Search {
         who: PlayerSel,
@@ -414,7 +421,9 @@ impl Eff {
                         }
                     }
             }
-            Eff::AddMana { to, .. } => to.as_ref().map_or(0, PlayerSel::target_mask),
+            Eff::AddMana { to, .. } | Eff::AddManaProduced { to } => {
+                to.as_ref().map_or(0, PlayerSel::target_mask)
+            }
             Eff::AddManaX { to, amount, .. } => {
                 to.as_ref().map_or(0, PlayerSel::target_mask) | amount.target_mask()
             }

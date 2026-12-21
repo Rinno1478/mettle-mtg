@@ -455,6 +455,10 @@ impl Game {
                 let n = u8::try_from(self.amount(&t.ctx, amount)).unwrap_or(u8::MAX);
                 self.add_mana(t, to.as_ref(), &mana::x_mana_bags(*kind, n));
             }
+            Eff::AddManaProduced { to } => {
+                let bags = mana::produced_bags(&t.ctx);
+                self.add_mana(t, to.as_ref(), &bags);
+            }
             Eff::Draw { who, amount } => {
                 let n = self.amount(&t.ctx, amount);
                 if let Some(p) = self.player_ref(&t.ctx, who) {

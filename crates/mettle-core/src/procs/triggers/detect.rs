@@ -13,7 +13,8 @@
 //!
 //! An ability that matches and whose intervening "if" holds (CR 603.4)
 //! triggers: `Triggered` is logged and it waits, after those found before
-//! it, to be put on the stack (CR 603.3).
+//! it, to be put on the stack (CR 603.3); a triggered mana ability resolves
+//! at once instead (CR 605.4a, `procs/triggers/mana.rs`).
 
 use smallvec::SmallVec;
 
@@ -26,8 +27,7 @@ use crate::procs::effect::{EffectCtx, Known};
 use crate::state::{PendingTrigger, Step, TriggerInfo, ZoneId};
 
 /// The kind of trigger `e` can set off (decided 5, the events of L2's
-/// table), if any. Plan E4b's Task 6 adds tapping for mana and becoming
-/// a target, with their events.
+/// table), if any.
 fn kind_of(e: &Event) -> Option<TriggerKinds> {
     match e {
         // CR 603.6a
@@ -47,6 +47,10 @@ fn kind_of(e: &Event) -> Option<TriggerKinds> {
         Event::LifeGained { .. } => Some(TriggerKinds::GAINS_LIFE),
         Event::LifeLost { .. } => Some(TriggerKinds::LOSES_LIFE),
         Event::StepBegan { .. } => Some(TriggerKinds::BEGINNING_OF),
+        // CR 106.12a
+        Event::TappedForMana { .. } => Some(TriggerKinds::TAPS_FOR_MANA),
+        // CR 115.1, CR 702.21a
+        Event::BecameTarget { .. } => Some(TriggerKinds::BECOMES_TARGET),
         _ => None,
     }
 }
@@ -110,7 +114,13 @@ impl Game {
                 ability: t.ability,
                 controller: t.controller,
             });
-            self.state_mut().push_pending_trigger(t);
+            // CR 605.1b, L9: one that triggers on tapping for mana is a
+            // mana ability; it doesn't wait (CR 605.4a).
+            if t.delayed.is_none() && kind == TriggerKinds::TAPS_FOR_MANA {
+                self.resolve_mana_trigger(&t);
+            } else {
+                self.state_mut().push_pending_trigger(t);
+            }
         }
     }
 
@@ -158,6 +168,30 @@ impl Game {
             }
             Event::StepBegan { .. } => TriggerInfo {
                 player: Some(self.state().turn().active()),
+                ..TriggerInfo::default()
+            },
+            // The permanent tapped for mana, its player and the mana.
+            Event::TappedForMana {
+                player,
+                source,
+                produced,
+            } => TriggerInfo {
+                object: Some(source),
+                player: Some(player),
+                mana: Some(produced),
+                ..TriggerInfo::default()
+            },
+            // The spell or the ability's source, its controller and, for
+            // an ability, which one ("that spell or ability", L10).
+            Event::BecameTarget {
+                source,
+                ability,
+                controller,
+                ..
+            } => TriggerInfo {
+                object: Some(source),
+                player: Some(controller),
+                ability,
                 ..TriggerInfo::default()
             },
             _ => return None,
@@ -245,6 +279,16 @@ impl Game {
             (TriggerWhen::BeginningOf { step, whose }, Event::StepBegan { step: now }) => {
                 step_is(*step, *now) && whose.holds(you, self.state().turn().active())
             }
+            (
+                TriggerWhen::TapsForMana { by, what },
+                Event::TappedForMana { player, source, .. },
+            ) => by.holds(you, *player) && self.matches(what, *source, you, Some(ctx)),
+            (
+                TriggerWhen::BecomesTarget { by, what },
+                Event::BecameTarget {
+                    target, controller, ..
+                },
+            ) => by.holds(you, *controller) && self.matches(what, *target, you, Some(ctx)),
             _ => false,
         }
     }

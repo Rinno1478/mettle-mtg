@@ -5,10 +5,11 @@
 //! the decisions and of their options is the old engine's (`cast.rs`).
 
 use mettle_types::CardType;
+use smallvec::SmallVec;
 
-use crate::card::Keywords;
 use crate::card::effect::{Eff, Qty};
 use crate::card::filter::TargetSpec;
+use crate::card::{Keywords, TriggerKinds};
 use crate::cost::{
     CostPart, CostReq, CostShape, ManaShape, SymbolPay, enumerate_plans, requirement,
     symbol_options,
@@ -473,39 +474,92 @@ impl Game {
                     ))));
                 }
             }
-            CastStage::Done => match item.kind() {
-                StackItemKind::Spell => {
-                    // CR 601.2i: the spell becomes cast.
-                    let card = self.state().object(t.spell).map(GameObject::card);
-                    if let Some(card) = card {
-                        self.log(Event::SpellCast {
-                            player: t.caster,
-                            object: t.spell,
-                            card,
-                        });
-                    }
-                }
-                // CR 602.2b (applying CR 601.2i): the ability becomes
-                // activated. The source may be gone (it paid itself, CR
-                // 113.7a), so only the ability is read. The once-a-turn
-                // record is made here, as in the old engine (J1).
-                StackItemKind::Ability { ability } => {
-                    if self.activated_def(ability).is_some_and(|d| d.once_per_turn) {
-                        self.state_mut()
-                            .turn_mut()
-                            .mark_activated(t.spell, ability.slot);
-                    }
-                    self.log(Event::AbilityActivated {
+            CastStage::Done => {
+                self.cast_done(t, item.kind());
+                // L5: then each permanent it targets becomes a target.
+                self.became_targets(t.spell, t.caster);
+            }
+        }
+    }
+
+    /// CR 601.2i, CR 602.2b: the spell becomes cast, or the ability
+    /// activated; a triggered ability is put on the stack (CR 603.3).
+    fn cast_done(&mut self, t: CastTask, kind: StackItemKind) {
+        match kind {
+            StackItemKind::Spell => {
+                // CR 601.2i: the spell becomes cast.
+                let card = self.state().object(t.spell).map(GameObject::card);
+                if let Some(card) = card {
+                    self.log(Event::SpellCast {
                         player: t.caster,
-                        source: t.spell,
-                        ability,
+                        object: t.spell,
+                        card,
                     });
                 }
-                // CR 603.3: the triggered ability is on the stack with its
-                // targets. It is neither cast nor activated: nothing is
-                // logged, and no once-a-turn record is made (L5).
-                StackItemKind::Triggered { .. } => {}
-            },
+            }
+            // CR 602.2b (applying CR 601.2i): the ability becomes
+            // activated. The source may be gone (it paid itself, CR
+            // 113.7a), so only the ability is read. The once-a-turn
+            // record is made here, as in the old engine (J1).
+            StackItemKind::Ability { ability } => {
+                if self.activated_def(ability).is_some_and(|d| d.once_per_turn) {
+                    self.state_mut()
+                        .turn_mut()
+                        .mark_activated(t.spell, ability.slot);
+                }
+                self.log(Event::AbilityActivated {
+                    player: t.caster,
+                    source: t.spell,
+                    ability,
+                });
+            }
+            // CR 603.3: the triggered ability is on the stack with its
+            // targets. It is neither cast nor activated: nothing is
+            // logged, and no once-a-turn record is made (L5).
+            StackItemKind::Triggered { .. } => {}
+        }
+    }
+
+    /// CR 115.1, L5 (the old engine's `became_targets`, `cast.rs`
+    /// 1158-1177): each permanent the spell or ability `spell` targets
+    /// becomes the target of it once, in the order of its targets. A player
+    /// or a spell is no permanent. Logged only in a game whose cards can
+    /// trigger on it (decided 5), as the old engine logs it only when
+    /// something could trigger.
+    fn became_targets(&mut self, spell: ObjectId, controller: PlayerId) {
+        if !self
+            .runtime()
+            .cards()
+            .trigger_kinds()
+            .has(TriggerKinds::BECOMES_TARGET)
+        {
+            return;
+        }
+        let Some(item) = self.state().stack_item(spell) else {
+            return;
+        };
+        let ability = match item.kind() {
+            StackItemKind::Spell => None,
+            StackItemKind::Ability { ability } | StackItemKind::Triggered { ability } => {
+                Some(ability)
+            }
+        };
+        let mut targets: SmallVec<[ObjectId; 4]> = SmallVec::new();
+        for target in item.cast().targets() {
+            if let Target::Object(id) = *target
+                && !targets.contains(&id)
+                && self.state().zone_of(id) == Some(ZoneId::Battlefield)
+            {
+                targets.push(id);
+            }
+        }
+        for target in targets {
+            self.log(Event::BecameTarget {
+                target,
+                source: spell,
+                ability,
+                controller,
+            });
         }
     }
 

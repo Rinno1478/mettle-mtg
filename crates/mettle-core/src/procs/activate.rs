@@ -649,4 +649,53 @@ mod tests {
         assert_eq!(g.state().player(P1).map(PlayerState::life), Some(22));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
+
+    #[test] // Q55, CR 702.16b, CR 702.11b, CR 702.18a, CR 115.1
+    fn abilities_cannot_target_protected_or_hexproof_creatures() {
+        use crate::testing::{def_a, e4a, ready};
+        let mut g = main_phase_in(e4a(), 2, vec![MURDER; 20]);
+        let pinger = put(&mut g, def_a("Test Pinger"), P1, ZoneId::Battlefield);
+        ready(&mut g, pinger);
+        for (name, p) in [
+            ("Test Paladin", P2),
+            ("Test Hexproof Bear", P2),
+            ("Test Shroud Bear", P2),
+            ("Test Shroud Bear", P1),
+            ("Test Bear", P2),
+            ("Test Hexproof Bear", P1),
+        ] {
+            put(&mut g, def_a(name), p, ZoneId::Battlefield);
+        }
+        choose(&mut g, "Activate Test Pinger ability 1");
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("ChooseTarget"));
+        let labels = g.option_labels();
+        // The Pinger is red: the source of an ability is its permanent, so
+        // protection from red stops it (CR 702.16b); hexproof stops an
+        // opponent's ability (CR 702.11b), shroud every one (CR 702.18a).
+        for refused in [
+            "Target Test Paladin (P2)",
+            "Target Test Hexproof Bear (P2)",
+            "Target Test Shroud Bear (P2)",
+            "Target Test Shroud Bear (P1)",
+        ] {
+            assert!(
+                !labels.contains(&refused.to_owned()),
+                "{refused} in {labels:?}"
+            );
+        }
+        for offered in [
+            "Target Test Bear (P2)",
+            "Target Test Hexproof Bear (P1)",
+            "Target Test Pinger (P1)",
+            "Target P1",
+            "Target P2",
+        ] {
+            assert!(
+                labels.contains(&offered.to_owned()),
+                "{offered} not in {labels:?}"
+            );
+        }
+        assert_eq!(labels.len(), 5, "{labels:?}");
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
 }

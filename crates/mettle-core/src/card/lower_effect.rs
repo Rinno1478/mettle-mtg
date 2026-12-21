@@ -691,11 +691,17 @@ impl<'a> Lowering<'a> {
                 counter: CounterKind::of_ir(*counter),
                 amount: self.qty(amount)?,
             },
-            // CR 701.6a: a target spell, as in the old engine ("that spell"
-            // of a trigger is plan E4).
-            Effect::Counter(s @ ObjectSet::One(ObjectRef::Target(_))) => Eff::Counter(self.set(s)?),
+            // CR 701.6a: a target spell, or the spell or ability a trigger
+            // saw ("counter that spell or ability", ward's, L10), as in the
+            // old engine.
+            Effect::Counter(s @ ObjectSet::One(ObjectRef::Target(_) | ObjectRef::Triggering)) => {
+                Eff::Counter(self.set(s)?)
+            }
             Effect::Counter(_) => {
-                return self.refuse("countering anything but a target spell", Plan::E4);
+                return self.refuse(
+                    "countering anything but a target spell or the triggering spell or ability",
+                    Plan::E4,
+                );
             }
             Effect::Move {
                 what,
@@ -748,6 +754,19 @@ impl<'a> Lowering<'a> {
                 },
                 amount: self.qty(q)?,
             },
+            // CR 605.1b: one mana of a type the triggering mana ability
+            // produced (L9), only in a triggered ability.
+            Effect::AddMana {
+                mana: ManaSpec::TypeProducedByTrigger,
+                spend_only_on: None,
+                uncounterable: false,
+                to,
+            } => {
+                self.triggering()?;
+                Eff::AddManaProduced {
+                    to: to.as_ref().map(|p| self.player(p)).transpose()?,
+                }
+            }
             Effect::AddMana {
                 mana,
                 spend_only_on: None,
@@ -1221,10 +1240,7 @@ impl<'a> Lowering<'a> {
                 (0..5).map(|i| vec![1 << i; n]).collect()
             }
             ManaSpec::Colorless(q) => vec![vec![1 << ManaType::Colorless.index(); amount(q)?]],
-            ManaSpec::TypeProducedByTrigger => {
-                self.triggering()?;
-                return self.refuse("mana type produced by trigger", Plan::E4);
-            }
+            // `TypeProducedByTrigger` lowers to `Eff::AddManaProduced`.
             other => return self.refuse(&format!("mana {}", words(other)), Plan::E4),
         };
         Ok(expand_bags(&alternatives))

@@ -10,13 +10,14 @@ use smallvec::SmallVec;
 
 use super::{EffectCtx, EffectTask, Flow, Frame, child, node};
 use crate::card::effect::{Cond, Eff, ManaCount, Path, PlayerSel};
-use crate::card::{ANY_COLOR, ManaBag, ManaType, expand_bags};
-use crate::cost::CostShape;
+use crate::card::{ANY_COLOR, ManaBag, ManaType, TriggerKinds, expand_bags};
+use crate::cost::{CostPart, CostShape};
 use crate::cr;
 use crate::decision::{DecisionKind, OptionalKind};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::PlayerId;
+use crate::state::ManaPool;
 
 /// The outcomes of adding `n` mana of `kind` (CR 106.3), as the old engine's
 /// `dynamic_mana_bags`: in W U B R G order; none for 0 mana.
@@ -36,6 +37,27 @@ pub(super) fn x_mana_bags(kind: ManaCount, n: u8) -> SmallVec<[ManaBag; 1]> {
             .collect(),
         ManaCount::AnyColor => expand_bags(&[vec![ANY_COLOR; usize::from(n)]]),
     }
+}
+
+/// CR 605.1b, L9: the outcomes of adding one mana of a type the triggering
+/// mana ability produced, as the old engine's "type produced by trigger"
+/// (`effects.rs` 1446-1461): one per type it produced, in W U B R G C
+/// order; none if it produced nothing.
+pub(super) fn produced_bags(ctx: &EffectCtx) -> SmallVec<[ManaBag; 1]> {
+    let produced = ctx
+        .trigger
+        .as_ref()
+        .and_then(|i| i.mana)
+        .unwrap_or_default();
+    ManaType::ALL
+        .iter()
+        .filter(|t| produced.get(**t) > 0)
+        .map(|t| {
+            let mut bag = [0; 6];
+            bag[t.index()] = 1;
+            bag
+        })
+        .collect()
 }
 
 impl Game {
@@ -106,6 +128,25 @@ impl Game {
                     mana: one,
                 });
             }
+        }
+        // CR 106.12a, L9: a mana ability with {T} in its cost tapped its
+        // source for mana. Logged only in a game whose cards can trigger on
+        // it (decided 5), as the old engine logs it only when something
+        // could trigger (`effects.rs` 3527).
+        if self
+            .runtime()
+            .cards()
+            .trigger_kinds()
+            .has(TriggerKinds::TAPS_FOR_MANA)
+            && self
+                .mana_ability_def(ctx.ability)
+                .is_some_and(|m| m.cost.parts.contains(&CostPart::Tap))
+        {
+            self.log(Event::TappedForMana {
+                player: p,
+                source: ctx.source,
+                produced: ManaPool(bag.map(u32::from)),
+            });
         }
     }
 

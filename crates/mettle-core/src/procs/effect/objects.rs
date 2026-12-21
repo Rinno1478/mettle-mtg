@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 
 use super::pick::{AfterPick, Pick, purpose_for};
 use super::{EffectCtx, EffectTask, Frame};
-use crate::card::effect::{Dest, ObjSet, PlayerSel, Qty, Recipient};
+use crate::card::effect::{Dest, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
 use crate::card::filter::{Filter, FilterZone};
 use crate::decision::Purpose;
 use crate::events::Event;
@@ -160,8 +160,23 @@ impl Game {
     }
 
     /// CR 701.6a: each spell of the set still on the stack is countered: it
-    /// goes to its owner's graveyard, with `Countered` first (H9).
+    /// goes to its owner's graveyard, with `Countered` first (H9). "That
+    /// spell or ability" a trigger saw, when it is an ability (ward's, L10),
+    /// is countered by removing it from the stack: the topmost item of that
+    /// source and ability (the old engine's `counter_ability`).
     pub(super) fn counter(&mut self, ctx: &mut EffectCtx, set: &ObjSet) {
+        if let (ObjSet::One(ObjRef::Triggering), Some(info)) = (set, ctx.trigger.as_deref())
+            && let (Some(source), Some(ability)) = (info.object, info.ability)
+        {
+            if self
+                .state_mut()
+                .remove_ability_item(source, ability)
+                .is_some()
+            {
+                self.log(Event::Countered { object: source });
+            }
+            return;
+        }
         let who = ctx.controller;
         for id in self.set_now(ctx, set) {
             if self.state().zone_of(id) == Some(ZoneId::Stack) {

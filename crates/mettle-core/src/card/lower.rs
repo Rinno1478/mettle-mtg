@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use mettle_cards::ir::{Ability, ActivatedAbility, Effect, Keyword};
+use mettle_cards::ir::{self, Ability, ActivatedAbility, Effect, Keyword};
 use mettle_types::{CardType, ManaCost, ManaSymbol};
 use smallvec::smallvec;
 
@@ -103,6 +103,8 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
                     kicker = Some(lower_cost(i, parts, names).map_err(unsupported)?);
                 }
             }
+            // CR 702.21a: a triggered ability, made after the printed ones.
+            (None, Keyword::Ward(_)) => {}
             (None, k) => {
                 return Err(unsupported(format!(
                     "ability {i}: keyword {} (plan {})",
@@ -159,6 +161,25 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             }
             Ability::OpeningHand(_) => return refuse("opening-hand action", Plan::E4),
             Ability::AsEnters { .. } => return refuse("\"as this enters, choose\"", Plan::E4),
+        }
+    }
+    // L1: the triggered abilities keywords make are numbered as the old
+    // engine numbers them (`card.rs` 386-436), after the printed abilities
+    // and the mana abilities a land's basic land types give it (CR 305.6);
+    // cumulative upkeep's would come before ward's.
+    let mut next = face.abilities.len();
+    if is_land {
+        next += face.type_line.basic_land_types().count();
+    }
+    for (i, ability) in face.abilities.iter().enumerate() {
+        if let Ability::Keyword(Keyword::Ward(cost)) = ability {
+            let mut t = triggered_def(i, &ward(cost), names).map_err(unsupported)?;
+            t.slot = AbilitySlot::Keyword(
+                u16::try_from(next)
+                    .map_err(|_| unsupported(format!("ability {i}: too many abilities")))?,
+            );
+            triggered.push(t);
+            next += 1;
         }
     }
     if is_spell && spell.is_none() {
@@ -237,6 +258,32 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             triggered,
         }],
     })
+}
+
+/// CR 702.21a, L10: ward's triggered ability, as the old engine makes it
+/// (`card.rs` 1145-1165): "Whenever this permanent becomes the target of a
+/// spell or ability an opponent controls, counter that spell or ability
+/// unless that player pays [cost]."
+fn ward(cost: &[ir::CostPart]) -> ir::TriggeredAbility {
+    ir::TriggeredAbility {
+        trigger: ir::Trigger::BecomesTarget {
+            by: ir::PlayerRel::Opponent,
+            what: ir::ObjectFilter {
+                this: true,
+                ..ir::ObjectFilter::default()
+            },
+        },
+        condition: None,
+        targets: Vec::new(),
+        effect: ir::Effect::Unless {
+            payer: ir::PlayerRef::Triggering,
+            cost: cost.to_vec(),
+            effect: Box::new(ir::Effect::Counter(ir::ObjectSet::One(
+                ir::ObjectRef::Triggering,
+            ))),
+        },
+        resolves_anyway: false,
+    }
 }
 
 /// A basic land type's "{T}: Add {X}" (CR 305.6): cost {T}, effect one
@@ -1375,7 +1422,6 @@ mod tests {
     fn keywords_for_later_plans_still_name_plan_e4() {
         let cost = || vec![ir::CostPart::Mana("{2}".into())];
         for (k, word) in [
-            (Keyword::Ward(cost()), "ward"),
             (Keyword::Partner, "partner"),
             (Keyword::PartnerWith("Test Twin".into()), "partner with"),
             (Keyword::CumulativeUpkeep(cost()), "cumulative upkeep"),
@@ -1528,6 +1574,101 @@ mod tests {
                 who: PlayerSel::You,
                 amount: Qty::TriggeringAmount
             }
+        );
+    }
+
+    #[test] // CR 702.21a, CR 605.1b, CR 106.12a, decided 13, decided 14, L1, L9, L10
+    fn ward_and_triggered_mana_abilities_lower() {
+        // Test Warden: ward {2} makes the old engine's ability 1 (L1).
+        let warden = trigger_of("Test Warden");
+        assert_eq!(warden.slot, AbilitySlot::Keyword(1));
+        assert_eq!(
+            warden.when,
+            TriggerWhen::BecomesTarget {
+                by: Rel::Opponent,
+                what: this()
+            }
+        );
+        assert!(warden.targets.is_empty() && warden.cond.is_none());
+        let two = CostShape {
+            mana: [ManaSym::Generic(2)].into_iter().collect::<ManaShape>(),
+            parts: SmallVec::new(),
+        };
+        assert_eq!(
+            warden.effect,
+            Eff::Unless {
+                payer: PlayerSel::Triggering,
+                cost: two,
+                effect: Box::new(Eff::Counter(ObjSet::One(ObjRef::Triggering))),
+            }
+        );
+        let face = e4b().get(def_e4b("Test Warden")).front().clone();
+        assert!(face.activated.is_empty() && face.mana_abilities.is_empty());
+        // Test Bonder: one mana of a type the nonland permanent produced.
+        let bonder = trigger_of("Test Bonder");
+        assert_eq!(bonder.slot, AbilitySlot::Printed(0));
+        assert_eq!(
+            bonder.when,
+            TriggerWhen::TapsForMana {
+                by: Rel::You,
+                what: Filter {
+                    not_types: type_bit(CardType::Land),
+                    ..Filter::default()
+                }
+            }
+        );
+        assert_eq!(bonder.effect, Eff::AddManaProduced { to: None });
+        // Each ward comes after the printed abilities, in order (L1).
+        let ward = |n: &str| keyword(Keyword::Ward(vec![ir::CostPart::Mana(n.into())]));
+        let input = card(
+            "Test Warded",
+            "{1}",
+            "Creature — Bear",
+            Some((1, 1)),
+            vec![ward("{1}"), keyword(Keyword::Flying), ward("{2}")],
+        );
+        let pool = CardPool::from_inputs(&[input]).unwrap_or_else(|e| panic!("{e}"));
+        let slots: Vec<AbilitySlot> = pool
+            .get(DefId(0))
+            .front()
+            .triggered
+            .iter()
+            .map(|t| t.slot)
+            .collect();
+        assert_eq!(slots, [AbilitySlot::Keyword(3), AbilitySlot::Keyword(4)]);
+        // A land's basic land types make abilities before the wards, as
+        // in the old engine (CR 305.6).
+        let land_ward = land("Test Warded Forest", "Land — Forest", vec![ward("{1}")]);
+        let pool = CardPool::from_inputs(&[land_ward]).unwrap_or_else(|e| panic!("{e}"));
+        let slots: Vec<AbilitySlot> = pool
+            .get(DefId(0))
+            .front()
+            .triggered
+            .iter()
+            .map(|t| t.slot)
+            .collect();
+        assert_eq!(slots, [AbilitySlot::Keyword(2)]);
+    }
+
+    #[test] // CR 701.6a, decided 14: a target spell, or the triggering spell or ability
+    fn counter_lowers_a_target_or_the_triggering_spell_or_ability() {
+        let counter = |set| ir::Effect::Counter(set);
+        let enters = || ir::Trigger::Enters(ir_this());
+        let triggering = triggered(
+            enters(),
+            counter(ir::ObjectSet::One(ir::ObjectRef::Triggering)),
+        );
+        let pool =
+            CardPool::from_inputs(&[trigger_card(triggering)]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            pool.get(DefId(0)).front().triggered[0].effect,
+            Eff::Counter(ObjSet::One(ObjRef::Triggering))
+        );
+        let this = triggered(enters(), counter(ir::ObjectSet::One(ir::ObjectRef::This)));
+        assert_eq!(
+            reason(trigger_card(this)),
+            "ability 0: countering anything but a target spell or the triggering spell or \
+             ability (plan E4)"
         );
     }
 
