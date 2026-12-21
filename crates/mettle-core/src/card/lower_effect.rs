@@ -1,12 +1,13 @@
-//! Compiles a spell ability's IR (`mettle_cards::ir`) into an effect tree,
-//! filters and target slots with no strings left (decided 3, design §5.3).
-//! Only the IR the E3a cards use lowers; anything else is refused with the
-//! plan that brings it.
+//! Compiles an ability's IR (`mettle_cards::ir`) into an effect tree,
+//! filters and target slots with no strings left (decided 3, design §5.3):
+//! spell, activated, mana and triggered abilities. Only the IR the cards of
+//! the plans so far use lowers; anything else is refused with the plan that
+//! brings it.
 
 use mettle_cards::ir::{
     self, ActivatedAbility, ChoiceSpec, Condition, CostPart, Destination, DiscardSpec, Effect,
     ManaSpec, ObjectFilter, ObjectRef, ObjectSet, PlayerRef, PlayerRel, Quantity, QuantityExpr,
-    SpellAbility, TakeSpec, Timing, ZoneName,
+    SpellAbility, TakeSpec, Timing, Trigger, TriggeredAbility, ZoneName,
 };
 use mettle_types::{CardType, Color, Colors, ManaCost, ManaSymbol, Supertype};
 use smallvec::SmallVec;
@@ -20,7 +21,7 @@ use super::lower::{Plan, cost_req, lower, mana_shape, words};
 use super::tokens::token_def_input;
 use super::{
     ANY_COLOR, AbilitySlot, ActivatedDef, AltCostDef, ManaAbilityDef, ManaBag, ManaType, Names,
-    SpellDef, expand_bags, supertype_bit, type_bit,
+    SpellDef, StepName, TriggerWhen, TriggeredDef, expand_bags, supertype_bit, type_bit,
 };
 use crate::cost::{CostPart as Part, CostShape, ManaSym, symbol_options};
 use crate::counters::CounterKind;
@@ -33,12 +34,7 @@ pub(super) fn spell_def(
     s: &SpellAbility,
     names: &mut Names,
 ) -> Result<SpellDef, String> {
-    Lowering {
-        ability,
-        names,
-        stores: Vec::new(),
-    }
-    .spell(s)
+    Lowering::new(ability, names).spell(s)
 }
 
 /// Compiles activated ability `ability` (its index on the face) that uses
@@ -48,12 +44,7 @@ pub(super) fn activated_def(
     a: &ActivatedAbility,
     names: &mut Names,
 ) -> Result<ActivatedDef, String> {
-    Lowering {
-        ability,
-        names,
-        stores: Vec::new(),
-    }
-    .activated(a)
+    Lowering::new(ability, names).activated(a)
 }
 
 /// Compiles mana ability `ability` (its index on the face), or says why it
@@ -63,12 +54,21 @@ pub(super) fn mana_ability_def(
     a: &ActivatedAbility,
     names: &mut Names,
 ) -> Result<ManaAbilityDef, String> {
+    Lowering::new(ability, names).mana_ability(a)
+}
+
+/// Compiles triggered ability `ability` (its index on the face), or says why
+/// it can't yet (decided 4).
+pub(super) fn triggered_def(
+    ability: usize,
+    t: &TriggeredAbility,
+    names: &mut Names,
+) -> Result<TriggeredDef, String> {
     Lowering {
-        ability,
-        names,
-        stores: Vec::new(),
+        trigger: true,
+        ..Lowering::new(ability, names)
     }
-    .mana_ability(a)
+    .triggered(t)
 }
 
 /// Compiles the filter of a protection keyword (CR 702.16a) of ability
@@ -78,12 +78,7 @@ pub(super) fn protection_filter(
     f: &ObjectFilter,
     names: &mut Names,
 ) -> Result<Filter, String> {
-    Lowering {
-        ability,
-        names,
-        stores: Vec::new(),
-    }
-    .filter(f)
+    Lowering::new(ability, names).filter(f)
 }
 
 /// Compiles the cost `parts` of ability `ability` (its index on the face):
@@ -94,12 +89,7 @@ pub(super) fn lower_cost(
     parts: &[CostPart],
     names: &mut Names,
 ) -> Result<CostShape, String> {
-    Lowering {
-        ability,
-        names,
-        stores: Vec::new(),
-    }
-    .cost(parts)
+    Lowering::new(ability, names).cost(parts)
 }
 
 type Lowered<T> = Result<T, String>;
@@ -110,9 +100,21 @@ struct Lowering<'a> {
     ability: usize,
     names: &'a mut Names,
     stores: Vec<String>,
+    /// A triggered ability's: it may refer to the event that triggered it
+    /// (CR 603.2), and it has no X (L5).
+    trigger: bool,
 }
 
-impl Lowering<'_> {
+impl<'a> Lowering<'a> {
+    fn new(ability: usize, names: &'a mut Names) -> Lowering<'a> {
+        Lowering {
+            ability,
+            names,
+            stores: Vec::new(),
+            trigger: false,
+        }
+    }
+
     /// Something a later plan brings.
     fn refuse<T>(&self, what: &str, plan: Plan) -> Lowered<T> {
         Err(format!("ability {}: {what} (plan {plan})", self.ability))
@@ -279,6 +281,157 @@ impl Lowering<'_> {
         })
     }
 
+    /// A triggered ability (CR 603.1) (decided 4): what it triggers on, its
+    /// intervening "if" (CR 603.4), its target slots and its effect. The
+    /// trigger kinds the E4b cards don't use, modes (L14 (10)) and X (L14
+    /// (8)) are plan E4's.
+    fn triggered(&mut self, t: &TriggeredAbility) -> Lowered<TriggeredDef> {
+        let TriggeredAbility {
+            trigger,
+            condition,
+            targets,
+            effect,
+            resolves_anyway,
+        } = t;
+        let when = self.when(trigger)?;
+        if targets.len() > 32 {
+            return self.invalid("more than 32 target slots");
+        }
+        // CR 603.3c: the modes are chosen as it is put on the stack.
+        if matches!(effect, Effect::Modal { .. }) {
+            return self.refuse("a modal triggered ability", Plan::E4);
+        }
+        let cond = condition.as_ref().map(|c| self.cond(c)).transpose()?;
+        let (targets, effect, _) = self.body(targets, effect)?;
+        Ok(TriggeredDef {
+            slot: self.slot(),
+            when,
+            cond,
+            targets,
+            effect,
+            resolves_anyway: *resolves_anyway,
+        })
+    }
+
+    /// What a triggered ability triggers on (CR 603.2), for the kinds the
+    /// E4b cards use (decided 4); the others are plan E4's.
+    fn when(&mut self, t: &Trigger) -> Lowered<TriggerWhen> {
+        let unused = match t {
+            Trigger::Enters(f) => return Ok(TriggerWhen::Enters(self.source_filter(f)?)),
+            Trigger::Dies(f) => {
+                self.dies_filter(f)?;
+                return Ok(TriggerWhen::Dies(self.source_filter(f)?));
+            }
+            Trigger::Cast {
+                first_each_turn: true,
+                ..
+            } => "trigger on the first spell each turn",
+            Trigger::Cast {
+                second_each_turn: true,
+                ..
+            } => "trigger on the second spell each turn",
+            // CR 702.40a: storm works on the stack.
+            Trigger::Cast { spell, .. } if spell.this => "trigger on casting this spell",
+            Trigger::Cast { by, spell, .. } => {
+                return Ok(TriggerWhen::Cast {
+                    by: rel(*by),
+                    spell: self.source_filter(spell)?,
+                });
+            }
+            Trigger::Draws {
+                second_each_turn: true,
+                ..
+            } => "trigger on the second card drawn each turn",
+            Trigger::Draws {
+                by,
+                except_first_in_draw_step,
+                ..
+            } => {
+                return Ok(TriggerWhen::Draws {
+                    by: rel(*by),
+                    except_first_in_draw_step: *except_first_in_draw_step,
+                });
+            }
+            Trigger::GainsLife { by } => return Ok(TriggerWhen::GainsLife(rel(*by))),
+            Trigger::LosesLife { by } => return Ok(TriggerWhen::LosesLife(rel(*by))),
+            Trigger::TapsForMana { by, what } => {
+                return Ok(TriggerWhen::TapsForMana {
+                    by: rel(*by),
+                    what: self.source_filter(what)?,
+                });
+            }
+            Trigger::BeginningOf { step, whose } => {
+                return Ok(TriggerWhen::BeginningOf {
+                    step: step_name(*step),
+                    whose: rel(*whose),
+                });
+            }
+            Trigger::BecomesTarget { by, what } => {
+                return Ok(TriggerWhen::BecomesTarget {
+                    by: rel(*by),
+                    what: self.source_filter(what)?,
+                });
+            }
+            Trigger::LeavesBattlefield(_) => "trigger leaves the battlefield",
+            Trigger::Discards { .. } => "trigger discards",
+            Trigger::Attacks(_) => "trigger attacks",
+            Trigger::BecomesTapped(_) => "trigger becomes tapped",
+            Trigger::Searches { .. } => "trigger searches",
+            Trigger::DealsCombatDamageToPlayer(_) => "trigger deals combat damage to a player",
+            Trigger::Activates { .. } => "trigger activates an ability",
+            Trigger::AnyOf(_) => "trigger on any of several events",
+        };
+        self.refuse(unused, Plan::E4)
+    }
+
+    /// Decided 6, L3: a dies trigger looks back at an object that has left
+    /// (CR 603.10a), judged as the old `def_matches` judges it: its printed
+    /// types, subtypes, supertypes and colors, its last controller, whether
+    /// it is a token, and "this" and "other". What else a filter can say is
+    /// plan E4's there.
+    fn dies_filter(&self, f: &ObjectFilter) -> Lowered<()> {
+        let ObjectFilter {
+            this: _,
+            attached,
+            other: _,
+            types: _,
+            not_types: _,
+            subtypes: _,
+            not_subtypes: _,
+            supertypes: _,
+            not_supertypes: _,
+            color: _,
+            controller: _,
+            zone,
+            token: _,
+            named,
+            owner,
+            not_color,
+            number_is,
+            same_name,
+            min_mana_value,
+            max_mana_value,
+            attacking,
+        } = f;
+        for (unread, what) in [
+            (*attached, "attached"),
+            (zone.is_some(), "zone"),
+            (named.is_some(), "named"),
+            (*owner != PlayerRel::Any, "owner"),
+            (not_color.is_some(), "not_color"),
+            (number_is.is_some(), "number_is"),
+            (*same_name, "same_name"),
+            (min_mana_value.is_some(), "min_mana_value"),
+            (max_mana_value.is_some(), "max_mana_value"),
+            (*attacking, "attacking"),
+        ] {
+            if unread {
+                return self.refuse(&format!("filter {what} in a dies trigger"), Plan::E4);
+            }
+        }
+        Ok(())
+    }
+
     /// The target slots, the effect and, for a modal effect, the slots each
     /// mode uses (CR 601.2c). The caller has checked there are at most 32 slots.
     fn body(
@@ -380,6 +533,13 @@ impl Lowering<'_> {
         let kind = match &t.what {
             ir::TargetKind::Any => TargetKind::Any,
             ir::TargetKind::Player(r) => TargetKind::Player(rel(*r)),
+            // E4b decided 10, L14 (19): the old engine judges a target with
+            // no source, so "other" excludes nothing and "this" matches
+            // nothing there; plan E4e brings them.
+            ir::TargetKind::Object(f) | ir::TargetKind::Spell(f) if f.this || f.other => {
+                let what = if f.this { "this" } else { "other" };
+                return self.refuse(&format!("filter {what} in a target"), Plan::E4);
+            }
             ir::TargetKind::Object(f) => {
                 let f = self.filter(f)?;
                 if f.zone.is_some() {
@@ -568,7 +728,7 @@ impl Lowering<'_> {
                     ManaSpec::AnyOneColor(_) => ManaCount::AnyOneColor,
                     _ => ManaCount::Colorless,
                 },
-                amount: Qty::X,
+                amount: self.x()?,
             },
             Effect::AddMana {
                 mana,
@@ -721,14 +881,49 @@ impl Lowering<'_> {
             Quantity::Expr(e) => e,
         };
         Ok(match e {
-            QuantityExpr::X => Qty::X,
+            QuantityExpr::X => self.x()?,
             QuantityExpr::PowerOf(r) => Qty::PowerOf(self.obj(r)?),
             QuantityExpr::Count(f) => Qty::Count(self.filter(f)?),
             QuantityExpr::MostDiscardedThisWay => Qty::MostDiscarded,
             QuantityExpr::LifeOf(p) => Qty::LifeOf(self.player(p)?),
             QuantityExpr::HalfRoundedUp(q) => Qty::HalfRoundedUp(Box::new(self.qty(q)?)),
+            QuantityExpr::TriggeringAmount => {
+                self.triggering()?;
+                Qty::TriggeringAmount
+            }
             other => return self.refuse(&format!("quantity {}", words(other)), Plan::E4),
         })
+    }
+
+    /// The announced X (CR 107.3). The old engine announces none for a
+    /// triggered ability (CR 107.3m, L14 (8)), so there it is plan E4's.
+    fn x(&self) -> Lowered<Qty> {
+        if self.trigger {
+            return self.refuse("X in a triggered ability", Plan::E4);
+        }
+        Ok(Qty::X)
+    }
+
+    /// "That player", "that card", "that much": what the event that
+    /// triggered the ability saw (CR 603.2), so only a triggered ability has
+    /// it. Elsewhere the IR is wrong, as the old `support.rs` says.
+    fn triggering(&self) -> Lowered<()> {
+        if !self.trigger {
+            return self.invalid("a reference to a trigger event outside a triggered ability");
+        }
+        Ok(())
+    }
+
+    /// Target slot `n`, as an effect refers to it: a target mask has bits
+    /// for slots 0 to 31 only, so a higher slot would escape the check for
+    /// undeclared slots (Q55, CF3).
+    fn slot_ref(&self, n: u8) -> Lowered<u8> {
+        if n >= 32 {
+            return self.invalid(&format!(
+                "refers to target slot {n} (slots run from 0 to 31)"
+            ));
+        }
+        Ok(n)
     }
 
     /// A fixed number of cards or objects (CR 107.1b: never below 0).
@@ -745,8 +940,12 @@ impl Lowering<'_> {
         Ok(match p {
             PlayerRef::You => PlayerSel::You,
             PlayerRef::Each => PlayerSel::Each,
-            PlayerRef::Target(n) => PlayerSel::Target(*n),
+            PlayerRef::Target(n) => PlayerSel::Target(self.slot_ref(*n)?),
             PlayerRef::ControllerOf(r) => PlayerSel::ControllerOf(self.obj(r)?),
+            PlayerRef::Triggering => {
+                self.triggering()?;
+                PlayerSel::Triggering
+            }
             other => return self.refuse(&format!("player {}", words(other)), Plan::E4),
         })
     }
@@ -754,14 +953,15 @@ impl Lowering<'_> {
     fn obj(&self, r: &ObjectRef) -> Lowered<ObjRef> {
         match r {
             ObjectRef::This => Ok(ObjRef::This),
-            ObjectRef::Target(n) => Ok(ObjRef::Target(*n)),
+            ObjectRef::Target(n) => Ok(ObjRef::Target(self.slot_ref(*n)?)),
+            ObjectRef::Triggering => self.triggering().map(|()| ObjRef::Triggering),
             other => self.refuse(&format!("object {}", words(other)), Plan::E4),
         }
     }
 
     fn recipient(&mut self, r: &ir::Recipient) -> Lowered<Recipient> {
         Ok(match r {
-            ir::Recipient::Target(n) => Recipient::Target(*n),
+            ir::Recipient::Target(n) => Recipient::Target(self.slot_ref(*n)?),
             ir::Recipient::Player(p) => Recipient::Player(self.player(p)?),
             ir::Recipient::Object(o) => Recipient::Object(self.obj(o)?),
             ir::Recipient::Each(_) => return self.refuse("damage to each object", Plan::E4),
@@ -771,7 +971,8 @@ impl Lowering<'_> {
     fn set(&mut self, s: &ObjectSet) -> Lowered<ObjSet> {
         Ok(match s {
             ObjectSet::One(r) => ObjSet::One(self.obj(r)?),
-            ObjectSet::All(f) => ObjSet::All(self.filter(f)?),
+            // E4b decided 10: "each other creature" names the source.
+            ObjectSet::All(f) => ObjSet::All(self.source_filter(f)?),
             ObjectSet::TopOfLibrary { owner, count } => ObjSet::TopOfLibrary {
                 owner: self.player(owner)?,
                 count: self.qty(count)?,
@@ -853,7 +1054,19 @@ impl Lowering<'_> {
         Ok(Some(self.zone(z)?).filter(|z| *z != FilterZone::Battlefield))
     }
 
+    /// A filter that can't name the source.
     fn filter(&mut self, f: &ObjectFilter) -> Lowered<Filter> {
+        self.lower_filter(f, false)
+    }
+
+    /// A filter that can name the source ("this", "other"): a trigger's or
+    /// an object set's (E4b decided 10). `Game::matches` judges them against
+    /// the context's source.
+    fn source_filter(&mut self, f: &ObjectFilter) -> Lowered<Filter> {
+        self.lower_filter(f, true)
+    }
+
+    fn lower_filter(&mut self, f: &ObjectFilter, source: bool) -> Lowered<Filter> {
         let ObjectFilter {
             this,
             attached,
@@ -878,9 +1091,9 @@ impl Lowering<'_> {
             attacking,
         } = f;
         for (unused, what) in [
-            (*this, "this"),
+            (*this && !source, "this"),
             (*attached, "attached"),
-            (*other, "other"),
+            (*other && !source, "other"),
             (!not_subtypes.is_empty(), "not_subtypes"),
             (token.is_some(), "token"),
             (not_color.is_some(), "not_color"),
@@ -910,6 +1123,8 @@ impl Lowering<'_> {
             owner: filter_rel(*owner),
             zone: zone.map(|z| self.filter_zone(z)).transpose()?.flatten(),
             named: named.as_deref().map(|n| self.store(n)).transpose()?,
+            this: *this,
+            other: *other,
         })
     }
 
@@ -969,6 +1184,10 @@ impl Lowering<'_> {
                 (0..5).map(|i| vec![1 << i; n]).collect()
             }
             ManaSpec::Colorless(q) => vec![vec![1 << ManaType::Colorless.index(); amount(q)?]],
+            ManaSpec::TypeProducedByTrigger => {
+                self.triggering()?;
+                return self.refuse("mana type produced by trigger", Plan::E4);
+            }
             other => return self.refuse(&format!("mana {}", words(other)), Plan::E4),
         };
         Ok(expand_bags(&alternatives))
@@ -1054,6 +1273,18 @@ fn rel(r: PlayerRel) -> Rel {
 /// A filter's relation: None when any player will do.
 fn filter_rel(r: PlayerRel) -> Option<Rel> {
     Some(rel(r)).filter(|r| *r != Rel::Any)
+}
+
+fn step_name(s: ir::StepName) -> StepName {
+    match s {
+        ir::StepName::Upkeep => StepName::Upkeep,
+        ir::StepName::Draw => StepName::Draw,
+        ir::StepName::PrecombatMain => StepName::PrecombatMain,
+        ir::StepName::PostcombatMain => StepName::PostcombatMain,
+        ir::StepName::Main => StepName::Main,
+        ir::StepName::BeginningOfCombat => StepName::BeginningOfCombat,
+        ir::StepName::End => StepName::End,
+    }
 }
 
 #[cfg(test)]

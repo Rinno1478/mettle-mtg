@@ -25,7 +25,7 @@ pub mod view;
 
 pub use card::{
     AbilityRef, AbilitySlot, ActivatedDef, CardDef, CardInput, CardPool, EngineAbility, FaceDef,
-    FaceInput, Layout, ManaAbilityDef, ManaBag, ManaType, Unsupported,
+    FaceInput, Layout, ManaAbilityDef, ManaBag, ManaType, TriggeredDef, Unsupported,
 };
 pub use cost::SymbolPay;
 pub use counters::CounterKind;

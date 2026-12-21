@@ -187,6 +187,10 @@ pub(crate) enum Qty {
     MostDiscarded,
     LifeOf(PlayerSel),
     HalfRoundedUp(Box<Qty>),
+    /// "That much": the life gained or lost that triggered the ability
+    /// (CR 603.2); only in a triggered ability (lowering refuses it
+    /// elsewhere, as the old `support.rs` does).
+    TriggeringAmount,
 }
 
 /// A player an effect refers to.
@@ -199,6 +203,9 @@ pub(crate) enum PlayerSel {
     /// The player chosen for target slot n.
     Target(u8),
     ControllerOf(ObjRef),
+    /// "That player": the player of the event that triggered the ability
+    /// (CR 603.2); only in a triggered ability.
+    Triggering,
 }
 
 /// One object an effect refers to.
@@ -208,6 +215,9 @@ pub(crate) enum ObjRef {
     This,
     /// The object chosen for target slot n.
     Target(u8),
+    /// "That card", "that spell": the object of the event that triggered
+    /// the ability (CR 603.2); only in a triggered ability.
+    Triggering,
 }
 
 /// The objects an effect acts on.
@@ -394,7 +404,9 @@ fn slot(n: u8) -> u32 {
 impl Qty {
     fn target_mask(&self) -> u32 {
         match self {
-            Qty::Fixed(_) | Qty::X | Qty::Count(_) | Qty::MostDiscarded => 0,
+            Qty::Fixed(_) | Qty::X | Qty::Count(_) | Qty::MostDiscarded | Qty::TriggeringAmount => {
+                0
+            }
             Qty::PowerOf(r) => r.target_mask(),
             Qty::LifeOf(p) => p.target_mask(),
             Qty::HalfRoundedUp(q) => q.target_mask(),
@@ -405,7 +417,7 @@ impl Qty {
 impl PlayerSel {
     fn target_mask(&self) -> u32 {
         match self {
-            PlayerSel::You | PlayerSel::Each => 0,
+            PlayerSel::You | PlayerSel::Each | PlayerSel::Triggering => 0,
             PlayerSel::Target(n) => slot(*n),
             PlayerSel::ControllerOf(r) => r.target_mask(),
         }
@@ -415,7 +427,7 @@ impl PlayerSel {
 impl ObjRef {
     fn target_mask(&self) -> u32 {
         match self {
-            ObjRef::This => 0,
+            ObjRef::This | ObjRef::Triggering => 0,
             ObjRef::Target(n) => slot(*n),
         }
     }

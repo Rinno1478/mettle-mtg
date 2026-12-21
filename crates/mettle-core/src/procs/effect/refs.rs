@@ -40,6 +40,8 @@ impl Game {
                 let n = self.quantity(ctx, q);
                 n / 2 + n % 2
             }
+            // Nothing triggers yet, so no context has a trigger event.
+            Qty::TriggeringAmount => 0,
         }
     }
 
@@ -64,6 +66,8 @@ impl Game {
                 .first()
                 .and_then(|id| self.known(ctx, *id))
                 .map(|k| k.controller),
+            // Nothing triggers yet, so no context has a trigger event.
+            PlayerSel::Triggering => None,
         };
         who.filter(|p| self.in_game(*p))
     }
@@ -80,6 +84,8 @@ impl Game {
                     _ => None,
                 })
                 .collect(),
+            // Nothing triggers yet, so no context has a trigger event.
+            ObjRef::Triggering => SmallVec::new(),
         }
     }
 
@@ -168,7 +174,10 @@ impl Game {
     /// subtypes match any one listed, and "not" fields none of theirs (the old
     /// `matches_filter`). The zone is checked only when the filter names one
     /// (R6). A name store needs the effect's context: without it, or with no
-    /// name in the store, nothing matches.
+    /// name in the store, nothing matches. "This" and "other" are about the
+    /// context's source (E4b decided 10): without a context there is no
+    /// source, so "this" matches nothing and "other" excludes nothing, as
+    /// the old `matches_filter` with no source.
     pub(crate) fn matches(
         &self,
         f: &Filter,
@@ -179,6 +188,10 @@ impl Game {
         let (Some(o), Some(c)) = (self.state().object(id), self.chars(id)) else {
             return false;
         };
+        let source = ctx.map(|ctx| ctx.source);
+        if (f.this && source != Some(id)) || (f.other && source == Some(id)) {
+            return false;
+        }
         // The characteristics and the controller (CR 109.5).
         if !c.fits(f, o.controller(), you) {
             return false;
@@ -528,6 +541,68 @@ mod tests {
         assert_eq!(g.player_ref(&c, &controller), Some(P2));
         // Nothing recorded, nothing known.
         assert_eq!(g.known(&ctx(&g, P1), wall), None);
+    }
+
+    /// The context of an ability of `source`, controlled by `you`.
+    fn ctx_of(source: ObjectId, you: PlayerId) -> EffectCtx {
+        let ability = AbilityRef {
+            card: WALL,
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        EffectCtx::new(source, you, ability)
+    }
+
+    #[test] // decided 10, the old `matches_filter`'s `this` argument
+    fn this_matches_only_the_source() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let mine = put(&mut g, WALL, P1, ZoneId::Battlefield);
+        let theirs = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        let this = Filter {
+            this: true,
+            ..creatures()
+        };
+        let c = ctx_of(mine, P1);
+        assert!(g.matches(&this, mine, P1, Some(&c)));
+        assert!(!g.matches(&this, theirs, P1, Some(&c)));
+        // The rest of the filter still counts.
+        let this_land = Filter {
+            this: true,
+            types: type_bit(CardType::Land),
+            ..Filter::default()
+        };
+        assert!(!g.matches(&this_land, mine, P1, Some(&c)));
+        // With no context there is no source: "this" names nothing.
+        assert!(!g.matches(&this, mine, P1, None));
+        assert_eq!(
+            g.set_now(&c, &ObjSet::All(this)),
+            [mine],
+            "the source alone"
+        );
+    }
+
+    #[test] // decided 10: "each other creature"
+    fn other_excludes_the_source_in_an_object_set() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let mine = put(&mut g, WALL, P1, ZoneId::Battlefield);
+        let theirs = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        let also_mine = put(&mut g, WALL, P1, ZoneId::Battlefield);
+        let other = Filter {
+            other: true,
+            ..creatures()
+        };
+        let c = ctx_of(mine, P1);
+        assert_eq!(
+            g.set_now(&c, &ObjSet::All(other.clone())),
+            [theirs, also_mine]
+        );
+        assert_eq!(
+            g.set_now(&c, &ObjSet::All(creatures())),
+            [mine, theirs, also_mine]
+        );
+        assert_eq!(g.quantity(&c, &Qty::Count(other.clone())), 2);
+        // With no context, "other" excludes nothing.
+        assert!(g.matches(&other, mine, P1, None));
     }
 
     #[test] // CR 105.2: a color filter takes any of its colors, as the old engine's

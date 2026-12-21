@@ -213,20 +213,18 @@ fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p 
         .get(ability.card)
         .faces()
         .get(usize::from(ability.face))?;
-    // A spell's effect, an activated ability's (J11) or a mana ability's
-    // (J12): the slots of a face's abilities are all different.
-    let root = match face.spell.as_ref().filter(|s| s.slot == ability.slot) {
-        Some(spell) => &spell.effect,
-        None => match face.activated.iter().find(|a| a.slot == ability.slot) {
-            Some(a) => &a.effect,
-            None => {
-                &face
-                    .mana_abilities
-                    .iter()
-                    .find(|m| m.slot == ability.slot)?
-                    .effect
-            }
-        },
+    // A spell's effect, an activated ability's (J11), a mana ability's (J12)
+    // or a triggered ability's (E4b decided 4): the slots of a face's
+    // abilities are all different.
+    let slot = ability.slot;
+    let root = if let Some(spell) = face.spell.as_ref().filter(|s| s.slot == slot) {
+        &spell.effect
+    } else if let Some(a) = face.activated.iter().find(|a| a.slot == slot) {
+        &a.effect
+    } else if let Some(m) = face.mana_abilities.iter().find(|m| m.slot == slot) {
+        &m.effect
+    } else {
+        &face.triggered.iter().find(|t| t.slot == slot)?.effect
     };
     path.iter().try_fold(root, |e, &i| e.child(i))
 }
@@ -883,6 +881,32 @@ mod tests {
         // With nothing left, no effect task goes back.
         g.skip_effect_step(task(vec![ask(OptionalKind::IfDoes)]));
         assert_eq!(top_frames(&mut g), None);
+    }
+
+    #[test] // decided 3, decided 4: a triggered ability's effect is found by its slot
+    fn node_finds_a_triggered_abilitys_effect() {
+        use crate::card::effect::{Eff, PlayerSel, Qty};
+        use crate::testing::{def_e4b, e4b};
+        let pool = e4b();
+        let watcher = AbilityRef {
+            card: def_e4b("Test Watcher"),
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        let draw = Eff::Draw {
+            who: PlayerSel::You,
+            amount: Qty::Fixed(1),
+        };
+        assert_eq!(
+            super::node(&pool, watcher, &[]),
+            Some(&Eff::May(Box::new(draw.clone())))
+        );
+        assert_eq!(super::node(&pool, watcher, &[0]), Some(&draw));
+        let none = AbilityRef {
+            slot: AbilitySlot::Printed(1),
+            ..watcher
+        };
+        assert_eq!(super::node(&pool, none, &[]), None);
     }
 
     #[test] // G6, CR 120.3a, Q55

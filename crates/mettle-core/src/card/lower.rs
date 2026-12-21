@@ -1,8 +1,8 @@
 //! Compiles a [`CardInput`] into a [`CardDef`]: the card's types, cost,
-//! keywords and abilities (decided 3). A spell ability's effect lowers in
+//! keywords and abilities (decided 3). An ability's effect lowers in
 //! `lower_effect`. What can't run yet is refused, naming the plan that
 //! brings it: plan E4 (plan E3b, which brought costs and activation, is
-//! done).
+//! done; the refusals keep naming plan E4 until its last part, E4e).
 
 use std::fmt;
 
@@ -12,7 +12,7 @@ use smallvec::smallvec;
 
 use super::effect::Eff;
 use super::lower_effect::{
-    activated_def, lower_cost, mana_ability_def, protection_filter, spell_def,
+    activated_def, lower_cost, mana_ability_def, protection_filter, spell_def, triggered_def,
 };
 use super::{
     AbilitySlot, CardDef, CardInput, EngineAbility, FaceDef, Keywords, Layout, ManaAbilityDef,
@@ -114,6 +114,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     }
     let mut mana_abilities = Vec::new();
     let mut activated = Vec::new();
+    let mut triggered = Vec::new();
     let mut spell = None;
     for (i, ability) in face.abilities.iter().enumerate() {
         let refuse =
@@ -146,7 +147,11 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
                 }
                 spell = Some(spell_def(i, s, names).map_err(unsupported)?);
             }
-            Ability::Triggered(_) => return refuse("triggered ability", Plan::E4),
+            // CR 603.1 (E4b decided 4): numbered by its place, as the old
+            // engine numbers it (L1).
+            Ability::Triggered(t) => {
+                triggered.push(triggered_def(i, t, names).map_err(unsupported)?);
+            }
             Ability::Static(_) => return refuse("static ability", Plan::E4),
             Ability::Replacement(_) => return refuse("replacement effect", Plan::E4),
             Ability::Escape(e) => {
@@ -202,7 +207,8 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
         .iter()
         .map(|s| &s.effect)
         .chain(activated.iter().map(|a| &a.effect))
-        .chain(mana_abilities.iter().map(|m| &m.effect));
+        .chain(mana_abilities.iter().map(|m| &m.effect))
+        .chain(triggered.iter().map(|t| &t.effect));
     for effect in effects {
         effect.tokens_created(&mut creates);
     }
@@ -228,6 +234,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             protection,
             spell,
             activated,
+            triggered,
         }],
     })
 }
@@ -354,18 +361,19 @@ mod tests {
     use smallvec::SmallVec;
 
     use crate::card::effect::{Cond, Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
-    use crate::card::filter::{Filter, TargetKind};
+    use crate::card::filter::{Filter, Rel, TargetKind, TargetSpec};
     use crate::card::lower_effect::lower_cost;
     use crate::card::{
-        AbilitySlot, CardInput, CardPool, Keywords, Names, SpellDef, supertype_bit, type_bit,
+        AbilitySlot, CardInput, CardPool, Keywords, Names, SpellDef, StepName, TriggerWhen,
+        TriggeredDef, supertype_bit, type_bit,
     };
     use crate::cost::{CostPart as Part, CostShape, ManaShape, ManaSym, requirement};
     use crate::ids::DefId;
     use crate::procs::escapes::{DOOMSDAY, TAINTED_PACT};
     use crate::testing::{
         BLAST, BOLT, INSIGHT, MOUNTAIN, MURDER, RENEWAL, STUDY, WALL, card, damage_any, def, def_a,
-        def_b, e3, e3b, e4a, extra, extra_def, gain_life, keyword, land, spells, synthetic,
-        synthetic_cards, synthetic_input, tap_for,
+        def_b, def_e4b, e3, e3b, e4a, e4b, extra, extra_def, gain_life, keyword, land, spells,
+        synthetic, synthetic_cards, synthetic_input, tap_for,
     };
 
     fn spell_of(name: &str) -> SpellDef {
@@ -582,9 +590,10 @@ mod tests {
             growth.ends_with("(plan E4)") && growth.contains("pump"),
             "{growth}"
         );
+        // Its triggered ability lowers; what it does is plan E4's.
         assert_eq!(
-            reason("Test Watcher"),
-            "ability 0: triggered ability (plan E4)"
+            reason("Test Echo Mage"),
+            "ability 1: effect copy spell (plan E4)"
         );
         assert_eq!(reason("Test Decay"), "ability 0: static ability (plan E4)");
     }
@@ -1404,5 +1413,460 @@ mod tests {
                 format!("ability 0: keyword {word} (plan E4)")
             );
         }
+    }
+
+    /// The one triggered ability of the E4b pool's card `name`.
+    fn trigger_of(name: &str) -> TriggeredDef {
+        let triggered = e4b().get(def_e4b(name)).front().triggered.clone();
+        let [t] = triggered
+            .try_into()
+            .unwrap_or_else(|t: Vec<_>| panic!("{name} has {} triggered abilities", t.len()));
+        t
+    }
+
+    fn this() -> Filter {
+        Filter {
+            this: true,
+            ..Filter::default()
+        }
+    }
+
+    fn opponent() -> TargetSpec {
+        TargetSpec {
+            kind: TargetKind::Player(Rel::Opponent),
+            up_to: None,
+        }
+    }
+
+    #[test] // decided 4, L1, CR 603.1, CR 603.4
+    fn triggered_abilities_lower_with_their_slots() {
+        let herald = trigger_of("Test Herald");
+        assert_eq!(herald.slot, AbilitySlot::Printed(0));
+        assert_eq!(herald.when, TriggerWhen::Enters(this()));
+        assert_eq!(herald.targets, [opponent()]);
+        assert_eq!(
+            herald.effect,
+            Eff::LoseLife {
+                who: PlayerSel::Target(0),
+                amount: Qty::Fixed(2)
+            }
+        );
+        assert!(herald.cond.is_none() && !herald.resolves_anyway);
+        // Only as a triggered ability.
+        let face = e4b().get(def_e4b("Test Herald")).front().clone();
+        assert!(face.activated.is_empty() && face.mana_abilities.is_empty());
+        assert_eq!(face.spell, None);
+        let mourner = trigger_of("Test Mourner");
+        assert_eq!(
+            mourner.when,
+            TriggerWhen::Dies(Filter {
+                other: true,
+                ..creature_filter()
+            })
+        );
+        let tactician = trigger_of("Test Tactician");
+        assert_eq!(
+            tactician.when,
+            TriggerWhen::BeginningOf {
+                step: StepName::Upkeep,
+                whose: Rel::You
+            }
+        );
+        let mine = Filter {
+            controller: Some(Rel::You),
+            ..creature_filter()
+        };
+        assert_eq!(
+            tactician.cond,
+            Some(Cond::AtLeast(Qty::Count(mine), Qty::Fixed(2)))
+        );
+        assert_eq!(
+            trigger_of("Test Archer Lord").when,
+            TriggerWhen::Draws {
+                by: Rel::Opponent,
+                except_first_in_draw_step: true
+            }
+        );
+        let bond = trigger_of("Test Bond");
+        assert_eq!(bond.when, TriggerWhen::GainsLife(Rel::You));
+        assert_eq!(bond.targets, [opponent()]);
+        assert_eq!(
+            bond.effect,
+            Eff::LoseLife {
+                who: PlayerSel::Target(0),
+                amount: Qty::TriggeringAmount
+            }
+        );
+        // The others of the pool.
+        let watcher = trigger_of("Test Watcher");
+        assert_eq!(
+            watcher.when,
+            TriggerWhen::Cast {
+                by: Rel::Opponent,
+                spell: Filter::default()
+            }
+        );
+        assert!(matches!(watcher.effect, Eff::May(_)));
+        assert_eq!(
+            trigger_of("Test Leech").effect,
+            Eff::LoseLife {
+                who: PlayerSel::Triggering,
+                amount: Qty::Fixed(1)
+            }
+        );
+        let breaker = trigger_of("Test Breaker");
+        assert_eq!(breaker.when, TriggerWhen::Enters(this()));
+        assert_eq!(
+            breaker.targets[0].kind,
+            TargetKind::Object(Filter {
+                types: type_bit(CardType::Artifact),
+                ..Filter::default()
+            })
+        );
+        assert_eq!(trigger_of("Test Martyr").when, TriggerWhen::Dies(this()));
+        assert!(matches!(
+            trigger_of("Test Mirror").effect,
+            Eff::ForEachPlayer {
+                players: Rel::Opponent,
+                ..
+            }
+        ));
+        let blood = trigger_of("Test Blood");
+        assert_eq!(blood.when, TriggerWhen::LosesLife(Rel::Opponent));
+        assert_eq!(
+            blood.effect,
+            Eff::GainLife {
+                who: PlayerSel::You,
+                amount: Qty::TriggeringAmount
+            }
+        );
+    }
+
+    /// A made-up enchantment with one triggered ability.
+    fn trigger_card(t: ir::TriggeredAbility) -> CardInput {
+        card(
+            "Test Trigger",
+            "{1}",
+            "Enchantment",
+            None,
+            vec![Ability::Triggered(t)],
+        )
+    }
+
+    /// "[trigger], [effect]" with no condition and no target.
+    fn triggered(trigger: ir::Trigger, effect: ir::Effect) -> ir::TriggeredAbility {
+        ir::TriggeredAbility {
+            trigger,
+            condition: None,
+            targets: Vec::new(),
+            effect,
+            resolves_anyway: false,
+        }
+    }
+
+    fn draw_one() -> ir::Effect {
+        ir::Effect::Draw {
+            who: ir::PlayerRef::You,
+            amount: ir::Quantity::Fixed(1),
+        }
+    }
+
+    fn ir_this() -> ir::ObjectFilter {
+        ir::ObjectFilter {
+            this: true,
+            ..ir::ObjectFilter::default()
+        }
+    }
+
+    #[test] // decided 4, CR 702.40a, CR 107.3m
+    fn unsupported_trigger_kinds_name_the_plan() {
+        let any = ir::PlayerRel::Any;
+        let cast = |spell, first_each_turn, second_each_turn| ir::Trigger::Cast {
+            by: any,
+            spell,
+            first_each_turn,
+            second_each_turn,
+        };
+        let creature = ir::ObjectFilter {
+            types: vec!["creature".into()],
+            ..ir::ObjectFilter::default()
+        };
+        for (trigger, what) in [
+            (
+                ir::Trigger::LeavesBattlefield(ir_this()),
+                "trigger leaves the battlefield",
+            ),
+            (ir::Trigger::Discards { by: any }, "trigger discards"),
+            (ir::Trigger::Attacks(ir_this()), "trigger attacks"),
+            (
+                ir::Trigger::BecomesTapped(ir_this()),
+                "trigger becomes tapped",
+            ),
+            (ir::Trigger::Searches { by: any }, "trigger searches"),
+            (
+                ir::Trigger::DealsCombatDamageToPlayer(ir_this()),
+                "trigger deals combat damage to a player",
+            ),
+            (
+                ir::Trigger::Activates { by: any },
+                "trigger activates an ability",
+            ),
+            (
+                ir::Trigger::AnyOf(vec![ir::Trigger::Enters(ir_this())]),
+                "trigger on any of several events",
+            ),
+            // CR 702.40a: storm's "when you cast this spell".
+            (
+                cast(ir_this(), false, false),
+                "trigger on casting this spell",
+            ),
+            (
+                cast(creature.clone(), true, false),
+                "trigger on the first spell each turn",
+            ),
+            (
+                cast(creature, false, true),
+                "trigger on the second spell each turn",
+            ),
+            (
+                ir::Trigger::Draws {
+                    by: any,
+                    except_first_in_draw_step: false,
+                    second_each_turn: true,
+                },
+                "trigger on the second card drawn each turn",
+            ),
+        ] {
+            assert_eq!(
+                reason(trigger_card(triggered(trigger, draw_one()))),
+                format!("ability 0: {what} (plan E4)")
+            );
+        }
+        let enters = || ir::Trigger::Enters(ir_this());
+        // Modes (L14 (10)).
+        let modal = ir::Effect::Modal {
+            min: 1,
+            max: 1,
+            modes: vec![draw_one(), draw_one()],
+        };
+        assert_eq!(
+            reason(trigger_card(triggered(enters(), modal))),
+            "ability 0: a modal triggered ability (plan E4)"
+        );
+        // CR 107.3m: X in a triggered ability (L14 (8)).
+        let x = || ir::Quantity::Expr(ir::QuantityExpr::X);
+        let draw_x = ir::Effect::Draw {
+            who: ir::PlayerRef::You,
+            amount: x(),
+        };
+        let add_x = ir::Effect::AddMana {
+            mana: ir::ManaSpec::Colorless(x()),
+            spend_only_on: None,
+            uncounterable: false,
+            to: None,
+        };
+        for effect in [draw_x, add_x] {
+            assert_eq!(
+                reason(trigger_card(triggered(enters(), effect))),
+                "ability 0: X in a triggered ability (plan E4)"
+            );
+        }
+        // Decided 2: Test Sentinel waits for its source's last known
+        // information and for counting each turn's first spell.
+        assert_eq!(
+            reason(synthetic("Test Sentinel")),
+            "ability 0: trigger on the first spell each turn (plan E4)"
+        );
+    }
+
+    #[test] // decided 10, L14 (19): the old engine passes no source for a target
+    fn this_and_other_are_refused_in_target_filters() {
+        let other = ir::ObjectFilter {
+            other: true,
+            ..ir::ObjectFilter::default()
+        };
+        let mut aimed = triggered(
+            ir::Trigger::Enters(ir_this()),
+            ir::Effect::Destroy(ir::ObjectSet::One(ir::ObjectRef::Target(0))),
+        );
+        aimed.targets = vec![ir::TargetSpec {
+            what: ir::TargetKind::Object(other.clone()),
+            up_to: None,
+        }];
+        assert_eq!(
+            reason(trigger_card(aimed)),
+            "ability 0: filter other in a target (plan E4)"
+        );
+        let at_this = spell_with(|s| {
+            s.targets = vec![ir::TargetSpec {
+                what: ir::TargetKind::Spell(ir_this()),
+                up_to: None,
+            }];
+        });
+        assert_eq!(
+            reason(at_this),
+            "ability 0: filter this in a target (plan E4)"
+        );
+        // Nor anywhere else but a trigger's filters and object sets.
+        let counted = spell_with(|s| {
+            s.effect = ir::Effect::Draw {
+                who: ir::PlayerRef::You,
+                amount: ir::Quantity::Expr(ir::QuantityExpr::Count(other.clone())),
+            };
+        });
+        assert_eq!(reason(counted), "ability 0: filter other (plan E4)");
+    }
+
+    #[test] // decided 1, decided 10: "each other creature" is an object set
+    fn this_and_other_lower_in_object_sets() {
+        let other_creatures = ir::ObjectFilter {
+            other: true,
+            types: vec!["creature".into()],
+            ..ir::ObjectFilter::default()
+        };
+        let wrath = spell_with(|s| {
+            s.effect = ir::Effect::Destroy(ir::ObjectSet::All(other_creatures));
+        });
+        let pool = CardPool::from_inputs(&[wrath]).unwrap_or_else(|e| panic!("{e}"));
+        let effect = pool.get(DefId(0)).front().spell.clone().map(|s| s.effect);
+        assert_eq!(
+            effect,
+            Some(Eff::Destroy(ObjSet::All(Filter {
+                other: true,
+                ..creature_filter()
+            })))
+        );
+    }
+
+    #[test] // decided 6, L3: a departed object is judged on what `def_matches` reads
+    fn dies_filters_take_only_what_the_old_engine_checks() {
+        let dies = |f: ir::ObjectFilter| trigger_card(triggered(ir::Trigger::Dies(f), draw_one()));
+        let creature = || ir::ObjectFilter {
+            types: vec!["creature".into()],
+            ..ir::ObjectFilter::default()
+        };
+        assert_eq!(
+            reason(dies(ir::ObjectFilter {
+                max_mana_value: Some(2),
+                ..creature()
+            })),
+            "ability 0: filter max_mana_value in a dies trigger (plan E4)"
+        );
+        assert_eq!(
+            reason(dies(ir::ObjectFilter {
+                owner: ir::PlayerRel::You,
+                ..creature()
+            })),
+            "ability 0: filter owner in a dies trigger (plan E4)"
+        );
+        // Types, subtypes, supertypes, color, controller and "other" lower.
+        let read = ir::ObjectFilter {
+            other: true,
+            subtypes: vec!["Zombie".into()],
+            supertypes: vec!["legendary".into()],
+            color: Some("B".into()),
+            controller: ir::PlayerRel::You,
+            ..creature()
+        };
+        let pool = CardPool::from_inputs(&[dies(read)]).unwrap_or_else(|e| panic!("{e}"));
+        let [t] = pool.get(DefId(0)).front().triggered.as_slice() else {
+            panic!("one triggered ability");
+        };
+        let TriggerWhen::Dies(f) = &t.when else {
+            panic!("{:?}", t.when);
+        };
+        assert!(f.other && f.subtypes.len() == 1 && f.controller == Some(Rel::You));
+    }
+
+    #[test] // the old `support.rs` refuses them outside a triggered ability
+    fn triggering_references_outside_a_trigger_are_invalid() {
+        let outside = "ability 0: a reference to a trigger event outside a triggered ability";
+        let amount = spell_with(|s| {
+            s.effect = ir::Effect::GainLife {
+                who: ir::PlayerRef::You,
+                amount: ir::Quantity::Expr(ir::QuantityExpr::TriggeringAmount),
+            };
+        });
+        assert_eq!(reason(amount), outside);
+        let player = spell_with(|s| {
+            s.effect = ir::Effect::Draw {
+                who: ir::PlayerRef::Triggering,
+                amount: ir::Quantity::Fixed(1),
+            };
+        });
+        assert_eq!(reason(player), outside);
+        let mut totem = synthetic("Test Totem");
+        let Some(Ability::Activated(a)) = totem.faces[0].abilities.get_mut(0) else {
+            panic!("Test Totem's first ability is activated");
+        };
+        a.effect = ir::Effect::Destroy(ir::ObjectSet::One(ir::ObjectRef::Triggering));
+        assert_eq!(reason(totem), outside);
+        let mana = spell_with(|s| {
+            s.effect = ir::Effect::AddMana {
+                mana: ir::ManaSpec::TypeProducedByTrigger,
+                spend_only_on: None,
+                uncounterable: false,
+                to: None,
+            };
+        });
+        assert_eq!(reason(mana), outside);
+    }
+
+    #[test] // Q55 (CF3): a target mask has 32 bits
+    fn a_target_slot_beyond_31_is_invalid() {
+        let slots = |n: usize| {
+            vec![
+                ir::TargetSpec {
+                    what: ir::TargetKind::Any,
+                    up_to: None,
+                };
+                n
+            ]
+        };
+        let deal = |slot: u8| ir::Effect::DealDamage {
+            to: ir::Recipient::Target(slot),
+            amount: ir::Quantity::Fixed(1),
+        };
+        let many = spell_with(|s| {
+            s.targets = slots(33);
+            s.effect = deal(0);
+        });
+        assert_eq!(reason(many), "ability 0: more than 32 target slots");
+        let mut many = triggered(ir::Trigger::Enters(ir_this()), deal(0));
+        many.targets = slots(33);
+        assert_eq!(
+            reason(trigger_card(many)),
+            "ability 0: more than 32 target slots"
+        );
+        let beyond = "ability 0: refers to target slot 32 (slots run from 0 to 31)";
+        let far = spell_with(|s| {
+            s.targets = slots(32);
+            s.effect = deal(32);
+        });
+        assert_eq!(reason(far), beyond);
+        let far_player = spell_with(|s| {
+            s.targets = slots(32);
+            s.effect = ir::Effect::Draw {
+                who: ir::PlayerRef::Target(32),
+                amount: ir::Quantity::Fixed(1),
+            };
+        });
+        assert_eq!(reason(far_player), beyond);
+        // Slot 31 is the last one.
+        let last = spell_with(|s| {
+            s.targets = slots(32);
+            s.effect = deal(31);
+        });
+        assert!(CardPool::from_inputs(&[last]).is_ok());
+    }
+
+    #[test] // L1
+    fn ability_slot_numbers_follow_the_old_engine() {
+        assert_eq!(AbilitySlot::Printed(0).number(), 1);
+        assert_eq!(AbilitySlot::Keyword(1).number(), 2);
+        let land = AbilitySlot::Engine(crate::card::EngineAbility::BasicLandMana(
+            crate::card::ManaType::Green,
+        ));
+        assert_eq!(land.number(), 0);
     }
 }

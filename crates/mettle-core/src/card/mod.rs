@@ -52,7 +52,7 @@ pub(crate) fn expand_bags(alternatives: &[Vec<u8>]) -> SmallVec<[ManaBag; 1]> {
     out.dedup();
     out.into_iter().collect()
 }
-use filter::{Filter, TargetSpec};
+use filter::{Filter, Rel, TargetSpec};
 
 pub use input::{CardInput, FaceInput, Layout, Unsupported};
 pub(crate) use lower::lower;
@@ -120,11 +120,25 @@ pub enum EngineAbility {
 /// Where an ability comes from on its face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum AbilitySlot {
-    /// The i-th printed ability.
+    /// The i-th printed ability (keywords count).
     Printed(u16),
-    /// The i-th keyword ability.
+    /// A triggered ability a keyword makes (ward, cumulative upkeep): the
+    /// old engine's index, the number of printed abilities plus the order
+    /// it was made in (L1).
     Keyword(u16),
     Engine(EngineAbility),
+}
+
+impl AbilitySlot {
+    /// The ability's number as labels and summaries show it ("ability n"):
+    /// the old engine's index plus one (L1). An ability the engine adds
+    /// itself has no number, 0.
+    pub fn number(self) -> u16 {
+        match self {
+            AbilitySlot::Printed(i) | AbilitySlot::Keyword(i) => i.saturating_add(1),
+            AbilitySlot::Engine(_) => 0,
+        }
+    }
 }
 
 /// A reference to one ability of one face of one definition.
@@ -179,6 +193,9 @@ pub struct FaceDef {
     /// The activated abilities that use the stack (CR 602), in printed order;
     /// the mana abilities are in `mana_abilities` (CR 605.1a).
     pub(crate) activated: Vec<ActivatedDef>,
+    /// The triggered abilities (CR 603), printed ones in printed order, then
+    /// the ones keywords make (L1).
+    pub(crate) triggered: Vec<TriggeredDef>,
 }
 
 impl FaceDef {
@@ -313,6 +330,120 @@ pub(crate) struct AltCostDef {
     pub(crate) condition: Option<Cond>,
 }
 
+/// A triggered ability (CR 603.1), compiled: what it triggers on, its
+/// intervening "if" (CR 603.4), its targets and its effect (decided 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggeredDef {
+    /// `Printed(i)` for the face's i-th ability, `Keyword(n)` for one a
+    /// keyword makes (L1).
+    pub(crate) slot: AbilitySlot,
+    pub(crate) when: TriggerWhen,
+    /// CR 603.4: checked as it triggers and again as it resolves.
+    pub(crate) cond: Option<Cond>,
+    /// The target slots, in order (CR 603.3d, CR 601.2c).
+    pub(crate) targets: Vec<TargetSpec>,
+    pub(crate) effect: Eff,
+    /// "It still resolves if its target becomes illegal" (an exception to
+    /// CR 608.2b).
+    pub(crate) resolves_anyway: bool,
+}
+
+/// What a triggered ability triggers on (CR 603.2): the kinds the E4b cards
+/// use, read as the old engine reads them (decided 4, L2). A player relation
+/// is to the ability's controller.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum TriggerWhen {
+    /// An object matching the filter enters the battlefield (CR 603.6a).
+    Enters(Filter),
+    /// An object matching the filter dies (CR 700.4); it looks back in time
+    /// (CR 603.10a), so the filter holds only what a departed object still
+    /// has (decided 6).
+    Dies(Filter),
+    /// A player casts a spell matching `spell` (CR 601.2i).
+    Cast { by: Rel, spell: Filter },
+    /// A player draws a card (CR 121.1), maybe not the first one of their
+    /// draw step (CR 504.1).
+    Draws {
+        by: Rel,
+        except_first_in_draw_step: bool,
+    },
+    /// A player gains life (CR 119.9).
+    GainsLife(Rel),
+    /// A player loses life (CR 119.3).
+    LosesLife(Rel),
+    /// A player taps an object matching `what` for mana (CR 605.1b).
+    TapsForMana { by: Rel, what: Filter },
+    /// A step of a player's turn begins (CR 603.2b).
+    BeginningOf { step: StepName, whose: Rel },
+    /// An object matching `what` becomes the target of a spell or ability a
+    /// player controls (CR 702.21a).
+    BecomesTarget { by: Rel, what: Filter },
+}
+
+impl TriggerWhen {
+    /// The kind's bit (decided 5).
+    pub(crate) fn kind(&self) -> TriggerKinds {
+        match self {
+            TriggerWhen::Enters(_) => TriggerKinds::ENTERS,
+            TriggerWhen::Dies(_) => TriggerKinds::DIES,
+            TriggerWhen::Cast { .. } => TriggerKinds::CAST,
+            TriggerWhen::Draws { .. } => TriggerKinds::DRAWS,
+            TriggerWhen::GainsLife(_) => TriggerKinds::GAINS_LIFE,
+            TriggerWhen::LosesLife(_) => TriggerKinds::LOSES_LIFE,
+            TriggerWhen::TapsForMana { .. } => TriggerKinds::TAPS_FOR_MANA,
+            TriggerWhen::BeginningOf { .. } => TriggerKinds::BEGINNING_OF,
+            TriggerWhen::BecomesTarget { .. } => TriggerKinds::BECOMES_TARGET,
+        }
+    }
+}
+
+/// The step a "beginning of" trigger names (CR 603.2b). `Main` is either
+/// main phase, as in the old engine's `step_is`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum StepName {
+    Upkeep,
+    Draw,
+    PrecombatMain,
+    PostcombatMain,
+    Main,
+    BeginningOfCombat,
+    End,
+}
+
+/// One bit per [`TriggerWhen`] kind: the kinds of trigger a definition, or
+/// a game's cards, have (decided 5). An event of a kind no card of the game
+/// has triggers nothing, so detection skips it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct TriggerKinds(u16);
+
+impl TriggerKinds {
+    pub(crate) const ENTERS: TriggerKinds = TriggerKinds(1);
+    pub(crate) const DIES: TriggerKinds = TriggerKinds(1 << 1);
+    pub(crate) const CAST: TriggerKinds = TriggerKinds(1 << 2);
+    pub(crate) const DRAWS: TriggerKinds = TriggerKinds(1 << 3);
+    pub(crate) const GAINS_LIFE: TriggerKinds = TriggerKinds(1 << 4);
+    pub(crate) const LOSES_LIFE: TriggerKinds = TriggerKinds(1 << 5);
+    pub(crate) const TAPS_FOR_MANA: TriggerKinds = TriggerKinds(1 << 6);
+    pub(crate) const BEGINNING_OF: TriggerKinds = TriggerKinds(1 << 7);
+    pub(crate) const BECOMES_TARGET: TriggerKinds = TriggerKinds(1 << 8);
+
+    /// Whether every kind of `k` is here.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by plan E4b's detection of triggers (Task 3); tests use it now"
+        )
+    )]
+    pub(crate) fn has(self, k: TriggerKinds) -> bool {
+        self.0 & k.0 == k.0
+    }
+
+    pub(crate) fn with(self, k: TriggerKinds) -> TriggerKinds {
+        TriggerKinds(self.0 | k.0)
+    }
+}
+
 /// A compiled card: its layout and faces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardDef {
@@ -347,10 +478,20 @@ impl CardDef {
     pub fn creates(&self) -> &[DefId] {
         &self.creates
     }
+
+    /// The kinds of trigger its faces have, the ones keywords make included
+    /// (decided 5).
+    pub(crate) fn trigger_kinds(&self) -> TriggerKinds {
+        self.faces
+            .iter()
+            .flat_map(|f| &f.triggered)
+            .fold(TriggerKinds::default(), |k, t| k.with(t.when.kind()))
+    }
 }
 
 /// The definitions in play in one game: the decks' cards (sorted, no
-/// duplicates), each seat's deck size, and the order of their names.
+/// duplicates), each seat's deck size, the order of their names and the
+/// kinds of trigger they have.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GameCards {
     defs: BTreeSet<DefId>,
@@ -359,6 +500,15 @@ pub(crate) struct GameCards {
     /// order of the names as strings; sorted by `NameId` (design 5.3: no
     /// string is compared while the game runs).
     name_ranks: Vec<(NameId, u32)>,
+    /// The kinds of trigger of `defs` together (decided 5).
+    trigger_kinds: TriggerKinds,
+}
+
+/// The kinds of trigger of `defs` together (decided 5).
+fn kinds_of(pool: &CardPool, defs: &BTreeSet<DefId>) -> TriggerKinds {
+    defs.iter()
+        .filter_map(|d| pool.find(*d))
+        .fold(TriggerKinds::default(), |k, d| k.with(d.trigger_kinds()))
 }
 
 /// The names of the faces of `defs` with their places in string order,
@@ -396,6 +546,7 @@ impl GameCards {
         defs.extend(made);
         GameCards {
             name_ranks: rank_names(pool, &defs),
+            trigger_kinds: kinds_of(pool, &defs),
             defs,
             deck_sizes: decks.iter().map(Vec::len).collect(),
         }
@@ -403,6 +554,19 @@ impl GameCards {
 
     pub(crate) fn contains(&self, def: DefId) -> bool {
         self.defs.contains(&def)
+    }
+
+    /// The kinds of trigger the game's cards have, tokens included (decided
+    /// 5): an event of another kind triggers nothing.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by plan E4b's detection of triggers (Task 3); tests use it now"
+        )
+    )]
+    pub(crate) fn trigger_kinds(&self) -> TriggerKinds {
+        self.trigger_kinds
     }
 
     /// The place of `name` among the names of the game's definitions in
@@ -428,6 +592,7 @@ impl GameCards {
     pub(crate) fn add_creates(&mut self, pool: &CardPool, tokens: &[DefId]) {
         self.defs.extend(tokens.iter().copied());
         self.name_ranks = rank_names(pool, &self.defs);
+        self.trigger_kinds = kinds_of(pool, &self.defs);
     }
 
     /// Test only: one more `def` in `seat`'s deck, for an object a test
@@ -439,15 +604,40 @@ impl GameCards {
             *n += 1;
         }
         self.name_ranks = rank_names(pool, &self.defs);
+        self.trigger_kinds = kinds_of(pool, &self.defs);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::FaceDef;
+    use super::{FaceDef, TriggerKinds};
     use crate::game::Game;
     use crate::ids::{DefId, NameId, PlayerId};
-    use crate::testing::{e4a, setup};
+    use crate::testing::{PLAINS, def_a, def_e4b, e4a, e4b, setup};
+
+    #[test] // decided 5
+    fn game_cards_know_their_trigger_kinds() {
+        let pool = e4b();
+        let (herald, bond) = (def_e4b("Test Herald"), def_e4b("Test Bond"));
+        assert_eq!(pool.get(herald).trigger_kinds(), TriggerKinds::ENTERS);
+        assert_eq!(pool.get(bond).trigger_kinds(), TriggerKinds::GAINS_LIFE);
+        assert_eq!(
+            pool.get(def_e4b("Test Bear")).trigger_kinds(),
+            TriggerKinds::default()
+        );
+        let deck = vec![herald, bond, PLAINS, PLAINS];
+        let g = Game::setup(e4b(), &setup(vec![deck.clone(), deck], Some(PlayerId(0))))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let kinds = g.runtime().cards().trigger_kinds();
+        assert_eq!(kinds, TriggerKinds::ENTERS.with(TriggerKinds::GAINS_LIFE));
+        assert!(kinds.has(TriggerKinds::ENTERS) && !kinds.has(TriggerKinds::DIES));
+        // No E4a card has a triggered ability, its tokens included.
+        let all: Vec<DefId> = e4a().nameable().collect();
+        assert!(all.contains(&def_a("Test Treasure Maker")));
+        let g = Game::setup(e4a(), &setup(vec![all; 2], Some(PlayerId(0))))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(g.runtime().cards().trigger_kinds(), TriggerKinds::default());
+    }
 
     #[test] // design 5.3
     fn name_rank_orders_like_the_names() {

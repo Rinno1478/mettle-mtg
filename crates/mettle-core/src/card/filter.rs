@@ -1,6 +1,6 @@
 //! The one filter form (decided 19, design §5.3): what an object must be to
-//! be targeted, counted, searched for or acted on, with every string
-//! compiled away at lowering. `Game::matches` is its one judge.
+//! be targeted, counted, searched for, acted on or seen by a trigger, with
+//! every string compiled away at lowering. `Game::matches` is its one judge.
 
 use mettle_types::Colors;
 use smallvec::SmallVec;
@@ -50,6 +50,13 @@ pub(crate) struct Filter {
     pub(crate) zone: Option<FilterZone>,
     /// Named the card name kept in this name store of the ability.
     pub(crate) named: Option<u8>,
+    /// Only the source of the spell or ability ("this", "~"): judged against
+    /// the context's source (decided 10); with no context, nothing matches.
+    /// Lowering keeps it to triggers and object sets.
+    pub(crate) this: bool,
+    /// Any object but the source ("other", "another"); with no context, it
+    /// excludes nothing (the old `matches_filter`).
+    pub(crate) other: bool,
 }
 
 /// The zones a filter can look in.

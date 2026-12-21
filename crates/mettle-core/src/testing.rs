@@ -1,6 +1,7 @@
 //! Test fixtures: the six synthetic lands and the E2 spells (the old engine's
 //! `test_set`), the E3a pool (`e3`, decided 2), the E3b pool (`e3b`, 59
-//! cards) and the same with test-only cards after it (`extra`), ways to reach a game position (`main_phase`,
+//! cards) and the same with test-only cards after it (`extra`), the E4a and
+//! E4b pools (`e4a`, `e4b`), ways to reach a game position (`main_phase`,
 //! `put`, `stack_library`), and ways to play by option label (`choose`,
 //! `cast`, `pass_until_resolved`, `pass_until`, `zone_names`).
 
@@ -751,6 +752,48 @@ pub(crate) fn def_a(name: &str) -> DefId {
     e4a()
         .by_name(name)
         .unwrap_or_else(|| panic!("no {name:?} in the E4a pool"))
+}
+
+/// Decided 2, R1: the synthetic IR cards of the E4b pool that lower so far
+/// (DefId 89 on), in the order of `tests/fixtures/synthetic-ir-cards.yaml`.
+/// Tasks 5 to 7 insert Pact, Drain, Bonder, Hoarder, Muster and Warden at
+/// their places, and Task 5 adds Parity Bloom after them. The token
+/// definitions follow the inputs (decided 7).
+const E4B_SYNTHETIC: [&str; 11] = [
+    "Test Watcher",
+    "Test Leech",
+    "Test Herald",
+    "Test Breaker",
+    "Test Martyr",
+    "Test Mourner",
+    "Test Tactician",
+    "Test Archer Lord",
+    "Test Mirror",
+    "Test Bond",
+    "Test Blood",
+];
+
+/// The inputs of the E4b pool (decided 2): the E4a pool, then the E4b cards.
+fn e4b_inputs() -> Vec<CardInput> {
+    let mut inputs = e4a_inputs();
+    inputs.extend(E4B_SYNTHETIC.iter().map(|name| synthetic(name)));
+    inputs
+}
+
+/// The E4b pool (decided 2, R1), built once.
+pub(crate) fn e4b() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e4b_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// The DefId of `name` in [`e4b`]; panics if absent.
+pub(crate) fn def_e4b(name: &str) -> DefId {
+    e4b()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E4b pool"))
 }
 
 /// Makes `id` not summoning sick (CR 302.6): it came under its controller's

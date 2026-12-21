@@ -4,7 +4,7 @@
 //! (J10, `begin_activate`): the ability goes on the stack at once and the
 //! casting procedure's stages choose and pay (CR 602.2a, CR 602.2b).
 
-use crate::card::{AbilityRef, ActivatedDef, Keywords};
+use crate::card::{AbilityRef, ActivatedDef, Keywords, TriggeredDef};
 use crate::engine::{CastStage, CastTask, Task};
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
@@ -110,6 +110,25 @@ impl Game {
             .activated
             .iter()
             .find(|a| a.slot == ability.slot)
+    }
+
+    /// The triggered ability `ability` names, from the pool: it is there
+    /// whether or not its source still is (CR 113.7a).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by plan E4b's triggers on the stack (Task 4); tests use it now"
+        )
+    )]
+    pub(crate) fn triggered_def(&self, ability: AbilityRef) -> Option<&TriggeredDef> {
+        self.pool()
+            .get(ability.card)
+            .faces()
+            .get(usize::from(ability.face))?
+            .triggered
+            .iter()
+            .find(|t| t.slot == ability.slot)
     }
 
     /// J10, CR 602.2a: `p` activates `ability` of `source`: priority stays
@@ -562,6 +581,39 @@ mod tests {
         pass_until_resolved(&mut g);
         assert_eq!(g.state().player(P2).map(PlayerState::life), Some(19));
         assert!(g.state().object(pinger).is_some_and(GameObject::tapped));
+    }
+
+    #[test] // decided 4, CR 113.7a: an ability's definition outlives its source
+    fn a_triggered_definition_is_read_from_the_pool() {
+        use crate::card::TriggerWhen;
+        use crate::testing::{def_e4b, e4b};
+        let mut g = main_phase_in(e4b(), 2, vec![MURDER; 20]);
+        let martyr = put(&mut g, def_e4b("Test Martyr"), P1, ZoneId::Battlefield);
+        let c = g.chars(martyr).unwrap_or_else(|| panic!("no chars"));
+        let [t] = c.triggered() else {
+            panic!("Test Martyr has one triggered ability");
+        };
+        assert_eq!(t.slot, AbilitySlot::Printed(0));
+        let ability = c.ability(t.slot);
+        assert!(c.activated().is_empty());
+        // Gone to the graveyard, its ability is still the pool's.
+        g.move_object(crate::procs::MoveRequest::new(
+            martyr,
+            ZoneId::Graveyard(P1),
+        ));
+        assert!(g.chars(martyr).is_none());
+        let def = g
+            .triggered_def(ability)
+            .unwrap_or_else(|| panic!("no trigger"));
+        assert!(matches!(&def.when, TriggerWhen::Dies(f) if f.this));
+        // It names no activated ability, and an activated ability no trigger.
+        assert!(g.activated_def(ability).is_none());
+        let totem = AbilityRef {
+            card: def_e4b("Test Totem"),
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        assert!(g.activated_def(totem).is_some() && g.triggered_def(totem).is_none());
     }
 
     #[test] // K7, CR 122.1, CR 118.1, CR 602.2b

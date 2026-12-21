@@ -8,6 +8,7 @@ use mettle_types::{CardType, Color, Colors};
 use crate::card::filter::Filter;
 use crate::card::{
     AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef,
+    TriggeredDef,
 };
 use crate::cost::ManaShape;
 use crate::counters::CounterKind;
@@ -186,6 +187,19 @@ impl<'g> Chars<'g> {
     /// The activated abilities that use the stack, in printed order (J10).
     pub(crate) fn activated(&self) -> &'g [ActivatedDef] {
         &self.def.activated
+    }
+
+    /// The triggered abilities (CR 603.1): the printed ones in printed order,
+    /// then the ones keywords make (L1).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by plan E4b's detection of triggers (Task 3); tests use it now"
+        )
+    )]
+    pub(crate) fn triggered(&self) -> &'g [TriggeredDef] {
+        &self.def.triggered
     }
 
     /// The activated ability `r` names (one that uses the stack), if the
