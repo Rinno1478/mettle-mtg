@@ -10,6 +10,7 @@ use smallvec::SmallVec;
 
 use super::{EffectCtx, EffectTask, Flow, Frame};
 use crate::card::effect::{Dest, RestOrder};
+use crate::counters::CounterKind;
 use crate::cr;
 use crate::decision::{DecisionKind, Purpose};
 use crate::game::Game;
@@ -46,6 +47,8 @@ pub(crate) enum AfterPick {
     Exile,
     /// Tapping (CR 701.26a), as a cost is paid.
     Tap,
+    /// Amassing (CR 701.47a): this many +1/+1 counters on the Army chosen.
+    Amass(u32),
     /// Searching (CR 701.23): the cards found go to `to`, revealed if `reveal`.
     Search {
         to: Dest,
@@ -200,6 +203,11 @@ impl Game {
             AfterPick::Sacrifice => self.sacrifice_all(&mut t.ctx, &p.picked),
             AfterPick::Exile => self.exile_all(&mut t.ctx, &p.picked),
             AfterPick::Tap => self.tap_all(&p.picked),
+            AfterPick::Amass(n) => {
+                for &id in &p.picked {
+                    self.put_counters(id, CounterKind::PLUS_ONE, n);
+                }
+            }
             AfterPick::Search { to, reveal } => self.found(t, who, &p.picked, to, reveal),
             AfterPick::Take { to, rest, looked } => {
                 self.took(t, who, &p.picked, to, rest, looked);

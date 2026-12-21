@@ -10,7 +10,7 @@ use mettle_cards::ir::{self, Ability, ActivatedAbility, Effect, Keyword};
 use mettle_types::{CardType, ManaCost, ManaSymbol};
 use smallvec::smallvec;
 
-use super::effect::Eff;
+use super::effect::{Cond, Eff, ObjRef};
 use super::lower_effect::{
     activated_def, lower_cost, mana_ability_def, protection_filter, spell_def, triggered_def,
 };
@@ -103,8 +103,9 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
                     kicker = Some(lower_cost(i, parts, names).map_err(unsupported)?);
                 }
             }
-            // CR 702.21a: a triggered ability, made after the printed ones.
-            (None, Keyword::Ward(_)) => {}
+            // CR 702.24a, CR 702.21a: triggered abilities, made after the
+            // printed ones.
+            (None, Keyword::CumulativeUpkeep(_) | Keyword::Ward(_)) => {}
             (None, k) => {
                 return Err(unsupported(format!(
                     "ability {i}: keyword {} (plan {})",
@@ -164,23 +165,40 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
         }
     }
     // L1: the triggered abilities keywords make are numbered as the old
-    // engine numbers them (`card.rs` 386-436), after the printed abilities
-    // and the mana abilities a land's basic land types give it (CR 305.6);
-    // cumulative upkeep's would come before ward's.
+    // engine numbers them (`card.rs` 386-436): after the printed abilities
+    // and the mana abilities a land's basic land types give it (CR 305.6)
+    // come storm's, cumulative upkeep's, equip's and ward's, each kind in
+    // printed order (storm and equip are plan E4's).
     let mut next = face.abilities.len();
     if is_land {
         next += face.type_line.basic_land_types().count();
     }
-    for (i, ability) in face.abilities.iter().enumerate() {
-        if let Ability::Keyword(Keyword::Ward(cost)) = ability {
-            let mut t = triggered_def(i, &ward(cost), names).map_err(unsupported)?;
-            t.slot = AbilitySlot::Keyword(
-                u16::try_from(next)
-                    .map_err(|_| unsupported(format!("ability {i}: too many abilities")))?,
-            );
-            triggered.push(t);
-            next += 1;
-        }
+    let upkeeps = face
+        .abilities
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| match a {
+            Ability::Keyword(Keyword::CumulativeUpkeep(cost)) => Some((i, cumulative_upkeep(cost))),
+            _ => None,
+        });
+    let wards = face
+        .abilities
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| match a {
+            Ability::Keyword(Keyword::Ward(cost)) => Some((i, Ok((ward(cost), None)))),
+            _ => None,
+        });
+    for (i, made) in upkeeps.chain(wards) {
+        let (ability, cond) = made.map_err(|why| unsupported(format!("ability {i}: {why}")))?;
+        let mut t = triggered_def(i, &ability, names).map_err(unsupported)?;
+        t.slot = AbilitySlot::Keyword(
+            u16::try_from(next)
+                .map_err(|_| unsupported(format!("ability {i}: too many abilities")))?,
+        );
+        t.cond = cond;
+        triggered.push(t);
+        next += 1;
     }
     if is_spell && spell.is_none() {
         return Err(unsupported(ONE_SPELL.into()));
@@ -231,7 +249,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
         .chain(mana_abilities.iter().map(|m| &m.effect))
         .chain(triggered.iter().map(|t| &t.effect));
     for effect in effects {
-        effect.tokens_created(&mut creates);
+        effect.tokens_created(names, &mut creates);
     }
     creates.sort_unstable();
     creates.dedup();
@@ -286,6 +304,61 @@ fn ward(cost: &[ir::CostPart]) -> ir::TriggeredAbility {
     }
 }
 
+/// CR 702.24a, decided 15, L10: cumulative upkeep's triggered ability, as
+/// the old engine makes it (`card.rs` 1170-1210): "At the beginning of your
+/// upkeep, put an age counter on this permanent. Then you may pay [cost]
+/// for each age counter on it. If you don't, sacrifice it." The old engine
+/// leaves out the intervening "if this permanent is on the battlefield"
+/// (L14 (9b)), which is the condition returned with it (CR 603.4).
+fn cumulative_upkeep(
+    cost: &[ir::CostPart],
+) -> Result<(ir::TriggeredAbility, Option<Cond>), String> {
+    let age = ir::CounterKind::Age;
+    let per_counter = ir::Quantity::Expr(ir::QuantityExpr::CountersOn {
+        what: ir::ObjectRef::This,
+        counter: age,
+    });
+    let cost = cost
+        .iter()
+        .map(|p| match p {
+            ir::CostPart::Mana(m) => Ok(ir::CostPart::ManaRepeated {
+                mana: m.clone(),
+                times: per_counter.clone(),
+            }),
+            _ => Err(format!(
+                "cumulative upkeep with a non-mana cost (plan {})",
+                Plan::E4
+            )),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let this = || ir::ObjectSet::One(ir::ObjectRef::This);
+    let ability = ir::TriggeredAbility {
+        trigger: ir::Trigger::BeginningOf {
+            step: ir::StepName::Upkeep,
+            whose: ir::PlayerRel::You,
+        },
+        condition: None,
+        targets: Vec::new(),
+        effect: ir::Effect::Seq(vec![
+            ir::Effect::PutCounters {
+                what: this(),
+                counter: age,
+                amount: ir::Quantity::Fixed(1),
+            },
+            ir::Effect::Unless {
+                payer: ir::PlayerRef::You,
+                cost,
+                effect: Box::new(ir::Effect::Sacrifice {
+                    who: ir::PlayerRef::You,
+                    what: this(),
+                }),
+            },
+        ]),
+        resolves_anyway: false,
+    };
+    Ok((ability, Some(Cond::OnBattlefield(ObjRef::This))))
+}
+
 /// A basic land type's "{T}: Add {X}" (CR 305.6): cost {T}, effect one
 /// mana of the type.
 fn basic_land_mana(slot: AbilitySlot, t: ManaType) -> ManaAbilityDef {
@@ -297,6 +370,7 @@ fn basic_land_mana(slot: AbilitySlot, t: ManaType) -> ManaAbilityDef {
         tap_only: true,
         cost: CostShape {
             mana: ManaShape::new(),
+            mana_times: None,
             parts: smallvec![Part::Tap],
         },
         effect: Eff::AddMana {
@@ -571,6 +645,7 @@ mod tests {
             cost,
             CostShape {
                 mana: ManaShape::from_slice(&[ManaSym::Generic(2)]),
+                mana_times: None,
                 parts: SmallVec::new(),
             }
         );
@@ -651,6 +726,7 @@ mod tests {
         let mana = |name: &str| pool.get(def_b(name)).front().mana_abilities().to_vec();
         let cost = |mana: &[ManaSym], parts: &[Part]| CostShape {
             mana: ManaShape::from_slice(mana),
+            mana_times: None,
             parts: parts.iter().cloned().collect(),
         };
         for name in ["Test Rock", "Test Tomb"] {
@@ -855,6 +931,7 @@ mod tests {
             bolt.kicker,
             Some(CostShape {
                 mana: ManaShape::from_slice(&[ManaSym::Generic(2)]),
+                mana_times: None,
                 parts: SmallVec::new(),
             })
         );
@@ -1424,7 +1501,6 @@ mod tests {
         for (k, word) in [
             (Keyword::Partner, "partner"),
             (Keyword::PartnerWith("Test Twin".into()), "partner with"),
-            (Keyword::CumulativeUpkeep(cost()), "cumulative upkeep"),
             (
                 Keyword::Enchant(ir::TargetKind::Object(ir::ObjectFilter::default())),
                 "enchant",
@@ -1592,6 +1668,7 @@ mod tests {
         assert!(warden.targets.is_empty() && warden.cond.is_none());
         let two = CostShape {
             mana: [ManaSym::Generic(2)].into_iter().collect::<ManaShape>(),
+            mana_times: None,
             parts: SmallVec::new(),
         };
         assert_eq!(
@@ -1670,6 +1747,106 @@ mod tests {
             "ability 0: countering anything but a target spell or the triggering spell or \
              ability (plan E4)"
         );
+    }
+
+    #[test] // CR 702.24a, CR 603.4, CR 701.47a, decided 15, decided 16, L1, L10, L14 (9b)
+    fn cumulative_upkeep_and_amass_lower() {
+        use crate::counters::CounterKind;
+        let age = CounterKind::of_ir(ir::CounterKind::Age);
+        // Test Hoarder: cumulative upkeep {1} makes the old engine's
+        // ability 1 (L1), with the intervening "if" the old engine leaves out.
+        let hoarder = trigger_of("Test Hoarder");
+        assert_eq!(hoarder.slot, AbilitySlot::Keyword(1));
+        assert_eq!(
+            hoarder.when,
+            TriggerWhen::BeginningOf {
+                step: StepName::Upkeep,
+                whose: Rel::You
+            }
+        );
+        assert_eq!(hoarder.cond, Some(Cond::OnBattlefield(ObjRef::This)));
+        assert!(hoarder.targets.is_empty());
+        let per_counter = CostShape {
+            mana: [ManaSym::Generic(1)].into_iter().collect::<ManaShape>(),
+            mana_times: Some(Qty::CountersOn(ObjRef::This, age)),
+            parts: SmallVec::new(),
+        };
+        let this = || ObjSet::One(ObjRef::This);
+        assert_eq!(
+            hoarder.effect,
+            Eff::Seq(Box::new([
+                Eff::PutCounters {
+                    what: this(),
+                    counter: age,
+                    amount: Qty::Fixed(1),
+                },
+                Eff::Unless {
+                    payer: PlayerSel::You,
+                    cost: per_counter,
+                    effect: Box::new(Eff::Sacrifice {
+                        who: PlayerSel::You,
+                        what: this(),
+                    }),
+                },
+            ]))
+        );
+        // Cumulative upkeep's ability comes before ward's (L1), whatever
+        // their printed order.
+        let mana = |n: &str| vec![ir::CostPart::Mana(n.into())];
+        let both = card(
+            "Test Aging Warden",
+            "{1}",
+            "Creature — Bear",
+            Some((1, 1)),
+            vec![
+                keyword(Keyword::Ward(mana("{2}"))),
+                keyword(Keyword::CumulativeUpkeep(mana("{1}"))),
+            ],
+        );
+        let pool = CardPool::from_inputs(&[both]).unwrap_or_else(|e| panic!("{e}"));
+        let made: Vec<(AbilitySlot, TriggerWhen)> = pool
+            .get(DefId(0))
+            .front()
+            .triggered
+            .iter()
+            .map(|t| (t.slot, t.when.clone()))
+            .collect();
+        assert_eq!(made.len(), 2);
+        assert_eq!(made[0].0, AbilitySlot::Keyword(2));
+        assert!(matches!(made[0].1, TriggerWhen::BeginningOf { .. }));
+        assert_eq!(made[1].0, AbilitySlot::Keyword(3));
+        assert!(matches!(made[1].1, TriggerWhen::BecomesTarget { .. }));
+        // A cost that is not mana alone is plan E4's.
+        let life = card(
+            "Test Aging Bear",
+            "{1}",
+            "Creature — Bear",
+            Some((1, 1)),
+            vec![keyword(Keyword::CumulativeUpkeep(vec![
+                ir::CostPart::PayLife(ir::Quantity::Fixed(1)),
+            ]))],
+        );
+        assert_eq!(
+            reason(life),
+            "ability 0: cumulative upkeep with a non-mana cost (plan E4)"
+        );
+        // Test Muster: amass Zombies 2.
+        let muster = e4b()
+            .get(def_e4b("Test Muster"))
+            .front()
+            .spell
+            .clone()
+            .unwrap_or_else(|| panic!("no spell"));
+        let Eff::Amass { subtype, count } = muster.effect else {
+            panic!("{:?}", muster.effect);
+        };
+        assert_eq!(count, Qty::Fixed(2));
+        let pool = e4b();
+        let (_, token) = pool
+            .army(subtype)
+            .unwrap_or_else(|| panic!("no Army token"));
+        assert_eq!(pool.card_name(token), "Zombie Army Token");
+        assert_eq!(pool.get(def_e4b("Test Muster")).creates(), [token]);
     }
 
     /// A made-up enchantment with one triggered ability.

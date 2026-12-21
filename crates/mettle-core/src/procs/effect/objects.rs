@@ -1,15 +1,19 @@
 //! Effects on objects (H9): damage, destroying, exiling, moving,
-//! sacrificing, countering, untapping, and winning and losing the game, as
-//! the old engine does. What the effect knows of an object is recorded
-//! before the effect moves it (CR 608.2h). Chosen objects are picked (H5):
-//! exiling acts once the pick is done, moving as each one is picked.
+//! sacrificing, amassing, countering, untapping, and winning and losing the
+//! game, as the old engine does. What the effect knows of an object is
+//! recorded before the effect moves it (CR 608.2h). Chosen objects are
+//! picked (H5): exiling acts once the pick is done, moving as each one is
+//! picked.
 
-use smallvec::SmallVec;
+use mettle_types::CardType;
+use smallvec::{SmallVec, smallvec};
 
 use super::pick::{AfterPick, Pick, purpose_for};
 use super::{EffectCtx, EffectTask, Frame};
 use crate::card::effect::{Dest, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
 use crate::card::filter::{Filter, FilterZone};
+use crate::card::type_bit;
+use crate::counters::CounterKind;
 use crate::decision::Purpose;
 use crate::events::Event;
 use crate::game::Game;
@@ -159,6 +163,42 @@ impl Game {
         }
     }
 
+    /// CR 701.47a, L10: amass [subtype] `count`, as the old engine does
+    /// (`effects.rs` 3553-3583). The controller puts that many +1/+1
+    /// counters on an Army creature they control. With none, they first
+    /// create the 0/0 black [subtype] Army token; with several, they choose
+    /// one (`Purpose::PutCounters`). An Army without the subtype would
+    /// become that subtype too, which needs layers (plan E4d); no E4b card
+    /// makes such an Army, as Test Muster's Zombie Army is the only one.
+    pub(super) fn amass(&mut self, t: &mut EffectTask, subtype: u32, count: &Qty) {
+        let Some((army, token)) = self.pool().army(subtype) else {
+            return;
+        };
+        let who = t.ctx.controller;
+        let n = self.amount(&t.ctx, count);
+        let armies = Filter {
+            types: type_bit(CardType::Creature),
+            subtypes: smallvec![army],
+            ..Filter::default()
+        };
+        let mut candidates = self.own_permanents(&t.ctx, who, &armies);
+        if candidates.is_empty() {
+            self.create_tokens(token, who, 1);
+            candidates = self.own_permanents(&t.ctx, who, &armies);
+        }
+        match candidates.as_slice() {
+            [] => {}
+            [one] => self.put_counters(*one, CounterKind::PLUS_ONE, n),
+            _ => t.frames.push(Frame::Pick(Pick::exact(
+                who,
+                Purpose::PutCounters,
+                candidates,
+                1,
+                AfterPick::Amass(n),
+            ))),
+        }
+    }
+
     /// CR 701.6a: each spell of the set still on the stack is countered: it
     /// goes to its owner's graveyard, with `Countered` first (H9). "That
     /// spell or ability" a trigger saw, when it is an ability (ward's, L10),
@@ -272,18 +312,21 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    use mettle_types::{CardType, Color, Colors};
+
     use super::super::tests::{answer, from_resolved, hand, library, life, pending_tag};
+    use crate::card::effect::Eff;
     use crate::counters::CounterKind;
-    use crate::decision::Action;
+    use crate::decision::{Action, DecisionKind, Purpose};
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::{DefId, ObjectId, PlayerId};
     use crate::procs::priority::Refusal;
-    use crate::state::{GameObject, GameResult, ManaPool, PlayerState, ZoneId};
+    use crate::state::{GameObject, GameResult, ManaPool, Place, PlayerState, ZoneId};
     use crate::testing::{
         BOLT, FOREST, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, choose, def,
-        def_a, e4a, extra, extra_def, main_phase_in, pass_until, pass_until_resolved, put,
-        zone_names,
+        def_a, def_e4b, e4a, e4b, extra, extra_def, main_phase_in, pass_until, pass_until_resolved,
+        put, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -963,6 +1006,124 @@ mod tests {
         assert!(g.is_summoning_sick(beasts[0]));
         pass_until(&mut g, |g| g.state().turn().number() == 2);
         assert!(!g.is_summoning_sick(beasts[0]));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// P1 casts Test Muster (put into their hand) with a Swamp put onto the
+    /// battlefield, and everyone passes until it resolves or asks.
+    fn muster(g: &mut Game) {
+        put(g, def_e4b("Test Muster"), P1, ZoneId::Hand(P1));
+        put(g, SWAMP, P1, ZoneId::Battlefield);
+        cast(g, "Test Muster", &[]);
+        pass_until_resolved(g);
+    }
+
+    #[test] // CR 701.47a, CR 111.4, CR 122.1, CR 704.5f, decided 16, L10
+    fn muster_creates_a_zombie_army_with_two_counters() {
+        let army = def_e4b("Zombie Army Token");
+        let mut g = main_phase_in(e4b(), 2, vec![MURDER; 20]);
+        muster(&mut g);
+        let armies = on_battlefield(&g, army);
+        assert_eq!(armies.len(), 1);
+        assert_eq!(created(&g), [(P1, armies[0], army)]);
+        // A 0/0 black Zombie Army creature token.
+        let pool = e4b();
+        assert_eq!(pool.card_name(army), "Zombie Army Token");
+        assert!(pool.get(army).is_token());
+        let face = pool.get(army).front();
+        assert!(face.has_type(CardType::Creature));
+        assert_eq!((face.power, face.toughness), (Some(0), Some(0)));
+        assert_eq!(face.colors, Colors::single(Color::Black));
+        let effect = pool
+            .get(def_e4b("Test Muster"))
+            .front()
+            .spell
+            .clone()
+            .map(|s| s.effect);
+        let Some(Eff::Amass {
+            subtype: zombie, ..
+        }) = effect
+        else {
+            panic!("{effect:?}");
+        };
+        let (army_type, token) = pool.army(zombie).unwrap_or_else(|| panic!("no Army"));
+        assert_eq!(token, army);
+        let mut subtypes = vec![zombie, army_type];
+        subtypes.sort_unstable();
+        assert_eq!(face.subtypes, subtypes);
+        // Created, then two +1/+1 counters put on it: a 2/2, so the
+        // state-based actions left it there (CR 704.5f).
+        assert_eq!(counters_of(&g, armies[0]), [(CounterKind::PLUS_ONE, 2)]);
+        assert_eq!(stats(&g, armies[0]), (Some(2), Some(2)));
+        let made = g
+            .events()
+            .iter()
+            .position(|e| matches!(e, Event::TokenCreated { .. }));
+        let counters = g.events().iter().position(|e| {
+            *e == Event::CountersPut {
+                object: armies[0],
+                counter: CounterKind::PLUS_ONE,
+                amount: 2,
+            }
+        });
+        assert!(made.is_some() && made < counters, "{:?}", g.events());
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 701.47a, L10
+    fn muster_puts_counters_on_an_existing_army() {
+        let army = def_e4b("Zombie Army Token");
+        let mut g = main_phase_in(e4b(), 2, vec![MURDER; 20]);
+        muster(&mut g);
+        let first = on_battlefield(&g, army);
+        assert_eq!(first.len(), 1);
+        muster(&mut g);
+        // No second token: the counters go on the Army there is.
+        assert_eq!(on_battlefield(&g, army), first);
+        assert_eq!(created(&g).len(), 1);
+        assert_eq!(counters_of(&g, first[0]), [(CounterKind::PLUS_ONE, 4)]);
+        assert_eq!(stats(&g, first[0]), (Some(4), Some(4)));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 701.47a, H5, H16, decided 16, L10
+    fn two_armies_ask_which_gets_the_counters() {
+        let army = def_e4b("Zombie Army Token");
+        let mut g = main_phase_in(e4b(), 2, vec![MURDER; 20]);
+        // Two Armies: the first amassed (two counters), the second put there
+        // with one counter, before the state-based actions are checked.
+        muster(&mut g);
+        let mut armies = on_battlefield(&g, army);
+        let second = g.create_object(army, P1, ZoneId::Battlefield, Place::Top);
+        g.state_mut().add_counters(second, CounterKind::PLUS_ONE, 1);
+        g.ask_again();
+        armies.push(second);
+        assert_eq!(on_battlefield(&g, army), armies);
+        let made = created(&g).len();
+        muster(&mut g);
+        let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+        assert_eq!((d.player, d.cr.to_string()), (P1, "608.2d".to_owned()));
+        let DecisionKind::ChooseCard { purpose, cards, .. } = &d.kind else {
+            panic!("{d:?}");
+        };
+        assert_eq!(*purpose, Purpose::PutCounters);
+        // Exactly one: no `Stop`.
+        assert_eq!(*cards, [Some(armies[0]), Some(armies[1])]);
+        assert_eq!(
+            g.option_labels(),
+            [
+                "Put counters on Zombie Army Token (P1)",
+                "Put counters on Zombie Army Token (P1)"
+            ]
+        );
+        assert_eq!(created(&g).len(), made);
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        g.apply_option(1).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(counters_of(&g, armies[0]), [(CounterKind::PLUS_ONE, 2)]);
+        assert_eq!(counters_of(&g, armies[1]), [(CounterKind::PLUS_ONE, 3)]);
+        assert_eq!(created(&g).len(), made);
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

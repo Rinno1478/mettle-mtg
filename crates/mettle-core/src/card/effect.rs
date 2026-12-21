@@ -5,7 +5,7 @@
 use smallvec::SmallVec;
 
 use super::filter::{Filter, FilterZone, Rel};
-use super::{ManaBag, TriggerKinds, TriggerWhen};
+use super::{ManaBag, Names, TriggerKinds, TriggerWhen};
 use crate::cost::CostShape;
 use crate::counters::CounterKind;
 use crate::ids::DefId;
@@ -82,6 +82,13 @@ pub(crate) enum Eff {
         token: DefId,
         count: Qty,
         controller: PlayerSel,
+    },
+    /// CR 701.47a: amass [subtype] `count` (L10). The subtype is an id of
+    /// the pool's subtype table; the pool knows its Army token
+    /// (`CardPool::army`).
+    Amass {
+        subtype: u32,
+        count: Qty,
     },
     Move {
         what: ObjSet,
@@ -211,6 +218,9 @@ pub(crate) enum Qty {
     /// The object's mana value (CR 202.3), from what the effect knows of it
     /// (CR 608.2h).
     ManaValueOf(ObjRef),
+    /// The number of counters of a kind on the object (CR 122.1); 0 once it
+    /// has left the battlefield (CR 122.2).
+    CountersOn(ObjRef, CounterKind),
 }
 
 /// A player an effect refers to.
@@ -317,6 +327,10 @@ pub(crate) enum Cond {
     /// "If you haven't added mana with this ability this turn" (decided
     /// 17, L9): the ability's source and slot are not in the turn's record.
     UnusedThisTurn,
+    /// "If this permanent is on the battlefield": the intervening "if" of
+    /// cumulative upkeep (CR 702.24a, decided 15), which the old engine
+    /// leaves out (L14 (9b)).
+    OnBattlefield(ObjRef),
 }
 
 impl Eff {
@@ -353,13 +367,17 @@ impl Eff {
         }
     }
 
-    /// The token definitions this effect and its children create.
-    pub(crate) fn tokens_created(&self, out: &mut Vec<DefId>) {
-        if let Eff::CreateToken { token, .. } = self {
-            out.push(*token);
+    /// The token definitions this effect and its children create: the
+    /// tokens made, and the Army token of each amass (as the old engine's
+    /// `tokens_created`, `card.rs` 1100-1105), which `names` knows.
+    pub(crate) fn tokens_created(&self, names: &Names, out: &mut Vec<DefId>) {
+        match self {
+            Eff::CreateToken { token, .. } => out.push(*token),
+            Eff::Amass { subtype, .. } => out.extend(names.army(*subtype).map(|(_, token)| token)),
+            _ => {}
         }
         for child in (0..=u8::MAX).map_while(|i| self.child(i)) {
-            child.tokens_created(out);
+            child.tokens_created(names, out);
         }
     }
 
@@ -387,6 +405,7 @@ impl Eff {
             | Eff::Delayed { .. } => 0,
             Eff::If { cond, .. } => match cond {
                 Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
+                Cond::OnBattlefield(r) => r.target_mask(),
                 Cond::Kicked | Cond::UnusedThisTurn => 0,
             },
             Eff::IfDoes { who, .. } => who.target_mask(),
@@ -400,6 +419,7 @@ impl Eff {
             Eff::CreateToken {
                 count, controller, ..
             } => count.target_mask() | controller.target_mask(),
+            Eff::Amass { count, .. } => count.target_mask(),
             Eff::Move { what, .. } => what.target_mask(),
             Eff::Sacrifice { who, what } => who.target_mask() | what.target_mask(),
             Eff::Draw { who, amount }
@@ -451,7 +471,7 @@ impl Qty {
             Qty::Fixed(_) | Qty::X | Qty::Count(_) | Qty::MostDiscarded | Qty::TriggeringAmount => {
                 0
             }
-            Qty::PowerOf(r) | Qty::ManaValueOf(r) => r.target_mask(),
+            Qty::PowerOf(r) | Qty::ManaValueOf(r) | Qty::CountersOn(r, _) => r.target_mask(),
             Qty::LifeOf(p) => p.target_mask(),
             Qty::HalfRoundedUp(q) => q.target_mask(),
         }

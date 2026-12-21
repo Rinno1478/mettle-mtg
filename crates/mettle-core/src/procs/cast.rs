@@ -467,6 +467,7 @@ impl Game {
                 if !parts.is_empty() {
                     let rest = CostShape {
                         mana: ManaShape::new(),
+                        mana_times: None,
                         parts,
                     };
                     self.push_task(Task::Effect(Box::new(EffectTask::paying(

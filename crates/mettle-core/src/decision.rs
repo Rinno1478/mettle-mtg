@@ -102,6 +102,8 @@ pub enum Purpose {
     ReturnToHand,
     PutOntoBattlefield,
     PutIntoGraveyard,
+    /// Put counters on it: the Army that amasses (CR 701.47a).
+    PutCounters,
 }
 
 /// What is being decided, with the legal options.

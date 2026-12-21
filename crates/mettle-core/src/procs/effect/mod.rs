@@ -442,6 +442,7 @@ impl Game {
                 count,
                 controller,
             } => self.create_token_effect(&t.ctx, *token, count, controller),
+            Eff::Amass { subtype, count } => self.amass(t, *subtype, count),
             Eff::WinGame(who) => self.win_game(&t.ctx, who),
             Eff::LoseGame(who) => self.lose_game(&t.ctx, who),
             // CR 603.7a: made now, with this effect's context; it runs its

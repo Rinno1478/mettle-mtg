@@ -51,6 +51,13 @@ impl Game {
             }
             // "That much" (CR 119.9, CR 119.3): what the trigger saw.
             Qty::TriggeringAmount => ctx.trigger.as_ref().map_or(0, |t| i64::from(t.amount)),
+            // CR 122.1: an object that left the battlefield has none (CR
+            // 122.2); one that is gone is no object any more (CR 400.7).
+            Qty::CountersOn(r, k) => self
+                .object_refs(ctx, r)
+                .first()
+                .and_then(|id| self.state().object(*id))
+                .map_or(0, |o| i64::from(o.counter(*k))),
         }
     }
 
@@ -163,6 +170,13 @@ impl Game {
                 .state()
                 .turn()
                 .activated_this_turn(ctx.source, ctx.ability.slot),
+            // CR 702.24a, decided 15: "if this permanent is on the
+            // battlefield"; one that left and came back is a new object (CR
+            // 400.7), so it is not.
+            Cond::OnBattlefield(r) => self
+                .object_refs(ctx, r)
+                .first()
+                .is_some_and(|id| self.state().zone_of(*id) == Some(ZoneId::Battlefield)),
         }
     }
 

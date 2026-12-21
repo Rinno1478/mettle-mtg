@@ -754,12 +754,12 @@ pub(crate) fn def_a(name: &str) -> DefId {
         .unwrap_or_else(|| panic!("no {name:?} in the E4a pool"))
 }
 
-/// Decided 2, R1: the synthetic IR cards of the E4b pool that lower so far
-/// (DefId 89 on), in the order of `tests/fixtures/synthetic-ir-cards.yaml`.
-/// Task 7 inserts Hoarder and Muster at their places (between Bonder and
-/// Warden); Parity Bloom comes after them. The token definitions follow the
-/// inputs (decided 7).
-const E4B_SYNTHETIC: [&str; 15] = [
+/// Decided 2, R1: the 17 synthetic IR cards of the E4b pool (DefId 89 to
+/// 105), in the order of `tests/fixtures/synthetic-ir-cards.yaml`; Parity
+/// Bloom comes after them (DefId 106). The token definitions follow the
+/// inputs (decided 7): Treasure, Clue, Beast Token and Zombie Army Token,
+/// DefId 107 on.
+const E4B_SYNTHETIC: [&str; 17] = [
     "Test Watcher",
     "Test Leech",
     "Test Herald",
@@ -771,6 +771,8 @@ const E4B_SYNTHETIC: [&str; 15] = [
     "Test Pact",
     "Test Drain",
     "Test Bonder",
+    "Test Hoarder",
+    "Test Muster",
     "Test Warden",
     "Test Mirror",
     "Test Bond",

@@ -39,6 +39,16 @@ impl CostReq {
         self.colored.iter().sum::<u32>() + self.colorless + self.generic
     }
 
+    /// Every symbol `n` times over (CR 702.24a: "pay [cost] for each age
+    /// counter"; the old engine's `part_req` of a repeated mana part).
+    pub(crate) fn times(self, n: u32) -> CostReq {
+        CostReq {
+            colored: self.colored.map(|c| c.saturating_mul(n)),
+            colorless: self.colorless.saturating_mul(n),
+            generic: self.generic.saturating_mul(n),
+        }
+    }
+
     /// Pays one unit with mana of type `t`: its colored symbol, else {C},
     /// else generic. False if `t` can't pay anything that remains.
     pub(crate) fn pay_one(&mut self, t: ManaType) -> bool {
@@ -188,13 +198,22 @@ pub(crate) enum CostPart {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct CostShape {
     pub(crate) mana: ManaShape,
+    /// CR 702.24a: the mana symbols are paid this many times over, worked
+    /// out as the cost is paid ("pay {1} for each age counter on it"; the
+    /// old engine's `ManaRepeated`). Only an effect's cost has it (lowering
+    /// turns it away elsewhere).
+    pub(crate) mana_times: Option<Qty>,
     pub(crate) parts: SmallVec<[CostPart; 2]>,
 }
 
 impl CostShape {
     /// `other`'s symbols and parts after this one's (an additional cost, the
-    /// kicker cost).
+    /// kicker cost). Neither repeats its mana: only an effect's cost does.
     pub(crate) fn append(&mut self, other: &CostShape) {
+        debug_assert!(
+            self.mana_times.is_none() && other.mana_times.is_none(),
+            "a spell's or ability's cost repeats its mana"
+        );
         self.mana.extend(other.mana.iter().copied());
         self.parts.extend(other.parts.iter().cloned());
     }
@@ -760,6 +779,14 @@ mod tests {
         assert!(r.pay_one(ManaType::Black) && r.is_paid());
     }
 
+    #[test] // CR 702.24a: "pay [cost] for each age counter on it"
+    fn a_requirement_repeats_every_symbol() {
+        let r = req("{1}{U}{C}").times(3);
+        assert_eq!((r.colored, r.colorless, r.generic), ([0, 3, 0, 0, 0], 3, 3));
+        assert!(req("{2}{G}").times(0).is_paid());
+        assert_eq!(req("{2}{G}").times(1), req("{2}{G}"));
+    }
+
     #[test] // CR 107.4e, CR 107.4f, J5
     fn symbol_options_are_in_the_old_engines_order() {
         use ManaType::{Blue, Colorless, White};
@@ -821,11 +848,13 @@ mod tests {
     fn shapes_append_and_report_x_and_taps() {
         let mut s = CostShape {
             mana: shape("{1}{R}"),
+            mana_times: None,
             parts: SmallVec::from_elem(CostPart::Tap, 1),
         };
         assert!(s.taps_source() && !s.has_x());
         s.append(&CostShape {
             mana: shape("{X}"),
+            mana_times: None,
             parts: SmallVec::from_elem(CostPart::PayLife(Qty::Fixed(1)), 1),
         });
         assert_eq!(s.mana, shape("{1}{R}{X}"));
@@ -834,12 +863,14 @@ mod tests {
         // "Pay X life" announces X too.
         let life = CostShape {
             mana: ManaShape::new(),
+            mana_times: None,
             parts: SmallVec::from_elem(CostPart::PayLife(Qty::X), 1),
         };
         assert!(life.has_x() && !life.taps_source());
         assert_eq!(
             CostShape {
                 mana: shape("{W/U}{2}{U/P}"),
+                mana_times: None,
                 parts: SmallVec::new()
             }
             .open_symbols()

@@ -18,7 +18,7 @@ use super::effect::{
 };
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
 use super::lower::{Plan, cost_req, lower, mana_shape, words};
-use super::tokens::token_def_input;
+use super::tokens::{army_token, token_def_input};
 use super::{
     ANY_COLOR, AbilitySlot, ActivatedDef, AltCostDef, ManaAbilityDef, ManaBag, ManaType, Names,
     SpellDef, StepName, TriggerWhen, TriggeredDef, expand_bags, supertype_bit, type_bit,
@@ -663,6 +663,16 @@ impl<'a> Lowering<'a> {
                     controller: self.player(controller)?,
                 }
             }
+            // CR 701.47a, L10: its Army token is a token form of the pool
+            // like any other (decided 7).
+            Effect::Amass { subtype, amount } => {
+                self.check_token(&army_token(subtype))?;
+                let (subtype, _) = self.names.amass(subtype);
+                Eff::Amass {
+                    subtype,
+                    count: self.qty(amount)?,
+                }
+            }
             // CR 122.1: counters on objects chosen as the effect runs would
             // be a pick the engine doesn't ask for yet.
             Effect::PutCounters {
@@ -917,17 +927,35 @@ impl<'a> Lowering<'a> {
     /// the rest of the effect's. A mana cost with X or a hybrid or Phyrexian
     /// symbol is plan E4's (the payment frame sizes them as nothing, and the
     /// reason names the plan): those are chosen as a
-    /// spell is cast, which an effect's payment is not.
+    /// spell is cast, which an effect's payment is not. A repeated mana cost
+    /// (CR 702.24a) is the shape's mana paid as many times over as its
+    /// number says; with other mana beside it, which the old engine pays
+    /// part by part, it is plan E4's.
     fn effect_cost(&mut self, parts: &[CostPart]) -> Lowered<CostShape> {
+        let mut times = None;
+        let mut mana_parts = 0;
+        let mut plain = Vec::with_capacity(parts.len());
         for part in parts {
-            if let CostPart::Mana(s) = part {
-                let cost: ManaCost = s
-                    .parse()
-                    .or_else(|e| self.invalid(&format!("mana cost {s:?}: {e}")))?;
-                cost_req(&cost).map_err(|why| format!("ability {}: {why}", self.ability))?;
+            let (CostPart::Mana(s) | CostPart::ManaRepeated { mana: s, .. }) = part else {
+                plain.push(part.clone());
+                continue;
+            };
+            let cost: ManaCost = s
+                .parse()
+                .or_else(|e| self.invalid(&format!("mana cost {s:?}: {e}")))?;
+            cost_req(&cost).map_err(|why| format!("ability {}: {why}", self.ability))?;
+            mana_parts += 1;
+            if let CostPart::ManaRepeated { times: q, .. } = part {
+                times = Some(self.qty(q)?);
             }
+            plain.push(CostPart::Mana(s.clone()));
         }
-        self.cost(parts)
+        if times.is_some() && mana_parts > 1 {
+            return self.refuse("a repeated mana cost with other mana", Plan::E4);
+        }
+        let mut shape = self.cost(&plain)?;
+        shape.mana_times = times;
+        Ok(shape)
     }
 
     fn qty(&mut self, q: &Quantity) -> Lowered<Qty> {
@@ -946,6 +974,10 @@ impl<'a> Lowering<'a> {
             QuantityExpr::TriggeringAmount => {
                 self.triggering()?;
                 Qty::TriggeringAmount
+            }
+            // CR 122.1
+            QuantityExpr::CountersOn { what, counter } => {
+                Qty::CountersOn(self.obj(what)?, CounterKind::of_ir(*counter))
             }
             other => return self.refuse(&format!("quantity {}", words(other)), Plan::E4),
         })
@@ -1346,6 +1378,8 @@ mod tests {
 
     use crate::card::effect::{Eff, ObjRef, ObjSet, PlayerSel, Qty};
     use crate::card::{CardInput, CardPool};
+    use crate::cost::ManaSym;
+    use crate::counters::CounterKind;
     use crate::ids::DefId;
     use crate::testing::{def_a, e4a, synthetic};
 
@@ -1429,8 +1463,8 @@ mod tests {
         );
     }
 
-    #[test] // CR 508.4, CR 701.47, CR 707.9, decided 7
-    fn attacking_tokens_amass_and_copies_name_plan_e4() {
+    #[test] // CR 508.4, CR 707.9, decided 7
+    fn attacking_tokens_and_copies_name_plan_e4() {
         let beast = ir::TokenSpec::Creature {
             power: 1,
             toughness: 1,
@@ -1442,17 +1476,51 @@ mod tests {
         let attacking = reason(maker_of(create(beast, true)));
         assert!(attacking.ends_with("(plan E4)"), "{attacking}");
         assert!(attacking.contains("attacking"), "{attacking}");
-        let amass = reason(maker_of(ir::Effect::Amass {
-            subtype: "Orc".into(),
-            amount: ir::Quantity::Fixed(1),
-        }));
-        assert!(amass.ends_with("(plan E4)"), "{amass}");
         let copy = reason(maker_of(ir::Effect::CreateTokenCopy {
             of: ObjectSet::One(ObjectRef::This),
             except: ir::CopyExcept::default(),
             remember: None,
         }));
         assert!(copy.ends_with("(plan E4)"), "{copy}");
+    }
+
+    #[test] // CR 702.24a, CR 118.12a: the old engine pays each mana part on its own
+    fn a_repeated_mana_cost_lowers_alone_in_an_effects_cost() {
+        let unless = |cost: Vec<ir::CostPart>| ir::Effect::Unless {
+            payer: ir::PlayerRef::You,
+            cost,
+            effect: Box::new(ir::Effect::Draw {
+                who: ir::PlayerRef::You,
+                amount: ir::Quantity::Fixed(1),
+            }),
+        };
+        let repeated = || ir::CostPart::ManaRepeated {
+            mana: "{1}".into(),
+            times: ir::Quantity::Expr(ir::QuantityExpr::CountersOn {
+                what: ObjectRef::This,
+                counter: ir::CounterKind::Age,
+            }),
+        };
+        let pool = CardPool::from_inputs(&[maker_of(unless(vec![repeated()]))])
+            .unwrap_or_else(|e| panic!("{e}"));
+        let effect = pool.get(DefId(0)).front().spell.clone().map(|s| s.effect);
+        let Some(Eff::Unless { cost, .. }) = effect else {
+            panic!("{effect:?}");
+        };
+        assert_eq!(cost.mana.as_slice(), [ManaSym::Generic(1)]);
+        assert_eq!(
+            cost.mana_times,
+            Some(Qty::CountersOn(
+                ObjRef::This,
+                CounterKind::of_ir(ir::CounterKind::Age)
+            ))
+        );
+        for other in [ir::CostPart::Mana("{U}".into()), repeated()] {
+            assert_eq!(
+                reason(maker_of(unless(vec![other, repeated()]))),
+                "ability 0: a repeated mana cost with other mana (plan E4)"
+            );
+        }
     }
 
     #[test] // K8: the same token form is one definition

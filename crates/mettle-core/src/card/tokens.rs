@@ -116,6 +116,20 @@ pub(crate) fn creature_token(spec: &ir::TokenSpec) -> Option<CardInput> {
     ))
 }
 
+/// CR 701.47a: the token amassing `subtype` makes, a 0/0 black [subtype]
+/// Army creature token, as the old engine's `amass_token` (`card.rs`
+/// 1108-1117, L10); named by decided 7's rule ("Zombie Army Token").
+pub(crate) fn army_token(subtype: &str) -> ir::TokenSpec {
+    ir::TokenSpec::Creature {
+        power: 0,
+        toughness: 0,
+        colors: "B".into(),
+        subtypes: vec![subtype.to_owned(), "Army".into()],
+        keywords: Vec::new(),
+        name: None,
+    }
+}
+
 /// The input of any token spec; `None` for a predefined token the engine
 /// doesn't define.
 pub(crate) fn token_def_input(spec: &ir::TokenSpec) -> Option<CardInput> {
@@ -210,5 +224,16 @@ mod tests {
         let pool = CardPool::from_inputs(&[input]).unwrap_or_else(|e| panic!("{e}"));
         assert!(pool.get(DefId(0)).front().keywords.has(Keywords::FLYING));
         assert!(creature_token(&ir::TokenSpec::Predefined("Treasure".into())).is_none());
+    }
+
+    #[test] // CR 701.47a, CR 111.4, decided 7
+    fn an_army_token_is_a_black_zero_zero_army_of_the_subtype() {
+        let input = creature_token(&army_token("Zombie")).unwrap_or_else(|| panic!("no input"));
+        let face = &input.faces[0];
+        assert_eq!(face.name, "Zombie Army Token");
+        assert_eq!(face.type_line.to_string(), "Creature — Zombie Army");
+        assert_eq!(face.colors, Colors::single(Color::Black));
+        assert_eq!((face.power, face.toughness), (Some(0), Some(0)));
+        assert!(face.abilities.is_empty() && face.mana_cost.is_none());
     }
 }
