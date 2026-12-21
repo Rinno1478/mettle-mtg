@@ -728,12 +728,14 @@ impl<'a> Lowering<'a> {
                 who: self.player(who)?,
                 amount: self.qty(amount)?,
             },
-            // CR 107.3: "add X mana", worked out as the effect runs (J4).
+            // CR 107.3: "add X mana", or as much as a number the game works
+            // out as the effect runs, such as a mana value (J4; the old
+            // engine's dynamic mana).
             Effect::AddMana {
                 mana:
-                    mana @ (ManaSpec::AnyColor(Quantity::Expr(QuantityExpr::X))
-                    | ManaSpec::AnyOneColor(Quantity::Expr(QuantityExpr::X))
-                    | ManaSpec::Colorless(Quantity::Expr(QuantityExpr::X))),
+                    mana @ (ManaSpec::AnyColor(q @ Quantity::Expr(_))
+                    | ManaSpec::AnyOneColor(q @ Quantity::Expr(_))
+                    | ManaSpec::Colorless(q @ Quantity::Expr(_))),
                 spend_only_on: None,
                 uncounterable: false,
                 to,
@@ -744,7 +746,7 @@ impl<'a> Lowering<'a> {
                     ManaSpec::AnyOneColor(_) => ManaCount::AnyOneColor,
                     _ => ManaCount::Colorless,
                 },
-                amount: self.x()?,
+                amount: self.qty(q)?,
             },
             Effect::AddMana {
                 mana,
@@ -830,6 +832,23 @@ impl<'a> Lowering<'a> {
                 return self.refuse(&format!("choosing a {}", words(what)), Plan::E4);
             }
             Effect::WinGame(p) => Eff::WinGame(self.player(p)?),
+            // CR 104.3e
+            Effect::LoseGame(p) => Eff::LoseGame(self.player(p)?),
+            // CR 603.7a: it triggers on one of decided 4's kinds. The IR
+            // gives it no target slot of its own (L14 (15)): a target its
+            // effect refers to is one of this ability's, which `body` checks
+            // is declared. Its effect is a triggered ability's, so it sees
+            // what triggered it, and X there is plan E4's (L14 (8)).
+            Effect::Delayed { at, effect } => {
+                let when = self.when(at)?;
+                let outer = std::mem::replace(&mut self.trigger, true);
+                let effect = self.boxed(effect);
+                self.trigger = outer;
+                Eff::Delayed {
+                    when,
+                    effect: effect?,
+                }
+            }
             // Decided 13: the name is looked up once, here.
             Effect::Escape(x) => match escapes::lookup(&x.function) {
                 Some(id) => Eff::Escape(id),
@@ -868,7 +887,8 @@ impl<'a> Lowering<'a> {
             Condition::AtLeast(a, b) => Ok(Cond::AtLeast(self.qty(a)?, self.qty(b)?)),
             // CR 702.33d
             Condition::Kicked => Ok(Cond::Kicked),
-            Condition::UnusedThisTurn => self.refuse(&format!("condition {}", words(c)), Plan::E4),
+            // Decided 17, L9
+            Condition::UnusedThisTurn => Ok(Cond::UnusedThisTurn),
             other => self.refuse(&format!("condition {}", words(other)), Plan::E4),
         }
     }
@@ -899,6 +919,7 @@ impl<'a> Lowering<'a> {
         Ok(match e {
             QuantityExpr::X => self.x()?,
             QuantityExpr::PowerOf(r) => Qty::PowerOf(self.obj(r)?),
+            QuantityExpr::ManaValueOf(r) => Qty::ManaValueOf(self.obj(r)?),
             QuantityExpr::Count(f) => Qty::Count(self.filter(f)?),
             QuantityExpr::MostDiscardedThisWay => Qty::MostDiscarded,
             QuantityExpr::LifeOf(p) => Qty::LifeOf(self.player(p)?),

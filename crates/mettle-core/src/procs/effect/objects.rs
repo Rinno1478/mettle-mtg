@@ -1,8 +1,8 @@
 //! Effects on objects (H9): damage, destroying, exiling, moving,
-//! sacrificing, countering, untapping and winning the game, as the old
-//! engine does. What the effect knows of an object is recorded before the
-//! effect moves it (CR 608.2h). Chosen objects are picked (H5): exiling acts
-//! once the pick is done, moving as each one is picked.
+//! sacrificing, countering, untapping, and winning and losing the game, as
+//! the old engine does. What the effect knows of an object is recorded
+//! before the effect moves it (CR 608.2h). Chosen objects are picked (H5):
+//! exiling acts once the pick is done, moving as each one is picked.
 
 use smallvec::SmallVec;
 
@@ -15,7 +15,7 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::MoveRequest;
-use crate::state::{GameObject, GameResult, PlayerStatus, ZoneId};
+use crate::state::{GameObject, GameResult, LossReason, PlayerStatus, ZoneId};
 
 impl Game {
     /// G6: the source is the spell (CR 120.2).
@@ -195,6 +195,14 @@ impl Game {
             .set_status(PlayerStatus::Won);
         let turn = self.state().turn().number();
         self.end_game(GameResult::Win { winner, turn });
+    }
+
+    /// CR 104.3e: the player loses the game, as players who lose do
+    /// (CR 104.3, CR 800.4a).
+    pub(super) fn lose_game(&mut self, ctx: &EffectCtx, who: &PlayerSel) {
+        if let Some(p) = self.player_ref(ctx, who) {
+            self.players_lose(&[(p, LossReason::Effect)]);
+        }
     }
 
     /// The pick of a chosen set (the old engine's `pick_for`): the chooser's

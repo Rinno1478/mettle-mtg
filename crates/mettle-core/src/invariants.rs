@@ -200,17 +200,24 @@ impl Game {
             ));
         }
 
-        // (12) Each pending triggered ability's controller has not left the
-        // game (CR 800.4a); as with (6), the winner's may still wait.
-        for t in state.pending_triggers() {
-            let who = t.controller;
+        // (12) Each pending or delayed triggered ability's controller has not
+        // left the game (CR 800.4a, L8); as with (6), the winner's may still
+        // wait.
+        let waiting = state
+            .pending_triggers()
+            .iter()
+            .map(|t| (t.source, t.controller));
+        let delayed = state
+            .delayed_triggers()
+            .iter()
+            .map(|d| (d.ctx.source, d.ctx.controller));
+        for (source, who) in waiting.chain(delayed) {
             let left = state
                 .player(who)
                 .is_none_or(|s| matches!(s.status(), PlayerStatus::Lost(_)));
             if left {
                 return Err(format!(
-                    "a triggered ability of {} waits for {who}, who is not in the game",
-                    t.source
+                    "a triggered ability of {source} waits for {who}, who is not in the game"
                 ));
             }
         }
@@ -805,6 +812,7 @@ mod tests {
             ability,
             controller,
             info: TriggerInfo::default(),
+            delayed: None,
         });
         g
     }
@@ -812,6 +820,30 @@ mod tests {
     #[test] // CR 800.4a
     fn a_pending_trigger_needs_its_controller_in_the_game() {
         let g = waiting_trigger(3, P2, |g| assert!(g.concede(P2)));
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("waits for P2, who is not in the game"), "{e}");
+    }
+
+    #[test] // CR 800.4a, L8
+    fn a_delayed_trigger_needs_its_controller_in_the_game() {
+        use crate::card::filter::Rel;
+        use crate::card::{StepName, TriggerWhen};
+        use crate::procs::effect::EffectCtx;
+        use crate::state::DelayedTrigger;
+        let mut g = waiting_trigger(3, P1, |_| {});
+        let Some(t) = g.state_mut().take_pending_trigger(0) else {
+            panic!("no pending trigger");
+        };
+        assert!(g.concede(P2));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        g.state_mut().push_delayed_trigger(DelayedTrigger {
+            when: TriggerWhen::BeginningOf {
+                step: StepName::Upkeep,
+                whose: Rel::You,
+            },
+            ctx: EffectCtx::new(t.source, P2, t.ability),
+            path: Default::default(),
+        });
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(e.contains("waits for P2, who is not in the game"), "{e}");
     }

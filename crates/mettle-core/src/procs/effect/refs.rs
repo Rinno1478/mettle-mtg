@@ -23,6 +23,14 @@ impl Game {
                 .first()
                 .and_then(|id| self.known(ctx, *id))
                 .map_or(0, |k| i64::from(k.power)),
+            // CR 202.3e: a spell's mana value counts the X chosen for it
+            // while it is on the stack, also in what was last known of it
+            // there (KD-9: the old engine reads the printed mana value).
+            Qty::ManaValueOf(r) => self
+                .object_refs(ctx, r)
+                .first()
+                .and_then(|id| self.known(ctx, *id))
+                .map_or(0, |k| i64::from(k.mana_value)),
             Qty::Count(f) => {
                 let n = self
                     .filter_zone_objects(f.zone)
@@ -149,6 +157,12 @@ impl Game {
                 .state()
                 .stack_item(ctx.source)
                 .is_some_and(|i| i.is_spell() && i.cast().kicked()),
+            // Decided 17, L9: this ability of its source hasn't added mana
+            // this turn.
+            Cond::UnusedThisTurn => !self
+                .state()
+                .turn()
+                .activated_this_turn(ctx.source, ctx.ability.slot),
         }
     }
 
@@ -166,12 +180,23 @@ impl Game {
     pub(crate) fn known_of(&self, id: ObjectId) -> Option<Known> {
         let o = self.state().object(id)?;
         let c = self.chars(id);
+        // CR 202.3e: X is the number chosen for a spell on the stack, and 0
+        // elsewhere.
+        let x = match self.state().zone_of(id) {
+            Some(ZoneId::Stack) => self
+                .state()
+                .stack_item(id)
+                .filter(|i| i.is_spell())
+                .map_or(0, |i| i.cast().x()),
+            _ => 0,
+        };
         Some(Known {
             power: c.and_then(|c| c.power()).unwrap_or(0),
             toughness: c.and_then(|c| c.toughness()).unwrap_or(0),
             controller: o.controller(),
             owner: o.owner(),
             card: o.card(),
+            mana_value: c.map_or(0, |c| c.mana_value(x)),
         })
     }
 
@@ -559,6 +584,7 @@ mod tests {
             controller: P2,
             owner: P2,
             card: WALL,
+            mana_value: 2,
         };
         assert_eq!(g.known(&c, wall), Some(now));
         g.record_known(&mut c, wall);

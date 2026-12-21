@@ -1,10 +1,11 @@
 //! Triggered abilities waiting to go on the stack (CR 603.3), in the order
-//! they were found (decided 6, 7). Plan E4b's Task 5 adds the delayed
-//! triggers (CR 603.7) here.
+//! they were found, and the delayed triggered abilities not yet triggered
+//! (CR 603.7), in the order they were made (decided 6, 7).
 
-use crate::card::AbilityRef;
+use crate::card::effect::Path;
+use crate::card::{AbilityRef, TriggerWhen};
 use crate::ids::{ObjectId, PlayerId};
-use crate::procs::effect::Known;
+use crate::procs::effect::{EffectCtx, Known};
 use crate::state::ManaPool;
 
 /// What the ability saw when it triggered (CR 603.2): the triggering object
@@ -23,25 +24,60 @@ pub(crate) struct TriggerInfo {
 
 /// A triggered ability waiting to be put on the stack (CR 603.3): its
 /// source (maybe gone: a dies trigger looks back, CR 603.10a), the ability,
-/// and its controller as it triggered (CR 603.3a).
+/// and its controller as it triggered (CR 603.3a). A delayed triggered
+/// ability's source, ability and controller are those of the ability that
+/// made it (CR 603.7d, 603.7e, L8), and it carries what it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PendingTrigger {
     pub(crate) source: ObjectId,
     pub(crate) ability: AbilityRef,
     pub(crate) controller: PlayerId,
     pub(crate) info: TriggerInfo,
+    pub(crate) delayed: Option<Box<DelayedTrigger>>,
+}
+
+/// A delayed triggered ability (CR 603.7) an effect made (L8): what it
+/// triggers on, the context of the effect that made it (its source,
+/// controller and ability, CR 603.7d, 603.7e; its targets, X and what it
+/// knew of the objects it moved, CR 608.2h), and the path of its effect in
+/// that ability's effect tree.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DelayedTrigger {
+    pub(crate) when: TriggerWhen,
+    pub(crate) ctx: EffectCtx,
+    pub(crate) path: Path,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Triggers {
     /// In the order the abilities triggered (decided 6).
     pending: Vec<PendingTrigger>,
+    /// In the order they were made (decided 6).
+    delayed: Vec<DelayedTrigger>,
 }
 
 impl Triggers {
     /// CR 603.2: an ability triggered; it waits after those found before it.
     pub(crate) fn push(&mut self, t: PendingTrigger) {
         self.pending.push(t);
+    }
+
+    /// CR 603.7a: an effect made a delayed triggered ability; it is looked
+    /// at after those made before it.
+    pub(crate) fn push_delayed(&mut self, d: DelayedTrigger) {
+        self.delayed.push(d);
+    }
+
+    /// The delayed triggered abilities not yet triggered, in the order they
+    /// were made.
+    pub(crate) fn delayed(&self) -> &[DelayedTrigger] {
+        &self.delayed
+    }
+
+    /// CR 603.7b: the `i`-th delayed triggered ability triggered, so it
+    /// leaves the list; the others keep their order.
+    pub(crate) fn take_delayed(&mut self, i: usize) -> Option<DelayedTrigger> {
+        (i < self.delayed.len()).then(|| self.delayed.remove(i))
     }
 
     /// The triggered abilities waiting, in the order they triggered.
@@ -55,8 +91,10 @@ impl Triggers {
         (i < self.pending.len()).then(|| self.pending.remove(i))
     }
 
-    /// CR 800.4a: the abilities `p` controls cease to exist.
+    /// CR 800.4a: the abilities `p` controls cease to exist, the delayed
+    /// ones too (L8).
     pub(crate) fn forget_controlled_by(&mut self, p: PlayerId) {
         self.pending.retain(|t| t.controller != p);
+        self.delayed.retain(|d| d.ctx.controller != p);
     }
 }

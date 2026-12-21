@@ -4,8 +4,8 @@
 
 use smallvec::SmallVec;
 
-use super::ManaBag;
 use super::filter::{Filter, FilterZone, Rel};
+use super::{ManaBag, TriggerKinds, TriggerWhen};
 use crate::cost::CostShape;
 use crate::counters::CounterKind;
 use crate::ids::DefId;
@@ -112,8 +112,9 @@ pub(crate) enum Eff {
         to: Option<PlayerSel>,
         bags: SmallVec<[ManaBag; 1]>,
     },
-    /// CR 106.3, CR 107.3: mana whose amount is X, worked out as the effect
-    /// runs (the old engine's dynamic mana, `effects.rs` `dynamic_mana_bags`).
+    /// CR 106.3, CR 107.3: mana whose amount (X, a mana value) is worked out
+    /// as the effect runs (the old engine's dynamic mana, `effects.rs`
+    /// `dynamic_mana_bags`).
     AddManaX {
         to: Option<PlayerSel>,
         kind: ManaCount,
@@ -159,6 +160,15 @@ pub(crate) enum Eff {
     },
     /// CR 104.2b
     WinGame(PlayerSel),
+    /// CR 104.3e
+    LoseGame(PlayerSel),
+    /// CR 603.7: makes a delayed triggered ability that runs `effect` (child
+    /// 0) when `when` next happens. It has no target of its own (L14 (15)):
+    /// a target its effect refers to is one of the ability that made it.
+    Delayed {
+        when: TriggerWhen,
+        effect: Box<Eff>,
+    },
     /// A card-specific procedure (decided 13).
     Escape(EscapeId),
 }
@@ -191,6 +201,9 @@ pub(crate) enum Qty {
     /// (CR 603.2); only in a triggered ability (lowering refuses it
     /// elsewhere, as the old `support.rs` does).
     TriggeringAmount,
+    /// The object's mana value (CR 202.3), from what the effect knows of it
+    /// (CR 608.2h).
+    ManaValueOf(ObjRef),
 }
 
 /// A player an effect refers to.
@@ -294,19 +307,23 @@ pub(crate) enum Cond {
     AtLeast(Qty, Qty),
     /// CR 702.33d: the spell was kicked.
     Kicked,
+    /// "If you haven't added mana with this ability this turn" (decided
+    /// 17, L9): the ability's source and slot are not in the turn's record.
+    UnusedThisTurn,
 }
 
 impl Eff {
     /// Child `i` by the old engine's numbering (decided 3): Seq's i-th
-    /// effect, Modal's mode i, 0 for May, Unless and ForEachPlayer; IfDoes
-    /// 0 action, 1 then, 2 otherwise; If 0 then, 1 otherwise.
+    /// effect, Modal's mode i, 0 for May, Unless, ForEachPlayer and Delayed;
+    /// IfDoes 0 action, 1 then, 2 otherwise; If 0 then, 1 otherwise.
     pub(crate) fn child(&self, i: u8) -> Option<&Eff> {
         let i = usize::from(i);
         match self {
             Eff::Seq(v) | Eff::Modal { modes: v, .. } => v.get(i),
-            Eff::May(x) | Eff::Unless { effect: x, .. } | Eff::ForEachPlayer { effect: x, .. } => {
-                (i == 0).then_some(&**x)
-            }
+            Eff::May(x)
+            | Eff::Unless { effect: x, .. }
+            | Eff::ForEachPlayer { effect: x, .. }
+            | Eff::Delayed { effect: x, .. } => (i == 0).then_some(&**x),
             Eff::IfDoes {
                 action,
                 then,
@@ -339,15 +356,31 @@ impl Eff {
         }
     }
 
+    /// The kinds of trigger of the delayed triggered abilities this effect
+    /// and its children make (decided 5, 12).
+    pub(crate) fn delayed_kinds(&self) -> TriggerKinds {
+        let own = match self {
+            Eff::Delayed { when, .. } => when.kind(),
+            _ => TriggerKinds::default(),
+        };
+        (0..=u8::MAX)
+            .map_while(|i| self.child(i))
+            .fold(own, |k, c| k.with(c.delayed_kinds()))
+    }
+
     /// The target slots this effect and its children refer to, as a bit
     /// mask (H13; the old engine's `card::target_slots`). Slots from 32 on
     /// have no bit.
     pub(crate) fn target_mask(&self) -> u32 {
         let own = match self {
-            Eff::Seq(_) | Eff::May(_) | Eff::Modal { .. } | Eff::ForEachPlayer { .. } => 0,
+            Eff::Seq(_)
+            | Eff::May(_)
+            | Eff::Modal { .. }
+            | Eff::ForEachPlayer { .. }
+            | Eff::Delayed { .. } => 0,
             Eff::If { cond, .. } => match cond {
                 Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
-                Cond::Kicked => 0,
+                Cond::Kicked | Cond::UnusedThisTurn => 0,
             },
             Eff::IfDoes { who, .. } => who.target_mask(),
             Eff::Unless { payer, .. } => payer.target_mask(),
@@ -381,13 +414,15 @@ impl Eff {
                         }
                     }
             }
-            Eff::AddMana { to, .. } | Eff::AddManaX { to, .. } => {
-                to.as_ref().map_or(0, PlayerSel::target_mask)
+            Eff::AddMana { to, .. } => to.as_ref().map_or(0, PlayerSel::target_mask),
+            Eff::AddManaX { to, amount, .. } => {
+                to.as_ref().map_or(0, PlayerSel::target_mask) | amount.target_mask()
             }
             Eff::Search { who, .. }
             | Eff::Shuffle(who)
             | Eff::RevealUntil { who, .. }
-            | Eff::WinGame(who) => who.target_mask(),
+            | Eff::WinGame(who)
+            | Eff::LoseGame(who) => who.target_mask(),
             Eff::ChooseName { .. } | Eff::Escape(_) => 0,
         };
         (0..=u8::MAX)
@@ -407,7 +442,7 @@ impl Qty {
             Qty::Fixed(_) | Qty::X | Qty::Count(_) | Qty::MostDiscarded | Qty::TriggeringAmount => {
                 0
             }
-            Qty::PowerOf(r) => r.target_mask(),
+            Qty::PowerOf(r) | Qty::ManaValueOf(r) => r.target_mask(),
             Qty::LifeOf(p) => p.target_mask(),
             Qty::HalfRoundedUp(q) => q.target_mask(),
         }

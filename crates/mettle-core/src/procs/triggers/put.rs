@@ -109,14 +109,27 @@ impl Game {
             .collect()
     }
 
-    /// L5: the `i`-th pending triggered ability leaves the queue. If one of
-    /// its target slots can't be satisfied, it is removed (CR 603.3d);
+    /// L5: the `i`-th pending triggered ability leaves the queue. A delayed
+    /// one goes on top of the stack as it is (L8). If one of the others'
+    /// target slots can't be satisfied, it is removed (CR 603.3d);
     /// otherwise it goes on top of the stack and its targets are chosen
     /// (CR 603.3d, CR 601.2c), with no cost to pay.
     fn put_trigger(&mut self, i: usize) {
         let Some(w) = self.state_mut().take_pending_trigger(i) else {
             return;
         };
+        // Where the source was as its ability went on: a dies trigger's
+        // source is gone (CR 603.10a), so the battlefield it left.
+        let from = self
+            .state()
+            .zone_of(w.source)
+            .unwrap_or(ZoneId::Battlefield);
+        // L5, L14 (15): a delayed triggered ability has no target or mode
+        // to choose; it goes on the stack as it is, with no event.
+        if let Some(d) = w.delayed {
+            let item = StackItem::new_delayed(from, w.info, d);
+            return self.state_mut().push_ability_item(item);
+        }
         let Some(def) = self.triggered_def(w.ability) else {
             debug_assert!(false, "a pending trigger names a triggered ability");
             return;
@@ -131,12 +144,6 @@ impl Game {
                 ability: w.ability,
             });
         }
-        // Where the source was as its ability went on: a dies trigger's
-        // source is gone (CR 603.10a), so the battlefield it left.
-        let from = self
-            .state()
-            .zone_of(w.source)
-            .unwrap_or(ZoneId::Battlefield);
         let item = StackItem::new_triggered(w.source, w.controller, w.ability, from, w.info);
         self.state_mut().push_ability_item(item);
         self.push_task(Task::Cast(CastTask {
@@ -587,6 +594,7 @@ mod tests {
             ability: ability("Test Martyr", 0),
             controller: P2,
             info: TriggerInfo::default(),
+            delayed: None,
         });
         g.ask_again();
         assert!(g.state().pending_triggers().is_empty());

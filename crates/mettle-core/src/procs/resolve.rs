@@ -93,8 +93,12 @@ impl Game {
     /// checked again (CR 603.4, decided 9): if false, the ability is removed
     /// and does nothing. Otherwise its effect runs, with what the triggered
     /// ability saw as it triggered (L7), and the ability ceases to exist last
-    /// (CR 608.2n).
+    /// (CR 608.2n). A delayed triggered ability resolves its own way
+    /// (`Game::resolve_delayed`).
     fn resolve_ability(&mut self, item: &StackItem, ability: AbilityRef) {
+        if let Some(d) = item.delayed() {
+            return self.resolve_delayed(item, d.clone());
+        }
         let (source, you) = (item.object(), item.controller());
         let (legal, resolves_anyway) = {
             let (specs, resolves_anyway): (&[TargetSpec], bool) = match item.kind() {

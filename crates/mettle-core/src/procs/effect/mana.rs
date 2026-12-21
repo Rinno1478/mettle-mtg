@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 
-use super::{EffectTask, Flow, Frame, child, node};
-use crate::card::effect::{Eff, ManaCount, Path, PlayerSel};
+use super::{EffectCtx, EffectTask, Flow, Frame, child, node};
+use crate::card::effect::{Cond, Eff, ManaCount, Path, PlayerSel};
 use crate::card::{ANY_COLOR, ManaBag, ManaType, expand_bags};
 use crate::cost::CostShape;
 use crate::cr;
@@ -60,7 +60,7 @@ impl Game {
         let bags = forced.as_ref().map_or(bags, std::slice::from_ref);
         match bags {
             [] => {}
-            [only] => self.mana_added(who, only),
+            [only] => self.mana_added(&t.ctx, who, only),
             _ => t.frames.push(Frame::Mana {
                 who,
                 options: bags.iter().copied().collect(),
@@ -83,8 +83,19 @@ impl Game {
     }
 
     /// CR 106.4: `bag` goes into `p`'s mana pool one mana at a time, in
-    /// W U B R G C order, with one `ManaAdded` each (H12).
-    pub(super) fn mana_added(&mut self, p: PlayerId, bag: &ManaBag) {
+    /// W U B R G C order, with one `ManaAdded` each (H12). A triggered
+    /// ability that works only if unused this turn is used once it adds
+    /// mana (decided 17, L9).
+    pub(super) fn mana_added(&mut self, ctx: &EffectCtx, p: PlayerId, bag: &ManaBag) {
+        if bag.iter().any(|n| *n > 0)
+            && self
+                .triggered_def(ctx.ability)
+                .is_some_and(|d| d.cond == Some(Cond::UnusedThisTurn))
+        {
+            self.state_mut()
+                .turn_mut()
+                .mark_activated(ctx.source, ctx.ability.slot);
+        }
         for m in ManaType::ALL {
             for _ in 0..bag[m.index()] {
                 let mut one = [0; 6];

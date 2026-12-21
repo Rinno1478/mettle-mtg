@@ -1042,17 +1042,6 @@ mod tests {
             reason(at_an_ability),
             "ability 0: a target ability on the stack (plan E4)"
         );
-        let unused = spell_with(|s| {
-            s.effect = ir::Effect::If {
-                condition: ir::Condition::UnusedThisTurn,
-                then: Box::new(draw()),
-                otherwise: None,
-            };
-        });
-        assert_eq!(
-            reason(unused),
-            "ability 0: condition unused this turn (plan E4)"
-        );
     }
 
     #[test] // decided 3, H11
@@ -1864,6 +1853,101 @@ mod tests {
             };
         });
         assert_eq!(reason(mana), outside);
+    }
+
+    #[test] // CR 603.7a, CR 104.3e, CR 202.3e, decided 4, decided 17, L14 (8), L14 (15)
+    fn delayed_triggers_losing_mana_values_and_unused_lower() {
+        use crate::card::effect::ManaCount;
+        let spell = |name: &str| {
+            e4b()
+                .get(def_e4b(name))
+                .front()
+                .spell
+                .clone()
+                .unwrap_or_else(|| panic!("{name} has no spell"))
+                .effect
+        };
+        let upkeep = TriggerWhen::BeginningOf {
+            step: StepName::Upkeep,
+            whose: Rel::You,
+        };
+        // Test Pact: draw a card; at your next upkeep, pay {1} or lose.
+        let Eff::Seq(pact) = spell("Test Pact") else {
+            panic!("Test Pact's effect is no sequence");
+        };
+        let [Eff::Draw { .. }, Eff::Delayed { when, effect }] = &*pact else {
+            panic!("{pact:?}");
+        };
+        assert_eq!(*when, upkeep);
+        assert!(
+            matches!(&**effect, Eff::Unless { payer: PlayerSel::You, effect, .. }
+                if **effect == Eff::LoseGame(PlayerSel::You)),
+            "{effect:?}"
+        );
+        // Test Drain: counter target spell; at your next main phase, add
+        // {C} for each of its mana value. The target is the Drain's.
+        let Eff::Seq(drain) = spell("Test Drain") else {
+            panic!("Test Drain's effect is no sequence");
+        };
+        let [Eff::Counter(_), Eff::Delayed { when, effect }] = &*drain else {
+            panic!("{drain:?}");
+        };
+        assert_eq!(
+            *when,
+            TriggerWhen::BeginningOf {
+                step: StepName::Main,
+                whose: Rel::You,
+            }
+        );
+        assert_eq!(
+            **effect,
+            Eff::AddManaX {
+                to: None,
+                kind: ManaCount::Colorless,
+                amount: Qty::ManaValueOf(ObjRef::Target(0)),
+            }
+        );
+        // Parity Bloom: "if you haven't added mana with this ability this turn".
+        let bloom = e4b().get(def_e4b("Parity Bloom")).front().triggered.clone();
+        assert_eq!(bloom[0].cond, Some(Cond::UnusedThisTurn));
+        let delayed = |at: ir::Trigger, effect: ir::Effect| {
+            spell_with(|s| {
+                s.effect = ir::Effect::Delayed {
+                    at,
+                    effect: Box::new(effect),
+                };
+            })
+        };
+        let at_upkeep = || ir::Trigger::BeginningOf {
+            step: ir::StepName::Upkeep,
+            whose: ir::PlayerRel::You,
+        };
+        let draw = |who, amount| ir::Effect::Draw { who, amount };
+        let one = || ir::Quantity::Fixed(1);
+        // Its effect sees what triggered it.
+        CardPool::from_inputs(&[delayed(at_upkeep(), draw(ir::PlayerRef::Triggering, one()))])
+            .unwrap_or_else(|e| panic!("{e}"));
+        // Decided 4: a kind of trigger plan E4 adds.
+        assert_eq!(
+            reason(delayed(
+                ir::Trigger::Attacks(ir_this()),
+                draw(ir::PlayerRef::You, one())
+            )),
+            "ability 0: trigger attacks (plan E4)"
+        );
+        // L14 (15): it has no target slot of its own.
+        assert_eq!(
+            reason(delayed(at_upkeep(), draw(ir::PlayerRef::Target(0), one()))),
+            "ability 0: refers to target slot 0 but declares 0 target slot(s)"
+        );
+        // L14 (8): X in it, as in any triggered ability.
+        assert_eq!(
+            reason(delayed(
+                at_upkeep(),
+                draw(ir::PlayerRef::You, ir::Quantity::Expr(ir::QuantityExpr::X))
+            )),
+            "ability 0: X in a triggered ability (plan E4)"
+        );
     }
 
     #[test] // Q55 (CF3): a target mask has 32 bits

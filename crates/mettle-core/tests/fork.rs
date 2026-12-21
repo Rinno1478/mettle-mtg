@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 12_026_905_085_189_245_289);
+    assert_eq!(g.state_hash(), 7_001_812_007_931_825_769);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -277,13 +277,18 @@ fn maybe() -> CardInput {
 // activated ability), which every stack item hashes (decided 21: the version
 // stays 6). The games with an item on the stack changed: at the effect
 // question, with the Bolt on the stack and in the middle of the payment.
-const PINNED_AT_MAY: u64 = 1_040_303_963_441_656_191;
-const PINNED_WITH_ACTIONS: u64 = 10_591_003_933_007_006_067;
-const PINNED_WITH_STACK: u64 = 291_698_647_502_737_546;
-const PINNED_MID_PAYMENT: u64 = 9_966_937_246_238_393_599;
-const PINNED_AFTER_CONCESSION: u64 = 16_105_238_859_733_402_822;
-const PINNED_AT_DISCARD: u64 = 6_111_321_911_929_039_716;
-const PINNED_WITH_MANA: u64 = 2_373_481_250_036_502_546;
+// Task 5 adds Triggers.delayed (CR 603.7, the delayed triggered abilities not
+// yet triggered; L8), hashed with the pending triggers, and StackItem's
+// delayed trigger (`None` but for a delayed triggered ability), which every
+// stack item hashes (the version stays 6). Every value here changed, the
+// first one's too.
+const PINNED_AT_MAY: u64 = 11_633_013_855_022_302_239;
+const PINNED_WITH_ACTIONS: u64 = 13_465_411_309_054_399_091;
+const PINNED_WITH_STACK: u64 = 2_958_618_000_416_242_826;
+const PINNED_MID_PAYMENT: u64 = 4_315_012_683_410_431_807;
+const PINNED_AFTER_CONCESSION: u64 = 10_073_040_275_541_016_486;
+const PINNED_AT_DISCARD: u64 = 13_072_902_818_928_205_828;
+const PINNED_WITH_MANA: u64 = 13_086_812_954_788_096_594;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

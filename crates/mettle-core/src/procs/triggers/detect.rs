@@ -8,7 +8,8 @@
 //! 2. for a permanent that died, the dies abilities that look back
 //!    (CR 603.10a): the object that died, then the others of its group
 //!    (`Game::begin_leaving`) that have already gone, in the group's order;
-//! 3. (plan E4b's Task 5) the delayed triggers, in the order they were made.
+//! 3. the delayed triggers, in the order they were made (L8,
+//!    `procs/triggers/delayed.rs`).
 //!
 //! An ability that matches and whose intervening "if" holds (CR 603.4)
 //! triggers: `Triggered` is logged and it waits, after those found before
@@ -102,7 +103,7 @@ impl Game {
                 self.triggered_by(&mut found, c, source, k.controller, kind, e, info);
             }
         }
-        // (Plan E4b's Task 5: the delayed triggers go here, CR 603.7.)
+        self.delayed_triggered_by(&mut found, kind, e, info);
         for t in found {
             self.log(Event::Triggered {
                 source: t.source,
@@ -192,6 +193,7 @@ impl Game {
                     ability,
                     controller: you,
                     info,
+                    delayed: None,
                 });
             }
         }
@@ -201,7 +203,7 @@ impl Game {
     /// filter is judged by the one judge, `Game::matches`, with the
     /// ability's source ("this", "other") and, for a death, the object as
     /// it last was.
-    fn hits(&self, when: &TriggerWhen, ctx: &EffectCtx, e: &Event) -> bool {
+    pub(super) fn hits(&self, when: &TriggerWhen, ctx: &EffectCtx, e: &Event) -> bool {
         let you = ctx.controller;
         match (when, e) {
             (
@@ -348,6 +350,7 @@ mod tests {
             controller: p,
             owner: p,
             card: def_e4b("Test Bear"),
+            mana_value: 2,
         }
     }
 

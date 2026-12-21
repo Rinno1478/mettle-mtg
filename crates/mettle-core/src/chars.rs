@@ -3,7 +3,7 @@
 //! `FaceState` names (CR 712.8); E4 replaces the body with the layers
 //! (CR 613.1) and keeps the methods.
 
-use mettle_types::{CardType, Color, Colors};
+use mettle_types::{CardType, Color, Colors, ManaSymbol};
 
 use crate::card::filter::Filter;
 use crate::card::{
@@ -129,6 +129,20 @@ impl<'g> Chars<'g> {
     /// The mana cost's symbols, if the face has a cost (CR 202.1a).
     pub(crate) fn cost(&self) -> Option<&'g ManaShape> {
         self.def.cost.as_ref()
+    }
+
+    /// The mana value (CR 202.3), with each X in the mana cost counted as
+    /// `x` (CR 202.3e); 0 with no mana cost (CR 202.3a).
+    pub(crate) fn mana_value(&self, x: u32) -> u32 {
+        self.def.mana_cost.as_ref().map_or(0, |cost| {
+            let xs = cost
+                .symbols()
+                .iter()
+                .filter(|s| matches!(s, ManaSymbol::Variable(_)))
+                .count();
+            let xs = u32::try_from(xs).unwrap_or(u32::MAX);
+            cost.mana_value().saturating_add(x.saturating_mul(xs))
+        })
     }
 
     /// The printed power and the counters' change (CR 613.4c; layers come in

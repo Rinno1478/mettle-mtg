@@ -480,6 +480,22 @@ impl CardDef {
             .flat_map(|f| &f.triggered)
             .fold(TriggerKinds::default(), |k, t| k.with(t.when.kind()))
     }
+
+    /// The kinds of trigger of the delayed triggered abilities its effects
+    /// can make (decided 5, 12).
+    pub(crate) fn delayed_trigger_kinds(&self) -> TriggerKinds {
+        self.faces
+            .iter()
+            .flat_map(|f| {
+                f.spell
+                    .iter()
+                    .map(|s| &s.effect)
+                    .chain(f.activated.iter().map(|a| &a.effect))
+                    .chain(f.mana_abilities.iter().map(|m| &m.effect))
+                    .chain(f.triggered.iter().map(|t| &t.effect))
+            })
+            .fold(TriggerKinds::default(), |k, e| k.with(e.delayed_kinds()))
+    }
 }
 
 /// The definitions in play in one game: the decks' cards (sorted, no
@@ -493,15 +509,19 @@ pub(crate) struct GameCards {
     /// order of the names as strings; sorted by `NameId` (design 5.3: no
     /// string is compared while the game runs).
     name_ranks: Vec<(NameId, u32)>,
-    /// The kinds of trigger of `defs` together (decided 5).
+    /// The kinds of trigger of `defs` together, with those of the delayed
+    /// triggers their effects make (decided 5, 12).
     trigger_kinds: TriggerKinds,
 }
 
-/// The kinds of trigger of `defs` together (decided 5).
+/// The kinds of trigger of `defs` together, delayed ones included (decided
+/// 5, 12).
 fn kinds_of(pool: &CardPool, defs: &BTreeSet<DefId>) -> TriggerKinds {
     defs.iter()
         .filter_map(|d| pool.find(*d))
-        .fold(TriggerKinds::default(), |k, d| k.with(d.trigger_kinds()))
+        .fold(TriggerKinds::default(), |k, d| {
+            k.with(d.trigger_kinds()).with(d.delayed_trigger_kinds())
+        })
 }
 
 /// The names of the faces of `defs` with their places in string order,
@@ -549,8 +569,9 @@ impl GameCards {
         self.defs.contains(&def)
     }
 
-    /// The kinds of trigger the game's cards have, tokens included (decided
-    /// 5): an event of another kind triggers nothing.
+    /// The kinds of trigger the game's cards have, tokens and the delayed
+    /// triggers their effects make included (decided 5, 12): an event of
+    /// another kind triggers nothing.
     pub(crate) fn trigger_kinds(&self) -> TriggerKinds {
         self.trigger_kinds
     }

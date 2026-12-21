@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 use crate::card::AbilityRef;
 use crate::cost::SymbolPay;
 use crate::ids::{ObjectId, PlayerId};
-use crate::state::{TriggerInfo, ZoneId};
+use crate::state::{DelayedTrigger, TriggerInfo, ZoneId};
 
 /// A target (CR 115.1). An object target keeps the id it had when chosen (CR 400.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -157,6 +157,9 @@ pub struct StackItem {
     /// A triggered ability's: what it saw when it triggered (CR 603.2, L7).
     /// Boxed, so the other items don't take its size.
     trigger: Option<Box<TriggerInfo>>,
+    /// A delayed triggered ability's: the effect it runs and the context of
+    /// the ability that made it (CR 603.7, L8).
+    delayed: Option<Box<DelayedTrigger>>,
 }
 
 impl StackItem {
@@ -167,6 +170,7 @@ impl StackItem {
             cast,
             kind: StackItemKind::Spell,
             trigger: None,
+            delayed: None,
         }
     }
 
@@ -185,6 +189,7 @@ impl StackItem {
             cast: CastInfo::new(from, 0),
             kind: StackItemKind::Ability { ability },
             trigger: None,
+            delayed: None,
         }
     }
 
@@ -205,6 +210,28 @@ impl StackItem {
             cast: CastInfo::new(from, 0),
             kind: StackItemKind::Triggered { ability },
             trigger: Some(Box::new(info)),
+            delayed: None,
+        }
+    }
+
+    /// A delayed triggered ability `d` (CR 603.7), with what it saw when it
+    /// triggered: the source and controller are its creator's (CR 603.7d,
+    /// CR 603.7e). It has no target and no mode (L14 (15)), so nothing is
+    /// chosen for it.
+    pub(crate) fn new_delayed(
+        from: ZoneId,
+        info: TriggerInfo,
+        d: Box<DelayedTrigger>,
+    ) -> StackItem {
+        StackItem {
+            object: d.ctx.source,
+            controller: d.ctx.controller,
+            cast: CastInfo::new(from, 0),
+            kind: StackItemKind::Triggered {
+                ability: d.ctx.ability,
+            },
+            trigger: Some(Box::new(info)),
+            delayed: Some(d),
         }
     }
 
@@ -228,6 +255,11 @@ impl StackItem {
     /// A triggered ability's: what it saw when it triggered (CR 603.2).
     pub(crate) fn trigger(&self) -> Option<&TriggerInfo> {
         self.trigger.as_deref()
+    }
+
+    /// A delayed triggered ability's: what it runs (CR 603.7).
+    pub(crate) fn delayed(&self) -> Option<&DelayedTrigger> {
+        self.delayed.as_deref()
     }
 
     pub fn cast(&self) -> &CastInfo {

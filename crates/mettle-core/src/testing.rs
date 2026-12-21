@@ -756,10 +756,10 @@ pub(crate) fn def_a(name: &str) -> DefId {
 
 /// Decided 2, R1: the synthetic IR cards of the E4b pool that lower so far
 /// (DefId 89 on), in the order of `tests/fixtures/synthetic-ir-cards.yaml`.
-/// Tasks 5 to 7 insert Pact, Drain, Bonder, Hoarder, Muster and Warden at
-/// their places, and Task 5 adds Parity Bloom after them. The token
-/// definitions follow the inputs (decided 7).
-const E4B_SYNTHETIC: [&str; 11] = [
+/// Tasks 6 and 7 insert Bonder, Hoarder, Muster and Warden at their places;
+/// Parity Bloom comes after them. The token definitions follow the inputs
+/// (decided 7).
+const E4B_SYNTHETIC: [&str; 13] = [
     "Test Watcher",
     "Test Leech",
     "Test Herald",
@@ -768,15 +768,37 @@ const E4B_SYNTHETIC: [&str; 11] = [
     "Test Mourner",
     "Test Tactician",
     "Test Archer Lord",
+    "Test Pact",
+    "Test Drain",
     "Test Mirror",
     "Test Bond",
     "Test Blood",
 ];
 
-/// The inputs of the E4b pool (decided 2): the E4a pool, then the E4b cards.
+/// Decided 2, 17: the card only parity uses in the E4b pool, which no
+/// synthetic card replaces: "unused this turn" (L9), shaped after
+/// `cards/defs/carpet-of-flowers.yaml` with no target, so it uses the stack.
+/// A copy of `crates/mettle-parity/cards/bloom.yaml` (plan E4b's Task 9),
+/// which both engines read in parity; the two must stay equal.
+const PARITY_BLOOM_YAML: &str = r#"
+- name: Parity Bloom
+  cost: "{1}{G}"
+  types: Enchantment
+  abilities:
+    - triggered:
+        trigger: { beginning_of: { step: main, whose: you } }
+        condition: unused_this_turn
+        effect: { may: { add_mana: { mana: { fixed: "{G}" } } } }
+"#;
+
+/// The inputs of the E4b pool (decided 2): the E4a pool, the E4b cards,
+/// then Parity Bloom.
 fn e4b_inputs() -> Vec<CardInput> {
     let mut inputs = e4a_inputs();
     inputs.extend(E4B_SYNTHETIC.iter().map(|name| synthetic(name)));
+    let bloom = parse_synthetic(PARITY_BLOOM_YAML, "testing.rs (parity bloom)")
+        .unwrap_or_else(|e| panic!("{e}"));
+    inputs.extend(bloom.iter().map(synthetic_input));
     inputs
 }
 

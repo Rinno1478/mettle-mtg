@@ -32,7 +32,7 @@ pub(crate) use procedure::Procedure;
 pub use procedure::{AbortReason, DrawReason, GameResult};
 pub(crate) use stack::Stack;
 pub use stack::{CastCost, CastInfo, StackItem, StackItemKind, Target};
-pub(crate) use triggers::{PendingTrigger, TriggerInfo, Triggers};
+pub(crate) use triggers::{DelayedTrigger, PendingTrigger, TriggerInfo, Triggers};
 pub use turn::{Step, TurnState};
 pub use zones::ZoneId;
 pub(crate) use zones::{Place, Zones};
@@ -233,7 +233,7 @@ impl GameState {
     }
 
     /// CR 800.4a: the abilities `player` controls cease to exist, on the
-    /// stack and waiting to go on it.
+    /// stack, waiting to go on it and delayed (L8).
     pub(crate) fn forget_abilities_of(&mut self, player: PlayerId) {
         self.stack.forget_abilities_of(player);
         self.triggers.forget_controlled_by(player);
@@ -255,6 +255,23 @@ impl GameState {
     /// be put on the stack or removed (CR 603.3d).
     pub(crate) fn take_pending_trigger(&mut self, i: usize) -> Option<PendingTrigger> {
         self.triggers.take(i)
+    }
+
+    /// CR 603.7a: an effect made a delayed triggered ability.
+    pub(crate) fn push_delayed_trigger(&mut self, d: DelayedTrigger) {
+        self.triggers.push_delayed(d);
+    }
+
+    /// The delayed triggered abilities not yet triggered, in the order they
+    /// were made.
+    pub(crate) fn delayed_triggers(&self) -> &[DelayedTrigger] {
+        self.triggers.delayed()
+    }
+
+    /// CR 603.7b: the `i`-th delayed triggered ability triggered and ceases
+    /// to wait for its event.
+    pub(crate) fn take_delayed_trigger(&mut self, i: usize) -> Option<DelayedTrigger> {
+        self.triggers.take_delayed(i)
     }
 
     /// CR 120.3e: marks damage on an object.

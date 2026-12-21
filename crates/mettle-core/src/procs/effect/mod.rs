@@ -161,6 +161,9 @@ pub(crate) struct Known {
     pub(crate) controller: PlayerId,
     pub(crate) owner: PlayerId,
     pub(crate) card: DefId,
+    /// Its mana value when this was known: a spell on the stack counts the
+    /// X chosen for it (CR 202.3e).
+    pub(crate) mana_value: u32,
 }
 
 /// One step of an effect. A `path` names the effect node the step is about.
@@ -440,6 +443,10 @@ impl Game {
                 controller,
             } => self.create_token_effect(&t.ctx, *token, count, controller),
             Eff::WinGame(who) => self.win_game(&t.ctx, who),
+            Eff::LoseGame(who) => self.lose_game(&t.ctx, who),
+            // CR 603.7a: made now, with this effect's context; it runs its
+            // effect (child 0) when it triggers.
+            Eff::Delayed { when, .. } => self.make_delayed(&t.ctx, when, child(path, 0)),
             Eff::Unless { payer, cost, .. } => self.unless(t, path, payer, cost),
             // CR 118.12: the payer pays what they can (J7).
             Eff::Pay { who, cost } => self.pay_effect(t, who, cost),
@@ -558,7 +565,7 @@ impl Game {
                 self.name_chosen(&mut t, who, store, names[option]);
             }
             (Some(Frame::Mana { who, .. }), DecisionKind::ChooseMana { options, .. }) => {
-                self.mana_added(who, &options[option]);
+                self.mana_added(&t.ctx, who, &options[option]);
             }
             // The effect goes back first, so a payment by hand runs above
             // it and the effect goes on once it is done (the old engine's
