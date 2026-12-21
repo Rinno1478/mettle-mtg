@@ -1778,6 +1778,60 @@ mod tests {
         assert!(f.other && f.subtypes.len() == 1 && f.controller == Some(Rel::You));
     }
 
+    #[test] // the old engine reads "this" alone in these three (its triggers.rs)
+    fn this_with_other_fields_is_refused_where_the_old_engine_reads_this_alone() {
+        let this_and = |f: ir::ObjectFilter| ir::ObjectFilter { this: true, ..f };
+        let creature = ir::ObjectFilter {
+            types: vec!["creature".into()],
+            ..ir::ObjectFilter::default()
+        };
+        let mine = ir::ObjectFilter {
+            controller: ir::PlayerRel::You,
+            ..ir::ObjectFilter::default()
+        };
+        let refused = "ability 0: trigger filter this with other fields (plan E4)";
+        for trigger in [
+            ir::Trigger::Enters(this_and(creature.clone())),
+            ir::Trigger::Dies(this_and(mine)),
+            ir::Trigger::BecomesTarget {
+                by: ir::PlayerRel::Opponent,
+                what: this_and(creature.clone()),
+            },
+        ] {
+            assert_eq!(
+                reason(trigger_card(triggered(trigger, draw_one()))),
+                refused
+            );
+        }
+        // "This" alone still lowers: Test Herald's "when this enters".
+        assert_eq!(trigger_of("Test Herald").when, TriggerWhen::Enters(this()));
+        let pool = CardPool::from_inputs(&[trigger_card(triggered(
+            ir::Trigger::Enters(ir_this()),
+            draw_one(),
+        ))])
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(pool.get(DefId(0)).front().triggered.len(), 1);
+        // A tapped-for-mana filter is judged whole by the old engine, as
+        // `Game::matches` judges it.
+        let land = ir::ObjectFilter {
+            types: vec!["land".into()],
+            ..ir::ObjectFilter::default()
+        };
+        let taps = ir::Trigger::TapsForMana {
+            by: ir::PlayerRel::You,
+            what: this_and(land),
+        };
+        let pool = CardPool::from_inputs(&[trigger_card(triggered(taps, draw_one()))])
+            .unwrap_or_else(|e| panic!("{e}"));
+        let [t] = pool.get(DefId(0)).front().triggered.as_slice() else {
+            panic!("one triggered ability");
+        };
+        let TriggerWhen::TapsForMana { what, .. } = &t.when else {
+            panic!("{:?}", t.when);
+        };
+        assert!(what.this && what.types == type_bit(CardType::Land));
+    }
+
     #[test] // the old `support.rs` refuses them outside a triggered ability
     fn triggering_references_outside_a_trigger_are_invalid() {
         let outside = "ability 0: a reference to a trigger event outside a triggered ability";

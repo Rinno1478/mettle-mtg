@@ -317,10 +317,10 @@ impl<'a> Lowering<'a> {
     /// E4b cards use (decided 4); the others are plan E4's.
     fn when(&mut self, t: &Trigger) -> Lowered<TriggerWhen> {
         let unused = match t {
-            Trigger::Enters(f) => return Ok(TriggerWhen::Enters(self.source_filter(f)?)),
+            Trigger::Enters(f) => return Ok(TriggerWhen::Enters(self.this_alone(f)?)),
             Trigger::Dies(f) => {
                 self.dies_filter(f)?;
-                return Ok(TriggerWhen::Dies(self.source_filter(f)?));
+                return Ok(TriggerWhen::Dies(self.this_alone(f)?));
             }
             Trigger::Cast {
                 first_each_turn: true,
@@ -369,7 +369,7 @@ impl<'a> Lowering<'a> {
             Trigger::BecomesTarget { by, what } => {
                 return Ok(TriggerWhen::BecomesTarget {
                     by: rel(*by),
-                    what: self.source_filter(what)?,
+                    what: self.this_alone(what)?,
                 });
             }
             Trigger::LeavesBattlefield(_) => "trigger leaves the battlefield",
@@ -382,6 +382,22 @@ impl<'a> Lowering<'a> {
             Trigger::AnyOf(_) => "trigger on any of several events",
         };
         self.refuse(unused, Plan::E4)
+    }
+
+    /// The filter of an enters, dies or becomes-the-target trigger. There
+    /// the old engine reads "this" alone, as "the object is the source", and
+    /// skips the rest of the filter, while `Game::matches` judges every
+    /// field, so "this" with other fields is plan E4's. (A tapped-for-mana
+    /// filter the old engine judges whole, as `Game::matches` does.)
+    fn this_alone(&mut self, f: &ObjectFilter) -> Lowered<Filter> {
+        let only_this = ObjectFilter {
+            this: true,
+            ..ObjectFilter::default()
+        };
+        if f.this && *f != only_this {
+            return self.refuse("trigger filter this with other fields", Plan::E4);
+        }
+        self.source_filter(f)
     }
 
     /// Decided 6, L3: a dies trigger looks back at an object that has left
