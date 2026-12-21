@@ -522,6 +522,8 @@ impl DecisionSnapshot {
                 remaining: *remaining,
                 recipients: recipients.iter().map(|t| new_target(g, *t)).collect(),
             },
+            // As the old side's (plan E4b's Task 9 snapshots it).
+            K::OrderTriggers { .. } => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
             id: d.id.0,
@@ -942,7 +944,8 @@ impl PublicSummary {
             .map(|item| StackSummary {
                 name: match item.kind() {
                     mettle_core::StackItemKind::Spell => name(item.object()),
-                    mettle_core::StackItemKind::Ability { ability } => {
+                    mettle_core::StackItemKind::Ability { ability }
+                    | mettle_core::StackItemKind::Triggered { ability } => {
                         g.pool().card_name(ability.card).to_owned()
                     }
                 },
@@ -953,9 +956,12 @@ impl PublicSummary {
                     .iter()
                     .map(|t| new_target(g, *t))
                     .collect(),
+                // The old engine's item has the ability's index for a
+                // triggered ability too (plan E4b's Task 9 tells them apart).
                 ability: match item.kind() {
                     mettle_core::StackItemKind::Spell => None,
-                    mettle_core::StackItemKind::Ability { ability } => {
+                    mettle_core::StackItemKind::Ability { ability }
+                    | mettle_core::StackItemKind::Triggered { ability } => {
                         Some(new_activated_index(ability))
                     }
                 },

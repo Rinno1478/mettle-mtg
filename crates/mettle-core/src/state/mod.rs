@@ -247,15 +247,14 @@ impl GameState {
 
     /// The triggered abilities waiting to be put on the stack, in the order
     /// they triggered.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by plan E4b's putting triggers on the stack (Task 4); tests read it now"
-        )
-    )]
     pub(crate) fn pending_triggers(&self) -> &[PendingTrigger] {
         self.triggers.pending()
+    }
+
+    /// CR 603.3b: the `i`-th waiting triggered ability leaves the queue, to
+    /// be put on the stack or removed (CR 603.3d).
+    pub(crate) fn take_pending_trigger(&mut self, i: usize) -> Option<PendingTrigger> {
+        self.triggers.take(i)
     }
 
     /// CR 120.3e: marks damage on an object.

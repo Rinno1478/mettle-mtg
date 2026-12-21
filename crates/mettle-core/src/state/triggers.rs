@@ -49,6 +49,12 @@ impl Triggers {
         &self.pending
     }
 
+    /// The `i`-th waiting ability leaves the queue; the others keep their
+    /// order.
+    pub(crate) fn take(&mut self, i: usize) -> Option<PendingTrigger> {
+        (i < self.pending.len()).then(|| self.pending.remove(i))
+    }
+
     /// CR 800.4a: the abilities `p` controls cease to exist.
     pub(crate) fn forget_controlled_by(&mut self, p: PlayerId) {
         self.pending.retain(|t| t.controller != p);

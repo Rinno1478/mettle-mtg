@@ -83,6 +83,12 @@ impl Procedure {
         self.tasks.last()
     }
 
+    /// The task stack, bottom first (tests only).
+    #[cfg(test)]
+    pub(crate) fn tasks(&self) -> &[Task] {
+        &self.tasks
+    }
+
     /// CR 117.5: the priority on top of the stack gets its state-based
     /// actions performed again before a player receives it.
     pub(crate) fn recheck_top_priority(&mut self) {

@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 use crate::card::AbilityRef;
 use crate::cost::SymbolPay;
 use crate::ids::{ObjectId, PlayerId};
-use crate::state::ZoneId;
+use crate::state::{TriggerInfo, ZoneId};
 
 /// A target (CR 115.1). An object target keeps the id it had when chosen (CR 400.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -135,13 +135,16 @@ impl CastInfo {
 }
 
 /// What a stack item is (CR 405.1, CR 113.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub enum StackItemKind {
     /// A spell: its object is in the stack zone.
     Spell,
     /// An activated ability (CR 602.2) of the object `StackItem::object`
     /// names, which may have left the battlefield since.
     Ability { ability: AbilityRef },
+    /// A triggered ability (CR 603.3) of the object `StackItem::object`
+    /// names, which may have left its zone since (CR 113.7a).
+    Triggered { ability: AbilityRef },
 }
 
 /// A spell or an ability on the stack (CR 405.1).
@@ -151,6 +154,9 @@ pub struct StackItem {
     controller: PlayerId,
     cast: CastInfo,
     kind: StackItemKind,
+    /// A triggered ability's: what it saw when it triggered (CR 603.2, L7).
+    /// Boxed, so the other items don't take its size.
+    trigger: Option<Box<TriggerInfo>>,
 }
 
 impl StackItem {
@@ -160,6 +166,7 @@ impl StackItem {
             controller,
             cast,
             kind: StackItemKind::Spell,
+            trigger: None,
         }
     }
 
@@ -177,6 +184,27 @@ impl StackItem {
             controller,
             cast: CastInfo::new(from, 0),
             kind: StackItemKind::Ability { ability },
+            trigger: None,
+        }
+    }
+
+    /// A triggered ability of `source`, which was in `from` as it was put
+    /// on the stack (CR 603.3), with what it saw when it triggered; no
+    /// target chosen yet. Like an activated ability, it is no object in the
+    /// stack zone (decided 6).
+    pub(crate) fn new_triggered(
+        source: ObjectId,
+        controller: PlayerId,
+        ability: AbilityRef,
+        from: ZoneId,
+        info: TriggerInfo,
+    ) -> StackItem {
+        StackItem {
+            object: source,
+            controller,
+            cast: CastInfo::new(from, 0),
+            kind: StackItemKind::Triggered { ability },
+            trigger: Some(Box::new(info)),
         }
     }
 
@@ -195,6 +223,11 @@ impl StackItem {
 
     pub fn controller(&self) -> PlayerId {
         self.controller
+    }
+
+    /// A triggered ability's: what it saw when it triggered (CR 603.2).
+    pub(crate) fn trigger(&self) -> Option<&TriggerInfo> {
+        self.trigger.as_deref()
     }
 
     pub fn cast(&self) -> &CastInfo {
@@ -258,21 +291,26 @@ impl Stack {
         Some(self.items.remove(i))
     }
 
-    /// CR 608.2n: the topmost item of `source` for `ability` ceases to exist.
+    /// CR 608.2n: the topmost item of `source` for `ability`, activated or
+    /// triggered, ceases to exist.
     pub(crate) fn remove_ability(
         &mut self,
         source: ObjectId,
         ability: AbilityRef,
     ) -> Option<StackItem> {
-        let kind = StackItemKind::Ability { ability };
-        let i = self
-            .items
-            .iter()
-            .rposition(|item| item.object == source && item.kind == kind)?;
+        let i = self.items.iter().rposition(|item| {
+            item.object == source
+                && matches!(
+                    item.kind,
+                    StackItemKind::Ability { ability: a } | StackItemKind::Triggered { ability: a }
+                        if a == ability
+                )
+        })?;
         Some(self.items.remove(i))
     }
 
-    /// CR 800.4a: the abilities `player` controls cease to exist.
+    /// CR 800.4a: the abilities `player` controls, activated and triggered,
+    /// cease to exist.
     pub(crate) fn forget_abilities_of(&mut self, player: PlayerId) {
         self.items
             .retain(|item| item.is_spell() || item.controller != player);

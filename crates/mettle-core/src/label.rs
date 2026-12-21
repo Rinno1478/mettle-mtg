@@ -186,6 +186,16 @@ impl Game {
                 Target::Object(id) => format!("1 damage to {}", self.name_and_controller(id)),
                 Target::Player(p) => format!("1 damage to {p}"),
             },
+            // L4: the definition's name, even once the source is gone, and
+            // the ability's number.
+            DecisionKind::OrderTriggers { triggers } => {
+                let ability = triggers[i].1;
+                format!(
+                    "Put {} ability {} on the stack",
+                    self.pool().card_name(ability.card),
+                    ability.slot.number()
+                )
+            }
         }
     }
 

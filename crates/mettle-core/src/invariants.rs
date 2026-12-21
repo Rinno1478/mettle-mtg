@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::decision::DecisionKind;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
 use crate::state::{PlayerState, PlayerStatus, StackItem, Step, ZoneId};
@@ -196,6 +197,33 @@ impl Game {
         if cached != tokens_off {
             return Err(format!(
                 "the tokens off the battlefield are {tokens_off:?}, but the cache holds {cached:?}"
+            ));
+        }
+
+        // (12) Each pending triggered ability's controller has not left the
+        // game (CR 800.4a); as with (6), the winner's may still wait.
+        for t in state.pending_triggers() {
+            let who = t.controller;
+            let left = state
+                .player(who)
+                .is_none_or(|s| matches!(s.status(), PlayerStatus::Lost(_)));
+            if left {
+                return Err(format!(
+                    "a triggered ability of {} waits for {who}, who is not in the game",
+                    t.source
+                ));
+            }
+        }
+        // (13) No triggered ability waits while a player is asked with
+        // priority: they go on the stack first (CR 117.5, CR 603.3b).
+        if let Some(d) = self.pending()
+            && matches!(d.kind, DecisionKind::Priority { .. })
+            && !state.pending_triggers().is_empty()
+        {
+            return Err(format!(
+                "{} triggered abilities wait while {} has priority",
+                state.pending_triggers().len(),
+                d.player
             ));
         }
 
@@ -750,5 +778,52 @@ mod tests {
         g.create_tokens(def_a("Clue"), P1, 1);
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(e.contains("not in the game"), "{e}");
+    }
+
+    /// A game of `players` at P1's priority with a Test Mourner of P1's on
+    /// the battlefield, after `before`, and then a pending trigger of the
+    /// Mourner for `controller`, pushed by hand.
+    fn waiting_trigger(
+        players: usize,
+        controller: PlayerId,
+        before: impl FnOnce(&mut Game),
+    ) -> Game {
+        use crate::card::AbilitySlot;
+        use crate::state::{PendingTrigger, TriggerInfo};
+        use crate::testing::{def_e4b, e4b, main_phase_in};
+        let mourner = def_e4b("Test Mourner");
+        let mut g = main_phase_in(e4b(), players, vec![mourner; 20]);
+        let source = put(&mut g, mourner, P1, ZoneId::Battlefield);
+        let ability = g
+            .chars(source)
+            .map(|c| c.ability(AbilitySlot::Printed(0)))
+            .unwrap_or_else(|| panic!("no chars"));
+        before(&mut g);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        g.state_mut().push_pending_trigger(PendingTrigger {
+            source,
+            ability,
+            controller,
+            info: TriggerInfo::default(),
+        });
+        g
+    }
+
+    #[test] // CR 800.4a
+    fn a_pending_trigger_needs_its_controller_in_the_game() {
+        let g = waiting_trigger(3, P2, |g| assert!(g.concede(P2)));
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("waits for P2, who is not in the game"), "{e}");
+    }
+
+    #[test] // CR 117.5, CR 603.3b
+    fn no_trigger_waits_at_priority() {
+        let g = waiting_trigger(2, P1, |_| {});
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(
+            e.contains("1 triggered abilities wait while P1 has priority"),
+            "{e}"
+        );
     }
 }

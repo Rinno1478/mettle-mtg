@@ -213,4 +213,12 @@ pub enum Event {
         ability: AbilityRef,
         controller: PlayerId,
     },
+    /// The triggered ability `ability` of `source` was removed and did
+    /// nothing: as it was to be put on the stack, a target slot had no legal
+    /// target (CR 603.3d); or as it resolved, its intervening "if" condition
+    /// was false (CR 603.4).
+    TriggerRemoved {
+        source: ObjectId,
+        ability: AbilityRef,
+    },
 }

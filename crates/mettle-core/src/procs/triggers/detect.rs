@@ -262,7 +262,7 @@ mod tests {
     use crate::ids::{DefId, ObjectId, PlayerId};
     use crate::procs::MoveRequest;
     use crate::procs::effect::Known;
-    use crate::state::{PendingTrigger, Step, ZoneId};
+    use crate::state::{LossReason, PendingTrigger, Step, TriggerInfo, ZoneId};
     use crate::testing::{
         BOLT, INSIGHT, ISLAND, MOUNTAIN, PLAINS, RENEWAL, cast, def_e4b, e4a, e4b, main_phase_in,
         mixed, pass_until_resolved, put, setup,
@@ -313,10 +313,20 @@ mod tests {
         put(g, def_e4b(name), owner, ZoneId::Battlefield)
     }
 
-    /// Destroys `id` (CR 701.8a): it dies (CR 700.4).
+    /// Destroys `id` (CR 701.8a): it dies (CR 700.4). What it triggers
+    /// waits until the game is settled (CR 603.3).
     fn kill(g: &mut Game, id: ObjectId) {
         g.destroy(id);
-        settle(g);
+    }
+
+    /// The triggered abilities on the stack, bottom first: source,
+    /// controller and what each saw as it triggered (L7).
+    fn on_stack(g: &Game) -> Vec<(ObjectId, PlayerId, TriggerInfo)> {
+        g.state()
+            .stack()
+            .iter()
+            .filter_map(|i| i.trigger().map(|t| (i.object(), i.controller(), *t)))
+            .collect()
     }
 
     fn named(g: &Game, t: &PendingTrigger) -> String {
@@ -377,8 +387,10 @@ mod tests {
             .filter(|e| matches!(e, Event::Triggered { .. }))
             .count();
         assert_eq!(count, 1);
+        // Settled, it goes on the stack and waits no more (CR 603.3).
         settle(&mut g);
-        assert_eq!(g.pending_triggers().len(), 1);
+        assert!(g.pending_triggers().is_empty());
+        assert_eq!(on_stack(&g).len(), 1);
     }
 
     #[test] // CR 700.4, CR 603.10a: "another creature"
@@ -405,6 +417,7 @@ mod tests {
         // The Bear dying alone later: the Mourner is gone and saw nothing.
         kill(&mut g, bear);
         assert!(g.pending_triggers().is_empty());
+        settle(&mut g);
     }
 
     #[test] // CR 603.10a, CR 704.3: they leave together, so it looks back
@@ -419,20 +432,21 @@ mod tests {
                 (permanent(&mut g, "Test Mourner", P1), b)
             };
             // Lethal damage on both (CR 704.5g): one check moves them in
-            // battlefield order.
+            // battlefield order. Then the trigger goes on the stack with
+            // what it saw.
             g.state_mut().add_damage(mourner, 5);
             g.state_mut().add_damage(bear, 5);
             settle(&mut g);
             assert!(g.state().zone(ZoneId::Battlefield).is_empty());
-            let [t] = g.pending_triggers() else {
-                panic!("{mourner_first}: {:?}", g.pending_triggers());
+            let [(source, controller, info)] = on_stack(&g)[..] else {
+                panic!("{mourner_first}: {:?}", on_stack(&g));
             };
             assert_eq!(
-                (t.source, t.controller, t.info.object),
+                (source, controller, info.object),
                 (mourner, P1, Some(bear)),
                 "{mourner_first}"
             );
-            assert_eq!(t.info.lki, Some((bear, bear_known(P1))), "{mourner_first}");
+            assert_eq!(info.lki, Some((bear, bear_known(P1))), "{mourner_first}");
         }
     }
 
@@ -473,16 +487,20 @@ mod tests {
     #[test] // CR 603.4: the intervening "if" is checked as it triggers
     fn tactician_needs_two_creatures_when_it_triggers() {
         let mut g = game(2);
-        permanent(&mut g, "Test Tactician", P1);
+        let tactician = permanent(&mut g, "Test Tactician", P1);
         permanent(&mut g, "Test Bear", P1);
         // P2's upkeep is not P1's: nothing; P1's upkeep with one creature: nothing.
         pass_checked(&mut g, priority_in(3, Step::Upkeep, P1));
         assert!(g.pending_triggers().is_empty());
+        assert!(g.state().stack().is_empty());
         permanent(&mut g, "Test Bear", P1);
+        // With two, it triggers and is on the stack as P1 gets priority.
         pass_checked(&mut g, priority_in(5, Step::Upkeep, P1));
-        assert_eq!(sources(&g), [("Test Tactician".to_owned(), P1)]);
-        let t = &g.pending_triggers()[0];
-        assert_eq!((t.info.object, t.info.player), (None, Some(P1)));
+        let [(source, controller, info)] = on_stack(&g)[..] else {
+            panic!("{:?}", on_stack(&g));
+        };
+        assert_eq!((source, controller), (tactician, P1));
+        assert_eq!((info.object, info.player), (None, Some(P1)));
     }
 
     #[test] // CR 601.2i: "whenever an opponent casts a spell"
@@ -567,29 +585,25 @@ mod tests {
     #[test] // CR 119.3, CR 119.9: "that much"
     fn bond_and_blood_see_the_amounts() {
         let mut g = game(2);
-        permanent(&mut g, "Test Bond", P1);
-        permanent(&mut g, "Test Blood", P1);
+        let bond = permanent(&mut g, "Test Bond", P1);
+        let blood = permanent(&mut g, "Test Blood", P1);
         for (land, spell) in [(PLAINS, RENEWAL), (MOUNTAIN, BOLT)] {
             put(&mut g, land, P1, ZoneId::Battlefield);
             put(&mut g, spell, P1, ZoneId::Hand(P1));
         }
         cast(&mut g, "Test Renewal", &[]);
-        pass_until_resolved(&mut g);
-        cast(&mut g, "Test Bolt", &["Target P2"]);
+        // The Renewal resolves; Bond's trigger asks its target.
         pass_until_resolved(&mut g);
         checked(&g);
-        let seen: Vec<(String, Option<PlayerId>, u32)> = g
-            .pending_triggers()
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        // In response, a Bolt: P2's loss triggers Blood, put above Bond's.
+        cast(&mut g, "Test Bolt", &["Target P2"]);
+        pass_checked(&mut g, |g| on_stack(g).len() == 2);
+        let seen: Vec<(ObjectId, Option<PlayerId>, u32)> = on_stack(&g)
             .iter()
-            .map(|t| (named(&g, t), t.info.player, t.info.amount))
+            .map(|(source, _, info)| (*source, info.player, info.amount))
             .collect();
-        assert_eq!(
-            seen,
-            [
-                ("Test Bond".to_owned(), Some(P1), 4),
-                ("Test Blood".to_owned(), Some(P2), 3)
-            ]
-        );
+        assert_eq!(seen, [(bond, Some(P1), 4), (blood, Some(P2), 3)]);
     }
 
     /// A small seeded generator (xorshift64): the same choices every run.
@@ -645,8 +659,16 @@ mod tests {
                 ("Test Martyr".to_owned(), P3)
             ]
         );
-        assert!(g.concede(P2));
-        checked(&g);
+        g.players_lose(&[(P2, LossReason::Conceded)]);
         assert_eq!(sources(&g), [("Test Martyr".to_owned(), P3)]);
+        // Settled, only P3's goes on the stack.
+        settle(&mut g);
+        assert_eq!(
+            on_stack(&g)
+                .iter()
+                .map(|(source, controller, _)| (*source, *controller))
+                .collect::<Vec<_>>(),
+            [(other, P3)]
+        );
     }
 }

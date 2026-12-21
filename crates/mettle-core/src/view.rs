@@ -221,13 +221,13 @@ impl<'g> PlayerView<'g> {
                         .map(|o| o.name.to_owned())
                         .unwrap_or_default(),
                     // The source's name, even once the source is gone.
-                    StackItemKind::Ability { ability } => {
+                    StackItemKind::Ability { ability } | StackItemKind::Triggered { ability } => {
                         game.pool().card_name(ability.card).to_owned()
                     }
                 },
                 controller: item.controller(),
                 targets: item.cast().targets().to_vec(),
-                ability: !item.is_spell(),
+                kind: item.kind(),
             })
             .collect();
         let decision = self.pending().map(|d| DecisionSnapshot {
@@ -269,8 +269,9 @@ pub struct StackItemSnapshot {
     pub name: String,
     pub controller: PlayerId,
     pub targets: Vec<Target>,
-    /// An activated ability rather than a spell.
-    pub ability: bool,
+    /// A spell, an activated ability or a triggered ability, with the
+    /// ability's reference.
+    pub kind: StackItemKind,
 }
 
 /// The pending decision's tag and option labels.
@@ -484,6 +485,9 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
         DecisionKind::DeclareBlocker { creature, .. } => vec![*creature],
         // The attacker and the blockers are in public view on the battlefield.
         DecisionKind::AssignDamage { source, .. } => vec![*source],
+        // The sources of the triggered abilities, in public view on the
+        // battlefield; a dies trigger's source is gone (CR 603.10a).
+        DecisionKind::OrderTriggers { triggers } => triggers.iter().map(|(s, _)| *s).collect(),
         DecisionKind::Priority { actions } => actions
             .iter()
             .filter_map(|a| match *a {

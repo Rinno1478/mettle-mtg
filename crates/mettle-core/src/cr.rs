@@ -44,6 +44,9 @@ pub(crate) const DECLARE_BLOCKER: CrRef = CrRef::from_parts(509, Some(1), Some('
 pub(crate) const ASSIGN_DAMAGE: CrRef = CrRef::from_parts(510, Some(1), Some('c'));
 /// CR 701.22a: choosing a card to put on the bottom while scrying.
 pub(crate) const SCRY_BOTTOM: CrRef = CrRef::from_parts(701, Some(22), Some('a'));
+/// CR 603.3b: choosing which of one's pending triggered abilities goes on
+/// the stack next.
+pub(crate) const ORDER_TRIGGERS: CrRef = CrRef::from_parts(603, Some(3), Some('b'));
 
 #[cfg(test)]
 mod tests {
@@ -73,6 +76,7 @@ mod tests {
             (DECLARE_ATTACKER, "508.1a"),
             (DECLARE_BLOCKER, "509.1a"),
             (ASSIGN_DAMAGE, "510.1c"),
+            (ORDER_TRIGGERS, "603.3b"),
         ] {
             assert_eq!(text.parse::<CrRef>().ok(), Some(c));
             assert_eq!(c.to_string(), text);

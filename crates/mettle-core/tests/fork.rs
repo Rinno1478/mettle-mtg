@@ -272,10 +272,15 @@ fn maybe() -> CardInput {
 // before, and TurnState's mark of whether the active player has drawn in the
 // draw step (CR 504.1, read by "except the first one you draw in each of your
 // draw steps"; task 3). Every value here changed, the first one's too.
-const PINNED_AT_MAY: u64 = 11_219_882_606_884_061_215;
+// Task 4 adds StackItem's trigger information (CR 603.2, what a triggered
+// ability on the stack saw as it triggered; `None` for a spell or an
+// activated ability), which every stack item hashes (decided 21: the version
+// stays 6). The games with an item on the stack changed: at the effect
+// question, with the Bolt on the stack and in the middle of the payment.
+const PINNED_AT_MAY: u64 = 1_040_303_963_441_656_191;
 const PINNED_WITH_ACTIONS: u64 = 10_591_003_933_007_006_067;
-const PINNED_WITH_STACK: u64 = 3_865_123_487_201_129_418;
-const PINNED_MID_PAYMENT: u64 = 18_067_582_940_790_919_839;
+const PINNED_WITH_STACK: u64 = 291_698_647_502_737_546;
+const PINNED_MID_PAYMENT: u64 = 9_966_937_246_238_393_599;
 const PINNED_AFTER_CONCESSION: u64 = 16_105_238_859_733_402_822;
 const PINNED_AT_DISCARD: u64 = 6_111_321_911_929_039_716;
 const PINNED_WITH_MANA: u64 = 2_373_481_250_036_502_546;

@@ -4,3 +4,4 @@
 //! player would receive priority (CR 603.3).
 
 mod detect;
+mod put;

@@ -114,13 +114,6 @@ impl Game {
 
     /// The triggered ability `ability` names, from the pool: it is there
     /// whether or not its source still is (CR 113.7a).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by plan E4b's triggers on the stack (Task 4); tests use it now"
-        )
-    )]
     pub(crate) fn triggered_def(&self, ability: AbilityRef) -> Option<&TriggeredDef> {
         self.pool()
             .get(ability.card)

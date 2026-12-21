@@ -25,8 +25,8 @@ use crate::procs::targets::uses_slot;
 use crate::procs::{MoveCause, MoveRequest};
 use crate::state::{GameObject, StackItem, StackItemKind, Target, ZoneId};
 
-/// What the target and mode stages read of a spell ability or an activated
-/// ability.
+/// What the target and mode stages read of a spell ability, an activated
+/// ability or a triggered ability.
 struct Casting<'g> {
     targets: &'g [TargetSpec],
     effect: &'g Eff,
@@ -134,9 +134,11 @@ impl Game {
         // is: the source of its targets' checks (K6). A spell's item goes
         // with its object (Q50); an ability's item stands alone and names
         // its definition, whether or not the source is still there (it may
-        // have paid itself, CR 113.7a).
+        // have paid itself, or died, CR 113.7a).
         let source = match item.kind() {
-            StackItemKind::Ability { ability } => ability.card,
+            StackItemKind::Ability { ability } | StackItemKind::Triggered { ability } => {
+                ability.card
+            }
             StackItemKind::Spell => {
                 let Some(o) = self.state().object(t.spell) else {
                     return;
@@ -339,10 +341,14 @@ impl Game {
                     Some((spec.clone(), required))
                 });
                 let Some((spec, required)) = spec else {
-                    return self.push_task(Task::Cast(CastTask {
-                        stage: CastStage::Pay,
-                        ..t
-                    }));
+                    // CR 603.3d: a triggered ability has no cost to pay; once
+                    // its targets are chosen, it is on the stack (decided 8).
+                    let stage = if matches!(item.kind(), StackItemKind::Triggered { .. }) {
+                        CastStage::Done
+                    } else {
+                        CastStage::Pay
+                    };
+                    return self.push_task(Task::Cast(CastTask { stage, ..t }));
                 };
                 let next = CastTask {
                     stage: CastStage::Targets { slot: slot + 1 },
@@ -376,8 +382,9 @@ impl Game {
                     return self.push_task(Task::Cast(next));
                 }
                 // Only a concession leaves a slot that needs a target with no
-                // candidate (castability guaranteed one), and so with a choice
-                // of nothing: reversed (KD-2).
+                // candidate (castability guaranteed one, and so did putting a
+                // trigger, L5), and so with a choice of nothing: reversed
+                // (KD-2); a triggered ability is removed (CR 603.3d).
                 if candidates.is_empty() {
                     return self.rewind_cast(t.spell, t.caster);
                 }
@@ -433,7 +440,9 @@ impl Game {
                 let pays = item.cast().pays();
                 let ctx = match item.kind() {
                     StackItemKind::Spell => self.cost_ctx(t.caster, t.spell, x),
-                    StackItemKind::Ability { ability } => {
+                    // A triggered ability has no cost and never gets here
+                    // (CR 603.3d); it would pay nothing.
+                    StackItemKind::Ability { ability } | StackItemKind::Triggered { ability } => {
                         let mut ctx = EffectCtx::new(t.spell, t.caster, ability);
                         ctx.x = x;
                         ctx
@@ -492,6 +501,10 @@ impl Game {
                         ability,
                     });
                 }
+                // CR 603.3: the triggered ability is on the stack with its
+                // targets. It is neither cast nor activated: nothing is
+                // logged, and no once-a-turn record is made (L5).
+                StackItemKind::Triggered { .. } => {}
             },
         }
     }
@@ -664,6 +677,8 @@ impl Game {
     /// reversed: the spell returns to the top of the zone it was cast from,
     /// and the procedure ends. Mana already spent stays spent (it is paid in
     /// the last stage, so only a manual payment under way has spent any).
+    /// A triggered ability is not reversed: with no legal target left for a
+    /// slot, it is removed from the stack (CR 603.3d).
     fn rewind_cast(&mut self, spell: ObjectId, caster: PlayerId) {
         // The item left the stack: its caster left the game (CR 800.4a).
         let Some((kind, from)) = self
@@ -680,6 +695,13 @@ impl Game {
             // An ability only ceases to exist; its costs paid stay paid (J11).
             StackItemKind::Ability { ability } => {
                 self.state_mut().remove_ability_item(spell, ability);
+            }
+            StackItemKind::Triggered { ability } => {
+                self.state_mut().remove_ability_item(spell, ability);
+                return self.log(Event::TriggerRemoved {
+                    source: spell,
+                    ability,
+                });
             }
         }
         self.log(Event::CastRewound {
@@ -708,11 +730,14 @@ impl Game {
                 self.spell_shape(item.object(), item.cast().cost(), item.cast().kicked())
             }
             StackItemKind::Ability { ability } => self.ability_shape(ability),
+            // CR 603.3d: a triggered ability has no cost.
+            StackItemKind::Triggered { .. } => None,
         }
     }
 
-    /// The targets, effect and mode masks of the spell ability or activated
-    /// ability the item is: what the target and mode stages ask about.
+    /// The targets, effect and mode masks of the spell ability, activated
+    /// ability or triggered ability the item is: what the target and mode
+    /// stages ask about.
     fn casting(&self, item: &StackItem) -> Option<Casting<'_>> {
         match item.kind() {
             StackItemKind::Spell => {
@@ -731,14 +756,23 @@ impl Game {
                     mode_masks: &a.mode_masks,
                 })
             }
+            // A modal triggered ability is not lowered yet (plan E4), so it
+            // has no mode masks.
+            StackItemKind::Triggered { ability } => {
+                let a = self.triggered_def(ability)?;
+                Some(Casting {
+                    targets: &a.targets,
+                    effect: &a.effect,
+                    mode_masks: &[],
+                })
+            }
         }
     }
 
     /// The stage after the modes (CR 601.2b): the cost choice of a spell
     /// (J1); an activated ability has no cost or kicker to choose and goes to
-    /// X (CR 602.2b). A triggered ability, which has no costs, would go to
-    /// its targets (CR 603.3c; plan E4); all of the exits of the modes come
-    /// here.
+    /// X (CR 602.2b). A triggered ability, which has no costs, goes to its
+    /// targets (CR 603.3c, 603.3d); all of the exits of the modes come here.
     fn after_modes(&self, t: CastTask) -> CastStage {
         let item = self.state().stack_item(t.spell);
         debug_assert!(
@@ -747,6 +781,7 @@ impl Game {
         );
         match item.map(StackItem::kind) {
             Some(StackItemKind::Ability { .. }) => CastStage::X,
+            Some(StackItemKind::Triggered { .. }) => CastStage::Targets { slot: 0 },
             _ => CastStage::Cost,
         }
     }

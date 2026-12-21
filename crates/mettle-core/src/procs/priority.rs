@@ -3,7 +3,7 @@
 
 use crate::cr;
 use crate::decision::{Action, DecisionKind, PendingDecision};
-use crate::engine::{SbaTask, Task};
+use crate::engine::{PutTriggersTask, SbaTask, Task};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::PlayerId;
@@ -127,8 +127,11 @@ impl Game {
     pub(crate) fn priority(&mut self, checked: bool) {
         if !checked {
             // CR 117.5, CR 704.3: state-based actions are performed before a
-            // player would receive priority.
+            // player would receive priority, then the triggered abilities
+            // waiting are put on the stack (CR 603.3b; decided 8). Pushed in
+            // reverse: the last runs first.
             self.push_task(Task::Priority { checked: true });
+            self.push_task(Task::PutTriggers(PutTriggersTask::default()));
             self.push_task(Task::Sba(SbaTask::default()));
             return;
         }

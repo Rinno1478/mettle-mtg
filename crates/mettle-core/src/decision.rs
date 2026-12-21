@@ -227,6 +227,14 @@ pub enum DecisionKind {
         remaining: u32,
         recipients: Vec<Target>,
     },
+    /// CR 603.3b: which of the player's pending triggered abilities goes on
+    /// the stack next, as (source, ability), in the order they triggered.
+    /// The first chosen ends up lowest and resolves last. Asked while two
+    /// or more wait, even when they are the same ability (L4); there is no
+    /// decline.
+    OrderTriggers {
+        triggers: Vec<(ObjectId, AbilityRef)>,
+    },
 }
 
 impl DecisionKind {
@@ -252,6 +260,7 @@ impl DecisionKind {
             DecisionKind::DeclareAttacker { .. } => "DeclareAttacker",
             DecisionKind::DeclareBlocker { .. } => "DeclareBlocker",
             DecisionKind::AssignDamage { .. } => "AssignDamage",
+            DecisionKind::OrderTriggers { .. } => "OrderTriggers",
         }
     }
 }
@@ -292,6 +301,7 @@ impl PendingDecision {
             DecisionKind::DeclareAttacker { targets, .. } => targets.len(),
             DecisionKind::DeclareBlocker { attackers, .. } => attackers.len(),
             DecisionKind::AssignDamage { recipients, .. } => recipients.len(),
+            DecisionKind::OrderTriggers { triggers } => triggers.len(),
         }
     }
 
@@ -317,7 +327,8 @@ impl PendingDecision {
             | DecisionKind::ChooseName { .. }
             | DecisionKind::ChooseMana { .. }
             | DecisionKind::LegendRule { .. }
-            | DecisionKind::AssignDamage { .. } => false,
+            | DecisionKind::AssignDamage { .. }
+            | DecisionKind::OrderTriggers { .. } => false,
         }
     }
 }
@@ -517,6 +528,24 @@ mod tests {
                     options: vec![[1, 0, 0, 0, 0, 0], [0, 0, 0, 0, 1, 0]],
                 },
                 "ChooseMana",
+                2,
+                false,
+            ),
+            (
+                DecisionKind::OrderTriggers {
+                    triggers: vec![
+                        (
+                            id,
+                            AbilityRef {
+                                card: DefId(0),
+                                face: 0,
+                                slot: crate::card::AbilitySlot::Printed(0),
+                            },
+                        );
+                        2
+                    ],
+                },
+                "OrderTriggers",
                 2,
                 false,
             ),
