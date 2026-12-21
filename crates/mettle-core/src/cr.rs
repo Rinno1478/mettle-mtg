@@ -47,6 +47,10 @@ pub(crate) const SCRY_BOTTOM: CrRef = CrRef::from_parts(701, Some(22), Some('a')
 /// CR 603.3b: choosing which of one's pending triggered abilities goes on
 /// the stack next.
 pub(crate) const ORDER_TRIGGERS: CrRef = CrRef::from_parts(603, Some(3), Some('b'));
+/// CR 732.2a: the player with priority proposes a shortcut.
+pub(crate) const PROPOSE_SHORTCUT: CrRef = CrRef::from_parts(732, Some(2), Some('a'));
+/// CR 732.2b: each other player accepts or shortens a shortcut.
+pub(crate) const RESPOND_SHORTCUT: CrRef = CrRef::from_parts(732, Some(2), Some('b'));
 
 #[cfg(test)]
 mod tests {
@@ -77,6 +81,8 @@ mod tests {
             (DECLARE_BLOCKER, "509.1a"),
             (ASSIGN_DAMAGE, "510.1c"),
             (ORDER_TRIGGERS, "603.3b"),
+            (PROPOSE_SHORTCUT, "732.2a"),
+            (RESPOND_SHORTCUT, "732.2b"),
         ] {
             assert_eq!(text.parse::<CrRef>().ok(), Some(c));
             assert_eq!(c.to_string(), text);

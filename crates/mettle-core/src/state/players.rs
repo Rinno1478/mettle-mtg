@@ -1,5 +1,7 @@
 //! Per-player state: life, status, mana pool, and the elimination record.
 
+use std::hash::{Hash, Hasher};
+
 use serde::{Deserialize, Serialize};
 
 use crate::card::{ManaBag, ManaType};
@@ -135,6 +137,32 @@ impl PlayerState {
     pub(crate) fn keep(&mut self) {
         self.kept = true;
     }
+
+    /// CR 732.2c, L13: a shortcut repeats a loop `n` times at once: the life
+    /// total changes by `life` and the pool by `pool` per iteration, with
+    /// no event; the life saturates, a pool holds 0 to `u32::MAX` of a type.
+    pub(crate) fn repeat_loop(&mut self, life: i64, pool: &[i64; 6], n: i64) {
+        for (have, per) in self.pool.0.iter_mut().zip(pool) {
+            let v = i64::from(*have).saturating_add(per.saturating_mul(n));
+            *have = u32::try_from(v.max(0)).unwrap_or(u32::MAX);
+        }
+        self.life = self.life.saturating_add(life.saturating_mul(n));
+    }
+
+    /// Decided 18: hashes what a loop's key takes of the player: all but the
+    /// life total and the mana pool, which a loop may change.
+    fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
+        let PlayerState {
+            life: _,
+            status,
+            pool: _,
+            lands_played,
+            mulligans,
+            kept,
+            empty_draw,
+        } = self;
+        (status, lands_played, mulligans, kept, empty_draw).hash(h);
+    }
 }
 
 /// One player leaving the game. Players eliminated by the same check share a
@@ -183,6 +211,21 @@ impl Players {
 
     pub(crate) fn eliminations(&self) -> &[Elimination] {
         &self.eliminations
+    }
+
+    /// Decided 18: hashes what a loop's key takes of the players (see
+    /// [`PlayerState`]'s), and the elimination record.
+    pub(crate) fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
+        let Players {
+            states,
+            eliminations,
+            next_group,
+        } = self;
+        states.len().hash(h);
+        for s in states {
+            s.hash_loop_key(h);
+        }
+        (eliminations, next_group).hash(h);
     }
 
     /// Records one simultaneous loss, in seat order, under a new group.

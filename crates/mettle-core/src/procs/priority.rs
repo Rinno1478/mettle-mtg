@@ -146,6 +146,13 @@ impl Game {
             None => self.next_in_game(active),
         };
         self.state_mut().turn_mut().set_priority(Some(holder));
+        // CR 732, L13: a state that repeats is a loop; its shortcut comes
+        // first, then this priority again.
+        if let Some(t) = self.loop_check(holder) {
+            self.push_task(Task::Priority { checked: true });
+            self.shortcut_step(t);
+            return;
+        }
         let actions = self.priority_actions(holder);
         self.decide(
             holder,

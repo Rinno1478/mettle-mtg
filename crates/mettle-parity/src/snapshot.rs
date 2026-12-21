@@ -522,8 +522,10 @@ impl DecisionSnapshot {
                 remaining: *remaining,
                 recipients: recipients.iter().map(|t| new_target(g, *t)).collect(),
             },
-            // As the old side's (plan E4b's Task 9 snapshots it).
-            K::OrderTriggers { .. } => DecisionDetail::Other,
+            // As the old side's (plan E4b's Task 9 snapshots them).
+            K::OrderTriggers { .. } | K::ProposeShortcut { .. } | K::RespondShortcut { .. } => {
+                DecisionDetail::Other
+            }
         };
         Some(DecisionSnapshot {
             id: d.id.0,

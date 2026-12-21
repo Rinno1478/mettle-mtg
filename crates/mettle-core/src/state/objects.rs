@@ -1,5 +1,7 @@
 //! Game objects (CR 109) in a generational arena (CR 400.7).
 
+use std::hash::{Hash, Hasher};
+
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -238,6 +240,44 @@ impl GameObject {
     pub(crate) fn drop_goad(&mut self, players: &[PlayerId]) {
         self.goaded_by.retain(|p| !players.contains(p));
     }
+
+    /// Decided 18: hashes what a loop's key takes of the object: all but its
+    /// timestamp (a loop makes objects again with later ones, CR 613.7d)
+    /// and the number of each kind of counter on it (which kinds it has
+    /// count; a kind with none is never kept).
+    fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
+        let GameObject {
+            card,
+            owner,
+            controller,
+            tapped,
+            timestamp: _,
+            face,
+            knowledge,
+            damage,
+            control_since,
+            deathtouched,
+            counters,
+            goaded_by,
+        } = self;
+        (
+            card,
+            owner,
+            controller,
+            tapped,
+            face,
+            knowledge,
+            damage,
+            control_since,
+            deathtouched,
+        )
+            .hash(h);
+        counters.len().hash(h);
+        for (kind, _) in counters {
+            kind.hash(h);
+        }
+        goaded_by.hash(h);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -310,6 +350,22 @@ impl Objects {
                 f(o);
             }
         }
+    }
+
+    /// Decided 18: hashes what a loop's key takes of the arena: each live
+    /// object, in slot order, with its id; not the free slots. Inside
+    /// `hash_ids_by_slot` an id hashes its slot only, so an object made
+    /// again in the same slot is the same to a loop.
+    pub(crate) fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
+        // Every field named: a new one must be decided here.
+        let Objects { slots: _, free: _ } = self;
+        let mut live = 0usize;
+        for (id, o) in self.iter() {
+            id.hash(h);
+            o.hash_loop_key(h);
+            live += 1;
+        }
+        live.hash(h);
     }
 
     /// Live objects in slot order.

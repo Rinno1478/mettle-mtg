@@ -197,6 +197,18 @@ impl Game {
                     ability.slot.number()
                 )
             }
+            // L13: option 0 declines.
+            DecisionKind::ProposeShortcut { counts } => match i {
+                0 => "Don't take a shortcut".to_owned(),
+                _ => format!("Repeat the loop {} times", counts[i - 1]),
+            },
+            // L13: option 0 accepts; a stop of 0 acts before the next iteration.
+            DecisionKind::RespondShortcut { proposed, stops } => match (i, proposed) {
+                (0, Some(n)) => format!("Accept {n} iterations"),
+                (0, None) => "Let the loop continue".to_owned(),
+                _ if stops[i - 1] == 0 => "Act before the next iteration".to_owned(),
+                _ => format!("Stop after {} iterations", stops[i - 1]),
+            },
         }
     }
 

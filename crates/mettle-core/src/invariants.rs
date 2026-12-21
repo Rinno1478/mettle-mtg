@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use crate::decision::DecisionKind;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
+use crate::procs::loops::{HISTORY, LOOP_MIN_DECISIONS};
 use crate::state::{PlayerState, PlayerStatus, StackItem, Step, ZoneId};
 
 impl Game {
@@ -231,6 +232,22 @@ impl Game {
                 "{} triggered abilities wait while {} has priority",
                 state.pending_triggers().len(),
                 d.player
+            ));
+        }
+
+        // (14) Loop detection (L13) remembers at most HISTORY points, one
+        // per grant of priority of its step from the LOOP_MIN_DECISIONS-th:
+        // the count and the points start over together.
+        let loops = state.loop_tracker();
+        let room = loops
+            .decisions()
+            .saturating_sub(LOOP_MIN_DECISIONS - 1)
+            .min(u32::try_from(HISTORY).unwrap_or(u32::MAX));
+        if u32::try_from(loops.history_len()).unwrap_or(u32::MAX) > room {
+            return Err(format!(
+                "loop detection remembers {} points after {} grants of priority",
+                loops.history_len(),
+                loops.decisions()
             ));
         }
 

@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 7_001_812_007_931_825_769);
+    assert_eq!(g.state_hash(), 1_047_778_733_389_133_251);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -282,13 +282,18 @@ fn maybe() -> CardInput {
 // delayed trigger (`None` but for a delayed triggered ability), which every
 // stack item hashes (the version stays 6). Every value here changed, the
 // first one's too.
-const PINNED_AT_MAY: u64 = 11_633_013_855_022_302_239;
-const PINNED_WITH_ACTIONS: u64 = 13_465_411_309_054_399_091;
-const PINNED_WITH_STACK: u64 = 2_958_618_000_416_242_826;
-const PINNED_MID_PAYMENT: u64 = 4_315_012_683_410_431_807;
-const PINNED_AFTER_CONCESSION: u64 = 10_073_040_275_541_016_486;
-const PINNED_AT_DISCARD: u64 = 13_072_902_818_928_205_828;
-const PINNED_WITH_MANA: u64 = 13_086_812_954_788_096_594;
+// Task 8 adds Procedure's loop tracker (CR 732, decided 18: the grants of
+// priority counted in the step, the loop points remembered, each player's
+// choices, and whether the priority being asked was counted), which every
+// state hashes (the version stays 6). Every value here changed, the first
+// one's too.
+const PINNED_AT_MAY: u64 = 862_874_415_446_788_031;
+const PINNED_WITH_ACTIONS: u64 = 6_361_391_977_136_966_680;
+const PINNED_WITH_STACK: u64 = 10_742_144_305_013_206_447;
+const PINNED_MID_PAYMENT: u64 = 13_598_121_948_835_710_059;
+const PINNED_AFTER_CONCESSION: u64 = 16_679_234_736_070_117_223;
+const PINNED_AT_DISCARD: u64 = 7_896_117_436_614_752_578;
+const PINNED_WITH_MANA: u64 = 11_420_638_475_871_773_947;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

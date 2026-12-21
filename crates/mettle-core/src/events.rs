@@ -243,4 +243,14 @@ pub enum Event {
         ability: Option<AbilityRef>,
         controller: PlayerId,
     },
+    /// CR 732.2c: a shortcut repeated a loop `iterations` times at once;
+    /// `proposer` is `None` for a mandatory loop (CR 732.4). The life totals
+    /// and mana pools it changed log no event of their own (L13).
+    ShortcutTaken {
+        proposer: Option<PlayerId>,
+        iterations: u64,
+    },
+    /// CR 104.4b, CR 732.4: a loop of mandatory actions that never ends and
+    /// nobody stopped; the game is a draw (logged before it ends).
+    LoopDraw,
 }

@@ -2695,18 +2695,21 @@ fn kd_8_does_not_explain_near_misses() {
 }
 
 #[test] // CR 732.2a: the e4a gate's game 16 (Test Battery's counters removed again and again)
-fn kd_8_the_gates_long_battery_game_is_explained() {
+fn the_gates_long_battery_game_proposes_the_same_shortcut() {
     let cards = card_sets_e4a().unwrap_or_else(|e| panic!("{e}"));
     let c = mettle_parity::suite::e4a()
         .into_iter()
         .find(|c| c.name == "p3-x100-land600-pass700-keep700-concede0-random")
         .unwrap_or_else(|| panic!("the e4a row"));
     let r = run_game(&cards, &c.spec(16), &[]);
-    let d = r
-        .divergence
-        .unwrap_or_else(|| panic!("this game must reach the shortcut"));
-    assert_eq!(
-        (d.kind, d.explained, d.decision),
-        (DivergenceKind::Decision, Some("KD-8"), 2387)
+    // KD-8 explained this game at decision 2387 until plan E4b's Task 8
+    // brought loops (CR 732) to mettle-core: both engines now propose the
+    // shortcut there, and the game goes on alike to its end.
+    assert!(r.divergence.is_none(), "{:?}", r.divergence);
+    assert!(r.decisions > 2387, "{}", r.decisions);
+    assert!(
+        r.tags.get("ProposeShortcut").is_some_and(|n| *n >= 1),
+        "{:?}",
+        r.tags
     );
 }

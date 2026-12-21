@@ -474,7 +474,10 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
         | DecisionKind::ChooseSymbolPay { .. }
         | DecisionKind::Optional { .. }
         | DecisionKind::ChooseName { .. }
-        | DecisionKind::ChooseMana { .. } => Vec::new(),
+        | DecisionKind::ChooseMana { .. }
+        // A shortcut's options are numbers of iterations (CR 732.2).
+        | DecisionKind::ProposeShortcut { .. }
+        | DecisionKind::RespondShortcut { .. } => Vec::new(),
         DecisionKind::BottomCard { cards, .. } | DecisionKind::Discard { cards, .. } => {
             cards.clone()
         }

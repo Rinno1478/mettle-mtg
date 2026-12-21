@@ -13,6 +13,7 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::effect::EffectTask;
+use crate::procs::loops::ShortcutTask;
 use crate::state::{GameResult, PlayerState, Target};
 
 type Players = SmallVec<[PlayerId; 8]>;
@@ -89,6 +90,10 @@ pub(crate) enum Task {
     /// abilities are put on the stack, the active player's first, then each
     /// other player's in turn order (CR 101.4).
     PutTriggers(PutTriggersTask),
+    /// CR 732.2: a loop was found as a player was to receive priority (the
+    /// priority is under this task): its shortcut is proposed, answered by
+    /// each other player, then taken (L13).
+    Shortcut(ShortcutTask),
     // The test-only variants come last, so the production variants number
     // the same in every build (the derived hash counts them).
     /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
@@ -271,6 +276,7 @@ impl Game {
                 Task::DeclareBlockers(t) => self.block_step(t),
                 Task::CombatDamage(t) => self.damage_step(t),
                 Task::PutTriggers(t) => self.put_triggers_step(t),
+                Task::Shortcut(t) => self.shortcut_step(t),
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
                 #[cfg(test)]
@@ -301,6 +307,7 @@ impl Game {
             Task::DeclareBlockers(t) => self.block_answer(t.clone(), decision, option),
             Task::CombatDamage(t) => self.damage_answer(t.clone(), decision, option),
             Task::PutTriggers(t) => self.put_triggers_answer(t.clone(), &decision, option),
+            Task::Shortcut(t) => self.shortcut_answer(t.clone(), &decision, option),
             #[cfg(test)]
             Task::TestBumpThenAsk | Task::TestLogThenAsk => {}
             Task::OpeningHands

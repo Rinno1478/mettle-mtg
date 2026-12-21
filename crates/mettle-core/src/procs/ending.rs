@@ -23,11 +23,15 @@ impl Game {
 
     /// Asks the pending decision again for the game as it now is: the task
     /// that asked is on top of the stack and runs again (a priority performs
-    /// state-based actions again first, CR 117.5). A procedure that now needs
-    /// a player who left, or has no legal option, ends (CR 800.4a); an
-    /// effect drops only the step that asked and goes on (decided 6).
+    /// state-based actions again first, CR 117.5, and is counted again for
+    /// loops, as in the old engine, L13). A procedure that now needs a
+    /// player who left, or has no legal option, ends (CR 800.4a): a
+    /// shortcut proposed by a player who left is dropped (L11); an effect
+    /// drops only the step that asked and goes on (decided 6).
     pub(crate) fn ask_again(&mut self) {
-        self.state_mut().procedure_mut().take_pending();
+        let procedure = self.state_mut().procedure_mut();
+        procedure.take_pending();
+        procedure.loops_mut().ask_again();
         while self.result().is_none() {
             self.state_mut().procedure_mut().recheck_top_priority();
             self.run();

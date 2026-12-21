@@ -13,6 +13,8 @@ mod triggers;
 mod turn;
 mod zones;
 
+use std::hash::{Hash, Hasher};
+
 use crate::card::AbilityRef;
 use crate::counters::CounterKind;
 use crate::decision::PendingDecision;
@@ -28,8 +30,8 @@ pub(crate) use objects::Objects;
 pub use objects::{FaceState, GameObject, Knowledge};
 pub(crate) use players::Players;
 pub use players::{Elimination, LossReason, ManaPool, PlayerState, PlayerStatus};
-pub(crate) use procedure::Procedure;
 pub use procedure::{AbortReason, DrawReason, GameResult};
+pub(crate) use procedure::{LoopTracker, Procedure};
 pub(crate) use stack::Stack;
 pub use stack::{CastCost, CastInfo, StackItem, StackItemKind, Target};
 pub(crate) use triggers::{DelayedTrigger, PendingTrigger, TriggerInfo, Triggers};
@@ -74,6 +76,40 @@ impl GameState {
             .into_iter()
             .filter_map(|(name, same)| (!same).then_some(name))
             .collect()
+    }
+
+    /// Decided 18: hashes a loop's key, the state as the state hash has it
+    /// without what a loop may change or renumber: the life totals, the
+    /// mana pools and the number of each kind of counter; the timestamps;
+    /// the decision ids; the loop tracker. Hashed inside
+    /// `hash_ids_by_slot`, ids leave out their generation. Each part is
+    /// read in place: nothing is copied.
+    pub(crate) fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
+        let GameState {
+            rules,
+            objects,
+            zones,
+            stack,
+            turn,
+            combat,
+            players,
+            // Only the timestamp counter.
+            continuous: _,
+            triggers,
+            commander,
+            procedure,
+        } = self;
+        rules.hash(h);
+        objects.hash_loop_key(h);
+        (zones, stack, turn, combat).hash(h);
+        players.hash_loop_key(h);
+        (triggers, commander).hash(h);
+        procedure.hash_loop_key(h);
+    }
+
+    /// Loop detection's memory (CR 732, decided 18).
+    pub(crate) fn loop_tracker(&self) -> &LoopTracker {
+        self.procedure.loops()
     }
 
     /// The only constructor: an empty game for `seats` players.

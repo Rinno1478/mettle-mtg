@@ -237,6 +237,17 @@ pub enum DecisionKind {
     OrderTriggers {
         triggers: Vec<(ObjectId, AbilityRef)>,
     },
+    /// CR 732.2a: the player holding priority found a loop only they made
+    /// choices in (L13). Option 0 declines and plays on; option `i` repeats
+    /// it `counts[i - 1]` times.
+    ProposeShortcut { counts: Vec<u64> },
+    /// CR 732.2b: accept the shortcut with option 0 (`proposed` iterations;
+    /// `None` for a mandatory loop that never ends, CR 732.4), or shorten
+    /// it to `stops[i - 1]` iterations and act there (CR 732.5).
+    RespondShortcut {
+        proposed: Option<u64>,
+        stops: Vec<u64>,
+    },
 }
 
 impl DecisionKind {
@@ -263,6 +274,8 @@ impl DecisionKind {
             DecisionKind::DeclareBlocker { .. } => "DeclareBlocker",
             DecisionKind::AssignDamage { .. } => "AssignDamage",
             DecisionKind::OrderTriggers { .. } => "OrderTriggers",
+            DecisionKind::ProposeShortcut { .. } => "ProposeShortcut",
+            DecisionKind::RespondShortcut { .. } => "RespondShortcut",
         }
     }
 }
@@ -304,16 +317,20 @@ impl PendingDecision {
             DecisionKind::DeclareBlocker { attackers, .. } => attackers.len(),
             DecisionKind::AssignDamage { recipients, .. } => recipients.len(),
             DecisionKind::OrderTriggers { triggers } => triggers.len(),
+            DecisionKind::ProposeShortcut { counts } => counts.len() + 1,
+            DecisionKind::RespondShortcut { stops, .. } => stops.len() + 1,
         }
     }
 
     /// Whether option 0 declines: keeping a hand, passing priority, choosing
-    /// no more modes, targets or cards, or saying no.
+    /// no more modes, targets or cards, taking no shortcut, or saying no.
+    /// Accepting a shortcut is no decline.
     pub fn has_decline(&self) -> bool {
         match &self.kind {
             DecisionKind::Mulligan { .. }
             | DecisionKind::Priority { .. }
-            | DecisionKind::Optional { .. } => true,
+            | DecisionKind::Optional { .. }
+            | DecisionKind::ProposeShortcut { .. } => true,
             DecisionKind::ChooseMode { modes, .. } => modes.first() == Some(&None),
             DecisionKind::ChooseTarget { targets, .. } => targets.first() == Some(&None),
             DecisionKind::DeclareAttacker { targets, .. } => targets.first() == Some(&None),
@@ -330,7 +347,8 @@ impl PendingDecision {
             | DecisionKind::ChooseMana { .. }
             | DecisionKind::LegendRule { .. }
             | DecisionKind::AssignDamage { .. }
-            | DecisionKind::OrderTriggers { .. } => false,
+            | DecisionKind::OrderTriggers { .. }
+            | DecisionKind::RespondShortcut { .. } => false,
         }
     }
 }
@@ -549,6 +567,23 @@ mod tests {
                 },
                 "OrderTriggers",
                 2,
+                false,
+            ),
+            (
+                DecisionKind::ProposeShortcut {
+                    counts: vec![10, 34],
+                },
+                "ProposeShortcut",
+                3,
+                true,
+            ),
+            (
+                DecisionKind::RespondShortcut {
+                    proposed: None,
+                    stops: vec![0, 10, 100, 1000, 1_000_000, 1_000_000_000],
+                },
+                "RespondShortcut",
+                7,
                 false,
             ),
         ];
