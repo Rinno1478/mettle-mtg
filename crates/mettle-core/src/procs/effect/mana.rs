@@ -132,7 +132,7 @@ impl Game {
         // CR 106.12a, L9: a mana ability with {T} in its cost tapped its
         // source for mana. Logged only in a game whose cards can trigger on
         // it (decided 5); the old engine logs it whenever its pool has any
-        // triggered ability or ward (`effects.rs` 3527, Q54 (b)).
+        // triggered ability or ward (`effects.rs` 3527, Q54 (k)).
         if self
             .runtime()
             .cards()

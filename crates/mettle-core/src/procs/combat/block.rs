@@ -166,10 +166,13 @@ impl Game {
 
     /// The defending players still to be asked about a block after
     /// `departed`, in the block order of the declaration now running
-    /// (CR 802.4): the one deciding, if not `departed`, then each later one
-    /// still in the game who has a creature with a block choice
-    /// (CR 509.1a). Empty when no declaration of blockers is running or
-    /// `departed` is no defending player in it. mettle-parity's KD-6 reads
+    /// (CR 802.4): the defenders from the later of `departed` and the one
+    /// deciding onward, other than `departed`, still in the game, who are
+    /// the one deciding (once they have started) or have a creature with a
+    /// block choice (CR 509.1a). So the one deciding is left out when they
+    /// come before `departed` in that order. Empty when no declaration of
+    /// blockers is running or `departed` is no defending player in it.
+    /// mettle-parity's KD-6 reads
     /// it just before a concession (plan E4b, decided 20): each defender's
     /// blocks are judged apart (CR 802.4b), so the pairs others chose don't
     /// change what a later defender is offered.

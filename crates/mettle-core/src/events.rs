@@ -228,7 +228,7 @@ pub enum Event {
     /// cards have a "taps for mana" trigger (`GameCards::trigger_kinds`,
     /// decided 5). The old engine logs it whenever its card pool has any
     /// triggered ability or ward (its pool-wide `has_triggers`, L9), so its
-    /// event log can hold it where this one does not (Q54 (b)).
+    /// event log can hold it where this one does not (Q54 (k)).
     TappedForMana {
         player: PlayerId,
         source: ObjectId,
@@ -243,7 +243,7 @@ pub enum Event {
     /// (`GameCards::trigger_kinds`, decided 5). The old engine logs it
     /// whenever its card pool has any triggered ability or ward (its
     /// pool-wide `has_triggers`, L5), so its event log can hold it where
-    /// this one does not (Q54 (b)).
+    /// this one does not (Q54 (k)).
     BecameTarget {
         target: ObjectId,
         source: ObjectId,

@@ -348,7 +348,7 @@ pub fn e4a() -> Vec<Config> {
 /// The decision cap of [`e4b`]'s rows. One of its games is Test Mirror's
 /// endless chain, whose every decision costs more as its stack grows: at
 /// [`DEFAULT_MAX_DECISIONS`] that one game took most of an 813 s gate, at
-/// this cap the gate takes about 250 s. The longest game there that ends
+/// this cap the gate takes about 283 s. The longest game there that ends
 /// takes 11,945 decisions (plan E4b, Task 10).
 pub const E4B_MAX_DECISIONS: u64 = 30_000;
 

@@ -243,7 +243,7 @@ pub enum DecisionKind {
     ProposeShortcut { counts: Vec<u64> },
     /// CR 732.2b: accept the shortcut with option 0 (`proposed` iterations;
     /// `None` for a mandatory loop that never ends, CR 732.4), or shorten
-    /// it to `stops[i - 1]` iterations and act there (CR 732.5).
+    /// it to `stops[i - 1]` iterations and act there (CR 732.2b).
     RespondShortcut {
         proposed: Option<u64>,
         stops: Vec<u64>,

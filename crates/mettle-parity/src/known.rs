@@ -715,7 +715,7 @@ fn kd_9(d: &Divergence) -> bool {
 /// priority, the old engine one decision later (it counted the target
 /// decision it dropped), with the same options, except that mettle-core,
 /// whose stack is empty, may offer more lands to play and spells to cast
-/// at sorcery speed (CR 307.1, CR 305.2).
+/// at sorcery speed (CR 307.1, CR 305.1).
 pub const KD_10: KnownDifference = KnownDifference {
     id: "KD-10",
     cr: "603.3d, 800.4a",
@@ -777,7 +777,7 @@ fn kd_10(d: &Divergence) -> bool {
 /// Whether `o` and `n` are the same priority decision apart from the
 /// decision number, except that `n` may offer more lands to play and spells
 /// to cast between `o`'s actions (sorcery-speed actions, which only an
-/// empty stack allows; CR 307.1, CR 305.2).
+/// empty stack allows; CR 307.1, CR 305.1).
 fn priority_with_more_sorcery_actions(o: &DecisionSnapshot, n: &DecisionSnapshot) -> bool {
     let (DecisionDetail::Priority { actions: oa }, DecisionDetail::Priority { actions: na }) =
         (&o.detail, &n.detail)

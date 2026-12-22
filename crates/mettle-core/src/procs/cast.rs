@@ -526,7 +526,7 @@ impl Game {
     /// becomes the target of it once, in the order of its targets. A player
     /// or a spell is no permanent. Logged only in a game whose cards can
     /// trigger on it (decided 5); the old engine logs it whenever its pool
-    /// has any triggered ability or ward (Q54 (b)).
+    /// has any triggered ability or ward (Q54 (k)).
     fn became_targets(&mut self, spell: ObjectId, controller: PlayerId) {
         if !self
             .runtime()

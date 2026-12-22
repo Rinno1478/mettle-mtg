@@ -12,7 +12,7 @@
 //!   (CR 732.2b); it is taken at once (CR 732.2c).
 //! - If nobody made a choice, the loop is mandatory (CR 732.4): it runs to
 //!   the iteration where a player loses, or, if it never ends, the game is a
-//!   draw (CR 104.4b). Every player may shorten it to act (CR 732.5).
+//!   draw (CR 104.4b). Every player may shorten it to act (CR 732.2b).
 //! - A loop where several players make choices (CR 732.3) is not taken.
 //!
 //! CR 732 leaves how a loop is found to the players; the old engine's way is
