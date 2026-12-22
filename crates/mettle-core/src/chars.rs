@@ -7,8 +7,8 @@ use mettle_types::{CardType, Color, Colors, ManaSymbol};
 
 use crate::card::filter::Filter;
 use crate::card::{
-    AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef,
-    StaticDef, TriggeredDef,
+    AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef,
+    ReplacementDef, SpellDef, StaticDef, TriggeredDef,
 };
 use crate::cost::ManaShape;
 use crate::counters::CounterKind;
@@ -213,6 +213,11 @@ impl<'g> Chars<'g> {
     /// order.
     pub(crate) fn statics(&self) -> &'g [StaticDef] {
         self.def.statics()
+    }
+
+    /// The replacement effects (CR 614.1), in printed order.
+    pub(crate) fn replacements(&self) -> &'g [ReplacementDef] {
+        self.def.replacements()
     }
 
     /// The activated ability `r` names (one that uses the stack), if the

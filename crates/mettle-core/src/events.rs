@@ -222,6 +222,15 @@ pub enum Event {
         source: ObjectId,
         ability: AbilityRef,
     },
+    /// CR 614.1a, CR 614.6: the replacement effect `ability` of `source`
+    /// replaced an event, which never happens; its effect happens instead,
+    /// next. Logged for a replacement that runs an effect (a permanent's own
+    /// "if this would enter, … instead"), not for one that only changes how
+    /// a permanent enters (tapped, with counters: M4, M5).
+    Replaced {
+        source: ObjectId,
+        ability: AbilityRef,
+    },
     /// CR 106.12a: `player` tapped `source` for mana, a mana ability with
     /// {T} in its cost (CR 106.12), and it added `produced`. Logged after
     /// that mana, each time the ability adds mana, and only in a game whose

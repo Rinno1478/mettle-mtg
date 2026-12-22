@@ -31,6 +31,7 @@ use crate::engine::{ManualPayTask, Task};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::escapes::{self, EscapeFrame};
+use crate::procs::replace::Applied;
 use crate::state::{Target, TriggerInfo};
 
 /// A resumable effect: its context and its frames, the last on top.
@@ -109,6 +110,10 @@ pub(crate) struct EffectCtx {
     /// "that player", "that spell", "that much". Boxed: most effects are no
     /// triggered ability's.
     pub(crate) trigger: Option<Box<TriggerInfo>>,
+    /// The replacement effects that have applied to the event this effect
+    /// replaces, its own included (CR 614.5, decided 8): the moves this
+    /// effect makes carry them, so none of them applies again.
+    pub(crate) applied: Applied,
 }
 
 impl EffectCtx {
@@ -127,6 +132,7 @@ impl EffectCtx {
             lki: SmallVec::new(),
             discarded: SmallVec::new(),
             trigger: None,
+            applied: SmallVec::new(),
         }
     }
 
@@ -242,9 +248,9 @@ fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p 
         .get(ability.card)
         .faces()
         .get(usize::from(ability.face))?;
-    // A spell's effect, an activated ability's (J11), a mana ability's (J12)
-    // or a triggered ability's (E4b decided 4): the slots of a face's
-    // abilities are all different.
+    // A spell's effect, an activated ability's (J11), a mana ability's (J12),
+    // a triggered ability's (E4b decided 4) or what a replacement effect does
+    // instead (decided 8): the slots of a face's abilities are all different.
     let slot = ability.slot;
     let root = if let Some(spell) = face.spell.as_ref().filter(|s| s.slot == slot) {
         &spell.effect
@@ -252,8 +258,14 @@ fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p 
         &a.effect
     } else if let Some(m) = face.mana_abilities.iter().find(|m| m.slot == slot) {
         &m.effect
+    } else if let Some(t) = face.triggered.iter().find(|t| t.slot == slot) {
+        &t.effect
     } else {
-        &face.triggered.iter().find(|t| t.slot == slot)?.effect
+        face.replacements()
+            .iter()
+            .find(|r| r.slot == slot)?
+            .kind
+            .effect()?
     };
     path.iter().try_fold(root, |e, &i| e.child(i))
 }

@@ -68,7 +68,7 @@ impl Game {
         for &id in ids {
             self.record_known(ctx, id);
             if let Some(new) = self
-                .move_object(MoveRequest::new(id, ZoneId::Graveyard(p)))
+                .move_object_with(MoveRequest::new(id, ZoneId::Graveyard(p)), &ctx.applied)
                 .moved()
             {
                 n += 1;

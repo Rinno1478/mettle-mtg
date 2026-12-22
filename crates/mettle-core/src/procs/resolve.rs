@@ -67,8 +67,16 @@ impl Game {
             card,
         });
         if permanent {
-            // CR 608.3a: it enters the battlefield under its controller's control.
-            self.move_object(MoveRequest::new(spell, ZoneId::Battlefield).controller(you));
+            // CR 608.3a: it enters the battlefield under its controller's
+            // control, with the X it was cast with (CR 107.3m). If its own
+            // "instead" replaces that, it stays on the stack with its item
+            // while the replacement's effect runs (M3).
+            let x = item.cast().x();
+            self.move_object(
+                MoveRequest::new(spell, ZoneId::Battlefield)
+                    .controller(you)
+                    .x(x),
+            );
             return;
         }
         // Decided 5: the spell goes to the graveyard last, after its effect,

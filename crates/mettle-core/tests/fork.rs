@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 1_047_778_733_389_133_251);
+    assert_eq!(g.state_hash(), 14_943_528_869_104_845_240);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -287,13 +287,17 @@ fn maybe() -> CardInput {
 // choices, and whether the priority being asked was counted), which every
 // state hashes (the version stays 6). Every value here changed, the first
 // one's too.
-const PINNED_AT_MAY: u64 = 862_874_415_446_788_031;
-const PINNED_WITH_ACTIONS: u64 = 6_361_391_977_136_966_680;
-const PINNED_WITH_STACK: u64 = 10_742_144_305_013_206_447;
-const PINNED_MID_PAYMENT: u64 = 13_598_121_948_835_710_059;
-const PINNED_AFTER_CONCESSION: u64 = 16_679_234_736_070_117_223;
-const PINNED_AT_DISCARD: u64 = 7_896_117_436_614_752_578;
-const PINNED_WITH_MANA: u64 = 11_420_638_475_871_773_947;
+// Plan E4c: version 7 (decided 18). Task 5 adds EffectCtx.applied (CR 614.5,
+// the replacement effects that have applied to the event an effect replaces;
+// empty for any other effect), which every effect task hashes. The version
+// is part of every hash, so every value here changed, the first one's too.
+const PINNED_AT_MAY: u64 = 5_132_535_228_203_191_660;
+const PINNED_WITH_ACTIONS: u64 = 8_276_659_740_119_113_485;
+const PINNED_WITH_STACK: u64 = 17_941_896_973_693_489_558;
+const PINNED_MID_PAYMENT: u64 = 16_223_605_959_253_798_770;
+const PINNED_AFTER_CONCESSION: u64 = 8_454_235_533_664_760_514;
+const PINNED_AT_DISCARD: u64 = 15_153_016_986_410_773_681;
+const PINNED_WITH_MANA: u64 = 4_339_359_997_076_611_654;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

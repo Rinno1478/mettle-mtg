@@ -146,7 +146,7 @@ impl Game {
             };
             self.log(Event::Sacrificed { object: id });
             self.record_known(ctx, id);
-            self.move_object(MoveRequest::new(id, ZoneId::Graveyard(owner)));
+            self.move_object_with(MoveRequest::new(id, ZoneId::Graveyard(owner)), &ctx.applied);
         }
         self.end_leaving();
     }

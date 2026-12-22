@@ -109,7 +109,9 @@ impl Game {
     /// Decided 18: the loop key of the state: its hash without the
     /// quantities a loop may change, the timestamps, who knows each object
     /// (as kiln's key), the ids' generations, the decision ids and the loop
-    /// tracker.
+    /// tracker. The tasks are in it whole, so an effect's context is, with
+    /// the replacement effects that have applied (plan E4c decided 18, as
+    /// kiln's key has its tasks with their `applied`).
     pub(crate) fn loop_key(&self) -> u64 {
         hash_ids_by_slot(|| {
             let mut h = StableHasher::default();
@@ -794,6 +796,31 @@ mod tests {
         assert_eq!(identity(&seen, again), Some(PlayerSet::all(2)));
         assert_ne!(seen.state_hash(), hidden.state_hash());
         assert_eq!(seen.loop_key(), hidden.loop_key());
+    }
+
+    #[test] // plan E4c decided 18, CR 614.5
+    fn the_loop_key_holds_the_replacements_an_effect_carries() {
+        use crate::card::{AbilityRef, AbilitySlot};
+        use crate::engine::Task;
+        use crate::procs::effect::{EffectCtx, EffectTask};
+        use crate::procs::replace::ReplacementRef;
+        let g = game(2);
+        let source = g.state().zone(ZoneId::Library(P1))[0];
+        let ability = AbilityRef {
+            card: PLAINS,
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        let with = |applied: &[ReplacementRef]| {
+            let mut ctx = EffectCtx::new(source, P1, ability);
+            ctx.applied = applied.iter().copied().collect();
+            let mut f = g.fork();
+            f.push_task(Task::Effect(Box::new(EffectTask::new(ctx))));
+            f.loop_key()
+        };
+        let applied = [ReplacementRef { source, ability }];
+        assert_ne!(with(&[]), with(&applied));
+        assert_eq!(with(&applied), with(&applied));
     }
 
     #[test] // Q48, L13

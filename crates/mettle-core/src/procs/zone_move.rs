@@ -8,8 +8,9 @@
 //!
 //! Every event is logged through `log` (or `log_left`, for a move from the
 //! battlefield), which finds the triggered abilities it triggers first
-//! (decided 6). Plan E4c adds replacement effects at the marked place in
-//! `move_object`.
+//! (decided 6). The replacement effects of entering the battlefield apply in
+//! `move_object_with` and `create_tokens` (plan E4c, decided 6), judged in
+//! `replace.rs`.
 
 use smallvec::SmallVec;
 
@@ -18,6 +19,7 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId, PlayerSet};
 use crate::procs::effect::Known;
+use crate::procs::replace::ReplacementRef;
 use crate::state::{CastInfo, Knowledge, Place, StackItem, ZoneId};
 
 /// Proof that the caller is the zone-change pipeline. Its field is private
@@ -42,6 +44,10 @@ pub(crate) enum MoveOutcome {
     /// The object moved (or took its new place in the library it is in):
     /// this is the object it is now (CR 400.7).
     Moved(ObjectId),
+    /// A replacement effect replaced the move (CR 614.1a, CR 614.6): its
+    /// effect was pushed as an effect task and the object stays where it is
+    /// (a spell keeps its stack item, M3).
+    Replaced,
     /// The object no longer exists, so nothing moved.
     Gone,
     /// The rules make no such move (a move to the stack that is not a cast,
@@ -55,12 +61,12 @@ impl MoveOutcome {
     pub(crate) fn moved(self) -> Option<ObjectId> {
         match self {
             MoveOutcome::Moved(id) => Some(id),
-            MoveOutcome::Gone | MoveOutcome::Refused => None,
+            MoveOutcome::Replaced | MoveOutcome::Gone | MoveOutcome::Refused => None,
         }
     }
 }
 
-/// One zone change (design §5.4, Q47). Plan E4 makes it a resumable task.
+/// One zone change (design §5.4, Q47). Plan E4d makes it a resumable task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MoveRequest {
     pub(crate) object: ObjectId,
@@ -68,6 +74,9 @@ pub(crate) struct MoveRequest {
     pub(crate) place: Place,
     pub(crate) controller: Option<PlayerId>,
     pub(crate) cause: MoveCause,
+    /// The X of "enters with X counters" (CR 107.3m): the resolving
+    /// spell's X; 0 for any other move.
+    pub(crate) x: u32,
 }
 
 impl MoveRequest {
@@ -79,7 +88,13 @@ impl MoveRequest {
             place: Place::Top,
             controller: None,
             cause: MoveCause::Rule,
+            x: 0,
         }
+    }
+
+    /// CR 107.3m: a permanent spell enters with the X it was cast with.
+    pub(crate) fn x(self, x: u32) -> MoveRequest {
+        MoveRequest { x, ..self }
     }
 
     pub(crate) fn place(self, place: Place) -> MoveRequest {
@@ -155,7 +170,10 @@ impl Game {
         place: Place,
     ) -> ObjectId {
         let knowledge = created_knowledge(zone, self.state().player_count());
-        // (E2+: the created-object event and triggers go here.)
+        // Nothing to log, trigger or replace: setup puts the cards into the
+        // libraries before the game starts (CR 103.3), and nothing enters
+        // the battlefield. (Tests that create a card elsewhere build a
+        // state this way, unseen by replacement effects.)
         self.state_mut()
             .attach(Pipeline(()), card, owner, owner, knowledge, zone, place)
     }
@@ -175,8 +193,8 @@ impl Game {
         let knowledge = created_knowledge(ZoneId::Battlefield, self.state().player_count());
         for _ in 0..n {
             // CR 111.2: its owner and controller are the player who creates
-            // it. CR 111.1: it enters with no zone change, so replacement
-            // effects of entering don't see it (K8; CR 614.1c is plan E4c).
+            // it, and it enters the battlefield (with no zone change, so
+            // `TokenCreated` is logged, not `ZoneChange`).
             let id = self.state_mut().attach(
                 Pipeline(()),
                 def,
@@ -186,6 +204,11 @@ impl Game {
                 ZoneId::Battlefield,
                 Place::Top,
             );
+            // Decided 6: as it enters, "[objects] enter tapped" applies to
+            // it (CR 614.1d, CR 614.12; the old engine's tokens enter
+            // untapped, KD-11). A token's definition has no replacement
+            // effect of its own: no counters, no "instead".
+            self.enter_tapped(id);
             self.log(Event::TokenCreated {
                 player: p,
                 object: id,
@@ -224,14 +247,37 @@ impl Game {
     /// (CR 601.2a). [`MoveOutcome::Gone`] if the object is gone,
     /// [`MoveOutcome::Refused`] if the request is not a move the rules make:
     /// a move to the stack that is not a cast, or a cast that does not go to
-    /// the top of the stack under its caster's control (CR 601.2a).
+    /// the top of the stack under its caster's control (CR 601.2a). No
+    /// replacement effect has applied to it yet: see
+    /// [`Game::move_object_with`].
     pub(crate) fn move_object(&mut self, req: MoveRequest) -> MoveOutcome {
+        self.move_object_with(req, &[])
+    }
+
+    /// [`Game::move_object`] for a move that replacement effects in
+    /// `applied` have already applied to (CR 614.5): an effect's moves carry
+    /// its context's (decided 8). Entering the battlefield takes the steps
+    /// of decided 6 in order:
+    ///
+    /// 1. the object's own "instead", unless applied, replaces the move
+    ///    ([`MoveOutcome::Replaced`]; CR 614.1a, CR 614.6);
+    /// 2. the object moves, under the control it enters under;
+    /// 3. it enters tapped, if a replacement says so (CR 614.1d);
+    /// 4. it enters with its counters, X being `req.x` (CR 614.1c,
+    ///    CR 107.3m);
+    /// 5. the zone change is logged, and abilities trigger on it.
+    pub(crate) fn move_object_with(
+        &mut self,
+        req: MoveRequest,
+        applied: &[ReplacementRef],
+    ) -> MoveOutcome {
         let MoveRequest {
             object: id,
             to,
             place,
             controller,
             cause,
+            x,
         } = req;
         let seats = self.state().player_count();
         let Some(old) = self.state().object(id) else {
@@ -264,7 +310,11 @@ impl Game {
             self.state_mut().reorder(Pipeline(()), id, place);
             return MoveOutcome::Moved(id);
         }
-        // (E4: replacement effects go here, CR 614.1.)
+        // Decided 6 (1), CR 614.1a: the object's own "instead" replaces the
+        // move; it stays where it is, a spell with its stack item (M3).
+        if to == ZoneId::Battlefield && self.replace_entering(id, new_controller, applied) {
+            return MoveOutcome::Replaced;
+        }
         // CR 603.10a: what a permanent last was on the battlefield, for the
         // abilities that look back as it leaves (decided 6).
         let left = if self.state().zone_of(id) == Some(ZoneId::Battlefield) {
@@ -294,6 +344,11 @@ impl Game {
         // ceases to exist (CR 704.5d), without a scan of every object.
         if token && from == ZoneId::Battlefield && to != ZoneId::Battlefield {
             self.runtime_mut().caches_mut().token_left(new);
+        }
+        if to == ZoneId::Battlefield {
+            // Decided 6 (3), (4): how it enters (CR 614.12).
+            self.enter_tapped(new);
+            self.enter_with_counters(new, x);
         }
         let moved = Event::ZoneChange {
             card,

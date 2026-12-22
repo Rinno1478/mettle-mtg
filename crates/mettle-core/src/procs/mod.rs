@@ -1,8 +1,8 @@
 //! Game procedures: setup, the zone-change pipeline, targets, turns and
 //! steps, priority, casting and resolving spells, their effects, damage and
 //! life, triggered abilities, cleanup, state-based actions and the end of
-//! the game. Each file adds `impl Game` methods; `escapes` holds the
-//! card-specific procedures.
+//! the game, and replacement effects. Each file adds `impl Game` methods;
+//! `escapes` holds the card-specific procedures.
 
 mod activate;
 mod cast;
@@ -19,6 +19,7 @@ mod mana;
 mod mulligan;
 mod pay;
 mod priority;
+pub(crate) mod replace;
 mod resolve;
 mod sba;
 mod setup;

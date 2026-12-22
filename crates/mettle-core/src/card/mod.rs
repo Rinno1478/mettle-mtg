@@ -288,7 +288,6 @@ impl FaceDef {
     }
 
     /// The replacement effects (CR 614.1), in printed order.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4c Task 5"))]
     pub(crate) fn replacements(&self) -> &[ReplacementDef] {
         &self.replacements
     }

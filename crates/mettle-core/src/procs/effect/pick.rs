@@ -220,9 +220,11 @@ impl Game {
     /// Puts `id` at `to` (H9): into its owner's hand, graveyard or library
     /// (top or bottom), into exile, or onto the battlefield under `who`'s
     /// control (CR 110.2). A card already in that library only takes its
-    /// new place there; any other move is recorded first (CR 608.2h).
-    /// Returns the object's id afterwards (a new one if it changed zones,
-    /// CR 400.7), or `None` if it is gone.
+    /// new place there; any other move is recorded first (CR 608.2h). The
+    /// move carries the replacement effects that have applied to this
+    /// effect (CR 614.5, decided 8). Returns the object's id afterwards (a
+    /// new one if it changed zones, CR 400.7), or `None` if it is gone or a
+    /// replacement effect replaced the move.
     pub(crate) fn place(
         &mut self,
         ctx: &mut EffectCtx,
@@ -243,8 +245,8 @@ impl Game {
         if !reorder {
             self.record_known(ctx, id);
         }
-        self.move_object(MoveRequest::new(id, zone).place(place).controller(who))
-            .moved()
+        let req = MoveRequest::new(id, zone).place(place).controller(who);
+        self.move_object_with(req, &ctx.applied).moved()
     }
 }
 
