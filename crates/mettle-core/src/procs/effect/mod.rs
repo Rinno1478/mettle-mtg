@@ -539,6 +539,17 @@ impl Game {
                 store: *store,
             }),
             Eff::Escape(id) => (escapes::procedure(*id).start)(self, t),
+            // Only the E4d test pool carries these until the plan's tasks
+            // run them.
+            Eff::Pump { .. } | Eff::GainKeywords { .. } | Eff::GainControl { .. } => {
+                // filled by plan E4d Task 4
+            }
+            Eff::Attach => {
+                // filled by plan E4d Task 5
+            }
+            Eff::CreateTokenCopy { .. } | Eff::CopySpell { .. } => {
+                // filled by plan E4d Task 6
+            }
         }
         Flow::Continue
     }

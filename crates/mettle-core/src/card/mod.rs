@@ -54,7 +54,7 @@ pub(crate) fn expand_bags(alternatives: &[Vec<u8>]) -> SmallVec<[ManaBag; 1]> {
     out.dedup();
     out.into_iter().collect()
 }
-use filter::{Filter, Rel, TargetSpec};
+use filter::{Filter, Rel, TargetKind, TargetSpec};
 
 pub use input::{CardInput, FaceInput, Layout, Unsupported};
 pub(crate) use lower::lower;
@@ -203,6 +203,85 @@ pub struct FaceDef {
     pub(crate) statics: Vec<StaticDef>,
     /// The replacement effects (CR 614.1), in printed order (decided 4).
     pub(crate) replacements: Vec<ReplacementDef>,
+    /// The static abilities that change characteristics (CR 613), in printed
+    /// order (plan E4d, decided 7).
+    pub(crate) layers: Vec<LayerStaticDef>,
+    /// What an Aura of this face can enchant (CR 702.5a, CR 303.4a).
+    pub(crate) enchant: Option<TargetKind>,
+}
+
+/// A static ability that changes characteristics (CR 613.1), compiled: one
+/// ability, one or more parts, each in one layer (plan E4d, decided 7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LayerStaticDef {
+    /// `Printed(i)` for the face's i-th ability: the old engine's index.
+    pub(crate) slot: AbilitySlot,
+    /// In printed order; once the ability starts applying it keeps applying
+    /// to the same objects (CR 613.6).
+    pub(crate) parts: Vec<LayerPart>,
+}
+
+/// One part of a layer static ability: what it applies to and what it does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LayerPart {
+    pub(crate) affected: Filter,
+    pub(crate) change: LayerChange,
+}
+
+/// What a layer static ability changes (plan E4d, decided 7), by layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LayerChange {
+    /// Layer 4 (CR 613.1d): a land type, and the mana ability it gives if
+    /// it is a basic land type (CR 305.6); `replace` takes the land's other
+    /// land types and abilities away (CR 305.7).
+    LandType {
+        subtype: u32,
+        mana: Option<ManaType>,
+        replace: bool,
+    },
+    /// Layer 4: card types in addition to the others (CR 613.1d).
+    AddTypes(u16),
+    /// Layer 6: no abilities (CR 613.1f).
+    LoseAllAbilities,
+    /// Layer 7b: a base power and toughness (CR 613.4b).
+    SetBasePt { power: BasePt, toughness: BasePt },
+    /// Layer 7c: +N/+M (CR 613.4c).
+    Pump { power: i32, toughness: i32 },
+}
+
+/// A base power or toughness (CR 613.4b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BasePt {
+    Fixed(i32),
+    /// The object's mana value (CR 202.3), as the layers see its definition.
+    ManaValue,
+}
+
+/// The layers the engine applies, in order (CR 613.1d to CR 613.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 3"))]
+pub(crate) enum Layer {
+    /// Layer 4.
+    Type,
+    /// Layer 6.
+    Ability,
+    /// Layer 7b.
+    SetPt,
+    /// Layer 7c.
+    ModifyPt,
+}
+
+impl LayerChange {
+    /// The layer the change applies in.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 3"))]
+    pub(crate) fn layer(self) -> Layer {
+        match self {
+            LayerChange::LandType { .. } | LayerChange::AddTypes(_) => Layer::Type,
+            LayerChange::LoseAllAbilities => Layer::Ability,
+            LayerChange::SetBasePt { .. } => Layer::SetPt,
+            LayerChange::Pump { .. } => Layer::ModifyPt,
+        }
+    }
 }
 
 /// A static ability (CR 604.1) of the kinds the E4c cards use (decided 4),
@@ -290,6 +369,36 @@ impl FaceDef {
     /// The replacement effects (CR 614.1), in printed order.
     pub(crate) fn replacements(&self) -> &[ReplacementDef] {
         &self.replacements
+    }
+
+    /// The static abilities that change characteristics (CR 613), in printed
+    /// order.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 3"))]
+    pub(crate) fn layers(&self) -> &[LayerStaticDef] {
+        &self.layers
+    }
+
+    /// What an Aura of this face can enchant (CR 702.5a).
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 5"))]
+    pub(crate) fn enchant(&self) -> Option<&TargetKind> {
+        self.enchant.as_ref()
+    }
+
+    /// The printed power, for parity's summary (plan E4d, decided 18).
+    pub fn power(&self) -> Option<i32> {
+        self.power
+    }
+
+    /// Every effect of every ability of the face, mana abilities and
+    /// replacements included.
+    pub(crate) fn effects(&self) -> impl Iterator<Item = &Eff> {
+        self.spell
+            .iter()
+            .map(|s| &s.effect)
+            .chain(self.activated.iter().map(|a| &a.effect))
+            .chain(self.mana_abilities.iter().map(|m| &m.effect))
+            .chain(self.triggered.iter().map(|t| &t.effect))
+            .chain(self.replacements.iter().filter_map(|r| r.kind.effect()))
     }
 
     pub fn name(&self) -> NameId {
@@ -555,6 +664,9 @@ impl StaticKinds {
     pub(crate) const CANT_CAST: StaticKinds = StaticKinds(1 << 5);
     /// "[Player] can't activate abilities" (CR 101.2).
     pub(crate) const CANT_ACTIVATE: StaticKinds = StaticKinds(1 << 6);
+    /// A static ability that changes characteristics (CR 613, plan E4d): the
+    /// battlefield's characteristics need the layers.
+    pub(crate) const LAYERS: StaticKinds = StaticKinds(1 << 7);
 
     /// Whether every kind of `k` is here.
     pub(crate) fn has(self, k: StaticKinds) -> bool {
@@ -593,6 +705,28 @@ impl ReplacementDef {
         }
     }
 }
+
+/// CR 205.3i: the land types (the old engine's list). Their names are
+/// compared only as a pool is built, to find their subtype ids.
+pub(crate) const LAND_TYPES: [&str; 17] = [
+    "Cave",
+    "Desert",
+    "Forest",
+    "Gate",
+    "Island",
+    "Lair",
+    "Locus",
+    "Mine",
+    "Mountain",
+    "Plains",
+    "Planet",
+    "Power-Plant",
+    "Sphere",
+    "Swamp",
+    "Tower",
+    "Town",
+    "Urza's",
+];
 
 /// A compiled card: its layout and faces.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -643,7 +777,12 @@ impl CardDef {
     pub(crate) fn static_kinds(&self) -> StaticKinds {
         self.faces.iter().fold(StaticKinds::default(), |k, f| {
             let k = f.statics.iter().fold(k, |k, s| k.with(s.kind()));
-            f.replacements.iter().fold(k, |k, r| k.with(r.kind()))
+            let k = f.replacements.iter().fold(k, |k, r| k.with(r.kind()));
+            if f.layers.is_empty() {
+                k
+            } else {
+                k.with(StaticKinds::LAYERS)
+            }
         })
     }
 
@@ -805,10 +944,15 @@ impl GameCards {
 
 #[cfg(test)]
 mod tests {
-    use super::{FaceDef, TriggerKinds};
+    use mettle_types::{CardType, Colors};
+    use smallvec::SmallVec;
+
+    use super::effect::Eff;
+    use super::{AbilitySlot, EngineAbility, FaceDef, Keywords, ManaType, TriggerKinds, type_bit};
+    use crate::cost::CostPart;
     use crate::game::Game;
     use crate::ids::{DefId, NameId, PlayerId};
-    use crate::testing::{PLAINS, def_a, def_e4b, e4a, e4b, setup};
+    use crate::testing::{PLAINS, def_a, def_e4b, def_e4d, e4a, e4b, e4c, e4d, e4d_with, setup};
 
     #[test] // decided 5
     fn game_cards_know_their_trigger_kinds() {
@@ -862,5 +1006,143 @@ mod tests {
         ranks.sort_unstable();
         let count = u32::try_from(names.len()).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(ranks, (0..count).collect::<Vec<_>>());
+    }
+    #[test] // decided 2, decided 7, N14: the Copy token is the pool's, after the tokens
+    fn the_copy_token_is_there_only_with_a_token_copy() {
+        let pool = e4d();
+        // 131 inputs, Treasure, Clue, Beast Token, Zombie Army Token (131 to
+        // 134), then the Copy token.
+        assert_eq!(pool.len(), 136);
+        assert_eq!(pool.card_name(DefId(134)), "Zombie Army Token");
+        let copy = pool.copy_token().expect("a card makes token copies");
+        assert_eq!(copy, DefId(135));
+        assert_eq!(pool.by_name("Copy token"), Some(copy));
+        let def = pool.get(copy);
+        let face = def.front();
+        assert!(def.is_token());
+        assert!(face.has_type(CardType::Creature));
+        assert_eq!(face.types, type_bit(CardType::Creature));
+        assert_eq!((face.power, face.toughness), (Some(0), Some(0)));
+        assert!(face.subtypes.is_empty() && face.mana_cost.is_none());
+        assert_eq!(face.colors, Colors::COLORLESS);
+        assert!(
+            face.activated.is_empty()
+                && face.triggered.is_empty()
+                && face.mana_abilities.is_empty()
+                && face.statics.is_empty()
+                && face.replacements.is_empty()
+                && face.layers().is_empty()
+                && face.keywords == Keywords::default()
+        );
+        // CR 111.2: the card that makes copies can create the token, so it is
+        // in a game with the card; a token is no card name (CR 201.4).
+        assert_eq!(pool.get(def_e4d("Test Reflection")).creates(), [copy]);
+        assert!(pool.get(def_e4d("Test Usurper")).creates().is_empty());
+        assert!(!pool.nameable().any(|d| d == copy));
+        // A pool whose cards make no token copy has none.
+        assert_eq!(e4c().copy_token(), None);
+        assert_eq!(e4c().by_name("Copy token"), None);
+        // The tokens' order doesn't move it: made last, whatever else makes
+        // tokens (a card of the extra YAML that amasses is a later input).
+        let more = e4d_with(
+            "- name: Test Mustering\n  cost: \"{1}{B}\"\n  types: Sorcery\n  abilities:\n    - spell:\n        effect: { amass: { subtype: Orc, amount: 1 } }\n",
+        );
+        assert_eq!(more.card_name(DefId(132)), "Treasure");
+        assert_eq!(more.copy_token(), Some(DefId(more.len() as u32 - 1)));
+        assert_eq!(
+            more.card_name(DefId(more.len() as u32 - 2)),
+            "Orc Army Token"
+        );
+    }
+
+    #[test] // CR 305.6, decided 7: the basic land types' mana abilities, one each
+    fn one_intrinsic_mana_ability_per_basic_land_type() {
+        let pool = e4d();
+        for (t, bag) in [
+            (ManaType::White, [1, 0, 0, 0, 0, 0]),
+            (ManaType::Blue, [0, 1, 0, 0, 0, 0]),
+            (ManaType::Black, [0, 0, 1, 0, 0, 0]),
+            (ManaType::Red, [0, 0, 0, 1, 0, 0]),
+            (ManaType::Green, [0, 0, 0, 0, 1, 0]),
+        ] {
+            let ability = pool.intrinsic(t);
+            assert_eq!(
+                ability.slot,
+                AbilitySlot::Engine(EngineAbility::BasicLandMana(t))
+            );
+            assert_eq!(ability.bags.as_slice(), [bag], "{t:?}");
+            assert!(ability.tap_only, "{t:?}");
+            assert_eq!(ability.cost.parts.as_slice(), [CostPart::Tap], "{t:?}");
+            assert!(ability.cost.mana.is_empty(), "{t:?}");
+            assert_eq!(
+                ability.effect,
+                Eff::AddMana {
+                    to: None,
+                    bags: SmallVec::from_slice(&[bag])
+                },
+                "{t:?}"
+            );
+        }
+    }
+
+    #[test] // CR 305.6: the table is the shape a basic land bakes in
+    fn the_intrinsic_ability_is_a_basic_lands_own() {
+        let pool = e4d();
+        let land = pool.get(PLAINS).front();
+        assert_eq!(
+            land.mana_abilities(),
+            std::slice::from_ref(pool.intrinsic(ManaType::White))
+        );
+    }
+
+    #[test] // CR 205.3i: the land types, found by name as the pool is built
+    fn the_pool_knows_the_seventeen_land_types() {
+        let pool = e4d();
+        let id = |name: &str| pool.subtype_id(name).unwrap_or_else(|| panic!("{name}"));
+        for land_type in ["Mountain", "Swamp", "Forest", "Plains", "Island"] {
+            assert!(pool.is_land_type(id(land_type)), "{land_type}");
+        }
+        for other in ["Aura", "Bear", "Army"] {
+            assert!(!pool.is_land_type(id(other)), "{other}");
+        }
+        // A subtype the pool never interned is no land type.
+        assert!(!pool.is_land_type(u32::MAX));
+        assert_eq!(super::LAND_TYPES.len(), 17);
+    }
+    #[test] // CR 613.1d, CR 613.1f, CR 613.4b, CR 613.4c: each change's layer
+    fn a_layer_change_knows_its_layer() {
+        use super::{BasePt, Layer, LayerChange};
+        let land = LayerChange::LandType {
+            subtype: 0,
+            mana: None,
+            replace: false,
+        };
+        let set = LayerChange::SetBasePt {
+            power: BasePt::Fixed(1),
+            toughness: BasePt::ManaValue,
+        };
+        let pump = LayerChange::Pump {
+            power: 1,
+            toughness: 1,
+        };
+        let layers = [
+            land.layer(),
+            LayerChange::AddTypes(0).layer(),
+            LayerChange::LoseAllAbilities.layer(),
+            set.layer(),
+            pump.layer(),
+        ];
+        assert_eq!(
+            layers,
+            [
+                Layer::Type,
+                Layer::Type,
+                Layer::Ability,
+                Layer::SetPt,
+                Layer::ModifyPt
+            ]
+        );
+        // Applied in this order (CR 613.1).
+        assert!(layers.windows(2).all(|w| w[0] <= w[1]));
     }
 }

@@ -5,7 +5,7 @@
 use smallvec::SmallVec;
 
 use super::filter::{Filter, FilterZone, Rel};
-use super::{ManaBag, Names, TriggerKinds, TriggerWhen};
+use super::{Keywords, ManaBag, Names, TriggerKinds, TriggerWhen};
 use crate::cost::CostShape;
 use crate::counters::CounterKind;
 use crate::ids::DefId;
@@ -189,6 +189,40 @@ pub(crate) enum Eff {
     },
     /// A card-specific procedure (decided 13).
     Escape(EscapeId),
+    /// CR 611.2c, CR 611.2d: each object of the set (decided when the effect
+    /// resolves) gets +`power`/+`toughness` until end of turn (layer 7c,
+    /// CR 613.4c); the amounts are worked out once.
+    Pump {
+        what: ObjSet,
+        power: Qty,
+        toughness: Qty,
+    },
+    /// CR 702: each object of the set gains `keywords` until end of turn
+    /// (layer 6, CR 613.1f).
+    GainKeywords {
+        what: ObjSet,
+        keywords: Keywords,
+    },
+    /// CR 613.1b: the controller of the effect gains control of each object
+    /// of the set, until end of turn or for good.
+    GainControl {
+        what: ObjSet,
+        until_end_of_turn: bool,
+    },
+    /// CR 707.2, CR 707.9a: for each object of the set, a token that is a
+    /// copy of it, with `keywords` besides (the copy's exception).
+    CreateTokenCopy {
+        of: ObjSet,
+        keywords: Keywords,
+    },
+    /// CR 707.10, CR 707.10c: a copy of each spell of the set, its
+    /// controller choosing new targets if `new_targets`.
+    CopySpell {
+        what: ObjSet,
+        new_targets: bool,
+    },
+    /// CR 701.3a: attach the source to target 0 (equip, CR 702.6a).
+    Attach,
 }
 
 /// What an amount of mana is of (J4): the three specs the old engine counts.
@@ -389,6 +423,15 @@ impl Eff {
         }
     }
 
+    /// Whether this effect or a child makes a token that is a copy
+    /// (plan E4d): the card can create the pool's Copy token.
+    pub(crate) fn makes_token_copy(&self) -> bool {
+        matches!(self, Eff::CreateTokenCopy { .. })
+            || (0..=u8::MAX)
+                .map_while(|i| self.child(i))
+                .any(Eff::makes_token_copy)
+    }
+
     /// The kinds of trigger of the delayed triggered abilities this effect
     /// and its children make (decided 5, 12).
     pub(crate) fn delayed_kinds(&self) -> TriggerKinds {
@@ -459,6 +502,17 @@ impl Eff {
             | Eff::WinGame(who)
             | Eff::LoseGame(who) => who.target_mask(),
             Eff::ChooseName { .. } | Eff::Escape(_) => 0,
+            Eff::Pump {
+                what,
+                power,
+                toughness,
+            } => what.target_mask() | power.target_mask() | toughness.target_mask(),
+            Eff::GainKeywords { what, .. }
+            | Eff::GainControl { what, .. }
+            | Eff::CopySpell { what, .. } => what.target_mask(),
+            Eff::CreateTokenCopy { of, .. } => of.target_mask(),
+            // The equipment attaches to its one target (CR 702.6a).
+            Eff::Attach => slot(0),
         };
         (0..=u8::MAX)
             .map_while(|i| self.child(i))

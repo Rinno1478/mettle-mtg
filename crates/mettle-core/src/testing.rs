@@ -883,6 +883,58 @@ pub(crate) fn def_e4c(name: &str) -> DefId {
         .unwrap_or_else(|| panic!("no {name:?} in the E4c pool"))
 }
 
+/// Decided 2 (plan E4d): the 12 synthetic IR cards of the E4d pool (DefId 119
+/// to 130), in the order of `tests/fixtures/synthetic-ir-cards.yaml`. The
+/// token definitions follow the inputs (decided 7): Treasure, Clue, Beast
+/// Token, Zombie Army Token, DefId 131 on, then Copy token.
+const E4D_SYNTHETIC: [&str; 12] = [
+    "Test Growth",
+    "Test Moon",
+    "Test Crypt",
+    "Test Humbler",
+    "Test Opal",
+    "Test Anthem",
+    "Test Reflection",
+    "Test Echo Mage",
+    "Test Usurper",
+    "Test Blessing",
+    "Test Sword",
+    "Test Rally",
+];
+
+/// The inputs of the E4d pool (decided 2): the E4c pool, then the E4d cards.
+fn e4d_inputs() -> Vec<CardInput> {
+    let mut inputs = e4c_inputs();
+    inputs.extend(E4D_SYNTHETIC.iter().map(|name| synthetic(name)));
+    inputs
+}
+
+/// The E4d pool (decided 2): used by plan E4d's tests and its parity gate
+/// only; built once.
+pub(crate) fn e4d() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e4d_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// [`e4d`]'s cards, then the cards of the synthetic YAML `extra` (DefId 131
+/// on): a test's own made-up cards. Built each time, not cached.
+pub(crate) fn e4d_with(extra: &str) -> Arc<CardPool> {
+    let mut inputs = e4d_inputs();
+    let cards = parse_synthetic(extra, "a test's cards").unwrap_or_else(|e| panic!("{e}"));
+    inputs.extend(cards.iter().map(synthetic_input));
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// The DefId of `name` in [`e4d`]; panics if absent.
+pub(crate) fn def_e4d(name: &str) -> DefId {
+    e4d()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E4d pool"))
+}
+
 /// Makes `id` not summoning sick (CR 302.6): it came under its controller's
 /// control on turn 0. A player who has had no turn yet has last turn 0, so a
 /// creature of theirs stays sick whatever it is given (K5): start from a turn

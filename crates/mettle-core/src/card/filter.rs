@@ -41,6 +41,8 @@ pub(crate) struct Filter {
     pub(crate) not_supertypes: u8,
     /// Any of these subtypes, ids from the pool's subtype table.
     pub(crate) subtypes: SmallVec<[u32; 2]>,
+    /// None of these subtypes ("non-Aura").
+    pub(crate) not_subtypes: SmallVec<[u32; 2]>,
     /// Any of these colors (CR 105.2); an empty set matches nothing, as in
     /// the old engine.
     pub(crate) color: Option<Colors>,
@@ -57,6 +59,10 @@ pub(crate) struct Filter {
     /// Any object but the source ("other", "another"); with no context, it
     /// excludes nothing (the old `matches_filter`).
     pub(crate) other: bool,
+    /// Only the object the context's source is attached to ("enchanted
+    /// creature", "equipped creature"; CR 303.4b, CR 301.5a); with no
+    /// context, nothing matches.
+    pub(crate) attached: bool,
 }
 
 /// The zones a filter can look in.

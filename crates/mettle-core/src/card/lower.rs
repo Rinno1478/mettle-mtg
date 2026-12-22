@@ -12,9 +12,10 @@ use smallvec::smallvec;
 
 use super::effect::{Cond, Eff, ObjRef};
 use super::lower_effect::{
-    activated_def, lower_cost, mana_ability_def, protection_filter, spell_def, triggered_def,
+    activated_def, enchant_kind, equip_def, lower_cost, mana_ability_def, protection_filter,
+    spell_def, triggered_def,
 };
-use super::lower_static::{replacement_def, static_def};
+use super::lower_static::{StaticLowered, replacement_def, static_def};
 use super::{
     AbilitySlot, CardDef, CardInput, EngineAbility, FaceDef, Keywords, Layout, ManaAbilityDef,
     ManaBag, ManaType, Names, Unsupported, supertype_bit, type_bit,
@@ -88,6 +89,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     let mut keywords = Keywords::default();
     let mut protection = Vec::new();
     let mut kicker = None;
+    let mut enchant = None;
     for (i, ability) in face.abilities.iter().enumerate() {
         let Ability::Keyword(k) = ability else {
             continue;
@@ -104,9 +106,15 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
                     kicker = Some(lower_cost(i, parts, names).map_err(unsupported)?);
                 }
             }
-            // CR 702.24a, CR 702.21a: triggered abilities, made after the
-            // printed ones.
-            (None, Keyword::CumulativeUpkeep(_) | Keyword::Ward(_)) => {}
+            // CR 702.24a, CR 702.21a, CR 702.6a: abilities the keyword
+            // makes, after the printed ones.
+            (None, Keyword::CumulativeUpkeep(_) | Keyword::Ward(_) | Keyword::Equip(_)) => {}
+            // CR 702.5a: what an Aura can enchant; the first, as with kicker.
+            (None, Keyword::Enchant(k @ ir::TargetKind::Object(_))) => {
+                if enchant.is_none() {
+                    enchant = Some(enchant_kind(i, k, names).map_err(unsupported)?);
+                }
+            }
             (None, k) => {
                 return Err(unsupported(format!(
                     "ability {i}: keyword {} (plan {})",
@@ -120,6 +128,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     let mut activated = Vec::new();
     let mut triggered = Vec::new();
     let mut statics = Vec::new();
+    let mut layers = Vec::new();
     let mut replacements = Vec::new();
     let mut spell = None;
     for (i, ability) in face.abilities.iter().enumerate() {
@@ -159,7 +168,11 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
                 triggered.push(triggered_def(i, t, names).map_err(unsupported)?);
             }
             // CR 604.1, CR 614.1 (E4c decided 4): numbered by their place.
-            Ability::Static(s) => statics.push(static_def(i, s, names).map_err(unsupported)?),
+            Ability::Static(s) => match static_def(i, s, names).map_err(unsupported)? {
+                StaticLowered::Rule(r) => statics.push(r),
+                // CR 613 (E4d decided 7).
+                StaticLowered::Layer(l) => layers.push(l),
+            },
             Ability::Replacement(r) => {
                 replacements.push(replacement_def(i, r, is_land, names).map_err(unsupported)?);
             }
@@ -174,35 +187,53 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     // engine numbers them (`card.rs` 386-436): after the printed abilities
     // and the mana abilities a land's basic land types give it (CR 305.6)
     // come storm's, cumulative upkeep's, equip's and ward's, each kind in
-    // printed order (storm and equip are plan E4's).
+    // printed order (storm is plan E4's).
     let mut next = face.abilities.len();
     if is_land {
         next += face.type_line.basic_land_types().count();
     }
-    let upkeeps = face
-        .abilities
-        .iter()
-        .enumerate()
-        .filter_map(|(i, a)| match a {
-            Ability::Keyword(Keyword::CumulativeUpkeep(cost)) => Some((i, cumulative_upkeep(cost))),
-            _ => None,
-        });
-    let wards = face
-        .abilities
-        .iter()
-        .enumerate()
-        .filter_map(|(i, a)| match a {
-            Ability::Keyword(Keyword::Ward(cost)) => Some((i, Ok((ward(cost), None)))),
-            _ => None,
-        });
-    for (i, made) in upkeeps.chain(wards) {
-        let (ability, cond) = made.map_err(|why| unsupported(format!("ability {i}: {why}")))?;
+    let keyword_slot = |i: usize, next: usize| {
+        u16::try_from(next)
+            .map(AbilitySlot::Keyword)
+            .map_err(|_| unsupported(format!("ability {i}: too many abilities")))
+    };
+    let keywords_with = |want: fn(&Keyword) -> bool| {
+        face.abilities
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, a)| match a {
+                Ability::Keyword(k) if want(k) => Some((i, k)),
+                _ => None,
+            })
+    };
+    for (i, k) in keywords_with(|k| matches!(k, Keyword::CumulativeUpkeep(_))) {
+        let Keyword::CumulativeUpkeep(cost) = k else {
+            continue;
+        };
+        let (ability, cond) =
+            cumulative_upkeep(cost).map_err(|why| unsupported(format!("ability {i}: {why}")))?;
         let mut t = triggered_def(i, &ability, names).map_err(unsupported)?;
-        t.slot = AbilitySlot::Keyword(
-            u16::try_from(next)
-                .map_err(|_| unsupported(format!("ability {i}: too many abilities")))?,
-        );
+        t.slot = keyword_slot(i, next)?;
         t.cond = cond;
+        triggered.push(t);
+        next += 1;
+    }
+    // CR 702.6a, N12: equip, an activated ability.
+    for (i, k) in keywords_with(|k| matches!(k, Keyword::Equip(_))) {
+        let Keyword::Equip(cost) = k else {
+            continue;
+        };
+        let mut equip = equip_def(i, cost, names).map_err(unsupported)?;
+        equip.slot = keyword_slot(i, next)?;
+        activated.push(equip);
+        next += 1;
+    }
+    for (i, k) in keywords_with(|k| matches!(k, Keyword::Ward(_))) {
+        let Keyword::Ward(cost) = k else {
+            continue;
+        };
+        let mut t = triggered_def(i, &ward(cost), names).map_err(unsupported)?;
+        t.slot = keyword_slot(i, next)?;
         triggered.push(t);
         next += 1;
     }
@@ -283,6 +314,8 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             triggered,
             statics,
             replacements,
+            layers,
+            enchant,
         }],
     })
 }
@@ -370,7 +403,7 @@ fn cumulative_upkeep(
 
 /// A basic land type's "{T}: Add {X}" (CR 305.6): cost {T}, effect one
 /// mana of the type.
-fn basic_land_mana(slot: AbilitySlot, t: ManaType) -> ManaAbilityDef {
+pub(super) fn basic_land_mana(slot: AbilitySlot, t: ManaType) -> ManaAbilityDef {
     let mut bag: ManaBag = [0; 6];
     bag[t.index()] = 1;
     ManaAbilityDef {
@@ -409,7 +442,7 @@ fn could_add_mana(e: &Effect) -> bool {
 
 /// The `Keywords` bit of a keyword the engine runs (CR 702); `None` for
 /// the ones with a value (kicker, protection) or that a later plan brings.
-fn keyword_bit(k: &Keyword) -> Option<Keywords> {
+pub(super) fn keyword_bit(k: &Keyword) -> Option<Keywords> {
     Some(match k {
         Keyword::Deathtouch => Keywords::DEATHTOUCH,
         Keyword::Defender => Keywords::DEFENDER,
@@ -502,8 +535,8 @@ mod tests {
     use crate::procs::escapes::{DOOMSDAY, TAINTED_PACT};
     use crate::testing::{
         BLAST, BOLT, INSIGHT, MOUNTAIN, MURDER, RENEWAL, STUDY, WALL, card, damage_any, def, def_a,
-        def_b, def_e4b, e3, e3b, e4a, e4b, extra, extra_def, gain_life, keyword, land, spells,
-        synthetic, synthetic_cards, synthetic_input, tap_for,
+        def_b, def_e4b, def_e4d, e3, e3b, e4a, e4b, e4d, extra, extra_def, gain_life, keyword,
+        land, spells, synthetic, synthetic_cards, synthetic_input, tap_for,
     };
 
     fn spell_of(name: &str) -> SpellDef {
@@ -714,22 +747,108 @@ mod tests {
 
     #[test] // decided 3
     fn unsupported_ir_names_the_plan_that_brings_it() {
-        let reason = |name: &str| reason(synthetic(name));
-        // Plan E4: what is left.
-        let growth = reason("Test Growth");
+        // Plan E4: what is left. The shapes E4d runs (a pump, a copy of a
+        // spell, an anthem) lower; these still don't.
+        let made_up = |ability| card("Test Made Up", "{1}", "Enchantment", None, vec![ability]);
+        let granted = ir::StaticEffect::Grant {
+            affected: ir::ObjectFilter::default(),
+            keyword: Keyword::Flying,
+        };
+        let grant = reason(made_up(Ability::Static(ir::StaticAbility {
+            effect: granted,
+            condition: None,
+        })));
+        assert_eq!(grant, "ability 0: static ability grant (plan E4)");
+        let spell = |effect| {
+            card(
+                "Test Made Up",
+                "{1}",
+                "Sorcery",
+                None,
+                vec![Ability::Spell(ir::SpellAbility {
+                    targets: Vec::new(),
+                    effect,
+                    alternative_costs: Vec::new(),
+                    additional_costs: Vec::new(),
+                    per_extra_target: Vec::new(),
+                    cost_reduction: None,
+                })],
+            )
+        };
+        let exchange = spell(ir::Effect::ExchangeControl {
+            a: ir::ObjectRef::This,
+            b: ir::ObjectRef::This,
+            otherwise: None,
+        });
+        assert_eq!(
+            reason(exchange),
+            "ability 0: effect exchange control (plan E4)"
+        );
+        let storm = spell(ir::Effect::CopySpell {
+            what: ir::ObjectSet::One(ir::ObjectRef::This),
+            new_targets: false,
+            count: Some(ir::Quantity::Fixed(2)),
+            controller: None,
+        });
+        let storm = reason(storm);
         assert!(
-            growth.ends_with("(plan E4)") && growth.contains("pump"),
-            "{growth}"
+            storm.ends_with("(plan E4)") && storm.contains("count"),
+            "{storm}"
         );
-        // Its triggered ability lowers; what it does is plan E4's.
+        // A card that waits for another plan's feature still names it.
         assert_eq!(
-            reason("Test Echo Mage"),
-            "ability 1: effect copy spell (plan E4)"
+            reason(synthetic("Test Sentinel")),
+            "ability 0: trigger on the first spell each turn (plan E4)"
         );
-        // Its static ability lowers (plan E4c); the layers are plan E4d's.
+    }
+
+    #[test] // CR 702.6a, L1: equip numbers after the printed abilities
+    fn equip_numbers_after_the_printed_abilities() {
+        let pool = e4d();
+        let sword = pool.get(def_e4d("Test Sword")).front();
+        let [equip] = sword.activated.as_slice() else {
+            panic!(
+                "Test Sword has {} activated abilities",
+                sword.activated.len()
+            );
+        };
+        // The bonus and the keyword are printed abilities 0 and 1; equip
+        // follows them, shown as "ability 3".
+        assert_eq!(equip.slot, AbilitySlot::Keyword(2));
+        assert_eq!(equip.slot.number(), 3);
+        // Ward comes after equip (storm, cumulative upkeep, equip, ward).
+        let warded = card(
+            "Test Warded Sword",
+            "{1}",
+            "Artifact — Equipment",
+            None,
+            vec![
+                keyword(Keyword::Equip(vec![ir::CostPart::Mana("{2}".into())])),
+                keyword(Keyword::Ward(vec![ir::CostPart::Mana("{1}".into())])),
+            ],
+        );
+        let pool = CardPool::from_inputs(&[warded]).unwrap_or_else(|e| panic!("{e}"));
+        let face = pool.get(DefId(0)).front();
+        assert_eq!(face.activated[0].slot, AbilitySlot::Keyword(2));
+        assert_eq!(face.triggered[0].slot, AbilitySlot::Keyword(3));
+    }
+
+    #[test] // CR 702.6a: the old engine's equip has one cost
+    fn an_equip_with_two_costs_is_refused() {
+        let two = vec![
+            ir::CostPart::Mana("{1}".into()),
+            ir::CostPart::PayLife(ir::Quantity::Fixed(1)),
+        ];
+        let input = card(
+            "Test Greedy Sword",
+            "{1}",
+            "Artifact — Equipment",
+            None,
+            vec![keyword(Keyword::Equip(two))],
+        );
         assert_eq!(
-            reason("Test Anthem"),
-            "ability 0: static ability pump (plan E4)"
+            reason(input),
+            "ability 0: equip with other than one cost part (plan E4)"
         );
     }
 
@@ -1510,15 +1629,14 @@ mod tests {
 
     #[test] // decided 5: what a later plan brings is still refused, named plan E4
     fn keywords_for_later_plans_still_name_plan_e4() {
-        let cost = || vec![ir::CostPart::Mana("{2}".into())];
         for (k, word) in [
             (Keyword::Partner, "partner"),
             (Keyword::PartnerWith("Test Twin".into()), "partner with"),
+            // CR 702.5a: only an object can be enchanted so far.
             (
-                Keyword::Enchant(ir::TargetKind::Object(ir::ObjectFilter::default())),
+                Keyword::Enchant(ir::TargetKind::Player(ir::PlayerRel::Any)),
                 "enchant",
             ),
-            (Keyword::Equip(cost()), "equip"),
             (Keyword::CantBeBlocked, "cant be blocked"),
             (
                 Keyword::HexproofFrom(Colors::single(Color::Red)),
