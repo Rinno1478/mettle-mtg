@@ -44,6 +44,12 @@ pub struct GameObject {
     /// CR 701.15a: the players who goad it, sorted, without repeats. A mark
     /// stays until the goader's next turn begins (decided 9).
     goaded_by: SmallVec<[PlayerId; 2]>,
+    /// CR 303.4, CR 301.5: the object an Aura or Equipment is attached to
+    /// (decided 10); `None` if it is attached to nothing.
+    attached_to: Option<ObjectId>,
+    /// CR 707.10: it is a copy of a spell, not a card; it ceases to exist
+    /// when it leaves the stack (CR 111.7).
+    spell_copy: bool,
 }
 
 /// Every fork clones every object (look-ahead, `check_rerun`, the view
@@ -66,6 +72,8 @@ impl Clone for GameObject {
             deathtouched,
             counters,
             goaded_by,
+            attached_to,
+            spell_copy,
         } = self;
         GameObject {
             card: *card,
@@ -80,6 +88,8 @@ impl Clone for GameObject {
             deathtouched: *deathtouched,
             counters: SmallVec::from_slice(counters),
             goaded_by: SmallVec::from_slice(goaded_by),
+            attached_to: *attached_to,
+            spell_copy: *spell_copy,
         }
     }
 }
@@ -137,6 +147,18 @@ impl GameObject {
         &self.goaded_by
     }
 
+    /// CR 303.4, CR 301.5: the object it is attached to.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 5"))]
+    pub(crate) fn attached_to(&self) -> Option<ObjectId> {
+        self.attached_to
+    }
+
+    /// CR 707.10: it is a copy of a spell.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 6"))]
+    pub(crate) fn is_spell_copy(&self) -> bool {
+        self.spell_copy
+    }
+
     pub(crate) fn new(
         card: DefId,
         owner: PlayerId,
@@ -158,18 +180,30 @@ impl GameObject {
             deathtouched: false,
             counters: SmallVec::new(),
             goaded_by: SmallVec::new(),
+            attached_to: None,
+            spell_copy: false,
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by plan E4d: a change of control (decided 4); tests use it now"
-        )
-    )]
     pub(crate) fn set_control_since(&mut self, turn: u32) {
         self.control_since = turn;
+    }
+
+    pub(crate) fn set_controller(&mut self, p: PlayerId) {
+        self.controller = p;
+    }
+
+    pub(crate) fn set_timestamp(&mut self, timestamp: u64) {
+        self.timestamp = timestamp;
+    }
+
+    pub(crate) fn set_attached_to(&mut self, host: Option<ObjectId>) {
+        self.attached_to = host;
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 6"))]
+    pub(crate) fn set_spell_copy(&mut self, copy: bool) {
+        self.spell_copy = copy;
     }
 
     pub(crate) fn set_card(&mut self, card: DefId) {
@@ -269,6 +303,10 @@ impl GameObject {
             deathtouched,
             counters,
             goaded_by,
+            // Decided 17 (N16): a loop's key has what an object is attached
+            // to (hashed by slot) and whether it is a spell copy.
+            attached_to,
+            spell_copy,
         } = self;
         (
             card,
@@ -286,6 +324,7 @@ impl GameObject {
             kind.hash(h);
         }
         goaded_by.hash(h);
+        (attached_to, spell_copy).hash(h);
     }
 }
 
@@ -484,6 +523,114 @@ mod tests {
         assert_eq!(copy, o);
         assert_eq!(stable_hash(&copy), stable_hash(&o));
         assert_ne!(copy, clean);
+    }
+
+    #[test] // N16, decided 17
+    fn the_loop_key_holds_effects_attachments_and_copies() {
+        use crate::card::Keywords;
+        use crate::hash::StableHasher;
+        use crate::options::GameRules;
+        use crate::rng::GameRng;
+        use crate::state::{ContinuousEffect, Duration, GameState, LayerEffect};
+        use mettle_types::hash_ids_by_slot;
+
+        let key = |s: &GameState| {
+            hash_ids_by_slot(|| {
+                let mut h = StableHasher::default();
+                s.hash_loop_key(&mut h);
+                h.finish()
+            })
+        };
+        let boost = |n| LayerEffect::ModifyPt {
+            power: n,
+            toughness: n,
+        };
+        // Two permanents, and an effect on the first, `extra` timestamps in.
+        let build = |extra: u64, who: usize, effect: LayerEffect, duration: Duration| {
+            let mut s = GameState::new(GameRules::default(), 2, GameRng::new(1));
+            let ids: Vec<ObjectId> = (0..2).map(|_| s.objects.alloc(obj())).collect();
+            for _ in 0..extra {
+                s.continuous.next_timestamp();
+            }
+            s.add_effect(SmallVec::from_elem(ids[who], 1), effect, duration);
+            (s, ids)
+        };
+        let (plain, ids) = build(0, 0, boost(1), Duration::EndOfTurn);
+        let fingerprint = |s: &GameState| {
+            s.continuous()
+                .effects()
+                .iter()
+                .map(|e: &ContinuousEffect| e.timestamp)
+                .collect::<Vec<_>>()
+        };
+
+        // Only the effect's timestamp differs: the same key, a different hash.
+        let (later, _) = build(5, 0, boost(1), Duration::EndOfTurn);
+        assert_ne!(fingerprint(&plain), fingerprint(&later));
+        assert_eq!(key(&plain), key(&later));
+        assert_ne!(
+            crate::hash::stable_hash(&plain),
+            crate::hash::stable_hash(&later)
+        );
+
+        // Each of the other parts of an effect is in the key.
+        let (other_object, _) = build(0, 1, boost(1), Duration::EndOfTurn);
+        let (other_effect, _) = build(0, 0, boost(2), Duration::EndOfTurn);
+        let (other_duration, _) = build(0, 0, boost(1), Duration::Permanent);
+        let (keywords, _) = build(
+            0,
+            0,
+            LayerEffect::GrantKeywords(Keywords::default()),
+            Duration::EndOfTurn,
+        );
+        let (subtype, _) = build(0, 0, LayerEffect::AddSubtype(3), Duration::EndOfTurn);
+        let (control, _) = build(
+            0,
+            0,
+            LayerEffect::Control {
+                to: PlayerId(1),
+                from: PlayerId(0),
+            },
+            Duration::EndOfTurn,
+        );
+        let (copy, _) = build(
+            0,
+            0,
+            LayerEffect::Copy(crate::state::continuous::CopyValues {
+                card: DefId(1),
+                keywords: Keywords::default(),
+            }),
+            Duration::EndOfTurn,
+        );
+        // What an object is attached to, and whether it is a spell copy.
+        let (mut attached, _) = build(0, 0, boost(1), Duration::EndOfTurn);
+        attached.set_attached(ids[0], Some(ids[1]));
+        let (mut copied, _) = build(0, 0, boost(1), Duration::EndOfTurn);
+        if let Some(o) = copied.objects.get_mut(ids[0]) {
+            assert!(!o.is_spell_copy());
+            o.set_spell_copy(true);
+            assert!(o.is_spell_copy());
+        }
+        let keys = [
+            key(&plain),
+            key(&other_object),
+            key(&other_effect),
+            key(&other_duration),
+            key(&keywords),
+            key(&subtype),
+            key(&control),
+            key(&copy),
+            key(&attached),
+            key(&copied),
+        ];
+        for (i, a) in keys.iter().enumerate() {
+            for b in &keys[i + 1..] {
+                assert_ne!(a, b, "{keys:?}");
+            }
+        }
+        // An effect or none: a different key.
+        let none = GameState::new(GameRules::default(), 2, GameRng::new(1));
+        assert_ne!(key(&none), key(&plain));
     }
 
     #[test]

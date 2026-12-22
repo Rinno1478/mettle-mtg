@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 14_943_528_869_104_845_240);
+    assert_eq!(g.state_hash(), 3_732_221_709_694_137_393);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -232,6 +232,81 @@ fn state_hash_with_an_effect_question_pending_is_pinned() {
     assert_eq!(g.state_hash(), PINNED_AT_MAY);
 }
 
+#[test]
+fn state_hash_at_an_artifacts_own_instead_question_is_pinned() {
+    // P1 opens with exactly Test Forest and Test Diamond ("If this would
+    // enter, you may discard a land card. If you do, it enters; if you don't,
+    // it goes to the graveyard instead."), casts the Diamond in turn 1's main
+    // phase (CR 601.2) and both players pass. As it resolves, its own
+    // replacement effect asks P1 whether to discard (CR 614.1a, CR 608.2d):
+    // the effect task runs under a replacement choice, with the replacement
+    // that has applied in its context (CR 614.5, plan E4c's `applied`), and
+    // the spell is still on the stack. Q55: no other pin has either.
+    let mut s = setup(
+        vec![vec![FOREST, DIAMOND], vec![PLAINS; 4]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    s.rules.starting_hand_size = 2;
+    let mut g = Game::new(spells_with(vec![diamond()]), &s).unwrap_or_else(|e| panic!("{e}"));
+    until(&mut g, priority_in(Step::PrecombatMain, 1));
+    choose_label(&mut g, "Cast Test Diamond");
+    choose_label(&mut g, "Pass");
+    choose_label(&mut g, "Pass");
+    let d = g.pending().unwrap_or_else(|| panic!("over"));
+    assert_eq!(d.player, P1);
+    assert!(
+        matches!(
+            d.kind,
+            DecisionKind::Optional {
+                kind: OptionalKind::IfDoes,
+                ..
+            }
+        ),
+        "{d:?}"
+    );
+    assert_eq!(g.state().stack().len(), 1);
+    assert_eq!(g.state_hash(), PINNED_AT_DIAMOND);
+}
+
+/// Test Diamond (`{0}` artifact), after the nine cards of `spells`.
+const DIAMOND: DefId = DefId(9);
+
+fn diamond() -> CardInput {
+    let this = ir::ObjectFilter {
+        this: true,
+        ..ir::ObjectFilter::default()
+    };
+    let land = ir::ObjectFilter {
+        types: vec!["land".to_owned()],
+        ..ir::ObjectFilter::default()
+    };
+    let to = |destination| {
+        Box::new(ir::Effect::Move {
+            what: ir::ObjectSet::One(ir::ObjectRef::This),
+            to: destination,
+            under_owners: false,
+        })
+    };
+    let replacement = Ability::Replacement(ir::ReplacementAbility {
+        event: ir::ReplaceEvent::WouldEnter(this),
+        instead: ir::Effect::IfDoes {
+            who: ir::PlayerRef::You,
+            action: Box::new(ir::Effect::Pay {
+                who: ir::PlayerRef::You,
+                cost: vec![ir::CostPart::Discard(ir::DiscardSpec::Chosen {
+                    count: ir::Quantity::Fixed(1),
+                    filter: land,
+                })],
+            }),
+            then: to(ir::Destination::Battlefield),
+            otherwise: Some(to(ir::Destination::Graveyard)),
+        },
+        condition: None,
+    });
+    spell_card("Test Diamond", "{0}", "Artifact", None, vec![replacement])
+}
+
 /// Test Maybe (`{U}` instant, "You may draw a card."), after the nine cards
 /// of `spells`.
 const MAYBE: DefId = DefId(9);
@@ -291,13 +366,20 @@ fn maybe() -> CardInput {
 // the replacement effects that have applied to the event an effect replaces;
 // empty for any other effect), which every effect task hashes. The version
 // is part of every hash, so every value here changed, the first one's too.
-const PINNED_AT_MAY: u64 = 5_132_535_228_203_191_660;
-const PINNED_WITH_ACTIONS: u64 = 8_276_659_740_119_113_485;
-const PINNED_WITH_STACK: u64 = 17_941_896_973_693_489_558;
-const PINNED_MID_PAYMENT: u64 = 16_223_605_959_253_798_770;
-const PINNED_AFTER_CONCESSION: u64 = 8_454_235_533_664_760_514;
-const PINNED_AT_DISCARD: u64 = 15_153_016_986_410_773_681;
-const PINNED_WITH_MANA: u64 = 4_339_359_997_076_611_654;
+// Plan E4d: version 8 (decided 17). Task 1 adds GameState.continuous's saved
+// effects (CR 611, 613.7b), GameObject.attached_to (CR 303.4, 301.5) and
+// GameObject.spell_copy (CR 707.10); every object hashes the last two, so
+// every value here changed, the first one's too, with the version. The
+// Diamond pin is new (Q55, Minor 7): the first over a non-empty
+// EffectCtx.applied (Test Diamond's own "instead" question).
+const PINNED_AT_DIAMOND: u64 = 11_801_188_908_532_180_888;
+const PINNED_AT_MAY: u64 = 7_274_954_079_471_544_945;
+const PINNED_WITH_ACTIONS: u64 = 13_162_883_581_721_889_508;
+const PINNED_WITH_STACK: u64 = 15_558_857_463_762_236_491;
+const PINNED_MID_PAYMENT: u64 = 2_185_178_684_250_541_915;
+const PINNED_AFTER_CONCESSION: u64 = 9_886_347_629_146_973_511;
+const PINNED_AT_DISCARD: u64 = 3_249_359_587_409_993_428;
+const PINNED_WITH_MANA: u64 = 3_590_964_890_182_588_051;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {
