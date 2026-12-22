@@ -5,6 +5,7 @@ pub(crate) mod filter;
 mod input;
 mod lower;
 mod lower_effect;
+mod lower_static;
 mod pool;
 pub(crate) mod tokens;
 
@@ -15,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 use crate::cost::{CostShape, ManaShape};
+use crate::counters::CounterKind;
 use crate::ids::{DefId, NameId};
-use effect::{Cond, Eff};
+use effect::{Cond, Eff, Qty};
 
 /// A unit of mana any of the five colors can fill (CR 106.1a): bit i is
 /// `ManaType::ALL[i]`.
@@ -196,9 +198,102 @@ pub struct FaceDef {
     /// The triggered abilities (CR 603), printed ones in printed order, then
     /// the ones keywords make (L1).
     pub(crate) triggered: Vec<TriggeredDef>,
+    /// The static abilities that change the rules (CR 604.1), in printed
+    /// order (decided 4).
+    pub(crate) statics: Vec<StaticDef>,
+    /// The replacement effects (CR 614.1), in printed order (decided 4).
+    pub(crate) replacements: Vec<ReplacementDef>,
+}
+
+/// A static ability (CR 604.1) of the kinds the E4c cards use (decided 4),
+/// compiled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StaticDef {
+    /// `Printed(i)` for the face's i-th ability: the old engine's index (M1).
+    pub(crate) slot: AbilitySlot,
+    pub(crate) rule: RuleStatic,
+    /// "During your turn": it counts only while its source's controller is
+    /// the active player (decided 5).
+    pub(crate) your_turn: bool,
+}
+
+/// What a static ability changes (decided 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RuleStatic {
+    /// "This spell can't be countered" (CR 113.6g).
+    CantBeCountered,
+    /// "Skip your draw step" (CR 614.10).
+    SkipDraw { who: Rel },
+    /// "This doesn't untap during your untap step" or the same of the
+    /// permanents a filter names (CR 502.3).
+    DoesntUntap(EnterFilter),
+    /// "Creatures entering don't cause abilities to trigger" (CR 604.1).
+    CreaturesEnteringDontTrigger,
+    /// "[who] can't cast [spells]" (CR 101.2, CR 601.3).
+    CantCast { who: Rel, spells: Filter },
+    /// "[who] can't activate abilities of [sources]" (CR 101.2).
+    CantActivate { who: Rel, sources: Filter },
+}
+
+/// The objects a rule names: the source itself, or the objects of a filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EnterFilter {
+    This,
+    Other(Filter),
+}
+
+/// A replacement effect (CR 614.1) of the kinds the E4c cards use (decided
+/// 4), compiled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReplacementDef {
+    /// `Printed(i)` for the face's i-th ability: the old engine's index (M1).
+    pub(crate) slot: AbilitySlot,
+    pub(crate) kind: Replacement,
+}
+
+/// What a replacement effect replaces, and with what (decided 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Replacement {
+    /// "[Objects] enter tapped" (CR 614.1d).
+    EntersTapped(EnterFilter),
+    /// "This enters with [amount] [counter] counters on it" (CR 614.1c,
+    /// CR 107.3m).
+    EntersWithCounters { counter: CounterKind, amount: Qty },
+    /// "If this would enter, [effect] instead" (CR 614.1a, CR 614.12).
+    EnterInstead(Eff),
+    /// "If [player] would draw a card, [effect] instead" (CR 614.11).
+    Draw {
+        by: Rel,
+        except_first_in_draw_step: bool,
+        condition: Option<Cond>,
+        instead: Eff,
+    },
+}
+
+impl Replacement {
+    /// What happens instead, if the replacement runs an effect.
+    pub(crate) fn effect(&self) -> Option<&Eff> {
+        match self {
+            Replacement::EnterInstead(e) | Replacement::Draw { instead: e, .. } => Some(e),
+            Replacement::EntersTapped(_) | Replacement::EntersWithCounters { .. } => None,
+        }
+    }
 }
 
 impl FaceDef {
+    /// The static abilities that change the rules (CR 604.1), in printed
+    /// order.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4c Task 3"))]
+    pub(crate) fn statics(&self) -> &[StaticDef] {
+        &self.statics
+    }
+
+    /// The replacement effects (CR 614.1), in printed order.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4c Task 5"))]
+    pub(crate) fn replacements(&self) -> &[ReplacementDef] {
+        &self.replacements
+    }
+
     pub fn name(&self) -> NameId {
         self.name
     }
@@ -437,6 +532,71 @@ impl TriggerKinds {
     }
 }
 
+/// One bit per kind of static ability or replacement effect a game's cards
+/// can hold (decided 5): the rule-changing ones a game reads from the
+/// battlefield or the library's draws. A game whose cards hold none of a kind
+/// skips the check for it. What only the entering card's own definition
+/// says (it enters tapped, with counters, or "instead", and "can't be
+/// countered") has no bit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct StaticKinds(u8);
+
+impl StaticKinds {
+    /// "Creatures [of a kind] enter tapped" (CR 614.1d): a permanent's
+    /// replacement of other objects entering.
+    pub(crate) const ENTERS_TAPPED_OTHER: StaticKinds = StaticKinds(1);
+    /// "If [player] would draw a card" (CR 614.11).
+    pub(crate) const DRAW: StaticKinds = StaticKinds(1 << 1);
+    /// "Skip your draw step" (CR 614.10).
+    pub(crate) const SKIP_DRAW: StaticKinds = StaticKinds(1 << 2);
+    /// "Doesn't untap during your untap step" (CR 502.3).
+    pub(crate) const DOESNT_UNTAP: StaticKinds = StaticKinds(1 << 3);
+    /// "Creatures entering don't cause abilities to trigger" (CR 604.1).
+    pub(crate) const NO_ENTER_TRIGGERS: StaticKinds = StaticKinds(1 << 4);
+    /// "[Player] can't cast spells" (CR 101.2).
+    pub(crate) const CANT_CAST: StaticKinds = StaticKinds(1 << 5);
+    /// "[Player] can't activate abilities" (CR 101.2).
+    pub(crate) const CANT_ACTIVATE: StaticKinds = StaticKinds(1 << 6);
+
+    /// Whether every kind of `k` is here.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4c Task 3"))]
+    pub(crate) fn has(self, k: StaticKinds) -> bool {
+        self.0 & k.0 == k.0
+    }
+
+    pub(crate) fn with(self, k: StaticKinds) -> StaticKinds {
+        StaticKinds(self.0 | k.0)
+    }
+}
+
+impl StaticDef {
+    /// The kind's bit, if the kind has one.
+    fn kind(&self) -> StaticKinds {
+        match self.rule {
+            RuleStatic::CantBeCountered => StaticKinds::default(),
+            RuleStatic::SkipDraw { .. } => StaticKinds::SKIP_DRAW,
+            RuleStatic::DoesntUntap(_) => StaticKinds::DOESNT_UNTAP,
+            RuleStatic::CreaturesEnteringDontTrigger => StaticKinds::NO_ENTER_TRIGGERS,
+            RuleStatic::CantCast { .. } => StaticKinds::CANT_CAST,
+            RuleStatic::CantActivate { .. } => StaticKinds::CANT_ACTIVATE,
+        }
+    }
+}
+
+impl ReplacementDef {
+    /// The kind's bit, if the kind has one: a replacement of other objects
+    /// entering (a permanent's, read from the battlefield) or of a draw.
+    fn kind(&self) -> StaticKinds {
+        match &self.kind {
+            Replacement::EntersTapped(EnterFilter::Other(_)) => StaticKinds::ENTERS_TAPPED_OTHER,
+            Replacement::Draw { .. } => StaticKinds::DRAW,
+            Replacement::EntersTapped(EnterFilter::This)
+            | Replacement::EntersWithCounters { .. }
+            | Replacement::EnterInstead(_) => StaticKinds::default(),
+        }
+    }
+}
+
 /// A compiled card: its layout and faces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardDef {
@@ -481,6 +641,15 @@ impl CardDef {
             .fold(TriggerKinds::default(), |k, t| k.with(t.when.kind()))
     }
 
+    /// The kinds of static ability and replacement effect its faces have
+    /// (decided 5).
+    pub(crate) fn static_kinds(&self) -> StaticKinds {
+        self.faces.iter().fold(StaticKinds::default(), |k, f| {
+            let k = f.statics.iter().fold(k, |k, s| k.with(s.kind()));
+            f.replacements.iter().fold(k, |k, r| k.with(r.kind()))
+        })
+    }
+
     /// The kinds of trigger of the delayed triggered abilities its effects
     /// can make (decided 5, 12).
     pub(crate) fn delayed_trigger_kinds(&self) -> TriggerKinds {
@@ -493,6 +662,7 @@ impl CardDef {
                     .chain(f.activated.iter().map(|a| &a.effect))
                     .chain(f.mana_abilities.iter().map(|m| &m.effect))
                     .chain(f.triggered.iter().map(|t| &t.effect))
+                    .chain(f.replacements.iter().filter_map(|r| r.kind.effect()))
             })
             .fold(TriggerKinds::default(), |k, e| k.with(e.delayed_kinds()))
     }
@@ -512,6 +682,17 @@ pub(crate) struct GameCards {
     /// The kinds of trigger of `defs` together, with those of the delayed
     /// triggers their effects make (decided 5, 12).
     trigger_kinds: TriggerKinds,
+    /// The kinds of static ability and replacement effect of `defs` together
+    /// (decided 5).
+    static_kinds: StaticKinds,
+}
+
+/// The kinds of static ability and replacement effect of `defs` together
+/// (decided 5).
+fn static_kinds_of(pool: &CardPool, defs: &BTreeSet<DefId>) -> StaticKinds {
+    defs.iter()
+        .filter_map(|d| pool.find(*d))
+        .fold(StaticKinds::default(), |k, d| k.with(d.static_kinds()))
 }
 
 /// The kinds of trigger of `defs` together, delayed ones included (decided
@@ -560,6 +741,7 @@ impl GameCards {
         GameCards {
             name_ranks: rank_names(pool, &defs),
             trigger_kinds: kinds_of(pool, &defs),
+            static_kinds: static_kinds_of(pool, &defs),
             defs,
             deck_sizes: decks.iter().map(Vec::len).collect(),
         }
@@ -574,6 +756,14 @@ impl GameCards {
     /// another kind triggers nothing.
     pub(crate) fn trigger_kinds(&self) -> TriggerKinds {
         self.trigger_kinds
+    }
+
+    /// The kinds of static ability and replacement effect the game's cards
+    /// have, tokens included (decided 5): a game with none of a kind skips
+    /// the check for it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4c Task 3"))]
+    pub(crate) fn static_kinds(&self) -> StaticKinds {
+        self.static_kinds
     }
 
     /// The place of `name` among the names of the game's definitions in
@@ -600,6 +790,7 @@ impl GameCards {
         self.defs.extend(tokens.iter().copied());
         self.name_ranks = rank_names(pool, &self.defs);
         self.trigger_kinds = kinds_of(pool, &self.defs);
+        self.static_kinds = static_kinds_of(pool, &self.defs);
     }
 
     /// Test only: one more `def` in `seat`'s deck, for an object a test
@@ -612,6 +803,7 @@ impl GameCards {
         }
         self.name_ranks = rank_names(pool, &self.defs);
         self.trigger_kinds = kinds_of(pool, &self.defs);
+        self.static_kinds = static_kinds_of(pool, &self.defs);
     }
 }
 

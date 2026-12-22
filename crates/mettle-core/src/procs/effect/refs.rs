@@ -45,6 +45,10 @@ impl Game {
                 .and_then(|p| self.state().player(p))
                 .map_or(0, PlayerState::life),
             // The old engine's rounding, which matters only below 0.
+            // CR 401.1
+            Qty::CardsInLibrary(p) => self.player_ref(ctx, p).map_or(0, |p| {
+                i64::try_from(self.state().zone(ZoneId::Library(p)).len()).unwrap_or(i64::MAX)
+            }),
             Qty::HalfRoundedUp(q) => {
                 let n = self.quantity(ctx, q);
                 n / 2 + n % 2
@@ -159,6 +163,7 @@ impl Game {
     pub(crate) fn condition(&self, ctx: &EffectCtx, c: &Cond) -> bool {
         match c {
             Cond::AtLeast(a, b) => self.quantity(ctx, a) >= self.quantity(ctx, b),
+            Cond::Not(c) => !self.condition(ctx, c),
             // CR 702.33d: the spell whose effect this is was kicked.
             Cond::Kicked => self
                 .state()

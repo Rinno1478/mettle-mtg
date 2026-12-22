@@ -413,7 +413,7 @@ impl Game {
             }
             Eff::DealDamage { to, amount } => self.damage_effect(&t.ctx, to, amount),
             Eff::Destroy(set) => self.destroy_set(&mut t.ctx, set),
-            Eff::Exile(set) => self.exile(t, set),
+            Eff::Exile { what, .. } => self.exile(t, what),
             Eff::Move { what, to } => self.move_set(t, what, *to),
             Eff::Counter(set) => self.counter(&mut t.ctx, set),
             Eff::Untap(set) => self.untap_set(&t.ctx, set),

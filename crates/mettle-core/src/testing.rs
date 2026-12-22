@@ -822,6 +822,49 @@ pub(crate) fn def_e4b(name: &str) -> DefId {
         .unwrap_or_else(|| panic!("no {name:?} in the E4b pool"))
 }
 
+/// Decided 2 (plan E4c): the 12 synthetic IR cards of the E4c pool (DefId 107
+/// to 118), in the order of `tests/fixtures/synthetic-ir-cards.yaml`. The
+/// token definitions follow the inputs (decided 7): Treasure, Clue, Beast
+/// Token and Zombie Army Token, DefId 119 on.
+const E4C_SYNTHETIC: [&str; 12] = [
+    "Test Decay",
+    "Test Tapland",
+    "Test Frost Orb",
+    "Test Thief",
+    "Test Maniac",
+    "Test Abstainer",
+    "Test Vault",
+    "Test Diamond",
+    "Test Hoard Seer",
+    "Test Orb",
+    "Test Abolisher",
+    "Test Ballista",
+];
+
+/// The inputs of the E4c pool (decided 2): the E4b pool, then the E4c cards.
+fn e4c_inputs() -> Vec<CardInput> {
+    let mut inputs = e4b_inputs();
+    inputs.extend(E4C_SYNTHETIC.iter().map(|name| synthetic(name)));
+    inputs
+}
+
+/// The E4c pool (decided 2): used by plan E4c's tests and its parity gate
+/// only; built once.
+pub(crate) fn e4c() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e4c_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// The DefId of `name` in [`e4c`]; panics if absent.
+pub(crate) fn def_e4c(name: &str) -> DefId {
+    e4c()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E4c pool"))
+}
+
 /// Makes `id` not summoning sick (CR 302.6): it came under its controller's
 /// control on turn 0. A player who has had no turn yet has last turn 0, so a
 /// creature of theirs stays sick whatever it is given (K5): start from a turn

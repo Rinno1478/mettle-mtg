@@ -61,7 +61,11 @@ pub(crate) enum Eff {
         amount: Qty,
     },
     Destroy(ObjSet),
-    Exile(ObjSet),
+    /// CR 406.3: exile the objects, face down if `face_down` (CR 406.3a).
+    Exile {
+        what: ObjSet,
+        face_down: bool,
+    },
     Untap(ObjSet),
     Counter(ObjSet),
     /// CR 122.1: put `amount` counters of kind `counter` on each object.
@@ -210,6 +214,8 @@ pub(crate) enum Qty {
     /// The most cards a player discarded this way.
     MostDiscarded,
     LifeOf(PlayerSel),
+    /// The cards in a player's library (CR 401.1).
+    CardsInLibrary(PlayerSel),
     HalfRoundedUp(Box<Qty>),
     /// "That much": the life gained or lost that triggered the ability
     /// (CR 603.2); only in a triggered ability (lowering refuses it
@@ -331,6 +337,8 @@ pub(crate) enum Cond {
     /// cumulative upkeep (CR 702.24a, decided 15), which the old engine
     /// leaves out (L14 (9b)).
     OnBattlefield(ObjRef),
+    /// "If not [condition]".
+    Not(Box<Cond>),
 }
 
 impl Eff {
@@ -403,16 +411,14 @@ impl Eff {
             | Eff::Modal { .. }
             | Eff::ForEachPlayer { .. }
             | Eff::Delayed { .. } => 0,
-            Eff::If { cond, .. } => match cond {
-                Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
-                Cond::OnBattlefield(r) => r.target_mask(),
-                Cond::Kicked | Cond::UnusedThisTurn => 0,
-            },
+            Eff::If { cond, .. } => cond.target_mask(),
             Eff::IfDoes { who, .. } => who.target_mask(),
             Eff::Unless { payer, .. } => payer.target_mask(),
             Eff::Pay { who, .. } => who.target_mask(),
             Eff::DealDamage { to, amount } => to.target_mask() | amount.target_mask(),
-            Eff::Destroy(s) | Eff::Exile(s) | Eff::Untap(s) | Eff::Counter(s) => s.target_mask(),
+            Eff::Destroy(s) | Eff::Exile { what: s, .. } | Eff::Untap(s) | Eff::Counter(s) => {
+                s.target_mask()
+            }
             Eff::PutCounters { what, amount, .. } | Eff::RemoveCounters { what, amount, .. } => {
                 what.target_mask() | amount.target_mask()
             }
@@ -465,6 +471,17 @@ fn slot(n: u8) -> u32 {
     1u32.checked_shl(u32::from(n)).unwrap_or(0)
 }
 
+impl Cond {
+    fn target_mask(&self) -> u32 {
+        match self {
+            Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
+            Cond::OnBattlefield(r) => r.target_mask(),
+            Cond::Not(c) => c.target_mask(),
+            Cond::Kicked | Cond::UnusedThisTurn => 0,
+        }
+    }
+}
+
 impl Qty {
     fn target_mask(&self) -> u32 {
         match self {
@@ -472,7 +489,7 @@ impl Qty {
                 0
             }
             Qty::PowerOf(r) | Qty::ManaValueOf(r) | Qty::CountersOn(r, _) => r.target_mask(),
-            Qty::LifeOf(p) => p.target_mask(),
+            Qty::LifeOf(p) | Qty::CardsInLibrary(p) => p.target_mask(),
             Qty::HalfRoundedUp(q) => q.target_mask(),
         }
     }

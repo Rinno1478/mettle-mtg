@@ -81,6 +81,52 @@ pub(super) fn protection_filter(
     Lowering::new(ability, names).filter(f)
 }
 
+/// Compiles the filter of a static ability or replacement effect (decided 4)
+/// of ability `ability` (its index on the face): one that can't name the
+/// source.
+pub(super) fn static_filter(
+    ability: usize,
+    f: &ObjectFilter,
+    names: &mut Names,
+) -> Result<Filter, String> {
+    Lowering::new(ability, names).filter(f)
+}
+
+/// Compiles the condition of a replacement effect of ability `ability` (its
+/// index on the face), as an effect's condition (decided 4).
+pub(super) fn replacement_cond(
+    ability: usize,
+    c: &Condition,
+    names: &mut Names,
+) -> Result<Cond, String> {
+    Lowering::new(ability, names).cond(c)
+}
+
+/// Compiles the number a replacement effect uses (CR 107.3m: X) of ability
+/// `ability` (its index on the face).
+pub(super) fn replacement_qty(
+    ability: usize,
+    q: &Quantity,
+    names: &mut Names,
+) -> Result<Qty, String> {
+    Lowering::new(ability, names).qty(q)
+}
+
+/// Compiles what a replacement effect does instead (CR 614.1a) of ability
+/// `ability` (its index on the face). It has no target (CR 614.1: it isn't
+/// put on the stack), so a reference to a target slot is invalid.
+pub(super) fn replacement_effect(
+    ability: usize,
+    e: &Effect,
+    names: &mut Names,
+) -> Result<Eff, String> {
+    let mut lowering = Lowering::new(ability, names);
+    if matches!(e, Effect::Modal { .. }) {
+        return lowering.refuse("a modal replacement effect", Plan::E4);
+    }
+    lowering.body(&[], e).map(|(_, e, _)| e)
+}
+
 /// Compiles the cost `parts` of ability `ability` (its index on the face):
 /// the mana symbols, then the other parts in printed order (J6). What is
 /// refused names its plan (decided 1).
@@ -635,14 +681,15 @@ impl<'a> Lowering<'a> {
                 return self.refuse("destroying chosen objects", Plan::E4);
             }
             Effect::Destroy(s) => Eff::Destroy(self.set(s)?),
+            // CR 406.3: face down or not; a remembered exile is plan E4d's.
             Effect::Exile {
                 what,
-                face_down: false,
+                face_down,
                 remember: None,
-            } => Eff::Exile(self.set(what)?),
-            Effect::Exile {
-                face_down: true, ..
-            } => return self.refuse("exiling face down", Plan::E4),
+            } => Eff::Exile {
+                what: self.set(what)?,
+                face_down: *face_down,
+            },
             Effect::Exile { .. } => return self.refuse("remembering exiled cards", Plan::E4),
             Effect::Untap(s) => Eff::Untap(self.set(s)?),
             // CR 508.4: it enters tapped and attacking (plan E4b).
@@ -918,6 +965,7 @@ impl<'a> Lowering<'a> {
             Condition::Kicked => Ok(Cond::Kicked),
             // Decided 17, L9
             Condition::UnusedThisTurn => Ok(Cond::UnusedThisTurn),
+            Condition::Not(c) => Ok(Cond::Not(Box::new(self.cond(c)?))),
             other => self.refuse(&format!("condition {}", words(other)), Plan::E4),
         }
     }
@@ -970,6 +1018,7 @@ impl<'a> Lowering<'a> {
             QuantityExpr::Count(f) => Qty::Count(self.filter(f)?),
             QuantityExpr::MostDiscardedThisWay => Qty::MostDiscarded,
             QuantityExpr::LifeOf(p) => Qty::LifeOf(self.player(p)?),
+            QuantityExpr::CardsInLibrary(p) => Qty::CardsInLibrary(self.player(p)?),
             QuantityExpr::HalfRoundedUp(q) => Qty::HalfRoundedUp(Box::new(self.qty(q)?)),
             QuantityExpr::TriggeringAmount => {
                 self.triggering()?;
@@ -1347,7 +1396,7 @@ fn colors_of(letters: &str) -> Colors {
         .fold(Colors::COLORLESS, |all, c| all.union(Colors::single(c)))
 }
 
-fn rel(r: PlayerRel) -> Rel {
+pub(super) fn rel(r: PlayerRel) -> Rel {
     match r {
         PlayerRel::Any => Rel::Any,
         PlayerRel::You => Rel::You,

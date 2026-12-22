@@ -14,6 +14,7 @@ use super::effect::{Cond, Eff, ObjRef};
 use super::lower_effect::{
     activated_def, lower_cost, mana_ability_def, protection_filter, spell_def, triggered_def,
 };
+use super::lower_static::{replacement_def, static_def};
 use super::{
     AbilitySlot, CardDef, CardInput, EngineAbility, FaceDef, Keywords, Layout, ManaAbilityDef,
     ManaBag, ManaType, Names, Unsupported, supertype_bit, type_bit,
@@ -118,6 +119,8 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     let mut mana_abilities = Vec::new();
     let mut activated = Vec::new();
     let mut triggered = Vec::new();
+    let mut statics = Vec::new();
+    let mut replacements = Vec::new();
     let mut spell = None;
     for (i, ability) in face.abilities.iter().enumerate() {
         let refuse =
@@ -155,8 +158,11 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             Ability::Triggered(t) => {
                 triggered.push(triggered_def(i, t, names).map_err(unsupported)?);
             }
-            Ability::Static(_) => return refuse("static ability", Plan::E4),
-            Ability::Replacement(_) => return refuse("replacement effect", Plan::E4),
+            // CR 604.1, CR 614.1 (E4c decided 4): numbered by their place.
+            Ability::Static(s) => statics.push(static_def(i, s, names).map_err(unsupported)?),
+            Ability::Replacement(r) => {
+                replacements.push(replacement_def(i, r, is_land, names).map_err(unsupported)?);
+            }
             Ability::Escape(e) => {
                 return refuse(&format!("escape {:?} as an ability", e.function), Plan::E4);
             }
@@ -247,7 +253,8 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
         .map(|s| &s.effect)
         .chain(activated.iter().map(|a| &a.effect))
         .chain(mana_abilities.iter().map(|m| &m.effect))
-        .chain(triggered.iter().map(|t| &t.effect));
+        .chain(triggered.iter().map(|t| &t.effect))
+        .chain(replacements.iter().filter_map(|r| r.kind.effect()));
     for effect in effects {
         effect.tokens_created(names, &mut creates);
     }
@@ -274,6 +281,8 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             spell,
             activated,
             triggered,
+            statics,
+            replacements,
         }],
     })
 }
@@ -717,7 +726,11 @@ mod tests {
             reason("Test Echo Mage"),
             "ability 1: effect copy spell (plan E4)"
         );
-        assert_eq!(reason("Test Decay"), "ability 0: static ability (plan E4)");
+        // Its static ability lowers (plan E4c); the layers are plan E4d's.
+        assert_eq!(
+            reason("Test Anthem"),
+            "ability 0: static ability pump (plan E4)"
+        );
     }
 
     #[test] // J12: the cost, the outcomes and tap_only of each mana ability
@@ -1725,6 +1738,54 @@ mod tests {
             .map(|t| t.slot)
             .collect();
         assert_eq!(slots, [AbilitySlot::Keyword(2)]);
+    }
+
+    #[test] // L1, E4b final review: keyword triggers number as printed abilities + order
+    fn keyword_triggers_number_after_the_printed_abilities() {
+        let mana = |n: &str| vec![ir::CostPart::Mana(n.into())];
+        let ward = || keyword(Keyword::Ward(mana("{1}")));
+        let upkeep = || keyword(Keyword::CumulativeUpkeep(mana("{1}")));
+        let slots = |abilities: Vec<Ability>| -> Vec<AbilitySlot> {
+            let input = card(
+                "Test Numbered",
+                "{1}",
+                "Creature — Bear",
+                Some((1, 1)),
+                abilities,
+            );
+            let pool = CardPool::from_inputs(&[input]).unwrap_or_else(|e| panic!("{e}"));
+            pool.get(DefId(0))
+                .front()
+                .triggered
+                .iter()
+                .map(|t| t.slot)
+                .collect()
+        };
+        // One printed ability: the trigger is the second.
+        assert_eq!(slots(vec![ward()]), [AbilitySlot::Keyword(1)]);
+        // Four printed abilities, the ward the last: the fifth.
+        let flyer = || keyword(Keyword::Flying);
+        assert_eq!(
+            slots(vec![flyer(), keyword(Keyword::Haste), flyer(), ward()]),
+            [AbilitySlot::Keyword(4)]
+        );
+        // Cumulative upkeep's trigger before ward's, each after the three
+        // printed abilities.
+        assert_eq!(
+            slots(vec![ward(), flyer(), upkeep()]),
+            [AbilitySlot::Keyword(3), AbilitySlot::Keyword(4)]
+        );
+        // A printed triggered ability keeps its own place.
+        let herald = triggered(ir::Trigger::Enters(ir_this()), draw_one());
+        let mixed = slots(vec![flyer(), Ability::Triggered(herald), ward(), upkeep()]);
+        assert_eq!(
+            mixed,
+            [
+                AbilitySlot::Printed(1),
+                AbilitySlot::Keyword(4),
+                AbilitySlot::Keyword(5)
+            ]
+        );
     }
 
     #[test] // CR 701.6a, decided 14: a target spell, or the triggering spell or ability
