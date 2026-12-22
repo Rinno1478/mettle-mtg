@@ -852,7 +852,13 @@ fn removed_after_leaving(events: &[String]) -> bool {
 /// input ([`first_entered_since`]), and whose controller is an opponent of
 /// the controller of a Test Frost Orb on the battlefield: any other player
 /// (CR 102.2 with two players; CR 806.1, players compete as individuals,
-/// with more).
+/// with more). It recognises only that summary form: no E4c card's next
+/// decision depends on whether a creature token is tapped, so the summary
+/// shows the difference first. A later plan that adds a cost or a filter
+/// that reads the tapped state (tapping an untapped creature as a cost,
+/// "target tapped creature") could make it show first as a decision
+/// divergence, in the options of the next decision; that plan should
+/// extend KD-11 rather than treat it as a new bug.
 pub const KD_11: KnownDifference = KnownDifference {
     id: "KD-11",
     cr: "111.2, 614.1d",

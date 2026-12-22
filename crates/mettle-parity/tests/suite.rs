@@ -1,12 +1,12 @@
 use mettle_parity::cards::{
-    CardSets, card_sets, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b,
+    CardSets, card_sets, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b, card_sets_e4c,
 };
 use mettle_parity::report::render_json;
 use mettle_parity::run::DeckKind;
 use mettle_parity::snapshot::EndSnapshot;
 use mettle_parity::suite::{
-    Config, SuiteReport, e1, e2, e2_smoke, e3_smoke, e3b_smoke, e4a_smoke, e4b_smoke, run_suite,
-    select, smoke,
+    Config, SuiteReport, e1, e2, e2_smoke, e3_smoke, e3b_smoke, e4a_smoke, e4b_smoke, e4c_smoke,
+    run_suite, select, smoke,
 };
 
 /// Runs a smoke set on two threads and checks that it played `games` games
@@ -166,4 +166,30 @@ fn e4b_smoke_has_no_unexplained_divergence() {
         .collect();
     assert_eq!(capped, vec![("p4-c40-land400-concede0-greedy", 2)]);
     assert_eq!(r.capped(), 1);
+}
+
+#[test] // plan E4c, Task 9
+fn e4c_smoke_has_no_unexplained_divergence() {
+    let cards = card_sets_e4c().unwrap_or_else(|e| panic!("{e}"));
+    let r = run_smoke(&cards, &e4c_smoke(), 120);
+    // Entering tapped logs no `Tapped` event (M4), and a permanent's own
+    // "instead" or a draw replacement logs `Replaced` (CR 614.6); the
+    // reports count both from mettle-core's log.
+    let entered_tapped: u64 = r.games.iter().map(|g| g.report.entered_tapped).sum();
+    let replaced: u64 = r.games.iter().map(|g| g.report.replaced).sum();
+    assert!(
+        entered_tapped > 0,
+        "no permanent entered the battlefield tapped"
+    );
+    assert!(replaced > 0, "no replacement effect replaced an event");
+    // No game reaches the decision cap, as measured (plan E4c, Task 9): a
+    // new runaway game must not hide behind the cap.
+    let capped: Vec<(&str, u64)> = r
+        .games
+        .iter()
+        .filter(|g| g.report.end.as_ref().is_some_and(EndSnapshot::is_capped))
+        .map(|g| (g.config.as_str(), g.index))
+        .collect();
+    assert_eq!(capped, Vec::<(&str, u64)>::new());
+    assert_eq!(r.capped(), 0);
 }

@@ -261,6 +261,19 @@ pub struct GameReport {
     /// Not in the report's bytes; the e4b-smoke test reads it.
     #[serde(skip)]
     pub triggers_stacked: u64,
+    /// Permanents that entered the battlefield tapped (CR 614.1d, CR 614.12),
+    /// as mettle-core's log and state show them at the next decision: one
+    /// that entered (a zone change to the battlefield, or a token created)
+    /// and is tapped then with no `Tapped` or `Untapped` event since, as
+    /// entering tapped logs none (plan E4c, M4). Not in the report's bytes;
+    /// the e4c-smoke test reads it.
+    #[serde(skip)]
+    pub entered_tapped: u64,
+    /// Events replaced by a replacement effect that runs an effect instead
+    /// (CR 614.6): the `Replaced` events in mettle-core's log. Not in the
+    /// report's bytes either.
+    #[serde(skip)]
+    pub replaced: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -325,6 +338,8 @@ pub fn run_game_with_decks(
         attackers_declared: 0,
         blocks_declared: 0,
         triggers_stacked: 0,
+        entered_tapped: 0,
+        replaced: 0,
         end: None,
         divergence: None,
     };
@@ -370,6 +385,38 @@ pub fn run_game_with_decks(
         d.explained = explain(d);
     }
     report
+}
+
+/// Adds what mettle-core's log shows of replacement effects from event
+/// `from` on to `report` ([`GameReport::entered_tapped`],
+/// [`GameReport::replaced`]), read at a decision or at the end; returns the
+/// length of the log, where the next count starts.
+fn count_replacements(new: &mettle_core::Game, from: usize, report: &mut GameReport) -> usize {
+    use mettle_core::{Event, ZoneId};
+    let events = new.events();
+    let mut entered: Vec<mettle_core::ObjectId> = Vec::new();
+    for e in events.get(from..).unwrap_or_default() {
+        match e {
+            Event::ZoneChange {
+                to: ZoneId::Battlefield,
+                new: id,
+                ..
+            }
+            | Event::TokenCreated { object: id, .. } => entered.push(*id),
+            Event::Tapped { object } | Event::Untapped { object } => {
+                entered.retain(|id| id != object);
+            }
+            Event::Replaced { .. } => report.replaced += 1,
+            _ => {}
+        }
+    }
+    let s = new.state();
+    let tapped = entered.iter().filter(|id| {
+        s.zone_of(**id) == Some(ZoneId::Battlefield)
+            && s.object(**id).is_some_and(mettle_core::GameObject::tapped)
+    });
+    report.entered_tapped += tapped.count() as u64;
+    events.len()
 }
 
 /// What [`lockstep`] leaves for [`run_game`], even when it panics.
@@ -496,6 +543,7 @@ fn lockstep(
     let mut other_rng = GameRng::new(splitmix64(spec.seed ^ 0x00C0_4CEE));
     let mut ability_items = 0;
     let mut triggered_items = 0;
+    let mut logged = 0;
     let mut capped = false;
     loop {
         let o = calling(owner, KilnEngine, || DecisionSnapshot::of_old(old));
@@ -538,6 +586,9 @@ fn lockstep(
         let triggered = summary.stack.iter().filter(|s| s.triggered).count();
         report.triggers_stacked += triggered.saturating_sub(triggered_items) as u64;
         triggered_items = triggered;
+        logged = calling(owner, MettleCore, || {
+            count_replacements(new, logged, report)
+        });
         // The decision cap: both engines' decisions and states matched up to
         // here, and the game stops without a divergence.
         if report.decisions >= spec.max_decisions {
@@ -645,6 +696,9 @@ fn lockstep(
         report.decisions += 1;
     }
 
+    calling(owner, MettleCore, || {
+        count_replacements(new, logged, report)
+    });
     let end = calling(owner, KilnEngine, || EndSnapshot::of_old(old));
     report.end = Some(end.clone());
     if let Err(d) = compare_summaries(report.decisions, old, new, owner) {

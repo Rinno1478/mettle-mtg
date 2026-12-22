@@ -358,6 +358,8 @@ mod tests {
                 attackers_declared: 0,
                 blocks_declared: 0,
                 triggers_stacked: 0,
+                entered_tapped: 0,
+                replaced: 0,
                 end: None,
                 divergence: explained.map(|explained| Divergence {
                     kind: DivergenceKind::Decision,
@@ -433,6 +435,8 @@ mod tests {
                 attackers_declared: 0,
                 blocks_declared: 0,
                 triggers_stacked: 0,
+                entered_tapped: 0,
+                replaced: 0,
                 end: Some(EndSnapshot {
                     result: result.to_owned(),
                     eliminations: Vec::new(),
