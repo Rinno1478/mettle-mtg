@@ -1,13 +1,13 @@
 //! The one zone-change pipeline (CR 400.7), drawing and shuffling. Every
 //! object is created, moved and removed here: `create_object`,
-//! `create_tokens`, `move_object` and `remove_object` are the only callers
-//! of `GameState::attach`,
+//! `create_tokens`, `move_object_with` (`move_object` goes through it) and
+//! `remove_object` are the only callers of `GameState::attach`,
 //! `GameState::detach` and `GameState::push_stack_item`, which take a
 //! [`Pipeline`] that only this module can make. So a stack item is made only
 //! by a cast move, and goes with its object (Q50).
 //!
 //! Every event is logged through `log` (or `log_left`, for a move from the
-//! battlefield), which finds the triggered abilities it triggers first
+//! battlefield or a source sacrificed for mana), which finds the triggered abilities it triggers first
 //! (decided 6). The replacement effects of entering the battlefield apply in
 //! `move_object_with` and `create_tokens` (plan E4c, decided 6), judged in
 //! `replace.rs`.
@@ -306,7 +306,7 @@ impl Game {
             x,
             face_down,
         } = req;
-        // CR 406.3a: only a card put into exile can be face down.
+        // CR 406.3: only a card put into exile can be face down.
         let face_down = face_down && to == ZoneId::Exile;
         let seats = self.state().player_count();
         let Some(old) = self.state().object(id) else {

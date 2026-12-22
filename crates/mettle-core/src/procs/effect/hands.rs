@@ -33,6 +33,9 @@ impl Game {
                 continue;
             }
             let left = n - i - 1;
+            // `Frame::Draws` resumes even for a drawer who has left, as the
+            // old engine does: a replaced draw stops at `draw_task_step`'s
+            // `in_game` check, and an unreplaced one only flags an empty draw.
             if left > 0 {
                 t.frames.push(Frame::Draws { who: p, left });
             }

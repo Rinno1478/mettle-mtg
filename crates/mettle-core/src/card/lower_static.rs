@@ -53,8 +53,8 @@ pub(super) fn static_def(
     names: &mut Names,
 ) -> Result<StaticDef, String> {
     let StaticAbility { effect, condition } = s;
-    // CR 101.2: only a rule about casting or activating works on "your turn"
-    // alone; the others are unconditional.
+    // Only a rule about casting or activating works on "your turn" alone;
+    // the others are unconditional (plan E4c, decided 4).
     let (rule, may_be_your_turn) = match effect {
         StaticEffect::Rule(RuleMod::CantBeCountered) => (RuleStatic::CantBeCountered, false),
         StaticEffect::Rule(RuleMod::CreaturesEnteringDontTrigger) => {

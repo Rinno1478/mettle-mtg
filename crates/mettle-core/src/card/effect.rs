@@ -214,7 +214,7 @@ pub(crate) enum Qty {
     /// The most cards a player discarded this way.
     MostDiscarded,
     LifeOf(PlayerSel),
-    /// The cards in a player's library (CR 401.1).
+    /// The cards in a player's library (CR 401.3).
     CardsInLibrary(PlayerSel),
     HalfRoundedUp(Box<Qty>),
     /// "That much": the life gained or lost that triggered the ability

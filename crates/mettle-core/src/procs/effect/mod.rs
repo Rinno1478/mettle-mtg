@@ -151,7 +151,8 @@ impl EffectCtx {
     }
 
     /// What `id` last was on the battlefield, when it is the object this
-    /// dies trigger looked back at (CR 603.10a).
+    /// trigger looked back at: a dies trigger's object (CR 603.10a), or the
+    /// source of a mana ability its own cost sacrificed (CR 113.7a, 608.2h).
     pub(crate) fn looked_back_at(&self, id: ObjectId) -> Option<Known> {
         let (seen, known) = self.trigger.as_ref()?.lki?;
         (seen == id).then_some(known)

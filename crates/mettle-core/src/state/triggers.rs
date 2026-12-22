@@ -11,7 +11,9 @@ use crate::state::ManaPool;
 /// What the ability saw when it triggered (CR 603.2): the triggering object
 /// and player, the amount of life gained or lost, the mana a permanent was
 /// tapped for, the ability that made something a target, and for a dies
-/// trigger what the object last was on the battlefield (CR 603.10a).
+/// trigger, or a trigger on tapping for mana whose source its own cost
+/// sacrificed, what the object last was on the battlefield (CR 603.10a,
+/// 113.7a).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(crate) struct TriggerInfo {
     pub(crate) object: Option<ObjectId>,

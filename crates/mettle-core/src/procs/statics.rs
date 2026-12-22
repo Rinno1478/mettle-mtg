@@ -194,7 +194,7 @@ mod tests {
         main_phase_in(e4c(), 2, vec![MURDER; 20])
     }
 
-    /// `p` has priority in `step` of turn `turn`.
+    /// Some player has priority in `step` of turn `turn`.
     fn at(g: &Game, turn: u32, step: Step) -> bool {
         g.state().turn().number() == turn
             && g.state().turn().step() == step

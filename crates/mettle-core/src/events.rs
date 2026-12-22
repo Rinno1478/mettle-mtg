@@ -231,8 +231,7 @@ pub enum Event {
     /// effect runs next, before the rest of the effect that drew. When the
     /// replaced event is an effect putting the card onto the battlefield, the
     /// replacement's effect runs after that effect finishes, as in the old
-    /// engine, where CR 614.6 has it happen in the event's place (plan E4c,
-    /// Q55).
+    /// engine; CR 614.6 has it happen in the event's place (plan E4c, Q55).
     Replaced {
         source: ObjectId,
         ability: AbilityRef,
