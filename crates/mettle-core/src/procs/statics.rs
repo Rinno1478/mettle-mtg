@@ -183,7 +183,7 @@ mod tests {
     use crate::state::{GameObject, Step, ZoneId};
     use crate::testing::{
         FOREST, ISLAND, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, choose, def_e4c, e4c,
-        main_phase_in, pass_until, pass_until_resolved, put, ready, zone_names,
+        e4c_with, main_phase_in, pass_until, pass_until_resolved, put, ready, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -280,6 +280,39 @@ mod tests {
         let untapped = |id: ObjectId| g.events()[start..].contains(&Event::Untapped { object: id });
         assert!(untapped(land));
         assert!(!untapped(vault));
+    }
+
+    /// CR 502.3, M8: "permanents of this kind don't untap" (`Other(f)`)
+    /// keeps the permanents the filter names tapped through their
+    /// controller's untap step, and no others. The card is the test's own:
+    /// no E4c card has this form.
+    #[test]
+    fn a_filter_keeps_the_permanents_it_names_tapped() {
+        let cards = e4c_with(
+            r#"
+- name: Test Freezer
+  cost: "{1}"
+  types: Artifact
+  abilities:
+    - static: { effect: { doesnt_untap: { types: [land], controller: opponent } } }
+"#,
+        );
+        let freezer = cards.by_name("Test Freezer").expect("the test's own card");
+        let mut g = main_phase_in(cards, 2, vec![MURDER; 20]);
+        put(&mut g, freezer, P1, ZoneId::Battlefield);
+        let mine = put(&mut g, PLAINS, P1, ZoneId::Battlefield);
+        let theirs = put(&mut g, PLAINS, P2, ZoneId::Battlefield);
+        g.state_mut().set_tapped(mine, true);
+        g.state_mut().set_tapped(theirs, true);
+        let start = g.events().len();
+        // Through P2's untap step (turn 2) and P1's (turn 3).
+        pass_until(&mut g, |g| at(g, 3, Step::Upkeep));
+        let tapped = |id: ObjectId| g.state().object(id).map(GameObject::tapped);
+        assert_eq!((tapped(mine), tapped(theirs)), (Some(false), Some(true)));
+        let untapped = |id: ObjectId| g.events()[start..].contains(&Event::Untapped { object: id });
+        assert!(untapped(mine));
+        assert!(!untapped(theirs));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// P1 casts Test Decay at P2's Test Wall; P2 answers with `answer` (a

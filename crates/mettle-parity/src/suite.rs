@@ -383,7 +383,7 @@ pub fn e4b() -> Vec<Config> {
 /// The decision cap of [`e4c`]'s rows: [`E4B_MAX_DECISIONS`], as its decks
 /// keep the E4b cards and with them Test Mirror's endless chain (plan E4c,
 /// Task 9).
-pub const E4C_MAX_DECISIONS: u64 = 30_000;
+pub const E4C_MAX_DECISIONS: u64 = E4B_MAX_DECISIONS;
 
 /// The E4c gate: E2's 84 rows with E4c decks; seeds splitmix64(0x2026_E4C0 ^ i),
 /// and the decision cap [`E4C_MAX_DECISIONS`]. The decks hold lands (E3b's
@@ -538,7 +538,7 @@ pub fn e4b_smoke() -> Vec<Config> {
 
 /// The decision cap of [`e4c_smoke`]'s rows: [`E4B_SMOKE_MAX_DECISIONS`],
 /// for the same reason, as its decks keep the E4b cards (plan E4c, Task 9).
-pub const E4C_SMOKE_MAX_DECISIONS: u64 = 10_000;
+pub const E4C_SMOKE_MAX_DECISIONS: u64 = E4B_SMOKE_MAX_DECISIONS;
 
 /// 30 games in each of E2-smoke's four rows, with E4c decks and the same seed
 /// formula as [`e4c`]: `splitmix64(0x2026_E4C0 ^ i)`, and the decision cap

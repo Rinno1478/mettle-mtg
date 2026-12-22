@@ -29,7 +29,7 @@ mod tests {
     use crate::ids::{ObjectId, PlayerId};
     use crate::state::{ManaPool, PlayerState, Step, ZoneId};
     use crate::testing::{
-        FOREST, PLAINS, cast, choose, def_e4b, e4b, main_phase_in, put, ready, zone_names,
+        FOREST, PLAINS, cast, choose, def_e4b, e4b, e4b_with, main_phase_in, put, ready, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -182,6 +182,42 @@ mod tests {
         );
         assert!(g.events().contains(&triggered(bonder)), "{:?}", g.events());
         assert_eq!(pool(&g), [0, 2, 0, 0, 0, 0]);
+        checked(&g);
+    }
+
+    /// The look-back (CR 113.7a) judges the sacrificed source by what it
+    /// last was, so Bonder's filter ("nonland") still applies to it: a land
+    /// sacrificed for mana does not trigger Bonder, where a Petal does
+    /// (CR 106.12a, 608.2h).
+    #[test]
+    fn bonder_ignores_a_land_sacrificed_for_mana() {
+        let cards = e4b_with(
+            r#"
+- name: Test Sacrifice Land
+  types: Land
+  abilities:
+    - activated: { cost: [tap, { sacrifice: { one: this } }], effect: { add_mana: { mana: { any_color: 1 } } } }
+"#,
+        );
+        let sac_land = cards
+            .by_name("Test Sacrifice Land")
+            .expect("the test's own land");
+        let mut g = main_phase_in(cards, 2, vec![PLAINS; 20]);
+        let bonder = put(&mut g, def_e4b("Test Bonder"), P1, ZoneId::Battlefield);
+        let land = put(&mut g, sac_land, P1, ZoneId::Battlefield);
+        ready(&mut g, land);
+        g.ask_again();
+        checked(&g);
+        choose(&mut g, "Activate Test Sacrifice Land for mana");
+        checked(&g);
+        choose(&mut g, "Add {U}");
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::TappedForMana { source, .. } if *source == land))
+        );
+        assert!(!g.events().contains(&triggered(bonder)), "{:?}", g.events());
+        assert_eq!(pool(&g), [0, 1, 0, 0, 0, 0]);
         checked(&g);
     }
 

@@ -460,6 +460,34 @@ mod tests {
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
+    /// Decided 6: whether a permanent that is not a token enters tapped is
+    /// judged under the control it enters under (CR 110.2, 614.12), where the
+    /// old engine judges it under the controller it had before the move
+    /// (M4). A card moved straight onto the battlefield under another
+    /// player's control shows the difference, which parity cannot see.
+    #[test] // CR 614.12, CR 110.2
+    fn entering_tapped_is_judged_under_the_entering_controller() {
+        // (owner, enters under, enters tapped): P1's Test Frost Orb taps the
+        // creatures P1's opponents control as they enter.
+        for (owner, under, taps) in [(P1, P2, true), (P2, P1, false), (P1, P1, false)] {
+            let mut g = game(2);
+            put(&mut g, def_e4c("Test Frost Orb"), P1, ZoneId::Battlefield);
+            let bear = put(&mut g, def_e4c("Test Bear"), owner, ZoneId::Hand(owner));
+            let start = g.events().len();
+            g.move_object(MoveRequest {
+                controller: Some(under),
+                ..MoveRequest::new(bear, ZoneId::Battlefield)
+            });
+            let new = entered(&g, start).pop().expect("the Bear entered");
+            assert_eq!(
+                tapped(&g, new),
+                Some(taps),
+                "owned by {owner:?}, entering under {under:?}"
+            );
+            g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+
     /// P1's Test Frost Orb is on the battlefield and P1 casts Test Beast
     /// Gift at the Test Vault of `vault`: the Beast token made, and the
     /// events from the cast on.
@@ -950,6 +978,39 @@ mod tests {
             assert_eq!(pending_tag(&g), Some(("Priority", P1)));
             g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
         }
+    }
+
+    /// The turn's own draw goes through the same draw task as an effect's
+    /// (CR 504.1): with P1's library empty at their draw step, Test Maniac
+    /// replaces it, so no empty-library draw is flagged and P1 wins (the
+    /// scenario `replace-draw-empty-library`).
+    #[test] // CR 614.11, CR 121.6a, CR 504.1, CR 104.2a
+    fn a_turn_draw_is_replaced_through_the_draw_task() {
+        let mut g = game(2);
+        let maniac = put(&mut g, def_e4c("Test Maniac"), P1, ZoneId::Battlefield);
+        empty_library(&mut g, P1);
+        let start = g.events().len();
+        // Past P2's turn, into P1's draw step of turn 3.
+        pass_until(&mut g, |g| g.result().is_some());
+        assert_eq!(draws_seen(&g, start).first(), Some(&Seen::Drew(P2, true)));
+        let mine: Vec<Seen> = draws_seen(&g, start)
+            .into_iter()
+            .filter(|s| matches!(s, Seen::Replaced(_) | Seen::Drew(PlayerId(0), _)))
+            .collect();
+        assert_eq!(mine, [Seen::Replaced(maniac)]);
+        assert!(
+            !g.state()
+                .player(P1)
+                .is_some_and(PlayerState::drew_from_empty)
+        );
+        assert!(matches!(
+            g.result(),
+            Some(GameResult::Win {
+                winner: P1,
+                turn: 3
+            })
+        ));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
     #[test] // CR 614.11, CR 121.6a, CR 104.2a

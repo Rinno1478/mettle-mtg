@@ -815,6 +815,15 @@ pub(crate) fn e4b() -> Arc<CardPool> {
     .clone()
 }
 
+/// [`e4b`]'s cards, then the cards of the synthetic YAML `extra` (DefId 107
+/// on): a test's own made-up cards. Built each time, not cached.
+pub(crate) fn e4b_with(extra: &str) -> Arc<CardPool> {
+    let mut inputs = e4b_inputs();
+    let cards = parse_synthetic(extra, "a test's cards").unwrap_or_else(|e| panic!("{e}"));
+    inputs.extend(cards.iter().map(synthetic_input));
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
 /// The DefId of `name` in [`e4b`]; panics if absent.
 pub(crate) fn def_e4b(name: &str) -> DefId {
     e4b()
@@ -856,6 +865,15 @@ pub(crate) fn e4c() -> Arc<CardPool> {
         Arc::new(CardPool::from_inputs(&e4c_inputs()).unwrap_or_else(|e| panic!("{e}")))
     })
     .clone()
+}
+
+/// [`e4c`]'s cards, then the cards of the synthetic YAML `extra` (DefId 119
+/// on): a test's own made-up cards. Built each time, not cached.
+pub(crate) fn e4c_with(extra: &str) -> Arc<CardPool> {
+    let mut inputs = e4c_inputs();
+    let cards = parse_synthetic(extra, "a test's cards").unwrap_or_else(|e| panic!("{e}"));
+    inputs.extend(cards.iter().map(synthetic_input));
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
 }
 
 /// The DefId of `name` in [`e4c`]; panics if absent.
