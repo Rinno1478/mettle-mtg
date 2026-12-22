@@ -345,13 +345,28 @@ pub fn e4a() -> Vec<Config> {
     })
 }
 
-/// The E4b gate: E2's 84 rows with E4b decks; seeds splitmix64(0x2026_E4B0 ^ i).
-/// The decks hold lands and the 98 other E4b cards ([`DeckKind::E4b`]), so
-/// the suite needs [`crate::cards::card_sets_e4b`]: 3,460 games.
+/// The decision cap of [`e4b`]'s rows. One of its games is Test Mirror's
+/// endless chain, whose every decision costs more as its stack grows: at
+/// [`DEFAULT_MAX_DECISIONS`] that one game took most of an 813 s gate, at
+/// this cap the gate takes about 250 s. The longest game there that ends
+/// takes 11,945 decisions (plan E4b, Task 10).
+pub const E4B_MAX_DECISIONS: u64 = 30_000;
+
+/// The E4b gate: E2's 84 rows with E4b decks; seeds splitmix64(0x2026_E4B0 ^ i),
+/// and the decision cap [`E4B_MAX_DECISIONS`]. The decks hold lands and the
+/// 98 other E4b cards ([`DeckKind::E4b`]), so the suite needs
+/// [`crate::cards::card_sets_e4b`]: 3,460 games.
 pub fn e4b() -> Vec<Config> {
-    spell_configs(e2_rows(), 0x2026_E4B0, |land_permille| DeckKind::E4b {
+    let configs = spell_configs(e2_rows(), 0x2026_E4B0, |land_permille| DeckKind::E4b {
         land_permille,
-    })
+    });
+    configs
+        .into_iter()
+        .map(|c| Config {
+            max_decisions: E4B_MAX_DECISIONS,
+            ..c
+        })
+        .collect()
 }
 
 /// The rows of [`e2`], [`e3`], [`e3b`], [`e4a`] and [`e4b`].
@@ -743,10 +758,17 @@ mod tests {
                 .all(|c| matches!(c.deck, DeckKind::E4b { .. }))
         );
         let e4b = |land_permille| DeckKind::E4b { land_permille };
-        assert_derived_from_e2(e2(), configs, 0x2026_E4B0, e4b);
+        // The gate's rows and the smoke rows have their own decision caps.
+        let e2_capped = e2()
+            .into_iter()
+            .map(|c| Config {
+                max_decisions: E4B_MAX_DECISIONS,
+                ..c
+            })
+            .collect();
+        assert_derived_from_e2(e2_capped, configs, 0x2026_E4B0, e4b);
         let smoke = e4b_smoke();
         assert_eq!(smoke.iter().map(|c| c.games).sum::<u64>(), 120);
-        // The smoke rows have their own decision cap.
         let e2_smoke_capped = e2_smoke_with_30_games()
             .into_iter()
             .map(|c| Config {
@@ -759,9 +781,14 @@ mod tests {
 
     #[test] // plan E4b, Task 10: the harness's decision cap
     fn every_suite_row_has_its_decision_cap() {
-        for c in e4b_smoke() {
-            assert_eq!(c.max_decisions, E4B_SMOKE_MAX_DECISIONS, "{}", c.name);
-            assert_eq!(c.spec(1).max_decisions, c.max_decisions, "{}", c.name);
+        for (cap, configs) in [
+            (E4B_MAX_DECISIONS, e4b()),
+            (E4B_SMOKE_MAX_DECISIONS, e4b_smoke()),
+        ] {
+            for c in configs {
+                assert_eq!(c.max_decisions, cap, "{}", c.name);
+                assert_eq!(c.spec(1).max_decisions, c.max_decisions, "{}", c.name);
+            }
         }
         for (suite, configs) in [
             ("smoke", smoke()),
@@ -774,7 +801,6 @@ mod tests {
             ("e3b-smoke", e3b_smoke()),
             ("e4a", e4a()),
             ("e4a-smoke", e4a_smoke()),
-            ("e4b", e4b()),
         ] {
             for c in configs {
                 assert_eq!(c.max_decisions, DEFAULT_MAX_DECISIONS, "{suite} {}", c.name);
