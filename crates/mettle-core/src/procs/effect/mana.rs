@@ -142,11 +142,25 @@ impl Game {
                 .mana_ability_def(ctx.ability)
                 .is_some_and(|m| m.cost.parts.contains(&CostPart::Tap))
         {
-            self.log(Event::TappedForMana {
+            let e = Event::TappedForMana {
                 player: p,
                 source: ctx.source,
                 produced: ManaPool(bag.map(u32::from)),
-            });
+            };
+            // CR 113.7a, CR 608.2h: a source its cost sacrificed (a Petal, a
+            // Treasure) was tapped for mana as the permanent it last was,
+            // which its cost recorded (plan E4c, Task 9).
+            let left = self
+                .state()
+                .object(ctx.source)
+                .is_none()
+                .then(|| ctx.lki.iter().find(|(id, _)| *id == ctx.source))
+                .flatten()
+                .map(|(_, k)| *k);
+            match left {
+                Some(k) => self.log_left(e, k),
+                None => self.log(e),
+            }
         }
     }
 

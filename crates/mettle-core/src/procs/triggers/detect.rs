@@ -73,7 +73,8 @@ fn step_is(named: StepName, now: Step) -> bool {
 impl Game {
     /// CR 603.2: finds every triggered ability `e` triggers, logs each and
     /// queues it (see the module's order). `left` is what a permanent
-    /// leaving the battlefield last was there (CR 603.10a).
+    /// leaving the battlefield last was there (CR 603.10a), or what a
+    /// permanent its mana ability's cost sacrificed last was (CR 113.7a).
     pub(crate) fn detect_triggers(&mut self, e: &Event, left: Option<Known>) {
         let Some(kind) = kind_of(e) else {
             return;
@@ -170,7 +171,8 @@ impl Game {
                 player: Some(self.state().turn().active()),
                 ..TriggerInfo::default()
             },
-            // The permanent tapped for mana, its player and the mana.
+            // The permanent tapped for mana, its player and the mana; if its
+            // cost took it away, what it last was (CR 113.7a, CR 608.2h).
             Event::TappedForMana {
                 player,
                 source,
@@ -179,6 +181,7 @@ impl Game {
                 object: Some(source),
                 player: Some(player),
                 mana: Some(produced),
+                lki: left.map(|k| (source, k)),
                 ..TriggerInfo::default()
             },
             // The spell or the ability's source, its controller and, for

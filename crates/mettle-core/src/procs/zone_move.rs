@@ -443,9 +443,11 @@ impl Game {
         self.runtime_mut().emit(e);
     }
 
-    /// [`Game::log`] for a zone change from the battlefield: `left` is what
-    /// the object last was there, which the abilities that look back see
-    /// (CR 603.10a).
+    /// [`Game::log`] for a zone change from the battlefield, or for a
+    /// permanent tapped for mana that its cost took away: `left` is what the
+    /// object last was there, which the abilities that look back see
+    /// (CR 603.10a), and a trigger on tapping for mana judges (CR 113.7a,
+    /// CR 608.2h).
     pub(crate) fn log_left(&mut self, e: Event, left: Known) {
         self.detect_triggers(&e, Some(left));
         self.runtime_mut().emit(e);

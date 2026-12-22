@@ -162,6 +162,50 @@ mod tests {
         checked(&g);
     }
 
+    /// CR 106.12a, CR 113.7a, CR 608.2h: a permanent whose mana ability's
+    /// cost sacrifices it was a nonland permanent as it was tapped for mana;
+    /// once the cost has taken it away, the trigger judges it on its last
+    /// known information (the old engine judges the card it became).
+    #[test] // found by the E4c parity gate
+    fn bonder_triggers_on_a_petal_sacrificed_for_mana() {
+        let (mut g, bonder) = game();
+        let petal = put(&mut g, def_e4b("Test Petal"), P1, ZoneId::Battlefield);
+        g.ask_again();
+        checked(&g);
+        choose(&mut g, "Activate Test Petal for mana");
+        checked(&g);
+        choose(&mut g, "Add {U}");
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::TappedForMana { source, .. } if *source == petal))
+        );
+        assert!(g.events().contains(&triggered(bonder)), "{:?}", g.events());
+        assert_eq!(pool(&g), [0, 2, 0, 0, 0, 0]);
+        checked(&g);
+    }
+
+    #[test] // CR 106.12a, CR 111.7 (found by the E4c parity gate)
+    fn bonder_triggers_on_a_treasure_sacrificed_for_mana() {
+        // Decks of Test Treasure Maker, so that Treasure is a card of the game.
+        let mut g = main_phase_in(e4b(), 2, vec![def_e4b("Test Treasure Maker"); 20]);
+        let bonder = put(&mut g, def_e4b("Test Bonder"), P1, ZoneId::Battlefield);
+        let treasure = g.create_tokens(def_e4b("Treasure"), P1, 1)[0];
+        g.ask_again();
+        checked(&g);
+        choose(&mut g, "Activate Treasure for mana");
+        checked(&g);
+        choose(&mut g, "Add {G}");
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::TappedForMana { source, .. } if *source == treasure))
+        );
+        assert!(g.events().contains(&triggered(bonder)), "{:?}", g.events());
+        assert_eq!(pool(&g), [0, 0, 0, 0, 2, 0]);
+        checked(&g);
+    }
+
     #[test] // L9: "whenever a nonland permanent you control is tapped for mana"
     fn bonder_ignores_lands() {
         let (mut g, _) = game();

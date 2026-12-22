@@ -236,7 +236,8 @@ impl Game {
     /// source, so "this" matches nothing and "other" excludes nothing, as
     /// the old `matches_filter` with no source. An object that is gone
     /// matches nothing, but the one a dies trigger looks back at (CR
-    /// 603.10a): it is judged on what it last was, its printed
+    /// 603.10a) or a trigger on tapping for mana sees its cost take away
+    /// (CR 113.7a): it is judged on what it last was, its printed
     /// characteristics and last controller (decided 6, the old
     /// `def_matches`), on the battlefield.
     pub(crate) fn matches(
