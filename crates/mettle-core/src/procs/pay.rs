@@ -39,6 +39,10 @@ impl Game {
             if o.controller() != p || o.tapped() || self.tap_sick(id) {
                 continue;
             }
+            // CR 101.2: a source a static ability stops is no payment source.
+            if self.activation_blocker(p, id).is_some() {
+                continue;
+            }
             let Some(c) = self.chars(id) else {
                 continue;
             };

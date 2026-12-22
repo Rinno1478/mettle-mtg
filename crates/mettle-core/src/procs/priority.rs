@@ -6,7 +6,7 @@ use crate::decision::{Action, DecisionKind, PendingDecision};
 use crate::engine::{PutTriggersTask, SbaTask, Task};
 use crate::events::Event;
 use crate::game::Game;
-use crate::ids::PlayerId;
+use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
 use crate::state::{GameObject, ZoneId};
 
@@ -63,6 +63,12 @@ pub(crate) enum Refusal {
     /// its controller's control since their turn began (and has no haste,
     /// CR 702.10c).
     SummoningSick,
+    /// CR 101.2, CR 601.3: a static ability of `source` says the player
+    /// can't cast this spell.
+    CantCast { source: ObjectId },
+    /// CR 101.2: a static ability of `source` says the player can't
+    /// activate abilities of this permanent.
+    CantActivate { source: ObjectId },
 }
 
 impl Game {

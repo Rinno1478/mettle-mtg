@@ -48,6 +48,56 @@ impl Game {
         Some(EffectCtx::new(source, controller, c.ability(slot)))
     }
 
+    /// CR 101.2, CR 601.3: the source of the first static ability that
+    /// stops `p` casting `card`, if any (M10). `who` is read from the static's
+    /// controller; the spell filter is judged as for the other statics.
+    pub(crate) fn cast_blocker(&self, p: PlayerId, card: ObjectId) -> Option<ObjectId> {
+        if !self
+            .runtime()
+            .cards()
+            .static_kinds()
+            .has(StaticKinds::CANT_CAST)
+        {
+            return None;
+        }
+        self.rule_statics()
+            .into_iter()
+            .find_map(|(source, controller, rule)| {
+                let RuleStatic::CantCast { who, spells } = rule else {
+                    return None;
+                };
+                let ctx = self.static_ctx(source, controller)?;
+                (who.holds(controller, p) && self.matches(spells, card, controller, Some(&ctx)))
+                    .then_some(source)
+            })
+    }
+
+    /// CR 101.2: the source of the first static ability that stops `p`
+    /// activating abilities of `source`, if any (M10). Only battlefield
+    /// permanents are judged (CR 109.2, decided 12): a card in hand is never
+    /// blocked.
+    pub(crate) fn activation_blocker(&self, p: PlayerId, source: ObjectId) -> Option<ObjectId> {
+        if !self
+            .runtime()
+            .cards()
+            .static_kinds()
+            .has(StaticKinds::CANT_ACTIVATE)
+            || self.state().zone_of(source) != Some(ZoneId::Battlefield)
+        {
+            return None;
+        }
+        self.rule_statics()
+            .into_iter()
+            .find_map(|(blocker, controller, rule)| {
+                let RuleStatic::CantActivate { who, sources } = rule else {
+                    return None;
+                };
+                let ctx = self.static_ctx(blocker, controller)?;
+                (who.holds(controller, p) && self.matches(sources, source, controller, Some(&ctx)))
+                    .then_some(blocker)
+            })
+    }
+
     /// CR 614.10: whether `p`'s draw step is skipped. Only the statics
     /// without a condition count (M8; `lower` refuses the others).
     pub(crate) fn skips_draw(&self, p: PlayerId) -> bool {
@@ -124,13 +174,16 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    use crate::card::AbilitySlot;
+    use crate::decision::Action;
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId};
+    use crate::procs::priority::Refusal;
     use crate::state::{GameObject, Step, ZoneId};
     use crate::testing::{
         FOREST, ISLAND, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, choose, def_e4c, e4c,
-        main_phase_in, pass_until, pass_until_resolved, put, zone_names,
+        main_phase_in, pass_until, pass_until_resolved, put, ready, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -351,5 +404,144 @@ mod tests {
             assert_eq!(g.entering_triggers(beast[0]), !orb, "orb: {orb}");
             assert!(treasures.iter().all(|t| g.entering_triggers(*t)));
         }
+    }
+
+    /// P1's Test Abolisher is on the battlefield and P2 has priority in
+    /// P1's turn-3 upkeep. P2 holds a Test Bolt and has a Mountain, a Test
+    /// Rock, a ready Test Elf and a ready Test Pinger. Returns the game, the
+    /// Abolisher, and P2's Bolt, Elf and Pinger.
+    fn abolished() -> (Game, ObjectId, ObjectId, ObjectId, ObjectId) {
+        let mut g = game();
+        let abolisher = put(&mut g, def_e4c("Test Abolisher"), P1, ZoneId::Battlefield);
+        let bolt = put(&mut g, def_e4c("Test Bolt"), P2, ZoneId::Hand(P2));
+        put(&mut g, MOUNTAIN, P2, ZoneId::Battlefield);
+        put(&mut g, def_e4c("Test Rock"), P2, ZoneId::Battlefield);
+        let elf = put(&mut g, def_e4c("Test Elf"), P2, ZoneId::Battlefield);
+        ready(&mut g, elf);
+        let pinger = put(&mut g, def_e4c("Test Pinger"), P2, ZoneId::Battlefield);
+        ready(&mut g, pinger);
+        pass_until(&mut g, |g| at(g, 3, Step::Upkeep));
+        choose(&mut g, "Pass");
+        (g, abolisher, bolt, elf, pinger)
+    }
+
+    #[test] // CR 101.2, CR 601.3
+    fn abolisher_stops_opponents_casting_on_its_controllers_turn() {
+        let (mut g, ..) = abolished();
+        let d = g.pending().unwrap_or_else(|| panic!("over"));
+        assert_eq!((d.kind.tag(), d.player), ("Priority", P2));
+        // Neither the Bolt nor the Rock, the Elf or the Pinger.
+        assert_eq!(g.option_labels(), ["Pass", "Tap Test Mountain for {R}"]);
+        // P2's own turn: the condition no longer holds.
+        pass_until(&mut g, |g| at(g, 4, Step::Upkeep));
+        let d = g.pending().unwrap_or_else(|| panic!("over"));
+        assert_eq!(d.player, P2);
+        let labels = g.option_labels();
+        for want in ["Cast Test Bolt", "Tap Test Rock for {C}{C}"] {
+            assert!(labels.iter().any(|l| l == want), "{want}: {labels:?}");
+        }
+    }
+
+    #[test] // CR 101.2
+    fn abolisher_does_not_stop_its_controller() {
+        let mut g = game();
+        put(&mut g, def_e4c("Test Abolisher"), P1, ZoneId::Battlefield);
+        let bolt = put(&mut g, def_e4c("Test Bolt"), P1, ZoneId::Hand(P1));
+        put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        let rock = put(&mut g, def_e4c("Test Rock"), P1, ZoneId::Battlefield);
+        assert_eq!(g.cast_blocker(P1, bolt), None);
+        assert_eq!(g.activation_blocker(P1, rock), None);
+        assert!(
+            g.check_action(
+                P1,
+                &Action::Cast {
+                    card: bolt,
+                    face: 0
+                }
+            )
+            .is_empty()
+        );
+        let labels = g.option_labels();
+        assert!(labels.iter().any(|l| l == "Cast Test Bolt"), "{labels:?}");
+    }
+
+    #[test] // CR 101.2, CR 601.2h
+    fn abolisher_removes_mana_sources_from_payment_plans() {
+        let mut g = game();
+        let elf = put(&mut g, def_e4c("Test Elf"), P2, ZoneId::Battlefield);
+        ready(&mut g, elf);
+        put(&mut g, PLAINS, P2, ZoneId::Battlefield);
+        let bird = put(&mut g, def_e4c("Test Prism Bird"), P2, ZoneId::Hand(P2));
+        pass_until(&mut g, |g| at(g, 3, Step::Upkeep));
+        // Without the Abolisher the Elf's {G} pays for the Bird.
+        let sources =
+            |g: &Game| -> Vec<ObjectId> { g.mana_sources(P2).iter().map(|s| s.object).collect() };
+        assert!(sources(&g).contains(&elf));
+        assert!(!g.cost_options(P2, bird).is_empty());
+        put(&mut g, def_e4c("Test Abolisher"), P1, ZoneId::Battlefield);
+        // With it, the Elf is no source and the Plains alone can't pay {G}.
+        assert!(!sources(&g).contains(&elf));
+        assert_eq!(sources(&g).len(), 1);
+        assert!(g.cost_options(P2, bird).is_empty());
+    }
+
+    #[test] // CR 101.2, CR 601.3
+    fn check_action_names_the_blocking_source() {
+        let (g, abolisher, bolt, _, pinger) = abolished();
+        let cast = g.check_action(
+            P2,
+            &Action::Cast {
+                card: bolt,
+                face: 0,
+            },
+        );
+        assert_eq!(cast, [Refusal::CantCast { source: abolisher }]);
+        let ability = g
+            .chars(pinger)
+            .unwrap_or_else(|| panic!("no Pinger"))
+            .ability(AbilitySlot::Printed(0));
+        let activate = g.check_action(
+            P2,
+            &Action::Activate {
+                source: pinger,
+                ability,
+            },
+        );
+        assert!(
+            activate.contains(&Refusal::CantActivate { source: abolisher }),
+            "{activate:?}"
+        );
+    }
+
+    #[test] // CR 101.2, CR 605.1a
+    fn a_blocked_mana_ability_is_refused() {
+        let (g, abolisher, _, elf, _) = abolished();
+        let ability = g
+            .chars(elf)
+            .unwrap_or_else(|| panic!("no Elf"))
+            .ability(AbilitySlot::Printed(0));
+        assert_eq!(
+            g.mana_refusal(elf, ability),
+            Some(Refusal::CantActivate { source: abolisher })
+        );
+        assert_eq!(
+            g.check_action(
+                P2,
+                &Action::ActivateMana {
+                    source: elf,
+                    ability
+                }
+            ),
+            [Refusal::CantActivate { source: abolisher }]
+        );
+    }
+
+    #[test] // CR 109.2
+    fn cant_activate_ignores_cards_in_hand() {
+        let (mut g, abolisher, ..) = abolished();
+        let in_hand = put(&mut g, def_e4c("Test Elf"), P2, ZoneId::Hand(P2));
+        assert_eq!(g.activation_blocker(P2, in_hand), None);
+        let on_battlefield = put(&mut g, def_e4c("Test Elf"), P2, ZoneId::Battlefield);
+        assert_eq!(g.activation_blocker(P2, on_battlefield), Some(abolisher));
     }
 }

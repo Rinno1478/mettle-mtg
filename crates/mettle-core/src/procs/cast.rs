@@ -72,6 +72,10 @@ impl Game {
         {
             refusals.push(Refusal::SorceryTiming);
         }
+        // CR 101.2, CR 601.3: a static ability says the spell can't be cast.
+        if let Some(source) = self.cast_blocker(p, card) {
+            refusals.push(Refusal::CantCast { source });
+        }
         // The card is in hand, so it isn't a spell that could target itself
         // (CR 115.5). Its definition is the source of its targets' checks.
         let source = c.def_id();

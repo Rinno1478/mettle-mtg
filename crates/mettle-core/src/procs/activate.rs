@@ -40,6 +40,11 @@ impl Game {
             refusals.push(Refusal::NoSuchAbility);
             return;
         };
+        // CR 101.2: a static ability says its permanent's abilities can't be
+        // activated.
+        if let Some(blocker) = self.activation_blocker(p, source) {
+            refusals.push(Refusal::CantActivate { source: blocker });
+        }
         // CR 702.61a
         if self.split_second_on_stack() {
             refusals.push(Refusal::SplitSecond);

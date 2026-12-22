@@ -25,6 +25,10 @@ impl Game {
         let Some(m) = c.mana_ability(ability) else {
             return Some(Refusal::CannotActivate);
         };
+        // CR 101.2: no exception for mana abilities (decided 12).
+        if let Some(blocker) = self.activation_blocker(o.controller(), source) {
+            return Some(Refusal::CantActivate { source: blocker });
+        }
         // CR 302.6: a sick creature's {T} ability.
         if m.cost.taps_source() && self.tap_sick(source) {
             return Some(Refusal::SummoningSick);
