@@ -223,10 +223,16 @@ pub enum Event {
         ability: AbilityRef,
     },
     /// CR 614.1a, CR 614.6: the replacement effect `ability` of `source`
-    /// replaced an event, which never happens; its effect happens instead,
-    /// next. Logged for a replacement that runs an effect (a permanent's own
-    /// "if this would enter, … instead"), not for one that only changes how
-    /// a permanent enters (tapped, with counters: M4, M5).
+    /// replaced an event, which never happens; the replacement's effect is
+    /// pushed as an effect task. Logged for a replacement that runs an
+    /// effect (a permanent's own "if this would enter, … instead", and a draw
+    /// replacement, CR 614.11), not for one that only changes how a
+    /// permanent enters (tapped, with counters: M4, M5). A replaced draw's
+    /// effect runs next, before the rest of the effect that drew. When the
+    /// replaced event is an effect putting the card onto the battlefield, the
+    /// replacement's effect runs after that effect finishes, as in the old
+    /// engine, where CR 614.6 has it happen in the event's place (plan E4c,
+    /// Q55).
     Replaced {
         source: ObjectId,
         ability: AbilityRef,

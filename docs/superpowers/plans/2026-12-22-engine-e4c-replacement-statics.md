@@ -1,8 +1,8 @@
 ---
 type: plan
-status: draft
+status: complete
 tags: [engine, fork]
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # エンジンのコアの作り直し E4c「置換効果と規則の常在型能力」 実装計画
@@ -1202,3 +1202,59 @@ git commit -m "docs: plan E4c done; the E4c gate, KD-11 and the replacement and 
 ---
 
 ## Execution notes
+
+実行中の裁定と、計画の文から離れた所。
+
+- 定義を読むタスクより前に足した定義（裁定 R1）。読むタスクより前のタスクで足した定義には `#[expect(dead_code, reason = "read from plan E4c Task N")]` を付け、読むタスクがそれを外した。`allow(dead_code)` は使わなかった。Task 9 の時点で、mettle-core と mettle-parity に `expect(dead_code)` も `allow(dead_code)` も残っていない。
+- `MoveRequest.face_down` と `MoveRequest::face_down()` は、Task 5 でなく Task 7 で足した（裁定 R2）。読むのが Task 7 だけのため。
+- Task 6 は、Interfaces が名前を挙げる `TurnState::is_first_draw_in_draw_step` のために `state/turn.rs` を変えた（裁定 R3）。Files の一覧にはなかった。
+- Task 1 の `move_outcomes_tell_gone_from_refused` は `procs/zone_move.rs` の `mod tests` に置いた（裁定 R4）。Task 5 と Task 6 は、照合の外の crate を変えずに済んだ。照合は Task 8 まで新しい判断を `Other` として扱った（裁定 R5）。
+- Task 3 の `a_skip_waits_for_the_next_draw_step` は、Test Abstainer をテストの補助（`put`）で P1 のドロー・ステップに戦場に置く（裁定 R6）。エンチャントなので、そのステップには唱えられない。
+- Task 2 は、Test Maniac のために `Cond::Not` と `Qty::CardsInLibrary` を、評価とともに足した。Task 6 は足し直さなかった。
+- Task 4 の支払いの計画のテスト（計画の誤り、コントローラーの裁定）。Test Abolisher のコントローラーのターンには、相手は何も唱えられない。だから、唱えることで `PayMana` の支払いの計画に届かない。`abolisher_removes_mana_sources_from_payment_plans` は、`mana_sources` と `cost_options` を直接確かめる。`PayMana` の段の後退は、e4c のゲートが見る。
+- Task 7 は、選んでから追放する集まりにも裏向きの印を運ぶため、`AfterPick::Exile { face_down }` を足した。コストの追放は `false` を渡す。
+- Task 8。
+  - `e4c_deck` は E4b の形 `(seed, seat, size, land_permille)` のまま。種の式は計画のとおり。
+  - Test Tapland は土地として引く。土地は E3b の 9 枚と合わせて 10 枚、ほかは 109 枚。
+  - 古いエンジンの `ChooseReplacement` の発生源は、名前と場所で対応させる。古いエンジンの DefId は落とす（`snapshot.rs`）。E4d でコピーと与えられた能力が来ると、DefId が発生源自身の定義と違いうる。Q55 に書いた。
+  - KD-11 が認めるのは要約の形だけ。E4c のカードでは、クリーチャー・トークンがタップしているかで次の判断が変わらないため。タップ状態を読むコストやフィルターを足す計画は、KD-11 を広げる。`known.rs` の KD-11 の説明と Testing Strategy に書いた。
+- Task 9。
+  - 判断の上限の型。計画の Interfaces は `E4C_MAX_DECISIONS: u32` と書くが、`u64` にした。`Config.max_decisions` と `E4B_MAX_DECISIONS` が `u64` のため。値は計画のとおり（30,000 と 10,000）。
+  - E4c の仕組みの数は `GameReport.entered_tapped` と `GameReport.replaced`（どちらも `#[serde(skip)]` で、報告のバイト列は変わらない）。判断ごとに mettle-core の出来事の記録を読む。
+    - `entered_tapped`：戦場に出たもの（戦場への `ZoneChange` かトークンの生成）のうち、その後に `Tapped` も `Untapped` もなく、次の判断のときにタップしているもの。タップ状態で出ても `Tapped` は記録しない（M4）ため。
+    - `replaced`：`Replaced` の数。
+    - e4c-smoke の 120 試合では、タップ状態で出たものが 199、`Replaced` が 51、上限で止めた試合が 0 だった。テストは上限で止めた試合が 0 であることを確かめる。
+  - ゲートの1回目は、説明のつかないずれを e4c-smoke で 6 つ、e4c で 5 つ出した。どれも mettle-core の誤りで、古いエンジンの CR からのずれではない。だから KD-12 は作らなかった。2つを、単体テストとともに別のコミットで直した。
+    - f13df2c：知識の不変条件は、公開の領域のオブジェクトを全員が知っていることを求めていた。裏向きに追放したカードは、指示が許さない限り誰も見られない（CR 406.3）。この条件を、裏向きの追放のものに求めないようにした。Test Hoard Seer が解決した試合が、どれもここで止まっていた。
+    - d29fc96：Test Bonder（あなたが土地でないパーマネントをタップしてマナを出すたび）は、マナ能力のコストがその発生源を生け贄にしたとき（Test Petal、Treasure）に誘発しなかった。古いエンジンは誘発する（kiln は、生け贄の後の墓地のカードを発生源として読む）。CR 106.12a では、そのマナ能力が解決してマナを出すときに誘発する。発生源はそのときもう戦場にないので、最後の情報で判定する（CR 113.7a、608.2h）。mettle-core は、コストが記録した発生源の最後の情報を `TappedForMana` の誘発に渡すようにした（`log_left`）。照合の5試合は、どれも最後まで一致するようになった。直したのは E4b の誘発の検出だが、E4b のゲートの判断の数は変わらない（下）。E4b の試合にはこの場面がなかった。
+  - `Event::Replaced` の説明を正した（R-a）。戦場に置く効果（`place`）が置換されたときは、「代わりに」の効果は外の効果が終わってから行う。説明は「次に」と書いていた。
+- 決めたことの 16 の一覧に足すもの。実行中に見つかったもの。どれも Q55 に、見えるようになる計画とともに記録した。
+  - 写すもの：
+    - (R-a) 効果が「代わりに」を持つカードを戦場に置くとき、mettle-core は古いエンジン（「R4: it runs after this effect」）と同じく、「代わりに」の効果を外の効果が終わってから行う。CR 614.6 では、置き換えた出来事がもとの出来事の代わりにその場で起きる。E4c のカードには、効果で Test Diamond を戦場に置くものがないので見えない（E4d、Q47 の再開できる移動と一緒に）。
+    - 2人ともが Test Mirror を持ち、スタックが 1 つのまま続く強制のループ（Task 9 のゲート）。両方のエンジンがループを見つけ、全員にショートカットへの答えを聞く。全員が「Let the loop continue」と答えたときだけ引き分けになる。ほかの答えでは有限の回数（か 0 回）だけ繰り返し、またループが見つかる（E4b の L13）。CR 104.4b と 732.4 では、止める手段のない強制の動きのループは引き分け。両方のエンジンが同じなので、照合では見えない（乗り換えの後）。
+  - まだ写さないもの：
+    - (R-b) 戦場に出るときの「代わりに」の効果の文脈は、誘発の情報を持たない。古いエンジンは、誘発したプレイヤーとオブジェクトを入れる。E4c には、それを読むカードがない（「そのプレイヤー」を読む「代わりに」を持つ計画、E4e）。
+  - (R-f) mettle-core には、解決の途中で呪文を唱える効果（古いエンジンの `can_cast_free`）がない。それを足す計画（E4e）が `cast_blocker` を通す（決めたことの 12）。
+- 照合の出来事の対応（Q54 (m)）。`Replaced`、タップ状態で出るときの `Tapped` のなさ、アンタップしないものの `Untapped` のなさ、ドロー・ステップを飛ばすときの `StepBegan` のなさ。
+- Task 9 のゲート（release、16 スレッド。上限は e4b と e4c が 30,000、ほかが 60,000）。
+  - e4c：3,460 試合、4,798,504 判断、説明のつかないずれ 0、capped 4、197.4 秒。
+    - 説明済み 89：KD-1 11、KD-2 1、KD-5 26、KD-9 1、KD-11 50。KD-3、KD-4、KD-6、KD-7、KD-10 は 0。
+    - 結果：勝ち 3,354、引き分け 12、ターンの上限 1、none 89（説明済みのもの）、capped 4。
+    - 判断の種類：`ChooseReplacement` 29、`OrderTriggers` 14,078、`ProposeShortcut` 7、`RespondShortcut` 18,239。
+    - 上限に達しなかった試合の一番長いものは 14,926 判断（`p5-x100-land400-pass700-keep700-concede0-random` の試合 2）。上限 30,000 はその 2.0 倍。
+    - 1回目（2つの修正の前）は 4,797,618 判断、説明のつかないずれ 5（どれも Test Bonder と生け贄にした発生源）、216.5 秒だった。
+  - capped の 4 試合（どれも Test Mirror で、両方のエンジンが同じ）。
+    - スタックが増え続ける誘発の連鎖（E4b の Q55 と同じ形）。2人の greedy の試合で、両方の座席が Test Mirror を持つ。
+      - `p2-c40-land400-concede0-greedy` の試合 41（種 0x57dbfbe9b50972a2）。22 ターン目、P1 のドロー・ステップ。上限でスタックに Test Mirror の誘発が 5,909。判断 5,000 ごとに 1,000 ずつ増える。
+      - `p2-x100-land400-concede0-greedy` の試合 5（種 0x8ff529093576d948）。37 ターン目、P1 のアップキープ。スタックに 5,824。
+    - スタックが 1 つのまま続く強制のループ（上の「写すもの」）。ランダムの AI の試合で、2人が Test Mirror を1つずつ持つ。優先権の選択肢はパスだけ。
+      - `p4-x100-land400-pass300-keep700-concede0-random` の試合 32（種 0x13309c8bcfa4e491）。50 ターン目、P0 の攻撃クリーチャー指定ステップ。`RespondShortcut` 9,252 回。ライフは 70 億を超える。
+      - `p5-x100-land600-pass700-keep700-concede0-random` の試合 32（種 0x48d0f56004be8475）。72 ターン目、P1 のドロー・ステップ。`RespondShortcut` 8,892 回。ライフは 80 億を超える。
+  - e4c-smoke：120 試合、77,012 判断、説明済み 1（KD-11）、説明のつかないずれ 0、capped 0。
+  - e4b：4,441,992 判断、説明済み 41（KD-1 4、KD-2 1、KD-5 35、KD-9 1）、capped 1（`p5-c40-land400-concede0-greedy` の試合 39）、239.3 秒。
+  - e4a 4,749,739 判断（KD-1 6、KD-5 38、KD-7 1、142.2 秒）、e3b 5,168,439 判断（KD-1 8、179.8 秒）、e3 8,164,813 判断（KD-1 10、KD-2 1、KD-4 1、328.9 秒）、e2 13,573,681 判断（KD-1 15、727.5 秒）、e1 16,730,467 判断（KD-1 8、901.6 秒）。
+    - どれも説明のつかないずれ 0。判断の数、説明済みの数、capped の数は E4b の終わりと同じ。d29fc96 の誘発の修正で変わった試合はない。
+  - 上限に達しなかった試合の一番長いもの：e1 49,606、e2 31,454、e3 26,197、e3b 12,758、e4a 12,685、e4b 11,945、e4c 14,926 判断。
+- Task 9 の時間。e2 の遅い設定（`--threads 1`、40 試合、判断 313,251 は全回同じ）を、CPU 4（マスク 0x10）に固定し、木を交互にして測った。この木は 89.3 秒と 84.7 秒、E3b の終わりの木 64ea875 は 103.9 秒と 103.1 秒（比 0.841）。予算の 10% の内に収まる。
+- Task 9 の確かめ。`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`./target/release/mettle dev cr-check`（5,569 の引用がどれも有効）、`py -3 -I tools/vault/check_links.py docs`（出力は空）が通った。Windows の `cargo test --workspace` は通った（875 個、失敗 0、322 秒）。WSL の `CARGO_TARGET_DIR=$HOME/mettle-target cargo test --workspace` も通った（失敗 0、284 秒）。debug の e4c-smoke のテストは 60 秒を超えるが通る。
+  - clippy の `redundant_closure_for_method_calls` のため、`count_replacements` の `|o| o.tapped()` を `GameObject::tapped` に書き換えた。ゲートはその前の release で回した。動きは同じで、書き換えた後の release でも e4c-smoke は同じ数（120 試合、77,012 判断、説明済み 1、capped 0）だった。
