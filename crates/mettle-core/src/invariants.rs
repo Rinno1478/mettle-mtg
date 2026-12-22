@@ -66,11 +66,15 @@ impl Game {
             if k.position.union(k.identity) != k.identity {
                 return Err(format!("{id}: its position is known beyond its identity"));
             }
+            // A card exiled face down can be examined by no player except as
+            // instructions allow (CR 406.3), so the public zone's rule does
+            // not hold for it; that it is there is public (decided 14).
+            let face_down = o.face().face_down && *zone == ZoneId::Exile;
             match zone {
                 ZoneId::Hand(p) if !k.identity.contains(*p) => {
                     return Err(format!("{id} is in {p}'s hand and {p} does not know it"));
                 }
-                z if z.is_public() && k.identity != PlayerSet::all(seats) => {
+                z if z.is_public() && !face_down && k.identity != PlayerSet::all(seats) => {
                     return Err(format!("{id} is in public zone {z:?} and not all know it"));
                 }
                 _ => {}
@@ -430,6 +434,27 @@ mod tests {
             DefId(0),
         );
         assert!(beyond.contains("beyond its identity"), "{beyond}");
+    }
+
+    #[test] // CR 406.3, plan E4c decided 14 (found by the E4c parity gate, Task 9)
+    fn a_card_exiled_face_down_need_not_be_known_to_all() {
+        use crate::procs::MoveRequest;
+        let mut g = game();
+        let top = *g
+            .state()
+            .zone(ZoneId::Library(P1))
+            .last()
+            .unwrap_or_else(|| panic!("empty library"));
+        let exiled = g
+            .move_object(MoveRequest::new(top, ZoneId::Exile).face_down())
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        let knowledge = g.state().object(exiled).map(|o| o.knowledge().identity);
+        assert_eq!(knowledge, Some(PlayerSet::empty()));
+        assert_eq!(g.check_invariants(), Ok(()));
+        // A face-up card in exile is still known to all.
+        let public = broken(ZoneId::Exile, only(P1), DefId(0));
+        assert!(public.contains("public zone"), "{public}");
     }
 
     #[test]
