@@ -8,7 +8,7 @@ use mettle_types::{CardType, Color, Colors, ManaSymbol};
 use crate::card::filter::Filter;
 use crate::card::{
     AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef,
-    TriggeredDef,
+    StaticDef, TriggeredDef,
 };
 use crate::cost::ManaShape;
 use crate::counters::CounterKind;
@@ -207,6 +207,12 @@ impl<'g> Chars<'g> {
     /// then the ones keywords make (L1).
     pub(crate) fn triggered(&self) -> &'g [TriggeredDef] {
         &self.def.triggered
+    }
+
+    /// The static abilities that change the rules (CR 604.1), in printed
+    /// order.
+    pub(crate) fn statics(&self) -> &'g [StaticDef] {
+        self.def.statics()
     }
 
     /// The activated ability `r` names (one that uses the stack), if the

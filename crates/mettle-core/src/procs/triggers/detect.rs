@@ -248,7 +248,7 @@ impl Game {
                     ..
                 }
                 | Event::TokenCreated { object: id, .. },
-            ) => self.matches(f, *id, you, Some(ctx)),
+            ) => self.entering_triggers(*id) && self.matches(f, *id, you, Some(ctx)),
             (
                 TriggerWhen::Dies(f),
                 Event::ZoneChange {

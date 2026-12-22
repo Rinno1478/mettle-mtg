@@ -203,7 +203,8 @@ impl Game {
     /// goes to its owner's graveyard, with `Countered` first (H9). "That
     /// spell or ability" a trigger saw, when it is an ability (ward's, L10),
     /// is countered by removing it from the stack: the topmost item of that
-    /// source and ability (the old engine's `counter_ability`).
+    /// source and ability (the old engine's `counter_ability`). A spell that
+    /// can't be countered (CR 113.6g) is left alone, with no event.
     pub(super) fn counter(&mut self, ctx: &mut EffectCtx, set: &ObjSet) {
         if let (ObjSet::One(ObjRef::Triggering), Some(info)) = (set, ctx.trigger.as_deref())
             && let (Some(source), Some(ability)) = (info.object, info.ability)
@@ -219,7 +220,8 @@ impl Game {
         }
         let who = ctx.controller;
         for id in self.set_now(ctx, set) {
-            if self.state().zone_of(id) == Some(ZoneId::Stack) {
+            // CR 113.6g: a spell that can't be countered stays (M9).
+            if self.state().zone_of(id) == Some(ZoneId::Stack) && !self.cant_be_countered(id) {
                 self.log(Event::Countered { object: id });
                 self.place(ctx, id, Dest::Graveyard, who);
             }

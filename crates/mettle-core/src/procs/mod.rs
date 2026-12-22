@@ -22,6 +22,7 @@ mod priority;
 mod resolve;
 mod sba;
 mod setup;
+mod statics;
 mod targets;
 mod triggers;
 mod turn;

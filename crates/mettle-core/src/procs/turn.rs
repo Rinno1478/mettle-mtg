@@ -96,15 +96,19 @@ impl Game {
                 // CR 502.3: the active player untaps their permanents. No
                 // player receives priority (CR 502.4).
                 if self.in_game(active) {
+                    // CR 502.3: but not those a rule says don't (M8).
+                    let exempt = self.untap_exempt();
                     let tapped: Vec<ObjectId> = self
                         .state()
                         .zone(ZoneId::Battlefield)
                         .iter()
                         .copied()
                         .filter(|id| {
-                            self.state()
-                                .object(*id)
-                                .is_some_and(|o| o.tapped() && o.controller() == active)
+                            !exempt.contains(id)
+                                && self
+                                    .state()
+                                    .object(*id)
+                                    .is_some_and(|o| o.tapped() && o.controller() == active)
                         })
                         .collect();
                     for id in tapped {
@@ -193,6 +197,13 @@ impl Game {
                     self.state_mut()
                         .turn_mut()
                         .add_step_next(Step::FirstStrikeDamage);
+                }
+            }
+            // CR 614.10: a skipped draw step is gone with its draw and its
+            // priority (decided 10, M8).
+            Step::Upkeep => {
+                if self.skips_draw(self.state().turn().active()) {
+                    self.state_mut().turn_mut().skip_steps(&[Step::Draw]);
                 }
             }
             // CR 511.3: the combat is over, with no event (K1).

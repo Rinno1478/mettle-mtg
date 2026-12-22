@@ -283,7 +283,6 @@ impl Replacement {
 impl FaceDef {
     /// The static abilities that change the rules (CR 604.1), in printed
     /// order.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4c Task 3"))]
     pub(crate) fn statics(&self) -> &[StaticDef] {
         &self.statics
     }
@@ -559,7 +558,6 @@ impl StaticKinds {
     pub(crate) const CANT_ACTIVATE: StaticKinds = StaticKinds(1 << 6);
 
     /// Whether every kind of `k` is here.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4c Task 3"))]
     pub(crate) fn has(self, k: StaticKinds) -> bool {
         self.0 & k.0 == k.0
     }
@@ -761,7 +759,6 @@ impl GameCards {
     /// The kinds of static ability and replacement effect the game's cards
     /// have, tokens included (decided 5): a game with none of a kind skips
     /// the check for it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4c Task 3"))]
     pub(crate) fn static_kinds(&self) -> StaticKinds {
         self.static_kinds
     }
