@@ -225,7 +225,10 @@ pub enum Event {
     /// CR 106.12a: `player` tapped `source` for mana, a mana ability with
     /// {T} in its cost (CR 106.12), and it added `produced`. Logged after
     /// that mana, each time the ability adds mana, and only in a game whose
-    /// cards can trigger on it, as in the old engine (L9).
+    /// cards have a "taps for mana" trigger (`GameCards::trigger_kinds`,
+    /// decided 5). The old engine logs it whenever its card pool has any
+    /// triggered ability or ward (its pool-wide `has_triggers`, L9), so its
+    /// event log can hold it where this one does not (Q54 (b)).
     TappedForMana {
         player: PlayerId,
         source: ObjectId,
@@ -236,7 +239,11 @@ pub enum Event {
     /// (`ability` is `None`), or the ability `ability` of `source`. Logged
     /// once per permanent it targets, as the spell becomes cast or the
     /// ability activated or put on the stack, and only in a game whose
-    /// cards can trigger on it, as in the old engine (L5).
+    /// cards have a "becomes the target" trigger, ward included
+    /// (`GameCards::trigger_kinds`, decided 5). The old engine logs it
+    /// whenever its card pool has any triggered ability or ward (its
+    /// pool-wide `has_triggers`, L5), so its event log can hold it where
+    /// this one does not (Q54 (b)).
     BecameTarget {
         target: ObjectId,
         source: ObjectId,

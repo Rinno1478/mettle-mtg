@@ -18,7 +18,8 @@ use mettle_parity::cards::{
 };
 use mettle_parity::known::explain;
 use mettle_parity::run::{
-    DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, Pilots, run_game,
+    DEFAULT_MAX_DECISIONS, DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input,
+    Pilots, run_game,
 };
 use mettle_parity::snapshot::{
     DecisionDetail, DecisionSnapshot, PublicSummary, StackSummary, TargetRef,
@@ -31,6 +32,7 @@ fn spec() -> GameSpec {
         deck_size: 60,
         starting_life: 20,
         max_turns: 30,
+        max_decisions: DEFAULT_MAX_DECISIONS,
         pass_permille: 500,
         keep_permille: 850,
         concede_permille: 0,
@@ -187,6 +189,7 @@ fn a_rewound_cast_against_the_old_engine_is_explained() {
         deck_size: 40,
         starting_life: 20,
         max_turns: 80,
+        max_decisions: DEFAULT_MAX_DECISIONS,
         pass_permille: 300,
         keep_permille: 700,
         concede_permille: 0,

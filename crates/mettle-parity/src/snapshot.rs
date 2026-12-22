@@ -1089,13 +1089,33 @@ pub fn old_eliminations(events: &[kiln_engine::Event]) -> Vec<EliminationSnapsho
 
 /// How a game ended: `win P{n} turn {t}`, `draw turn {t}`,
 /// `aborted {reason:?} turn {t}`, or `none` while it goes on; and who left.
+/// The harness writes `capped at {n} decisions` for a game it stopped at its
+/// decision cap ([`EndSnapshot::capped`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EndSnapshot {
     pub result: String,
     pub eliminations: Vec<EliminationSnapshot>,
 }
 
+/// How a capped game's result begins.
+const CAPPED: &str = "capped at ";
+
 impl EndSnapshot {
+    /// A game the harness stopped after `decisions` decisions, every one of
+    /// them matched, which neither engine had ended: `capped at {decisions}
+    /// decisions`, with the players who had left by then (plan E4b, Task 10).
+    pub fn capped(decisions: u64, eliminations: Vec<EliminationSnapshot>) -> Self {
+        EndSnapshot {
+            result: format!("{CAPPED}{decisions} decisions"),
+            eliminations,
+        }
+    }
+
+    /// Whether the harness stopped this game at its decision cap.
+    pub fn is_capped(&self) -> bool {
+        self.result.starts_with(CAPPED)
+    }
+
     pub fn of_old(g: &kiln_engine::Game) -> Self {
         use kiln_engine::GameResult as R;
         let result = match g.result() {

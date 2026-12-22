@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::cards::CardSets;
-use crate::run::{DeckKind, GameReport, GameSpec, Pilots, run_game};
+use crate::run::{DEFAULT_MAX_DECISIONS, DeckKind, GameReport, GameSpec, Pilots, run_game};
 use crate::snapshot::EndSnapshot;
 
 /// `games` games that share their settings; game `i` gets its own seed.
@@ -19,6 +19,8 @@ pub struct Config {
     pub deck_size: usize,
     pub starting_life: i64,
     pub max_turns: u32,
+    /// Decisions after which a game stops as capped ([`GameSpec::max_decisions`]).
+    pub max_decisions: u64,
     pub pass_permille: u64,
     pub keep_permille: u64,
     pub concede_permille: u64,
@@ -42,6 +44,7 @@ impl Config {
             deck_size: self.deck_size,
             starting_life: self.starting_life,
             max_turns: self.max_turns,
+            max_decisions: self.max_decisions,
             pass_permille: self.pass_permille,
             keep_permille: self.keep_permille,
             concede_permille: self.concede_permille,
@@ -123,6 +126,15 @@ impl SuiteReport {
             .filter(|d| d.explained.is_some() == explained)
             .count()
     }
+
+    /// Games stopped by the decision cap with no divergence
+    /// ([`GameSpec::max_decisions`]). They pass, but the report lists them.
+    pub fn capped(&self) -> usize {
+        self.games
+            .iter()
+            .filter(|g| g.report.end.as_ref().is_some_and(EndSnapshot::is_capped))
+            .count()
+    }
 }
 
 /// The kind of a result string (see [`EndSnapshot`]): its first word, and the
@@ -181,6 +193,7 @@ pub fn smoke() -> Vec<Config> {
                 deck_size,
                 starting_life,
                 max_turns,
+                max_decisions: DEFAULT_MAX_DECISIONS,
                 pass_permille: pass,
                 keep_permille: keep,
                 concede_permille: concede,
@@ -234,6 +247,7 @@ pub fn e1() -> Vec<Config> {
                 deck_size,
                 starting_life: life,
                 max_turns: turns,
+                max_decisions: DEFAULT_MAX_DECISIONS,
                 pass_permille: pass,
                 keep_permille: keep,
                 concede_permille: concede,
@@ -276,6 +290,7 @@ fn spell_configs(rows: Vec<E2Row>, seed: u64, deck: fn(u64) -> DeckKind) -> Vec<
             deck_size: r.deck_size,
             starting_life: r.life,
             max_turns: r.turns,
+            max_decisions: DEFAULT_MAX_DECISIONS,
             pass_permille: r.pass,
             keep_permille: r.keep,
             concede_permille: r.concede,
@@ -330,7 +345,16 @@ pub fn e4a() -> Vec<Config> {
     })
 }
 
-/// The rows of [`e2`], [`e3`], [`e3b`] and [`e4a`].
+/// The E4b gate: E2's 84 rows with E4b decks; seeds splitmix64(0x2026_E4B0 ^ i).
+/// The decks hold lands and the 98 other E4b cards ([`DeckKind::E4b`]), so
+/// the suite needs [`crate::cards::card_sets_e4b`]: 3,460 games.
+pub fn e4b() -> Vec<Config> {
+    spell_configs(e2_rows(), 0x2026_E4B0, |land_permille| DeckKind::E4b {
+        land_permille,
+    })
+}
+
+/// The rows of [`e2`], [`e3`], [`e3b`], [`e4a`] and [`e4b`].
 fn e2_rows() -> Vec<E2Row> {
     // (label, deck size, life, turn limit)
     const DECKS: [(&str, usize, i64, u32); 2] = [("c40", 40, 20, 200), ("x100", 100, 40, 500)];
@@ -441,7 +465,36 @@ pub fn e4a_smoke() -> Vec<Config> {
     })
 }
 
-/// The rows of [`e2_smoke`], [`e3_smoke`], [`e3b_smoke`] and [`e4a_smoke`].
+/// The decision cap of [`e4b_smoke`]'s rows. One of its games is Test
+/// Mirror's endless chain, whose every decision costs more as its stack grows,
+/// so a debug `cargo test` did not finish it in 7.5 minutes with a cap of
+/// 30,000, half of [`DEFAULT_MAX_DECISIONS`]; with this one it takes 87 s.
+/// The longest game there that ends takes 2,836 decisions (plan E4b, Task 10).
+pub const E4B_SMOKE_MAX_DECISIONS: u64 = 10_000;
+
+/// 30 games in each of E2-smoke's four rows, with E4b decks and the same seed
+/// formula as [`e4b`]: `splitmix64(0x2026_E4B0 ^ i)`, and the decision cap
+/// [`E4B_SMOKE_MAX_DECISIONS`]. Needs [`crate::cards::card_sets_e4b`].
+pub fn e4b_smoke() -> Vec<Config> {
+    const GAMES: u64 = 30;
+    let rows = e2_smoke_rows()
+        .into_iter()
+        .map(|r| E2Row { games: GAMES, ..r })
+        .collect();
+    let configs = spell_configs(rows, 0x2026_E4B0, |land_permille| DeckKind::E4b {
+        land_permille,
+    });
+    configs
+        .into_iter()
+        .map(|c| Config {
+            max_decisions: E4B_SMOKE_MAX_DECISIONS,
+            ..c
+        })
+        .collect()
+}
+
+/// The rows of [`e2_smoke`], [`e3_smoke`], [`e3b_smoke`], [`e4a_smoke`] and
+/// [`e4b_smoke`].
 fn e2_smoke_rows() -> Vec<E2Row> {
     let random = |name: &str, players, deck_size, turns, land, pass, keep, concede| E2Row {
         name: name.to_owned(),
@@ -592,11 +645,18 @@ mod tests {
         );
     }
 
-    /// `e3` is `e2` with E3 decks of the same share of lands and the seeds
-    /// `splitmix64(0x2026_E3A0 ^ i)`; nothing else changes.
-    fn assert_e3_of(e2: Vec<Config>, e3: Vec<Config>) {
-        assert_eq!(e3.len(), e2.len());
-        for (i, (old, new)) in e2.into_iter().zip(e3).enumerate() {
+    /// `derived` is `e2` with decks of the same share of lands made by
+    /// `kind` and the seeds `splitmix64(seed_base ^ i)`; nothing else
+    /// changes: the names and every other value of each row are E2's
+    /// (plan E4b, decided 20).
+    fn assert_derived_from_e2(
+        e2: Vec<Config>,
+        derived: Vec<Config>,
+        seed_base: u64,
+        kind: fn(u64) -> DeckKind,
+    ) {
+        assert_eq!(derived.len(), e2.len());
+        for (i, (old, new)) in e2.into_iter().zip(derived).enumerate() {
             let DeckKind::Spells { land_permille } = old.deck else {
                 panic!(
                     "{}: an E2 row without spell decks: {:?}",
@@ -604,12 +664,21 @@ mod tests {
                 );
             };
             let want = Config {
-                seed: splitmix64(0x2026_E3A0 ^ i as u64),
-                deck: DeckKind::E3 { land_permille },
+                seed: splitmix64(seed_base ^ i as u64),
+                deck: kind(land_permille),
                 ..old
             };
             assert_eq!(new, want, "configuration {i}");
         }
+    }
+
+    /// E2-smoke's rows with 30 games each, as the E3b, E4a and E4b smoke
+    /// sets have them.
+    fn e2_smoke_with_30_games() -> Vec<Config> {
+        e2_smoke()
+            .into_iter()
+            .map(|c| Config { games: 30, ..c })
+            .collect()
     }
 
     #[test]
@@ -622,30 +691,11 @@ mod tests {
                 .iter()
                 .all(|c| matches!(c.deck, DeckKind::E3 { .. }))
         );
-        assert_e3_of(e2(), configs);
+        let e3 = |land_permille| DeckKind::E3 { land_permille };
+        assert_derived_from_e2(e2(), configs, 0x2026_E3A0, e3);
         let smoke = e3_smoke();
         assert_eq!(smoke.iter().map(|c| c.games).sum::<u64>(), 12);
-        assert_e3_of(e2_smoke(), smoke);
-    }
-
-    /// `e3b` is `e2` with E3b decks of the same share of lands and the seeds
-    /// `splitmix64(0x2026_E3B0 ^ i)`; nothing else changes.
-    fn assert_e3b_of(e2: Vec<Config>, e3b: Vec<Config>) {
-        assert_eq!(e3b.len(), e2.len());
-        for (i, (old, new)) in e2.into_iter().zip(e3b).enumerate() {
-            let DeckKind::Spells { land_permille } = old.deck else {
-                panic!(
-                    "{}: an E2 row without spell decks: {:?}",
-                    old.name, old.deck
-                );
-            };
-            let want = Config {
-                seed: splitmix64(0x2026_E3B0 ^ i as u64),
-                deck: DeckKind::E3b { land_permille },
-                ..old
-            };
-            assert_eq!(new, want, "configuration {i}");
-        }
+        assert_derived_from_e2(e2_smoke(), smoke, 0x2026_E3A0, e3);
     }
 
     #[test]
@@ -658,34 +708,11 @@ mod tests {
                 .iter()
                 .all(|c| matches!(c.deck, DeckKind::E3b { .. }))
         );
-        assert_e3b_of(e2(), configs);
+        let e3b = |land_permille| DeckKind::E3b { land_permille };
+        assert_derived_from_e2(e2(), configs, 0x2026_E3B0, e3b);
         let smoke = e3b_smoke();
         assert_eq!(smoke.iter().map(|c| c.games).sum::<u64>(), 120);
-        let e2_rows = e2_smoke()
-            .into_iter()
-            .map(|c| Config { games: 30, ..c })
-            .collect();
-        assert_e3b_of(e2_rows, smoke);
-    }
-
-    /// `e4a` is `e2` with E4a decks of the same share of lands and the seeds
-    /// `splitmix64(0x2026_E4A0 ^ i)`; nothing else changes.
-    fn assert_e4a_of(e2: Vec<Config>, e4a: Vec<Config>) {
-        assert_eq!(e4a.len(), e2.len());
-        for (i, (old, new)) in e2.into_iter().zip(e4a).enumerate() {
-            let DeckKind::Spells { land_permille } = old.deck else {
-                panic!(
-                    "{}: an E2 row without spell decks: {:?}",
-                    old.name, old.deck
-                );
-            };
-            let want = Config {
-                seed: splitmix64(0x2026_E4A0 ^ i as u64),
-                deck: DeckKind::E4a { land_permille },
-                ..old
-            };
-            assert_eq!(new, want, "configuration {i}");
-        }
+        assert_derived_from_e2(e2_smoke_with_30_games(), smoke, 0x2026_E3B0, e3b);
     }
 
     #[test]
@@ -698,14 +725,67 @@ mod tests {
                 .iter()
                 .all(|c| matches!(c.deck, DeckKind::E4a { .. }))
         );
-        assert_e4a_of(e2(), configs);
+        let e4a = |land_permille| DeckKind::E4a { land_permille };
+        assert_derived_from_e2(e2(), configs, 0x2026_E4A0, e4a);
         let smoke = e4a_smoke();
         assert_eq!(smoke.iter().map(|c| c.games).sum::<u64>(), 120);
-        let e2_rows = e2_smoke()
+        assert_derived_from_e2(e2_smoke_with_30_games(), smoke, 0x2026_E4A0, e4a);
+    }
+
+    #[test] // plan E4b, Task 10
+    fn e4b_has_the_e2_rows_with_e4b_decks() {
+        let configs = e4b();
+        assert_eq!(configs.len(), 84);
+        assert_eq!(configs.iter().map(|c| c.games).sum::<u64>(), 3_460);
+        assert!(
+            configs
+                .iter()
+                .all(|c| matches!(c.deck, DeckKind::E4b { .. }))
+        );
+        let e4b = |land_permille| DeckKind::E4b { land_permille };
+        assert_derived_from_e2(e2(), configs, 0x2026_E4B0, e4b);
+        let smoke = e4b_smoke();
+        assert_eq!(smoke.iter().map(|c| c.games).sum::<u64>(), 120);
+        // The smoke rows have their own decision cap.
+        let e2_smoke_capped = e2_smoke_with_30_games()
             .into_iter()
-            .map(|c| Config { games: 30, ..c })
+            .map(|c| Config {
+                max_decisions: E4B_SMOKE_MAX_DECISIONS,
+                ..c
+            })
             .collect();
-        assert_e4a_of(e2_rows, smoke);
+        assert_derived_from_e2(e2_smoke_capped, smoke, 0x2026_E4B0, e4b);
+    }
+
+    #[test] // plan E4b, Task 10: the harness's decision cap
+    fn every_suite_row_has_its_decision_cap() {
+        for c in e4b_smoke() {
+            assert_eq!(c.max_decisions, E4B_SMOKE_MAX_DECISIONS, "{}", c.name);
+            assert_eq!(c.spec(1).max_decisions, c.max_decisions, "{}", c.name);
+        }
+        for (suite, configs) in [
+            ("smoke", smoke()),
+            ("e1", e1()),
+            ("e2", e2()),
+            ("e2-smoke", e2_smoke()),
+            ("e3", e3()),
+            ("e3-smoke", e3_smoke()),
+            ("e3b", e3b()),
+            ("e3b-smoke", e3b_smoke()),
+            ("e4a", e4a()),
+            ("e4a-smoke", e4a_smoke()),
+            ("e4b", e4b()),
+        ] {
+            for c in configs {
+                assert_eq!(c.max_decisions, DEFAULT_MAX_DECISIONS, "{suite} {}", c.name);
+                assert_eq!(
+                    c.spec(1).max_decisions,
+                    c.max_decisions,
+                    "{suite} {}",
+                    c.name
+                );
+            }
+        }
     }
 
     #[test]
@@ -718,6 +798,7 @@ mod tests {
             ("win P2 turn 61", "win"),
             ("draw turn 1", "draw"),
             ("aborted TurnLimit turn 30", "aborted TurnLimit"),
+            ("capped at 30000 decisions", "capped"),
             ("none", "none"),
         ] {
             assert_eq!(result_kind(Some(&end(r))), kind);

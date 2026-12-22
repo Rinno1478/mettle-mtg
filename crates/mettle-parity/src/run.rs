@@ -25,6 +25,16 @@ use crate::snapshot::{DecisionSnapshot, EndSnapshot, PublicSummary};
 /// How many of each engine's last events a divergence carries.
 const LAST_EVENTS: usize = 12;
 
+/// The decisions after which the harness stops a game that has not ended
+/// ([`GameSpec::max_decisions`]). It stops the games that never end in either
+/// engine, such as a mandatory chain of triggers whose stack keeps growing,
+/// so that no loop key repeats and the turn never ends (CR 104.4b). The
+/// longest suite game that ends takes 49,606 decisions (E1,
+/// `p5-x100-pass500-keep700-concede0` game 18); 30,000 capped 154 E1 and E2
+/// games, and a higher cap makes each runaway game slower, as every decision
+/// costs more with a longer stack (plan E4b, Task 10).
+pub const DEFAULT_MAX_DECISIONS: u64 = 60_000;
+
 /// What the generated decks hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum DeckKind {
@@ -69,6 +79,11 @@ pub struct GameSpec {
     pub deck_size: usize,
     pub starting_life: i64,
     pub max_turns: u32,
+    /// The harness's own limit, not a rule of the game: after this many
+    /// decisions, all matched, the game stops with no divergence and the
+    /// result `capped at {n} decisions` ([`EndSnapshot::capped`]). A capped
+    /// game passes, as every decision up to the cap was compared.
+    pub max_decisions: u64,
     pub pass_permille: u64,
     pub keep_permille: u64,
     /// Chance per mille, before each decision not taken from the script, that
@@ -236,6 +251,12 @@ pub struct GameReport {
     /// Not in the report's bytes either.
     #[serde(skip)]
     pub blocks_declared: u64,
+    /// Triggered abilities put on the stack (CR 603.3), delayed ones included
+    /// (CR 603.7): the rise in the number of triggered items between two
+    /// decisions, so one that joined and left between them is not counted.
+    /// Not in the report's bytes; the e4b-smoke test reads it.
+    #[serde(skip)]
+    pub triggers_stacked: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -296,6 +317,7 @@ pub fn run_game_with_decks(
         ability_resolutions: 0,
         attackers_declared: 0,
         blocks_declared: 0,
+        triggers_stacked: 0,
         end: None,
         divergence: None,
     };
@@ -466,6 +488,8 @@ fn lockstep(
     // are the same as without it.
     let mut other_rng = GameRng::new(splitmix64(spec.seed ^ 0x00C0_4CEE));
     let mut ability_items = 0;
+    let mut triggered_items = 0;
+    let mut capped = false;
     loop {
         let o = calling(owner, KilnEngine, || DecisionSnapshot::of_old(old));
         let n = calling(owner, MettleCore, || DecisionSnapshot::of_new(new));
@@ -504,6 +528,15 @@ fn lockstep(
             report.ability_resolutions += 1;
         }
         ability_items = abilities;
+        let triggered = summary.stack.iter().filter(|s| s.triggered).count();
+        report.triggers_stacked += triggered.saturating_sub(triggered_items) as u64;
+        triggered_items = triggered;
+        // The decision cap: both engines' decisions and states matched up to
+        // here, and the game stops without a divergence.
+        if report.decisions >= spec.max_decisions {
+            capped = true;
+            break;
+        }
 
         let input = script.next().unwrap_or_else(|| {
             if spec.concede_permille > 0 && concede_rng.below(1000) < spec.concede_permille {
@@ -611,9 +644,9 @@ fn lockstep(
         return Some(*d);
     }
     let new_end = calling(owner, MettleCore, || EndSnapshot::of_new(new));
-    (end != new_end).then(|| {
+    if end != new_end {
         let (a, b) = difference_text(&end, &new_end);
-        diverge(
+        return Some(diverge(
             DivergenceKind::Ending,
             report.decisions,
             Some(&*old),
@@ -621,8 +654,14 @@ fn lockstep(
             a,
             b,
             owner,
-        )
-    })
+        ));
+    }
+    // A capped game has no result in either engine; the eliminations so far
+    // are compared like an ending's.
+    if capped {
+        report.end = Some(EndSnapshot::capped(spec.max_decisions, end.eliminations));
+    }
+    None
 }
 
 /// The first violation if mettle-core's pending decision cannot be asked
@@ -962,6 +1001,7 @@ mod tests {
             deck_size: 40,
             starting_life: 20,
             max_turns: 30,
+            max_decisions: DEFAULT_MAX_DECISIONS,
             pass_permille: 300,
             keep_permille: 700,
             concede_permille: 0,

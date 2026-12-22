@@ -2,7 +2,9 @@
 //! and the old engine's AI streams (F1), stopping at the first divergence.
 
 use mettle_parity::cards::card_sets;
-use mettle_parity::run::{DeckKind, DivergenceKind, GameSpec, Input, Pilots, run_game};
+use mettle_parity::run::{
+    DEFAULT_MAX_DECISIONS, DeckKind, DivergenceKind, GameSpec, Input, Pilots, run_game,
+};
 use mettle_parity::snapshot::old_eliminations;
 use mettle_parity::suite::{run_suite, smoke};
 
@@ -83,6 +85,7 @@ fn a_scripted_game_reports_its_inputs_and_matches() {
         deck_size: 60,
         starting_life: 20,
         max_turns: 30,
+        max_decisions: DEFAULT_MAX_DECISIONS,
         pass_permille: 500,
         keep_permille: 500,
         concede_permille: 0,
@@ -106,6 +109,53 @@ fn a_scripted_game_reports_its_inputs_and_matches() {
     assert!(report.decks.iter().all(|d| d.len() == 60));
 }
 
+#[test] // plan E4b, Task 10: the harness's decision cap
+fn a_game_that_reaches_its_decision_cap_stops_as_capped() {
+    let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
+    let spec = GameSpec {
+        players: 2,
+        deck_size: 60,
+        starting_life: 20,
+        max_turns: 30,
+        max_decisions: 25,
+        pass_permille: 500,
+        keep_permille: 500,
+        concede_permille: 0,
+        checks: true,
+        seed: 7,
+        deck: DeckKind::Lands,
+        pilots: Pilots::Random,
+        concede_other_permille: 0,
+    };
+    let capped = run_game(&cards, &spec, &[]);
+    assert!(capped.divergence.is_none(), "{:?}", capped.divergence);
+    assert_eq!(capped.decisions, 25);
+    assert_eq!(
+        capped.end.as_ref().map(|e| e.result.as_str()),
+        Some("capped at 25 decisions")
+    );
+    // Without the cap the same game goes on past it, with the same inputs
+    // up to the cap, to a real end.
+    let full = run_game(
+        &cards,
+        &GameSpec {
+            max_decisions: DEFAULT_MAX_DECISIONS,
+            ..spec
+        },
+        &[],
+    );
+    assert!(full.divergence.is_none(), "{:?}", full.divergence);
+    assert!(full.decisions > 25, "{}", full.decisions);
+    assert_eq!(full.inputs.get(..25), Some(&capped.inputs[..]));
+    assert!(
+        full.end
+            .as_ref()
+            .is_some_and(|e| e.result != "none" && !e.result.starts_with("capped")),
+        "{:?}",
+        full.end
+    );
+}
+
 #[test]
 fn a_refused_input_stops_the_game_with_what_reproduces_it() {
     let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));
@@ -114,6 +164,7 @@ fn a_refused_input_stops_the_game_with_what_reproduces_it() {
         deck_size: 40,
         starting_life: 20,
         max_turns: 10,
+        max_decisions: DEFAULT_MAX_DECISIONS,
         pass_permille: 500,
         keep_permille: 500,
         concede_permille: 0,
@@ -148,6 +199,7 @@ fn the_same_setup_refusal_from_both_engines_is_no_divergence() {
             deck_size: 40,
             starting_life: 20,
             max_turns: 10,
+            max_decisions: DEFAULT_MAX_DECISIONS,
             pass_permille: 500,
             keep_permille: 500,
             concede_permille: 0,
@@ -187,6 +239,7 @@ fn spell_games_match_decision_by_decision() {
             deck_size: 40,
             starting_life: 20,
             max_turns: 60,
+            max_decisions: DEFAULT_MAX_DECISIONS,
             pass_permille: 300,
             keep_permille: 700,
             concede_permille: 0,
@@ -215,6 +268,7 @@ fn greedy_pilots_and_concessions_of_others_match() {
             deck_size: 40,
             starting_life: 20,
             max_turns: 80,
+            max_decisions: DEFAULT_MAX_DECISIONS,
             pass_permille: 300,
             keep_permille: 700,
             concede_permille: 3,

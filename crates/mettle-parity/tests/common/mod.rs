@@ -9,7 +9,9 @@
 
 use mettle_parity::cards::CardSets;
 use mettle_parity::decks::{e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck};
-use mettle_parity::run::{DeckKind, Divergence, DivergenceKind, GameSpec, Input, Pilots};
+use mettle_parity::run::{
+    DEFAULT_MAX_DECISIONS, DeckKind, Divergence, DivergenceKind, GameSpec, Input, Pilots,
+};
 use mettle_parity::snapshot::{
     DecisionDetail, DecisionSnapshot, ObjRef, PermanentSummary, PlayerSummary, PublicSummary,
     StackSummary,
@@ -137,6 +139,7 @@ pub fn e3_spec(seed: u64) -> GameSpec {
         deck_size: 40,
         starting_life: 20,
         max_turns: 40,
+        max_decisions: DEFAULT_MAX_DECISIONS,
         pass_permille: 300,
         keep_permille: 700,
         concede_permille: 0,
