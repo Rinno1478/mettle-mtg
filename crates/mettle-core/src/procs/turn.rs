@@ -234,6 +234,7 @@ mod tests {
             let id = g.draw(p).unwrap_or_else(|| panic!("no card"));
             let id = g
                 .move_object(MoveRequest::new(id, ZoneId::Battlefield))
+                .moved()
                 .unwrap_or_else(|| panic!("no move"));
             g.state_mut().set_tapped(id, true);
             tapped.push(id);

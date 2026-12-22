@@ -603,7 +603,7 @@ mod tests {
         assert_eq!(g.known(&c, wall), Some(now));
         g.record_known(&mut c, wall);
         let moved = g.move_object(MoveRequest::new(wall, ZoneId::Graveyard(P2)));
-        assert!(moved.is_some_and(|m| m != wall));
+        assert!(moved.moved().is_some_and(|m| m != wall));
         assert_eq!(g.known(&c, wall), Some(now));
         c.targets = smallvec![(0, Target::Object(wall))];
         let controller = PlayerSel::ControllerOf(ObjRef::Target(0));

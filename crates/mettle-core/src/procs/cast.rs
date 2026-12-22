@@ -113,6 +113,7 @@ impl Game {
                 .controller(p)
                 .cause(cast),
         );
+        let moved = moved.moved();
         debug_assert!(moved.is_some(), "a castable card moves to the stack");
         let Some(spell) = moved else {
             return;
@@ -1894,7 +1895,7 @@ mod tests {
         g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
         // One of the two leaves the battlefield before it resolves.
         let gone = g.move_object(MoveRequest::new(walls[0], ZoneId::Graveyard(P2)));
-        assert!(gone.is_some());
+        assert!(gone.moved().is_some());
         pass_until_resolved(&mut g);
         assert_eq!(damage_events(&g), [(Target::Object(walls[1]), 1)]);
         assert!(

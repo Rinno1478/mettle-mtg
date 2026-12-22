@@ -405,6 +405,7 @@ mod tests {
         let from = g.events().len();
         let entered = g
             .move_object(MoveRequest::new(herald, ZoneId::Battlefield).controller(P1))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         let [t] = g.pending_triggers() else {
             panic!("{:?}", g.pending_triggers());
@@ -717,5 +718,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(other, P3)]
         );
+    }
+
+    #[test] // CR 603.2, CR 603.6a, decided 5: a simulation logs nothing
+    fn triggers_are_found_with_logging_off() {
+        let mut g = game(2).fork();
+        assert!(g.events().is_empty() && !g.runtime().options().log_events);
+        let herald = put(&mut g, def_e4b("Test Herald"), P1, ZoneId::Hand(P1));
+        let entered = g
+            .move_object(MoveRequest::new(herald, ZoneId::Battlefield).controller(P1))
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        let [t] = g.pending_triggers() else {
+            panic!("{:?}", g.pending_triggers());
+        };
+        assert_eq!((t.source, t.controller), (entered, P1));
+        settle(&mut g);
+        assert!(g.pending_triggers().is_empty());
+        let [(source, controller, _)] = on_stack(&g)[..] else {
+            panic!("{:?}", on_stack(&g));
+        };
+        assert_eq!((source, controller), (entered, P1));
+        assert!(g.events().is_empty());
+        checked(&g);
     }
 }

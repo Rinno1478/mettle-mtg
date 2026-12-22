@@ -568,6 +568,7 @@ mod tests {
         to_blocks(&mut g, &["Test Raider attacks P2"]);
         choose(&mut g, "Test Bear blocks Test Raider (P1)");
         g.move_object(MoveRequest::new(bear, ZoneId::Graveyard(P2)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         let combat = g.state().combat().unwrap_or_else(|| panic!("no combat"));
         let at = combat.attacker(raider).unwrap_or_else(|| panic!("gone"));

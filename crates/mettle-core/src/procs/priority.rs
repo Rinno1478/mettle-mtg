@@ -251,8 +251,9 @@ impl Game {
                 self.push_task(Task::Priority { checked: false });
                 self.state_mut().player_mut(p).play_land();
                 // CR 305.1: the player who plays it controls it.
-                if let Some(new) =
-                    self.move_object(MoveRequest::new(id, ZoneId::Battlefield).controller(p))
+                if let Some(new) = self
+                    .move_object(MoveRequest::new(id, ZoneId::Battlefield).controller(p))
+                    .moved()
                 {
                     self.log(Event::LandPlayed {
                         player: p,

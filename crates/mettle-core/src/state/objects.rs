@@ -506,10 +506,12 @@ mod tests {
         // A new object each time it changes zone: the turn it came back.
         let dead = g
             .move_object(MoveRequest::new(bear, ZoneId::Graveyard(PlayerId(0))))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         pass_until(&mut g, |g| g.state().turn().number() == 4);
         let back = g
             .move_object(MoveRequest::new(dead, ZoneId::Battlefield))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert_eq!(since(&g, back), Some(4));
     }

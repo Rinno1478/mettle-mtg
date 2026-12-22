@@ -321,6 +321,7 @@ mod tests {
         // A token in P2's graveyard.
         let token = g.create_tokens(beast, P2, 1)[0];
         g.move_object(MoveRequest::new(token, ZoneId::Graveyard(P2)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         // Two creatures with lethal damage, in battlefield order.
         let bear = place(&mut g, bear, P1);
@@ -443,11 +444,16 @@ mod tests {
             .unwrap_or_else(|| panic!("empty"));
         let dead = g
             .move_object(MoveRequest::new(id, ZoneId::Graveyard(P2)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         // It can't move again before it ceases to exist.
         let logged = g.events().len();
         for to in [ZoneId::Hand(P2), ZoneId::Exile, ZoneId::Battlefield] {
-            assert_eq!(g.move_object(MoveRequest::new(dead, to)), None, "{to:?}");
+            assert_eq!(
+                g.move_object(MoveRequest::new(dead, to)).moved(),
+                None,
+                "{to:?}"
+            );
         }
         assert_eq!(g.state().zone_of(dead), Some(ZoneId::Graveyard(P2)));
         assert_eq!(g.events().len(), logged);

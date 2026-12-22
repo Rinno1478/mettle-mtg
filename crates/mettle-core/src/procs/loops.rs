@@ -413,7 +413,9 @@ mod tests {
     use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId, PlayerSet};
     use crate::procs::MoveRequest;
-    use crate::state::{DrawReason, GameResult, LossReason, PlayerState, PlayerStatus, ZoneId};
+    use crate::state::{
+        DrawReason, GameResult, LoopTracker, LossReason, PlayerState, PlayerStatus, ZoneId,
+    };
     use crate::testing::{PLAINS, RENEWAL, cast, choose, def_e4b, e4b, main_phase_in, put};
 
     const P1: PlayerId = PlayerId(0);
@@ -768,6 +770,7 @@ mod tests {
         let gone = moved.state().zone(ZoneId::Graveyard(P1))[0];
         let back = moved
             .move_object(MoveRequest::new(gone, ZoneId::Battlefield).controller(P1))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert_eq!(back.index, battery.index);
         assert_ne!(back, battery);
@@ -780,9 +783,11 @@ mod tests {
         let hidden = seen.fork();
         let shown = seen
             .move_object(MoveRequest::new(card, ZoneId::Graveyard(P1)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         let again = seen
             .move_object(MoveRequest::new(shown, ZoneId::Hand(P1)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         let identity = |g: &Game, id| g.state().object(id).map(|o| o.knowledge().identity);
         assert_eq!(identity(&hidden, card), Some(PlayerSet::empty().with(P1)));
@@ -818,5 +823,142 @@ mod tests {
         assert!(g.concede(P3));
         assert_eq!(asked(&g), Some((P1, "Priority")));
         assert_eq!(tracker(&g).0, decisions + 1);
+    }
+
+    /// `g` at its `n`th grant of priority of this step with the state as it
+    /// is: `loop_check` after the counted flag is cleared, as an answer does.
+    fn grant(g: &mut Game, holder: PlayerId) -> Option<ShortcutTask> {
+        g.state_mut().procedure_mut().loops_mut().ask_again();
+        g.loop_check(holder)
+    }
+
+    /// Grants of priority up to the point before loops are looked for.
+    fn grants_before_the_minimum(g: &mut Game) {
+        while tracker(g).0 < LOOP_MIN_DECISIONS - 1 {
+            assert!(grant(g, P1).is_none());
+        }
+        assert_eq!(tracker(g).0, LOOP_MIN_DECISIONS - 1);
+    }
+
+    #[test] // CR 732.3, CR 732.4, L13
+    fn several_choosers_each_get_a_shortcut_turn() {
+        let mut g = game(2);
+        grants_before_the_minimum(&mut g);
+        // The first point is only remembered.
+        assert!(grant(&mut g, P1).is_none());
+        // Two players each made a choice since (a fragmented loop): no
+        // shortcut is taken, even though life changed in the meantime, so
+        // each goes on to take their turn at priority.
+        g.state_mut().procedure_mut().loops_mut().answered(P1, true);
+        g.state_mut().procedure_mut().loops_mut().answered(P2, true);
+        g.state_mut().player_mut(P1).add_life(1);
+        assert!(grant(&mut g, P1).is_none());
+        // One chooser (the holder) with a change: proposed (CR 732.2a).
+        g.state_mut().procedure_mut().loops_mut().answered(P1, true);
+        g.state_mut().player_mut(P1).add_life(1);
+        let Some(t) = grant(&mut g, P1) else {
+            panic!("no shortcut for one chooser");
+        };
+        assert_eq!(t.kind, ShortcutKind::Proposed(P1));
+        // A chooser who is not the holder: not taken either.
+        let mut g = game(2);
+        grants_before_the_minimum(&mut g);
+        assert!(grant(&mut g, P1).is_none());
+        g.state_mut().procedure_mut().loops_mut().answered(P2, true);
+        g.state_mut().player_mut(P1).add_life(1);
+        assert!(grant(&mut g, P1).is_none());
+    }
+
+    /// A game with a Battery of P1's, up to the first remembered point of
+    /// a loop; one more grant after `change` finds the loop again, with P1
+    /// the only chooser.
+    fn loop_after(counter: CounterKind, change: u32) -> Option<ShortcutTask> {
+        let mut g = game(2);
+        let battery = put(&mut g, def_e4b("Test Battery"), P1, ZoneId::Battlefield);
+        // Which kinds of counters it has are in the loop key, so it has the
+        // kind at both points.
+        g.state_mut().add_counters(battery, counter, 1);
+        grants_before_the_minimum(&mut g);
+        assert!(grant(&mut g, P1).is_none());
+        g.state_mut().procedure_mut().loops_mut().answered(P1, true);
+        g.state_mut().add_counters(battery, counter, change);
+        grant(&mut g, P1)
+    }
+
+    #[test] // L13: `(0, false)`
+    fn a_loop_that_shrinks_toughness_is_refused() {
+        // Counters that make a creature smaller as the loop goes: refused.
+        assert!(loop_after(CounterKind::MINUS_ONE, 1).is_none());
+        // The same change with another kind of counter is a shortcut.
+        let Some(t) = loop_after(CounterKind::CHARGE, 1) else {
+            panic!("no shortcut for a charge counter");
+        };
+        assert_eq!(t.kind, ShortcutKind::Proposed(P1));
+        // The limit itself.
+        let mut g = game(2);
+        let id = put(&mut g, def_e4b("Test Battery"), P1, ZoneId::Battlefield);
+        let now = Monotonic::default();
+        let delta = |kind, per| LoopDelta {
+            counters: vec![(id, kind, per)],
+            ..LoopDelta::default()
+        };
+        assert_eq!(
+            g.iteration_limit(&delta(CounterKind::MINUS_ONE, 1), &now),
+            (0, false)
+        );
+        assert_eq!(
+            g.iteration_limit(&delta(CounterKind::PLUS_ONE, -1), &now),
+            (0, false)
+        );
+        // Counters taken away, with none left to take, allow none either.
+        assert_eq!(
+            g.iteration_limit(&delta(CounterKind::CHARGE, -1), &now),
+            (0, false)
+        );
+    }
+
+    fn point(key: u64) -> LoopPoint {
+        LoopPoint {
+            key,
+            holder: P1,
+            choices: [0; 8],
+            at: Monotonic::default(),
+        }
+    }
+
+    #[test] // L13
+    fn a_new_step_resets_the_tracker() {
+        use crate::state::Step;
+        let mut t = LoopTracker::default();
+        assert_eq!(t.count_grant(1, Step::PrecombatMain), Some(1));
+        t.answered(P1, false);
+        assert_eq!(t.count_grant(1, Step::PrecombatMain), Some(2));
+        assert_eq!(t.record(point(1)), None);
+        assert_eq!((t.decisions(), t.history_len()), (2, 1));
+        // The same step of the same turn goes on counting.
+        t.answered(P1, false);
+        assert_eq!(t.count_grant(1, Step::PrecombatMain), Some(3));
+        // Another step, or another turn, starts over: no count, no points.
+        t.answered(P1, false);
+        assert_eq!(t.count_grant(1, Step::BeginCombat), Some(1));
+        assert_eq!((t.decisions(), t.history_len()), (1, 0));
+        assert_eq!(t.record(point(1)), None, "the old point is forgotten");
+        t.answered(P1, false);
+        assert_eq!(t.count_grant(2, Step::BeginCombat), Some(1));
+        assert_eq!((t.decisions(), t.history_len()), (1, 0));
+    }
+
+    #[test] // L13
+    fn history_keeps_at_most_its_cap() {
+        let mut t = LoopTracker::default();
+        for key in 0..HISTORY as u64 + 10 {
+            assert_eq!(t.record(point(key)), None);
+            assert!(t.history_len() <= HISTORY);
+        }
+        assert_eq!(t.history_len(), HISTORY);
+        // The oldest ten are forgotten; the rest are found again.
+        assert_eq!(t.record(point(0)), None);
+        assert_eq!(t.record(point(11)).map(|p| p.key), Some(11));
+        assert_eq!(t.history_len(), HISTORY);
     }
 }

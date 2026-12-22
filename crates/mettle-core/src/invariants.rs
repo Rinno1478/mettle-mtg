@@ -251,6 +251,16 @@ impl Game {
             ));
         }
 
+        // (15) The look-back group of CR 603.10a is a work area: nothing is
+        // asked while its permanents move, so it is empty whenever a
+        // decision waits (L3).
+        if self.pending().is_some() && !self.runtime().leaving().is_empty() {
+            return Err(format!(
+                "the look-back group holds {:?} while a decision waits",
+                self.runtime().leaving()
+            ));
+        }
+
         // (9) The game is over or waiting for a player who is in it.
         match (state.result(), self.pending()) {
             (None, None) => return Err("the game is not over and asks nothing".to_owned()),
@@ -755,6 +765,7 @@ mod tests {
         let theirs = g.create_tokens(treasure, P2, 1)[0];
         let gone = g
             .move_object(MoveRequest::new(theirs, ZoneId::Graveyard(P2)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert_eq!(cached(&g), (2, 2));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
@@ -780,6 +791,7 @@ mod tests {
         let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Treasure Maker"); 20]);
         let token = g.create_tokens(def_a("Treasure"), P1, 1)[0];
         g.move_object(MoveRequest::new(token, ZoneId::Graveyard(P1)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
         g.runtime_mut().caches_mut().take_tokens_left();
@@ -872,6 +884,27 @@ mod tests {
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(
             e.contains("1 triggered abilities wait while P1 has priority"),
+            "{e}"
+        );
+    }
+
+    #[test] // CR 603.10a, L3
+    fn leaving_must_be_empty_while_a_decision_waits() {
+        use crate::testing::{def_a, e4a, main_phase_in};
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Bear"); 20]);
+        let bear = put(&mut g, def_a("Test Bear"), P1, ZoneId::Battlefield);
+        let known = g.known_of(bear).unwrap_or_else(|| panic!("no look-back"));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // A group that began and ended between decisions leaves nothing.
+        g.runtime_mut().set_leaving(vec![(bear, known)]);
+        g.runtime_mut().clear_leaving();
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // One still set while P1 is asked for priority breaks (15).
+        g.runtime_mut().set_leaving(vec![(bear, known)]);
+        assert!(g.pending().is_some());
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(
+            e.contains("look-back group") && e.contains("while a decision waits"),
             "{e}"
         );
     }

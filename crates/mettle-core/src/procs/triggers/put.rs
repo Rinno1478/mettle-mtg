@@ -216,6 +216,7 @@ mod tests {
         let card = put(g, def_e4b(name), p, ZoneId::Hand(p));
         let id = g
             .move_object(MoveRequest::new(card, ZoneId::Battlefield).controller(p))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         g.ask_again();
         id

@@ -217,7 +217,7 @@ mod tests {
         );
         assert!(!g.target_ok(&any, Player(P3), P1, MURDER));
         let gone = g.move_object(MoveRequest::new(w2, ZoneId::Graveyard(P2)));
-        assert!(gone.is_some() && !g.target_ok(&creature(), Object(w2), P1, MURDER));
+        assert!(gone.moved().is_some() && !g.target_ok(&creature(), Object(w2), P1, MURDER));
     }
 
     #[test] // CR 109.5, CR 115.1
@@ -282,7 +282,7 @@ mod tests {
         assert!(!g.target_ok(&any_spell, Player(P1), P1, MURDER));
         assert!(!g.target_ok(&any_spell, Object(mountain), P1, MURDER));
         let gone = g.move_object(MoveRequest::new(bolt, ZoneId::Graveyard(P2)));
-        assert!(gone.is_some() && !g.target_ok(&any_spell, Object(bolt), P1, MURDER));
+        assert!(gone.moved().is_some() && !g.target_ok(&any_spell, Object(bolt), P1, MURDER));
     }
 
     #[test] // CR 702.11b, CR 702.18a, CR 702.16b, CR 608.2b (K6)

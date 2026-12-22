@@ -915,6 +915,7 @@ pub(crate) fn put(g: &mut Game, card: DefId, owner: PlayerId, zone: ZoneId) -> O
                 .controller(owner)
                 .cause(cast),
         )
+        .moved()
         .unwrap_or_else(|| panic!("{card:?} could not be cast"))
     } else {
         g.create_object(card, owner, zone, Place::Top)

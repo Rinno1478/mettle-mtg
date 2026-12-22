@@ -36,6 +36,30 @@ pub(crate) enum MoveCause {
     Cast { caster: PlayerId, face: u8 },
 }
 
+/// What [`Game::move_object`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveOutcome {
+    /// The object moved (or took its new place in the library it is in):
+    /// this is the object it is now (CR 400.7).
+    Moved(ObjectId),
+    /// The object no longer exists, so nothing moved.
+    Gone,
+    /// The rules make no such move (a move to the stack that is not a cast,
+    /// a cast that is not under its caster's control, a token that has
+    /// left the battlefield): the object stays where it is.
+    Refused,
+}
+
+impl MoveOutcome {
+    /// The object it is now, if it moved.
+    pub(crate) fn moved(self) -> Option<ObjectId> {
+        match self {
+            MoveOutcome::Moved(id) => Some(id),
+            MoveOutcome::Gone | MoveOutcome::Refused => None,
+        }
+    }
+}
+
 /// One zone change (design §5.4, Q47). Plan E4 makes it a resumable task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MoveRequest {
@@ -197,11 +221,11 @@ impl Game {
     /// only takes its new place there (H9). Entering the battlefield or the
     /// stack, it is controlled by `controller` (else its owner); entering the
     /// stack it gets its stack item, which only `MoveCause::Cast` may do
-    /// (CR 601.2a). `None` if the object is gone, or if the request is not a
-    /// move the rules make: a move to the stack that is not a cast, or a cast
-    /// that does not go to the top of the stack under its caster's control
-    /// (CR 601.2a).
-    pub(crate) fn move_object(&mut self, req: MoveRequest) -> Option<ObjectId> {
+    /// (CR 601.2a). [`MoveOutcome::Gone`] if the object is gone,
+    /// [`MoveOutcome::Refused`] if the request is not a move the rules make:
+    /// a move to the stack that is not a cast, or a cast that does not go to
+    /// the top of the stack under its caster's control (CR 601.2a).
+    pub(crate) fn move_object(&mut self, req: MoveRequest) -> MoveOutcome {
         let MoveRequest {
             object: id,
             to,
@@ -210,13 +234,15 @@ impl Game {
             cause,
         } = req;
         let seats = self.state().player_count();
-        let old = self.state().object(id)?;
+        let Some(old) = self.state().object(id) else {
+            return MoveOutcome::Gone;
+        };
         let (card, owner, old_knowledge) = (old.card(), old.owner(), old.knowledge());
         let token = self.is_token_card(card);
         // CR 111.8: a token that has left the battlefield stays where it is
         // until it ceases to exist (CR 704.5d).
         if token && self.state().zone_of(id) != Some(ZoneId::Battlefield) {
-            return None;
+            return MoveOutcome::Refused;
         }
         let new_controller = match to {
             ZoneId::Battlefield | ZoneId::Stack => controller.unwrap_or(owner),
@@ -229,14 +255,14 @@ impl Game {
                 Some(face)
             }
             MoveCause::Rule if to != ZoneId::Stack => None,
-            _ => return None,
+            _ => return MoveOutcome::Refused,
         };
         // H9: a card put on top or bottom of the library it is in only takes
         // its new place. It doesn't move from one zone to another, so it
         // stays the same object (CR 400.7), and no zone change is logged.
         if matches!(to, ZoneId::Library(_)) && self.state().zone_of(id) == Some(to) {
             self.state_mut().reorder(Pipeline(()), id, place);
-            return Some(id);
+            return MoveOutcome::Moved(id);
         }
         // (E4: replacement effects go here, CR 614.1.)
         // CR 603.10a: what a permanent last was on the battlefield, for the
@@ -246,7 +272,9 @@ impl Game {
         } else {
             None
         };
-        let (_, from) = self.state_mut().detach(Pipeline(()), id)?;
+        let Some((_, from)) = self.state_mut().detach(Pipeline(()), id) else {
+            return MoveOutcome::Gone;
+        };
         let knowledge = moved_knowledge(old_knowledge, from, to, seats);
         let new = self.state_mut().attach(
             Pipeline(()),
@@ -279,7 +307,7 @@ impl Game {
             Some(left) => self.log_left(moved, left),
             None => self.log(moved),
         }
-        Some(new)
+        MoveOutcome::Moved(new)
     }
 
     /// Whether `card` is a token's definition (CR 111.1).
@@ -299,7 +327,9 @@ impl Game {
             return None;
         };
         let first_in_draw_step = self.state_mut().turn_mut().first_draw_in_draw_step(p);
-        let new = self.move_object(MoveRequest::new(top, ZoneId::Hand(p)))?;
+        let new = self
+            .move_object(MoveRequest::new(top, ZoneId::Hand(p)))
+            .moved()?;
         self.log(Event::Drew {
             player: p,
             object: new,
@@ -455,6 +485,7 @@ mod tests {
         let (a, b) = (drawn(&mut g), drawn(&mut g));
         let on_bf = g
             .move_object(MoveRequest::new(a, ZoneId::Battlefield).controller(P1))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         let o = g.state().object(on_bf).unwrap_or_else(|| panic!("gone"));
         assert_eq!(o.knowledge().identity, PlayerSet::all(2));
@@ -462,6 +493,7 @@ mod tests {
         assert!(!o.tapped());
         let in_gy = g
             .move_object(MoveRequest::new(b, ZoneId::Graveyard(P1)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert_eq!(
             knowledge(&g, in_gy),
@@ -478,6 +510,7 @@ mod tests {
         let a = drawn(&mut g);
         let back = g
             .move_object(MoveRequest::new(a, ZoneId::Library(P1)).place(Place::Bottom))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert_eq!(g.state().zone(ZoneId::Library(P1))[0], back);
         let only_p1 = PlayerSet::empty().with(P1);
@@ -499,7 +532,7 @@ mod tests {
         let logged = g.events().len();
         let to_library = MoveRequest::new(bottom, ZoneId::Library(P1));
         // The same object, on top, with no zone change logged.
-        assert_eq!(g.move_object(to_library), Some(bottom));
+        assert_eq!(g.move_object(to_library), MoveOutcome::Moved(bottom));
         let after = library(&g);
         assert_eq!(
             (after.len(), after[after.len() - 1]),
@@ -508,7 +541,7 @@ mod tests {
         assert_eq!(&after[..after.len() - 1], &before[1..]);
         assert_eq!(
             g.move_object(MoveRequest::new(top, ZoneId::Library(P1)).place(Place::Bottom)),
-            Some(top)
+            MoveOutcome::Moved(top)
         );
         assert_eq!(library(&g)[0], top);
         assert_eq!(g.events().len(), logged);
@@ -516,6 +549,7 @@ mod tests {
         let a = drawn(&mut g);
         let back = g
             .move_object(MoveRequest::new(a, ZoneId::Library(P1)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert_ne!(back, a);
         assert_eq!(library(&g).last(), Some(&back));
@@ -557,6 +591,7 @@ mod tests {
                     face: 0,
                 },
             ))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         let item = &g.state().stack()[0];
         assert_eq!(
@@ -582,7 +617,7 @@ mod tests {
             MoveRequest::new(bolt, ZoneId::Graveyard(P1)).cause(cast_by(P1)),
         ];
         for req in refused {
-            assert_eq!(g.move_object(req), None, "{req:?}");
+            assert_eq!(g.move_object(req), MoveOutcome::Refused, "{req:?}");
         }
         assert_eq!(g.state().zone_of(bolt), Some(ZoneId::Hand(P1)));
         assert!(g.state().stack().is_empty());
@@ -600,6 +635,7 @@ mod tests {
         g.state_mut().add_damage(w, 1);
         let moved = g
             .move_object(MoveRequest::new(w, ZoneId::Hand(P2)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert_eq!(g.state().object(moved).map(GameObject::damage), Some(0));
     }
@@ -611,10 +647,12 @@ mod tests {
         let t1 = g.state().object(a).map(GameObject::timestamp).unwrap_or(0);
         let b = g
             .move_object(MoveRequest::new(a, ZoneId::Battlefield))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         let t2 = g.state().object(b).map(GameObject::timestamp).unwrap_or(0);
         let c = g
             .move_object(MoveRequest::new(b, ZoneId::Graveyard(P1)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         let t3 = g.state().object(c).map(GameObject::timestamp).unwrap_or(0);
         assert!(t1 < t2 && t2 < t3);
@@ -639,6 +677,36 @@ mod tests {
         assert_eq!((on_field(&g, P2), on_field(&g, P1)), (0, 1));
         // Nothing is created for a player who left (CR 800.4d).
         assert!(g.create_tokens(treasure, P2, 1).is_empty());
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 400.7, CR 601.2a (ledger R4)
+    fn move_outcomes_tell_gone_from_refused() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        // A move the rules don't make leaves the object where it is.
+        assert_eq!(
+            g.move_object(MoveRequest::new(bolt, ZoneId::Stack).controller(P1)),
+            MoveOutcome::Refused
+        );
+        assert_eq!(g.state().zone_of(bolt), Some(ZoneId::Hand(P1)));
+        // An ordinary move gives the new object (CR 400.7).
+        let MoveOutcome::Moved(new) = g.move_object(MoveRequest::new(bolt, ZoneId::Graveyard(P1)))
+        else {
+            panic!("the move was not made");
+        };
+        assert_ne!(new, bolt);
+        assert_eq!(g.state().zone_of(new), Some(ZoneId::Graveyard(P1)));
+        assert_eq!(
+            g.move_object(MoveRequest::new(new, ZoneId::Hand(P1)))
+                .moved(),
+            g.state().zone(ZoneId::Hand(P1)).last().copied()
+        );
+        // The old object is gone: asking to move it again moves nothing.
+        assert_eq!(
+            g.move_object(MoveRequest::new(bolt, ZoneId::Hand(P1))),
+            MoveOutcome::Gone
+        );
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

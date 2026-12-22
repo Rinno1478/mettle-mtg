@@ -244,6 +244,7 @@ impl Game {
             self.record_known(ctx, id);
         }
         self.move_object(MoveRequest::new(id, zone).place(place).controller(who))
+            .moved()
     }
 }
 

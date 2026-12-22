@@ -38,6 +38,10 @@ impl Caches {
     }
 }
 
+/// What a game needs to run that is not its value. The caches and work
+/// areas here are only what can be derived from the state, or what is empty
+/// whenever a decision waits (invariant (15) for the look-back group). So a
+/// fork may start from cold caches.
 #[derive(Debug, Clone)]
 pub(crate) struct Runtime {
     pool: Arc<CardPool>,

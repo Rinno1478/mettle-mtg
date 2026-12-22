@@ -67,7 +67,10 @@ impl Game {
         let mut n = 0u32;
         for &id in ids {
             self.record_known(ctx, id);
-            if let Some(new) = self.move_object(MoveRequest::new(id, ZoneId::Graveyard(p))) {
+            if let Some(new) = self
+                .move_object(MoveRequest::new(id, ZoneId::Graveyard(p)))
+                .moved()
+            {
                 n += 1;
                 self.log(Event::Discarded {
                     player: p,

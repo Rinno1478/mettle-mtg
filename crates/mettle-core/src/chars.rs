@@ -271,6 +271,7 @@ mod tests {
         assert!(c.mana_ability(other).is_none());
         let moved = g
             .move_object(MoveRequest::new(forest, ZoneId::Graveyard(P1)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert!(g.chars(forest).is_none() && g.chars(moved).is_some());
     }

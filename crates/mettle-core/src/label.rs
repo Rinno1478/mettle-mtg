@@ -253,6 +253,7 @@ mod tests {
     fn on_battlefield(g: &mut Game, p: PlayerId) -> ObjectId {
         let id = drawn(g, p);
         g.move_object(MoveRequest::new(id, ZoneId::Battlefield))
+            .moved()
             .unwrap_or_else(|| panic!("no move"))
     }
 
