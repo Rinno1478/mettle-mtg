@@ -3,7 +3,8 @@
 //! the synthetic YAML, built by each engine from the same YAML. E4a: the old
 //! test set's creatures join the cards taken from the old definitions, and
 //! each pool adds the tokens its cards create. E4b: more made-up cards with
-//! triggered abilities, and Parity Bloom (`cards/bloom.yaml`).
+//! triggered abilities, and Parity Bloom (`cards/bloom.yaml`). E4c: made-up
+//! cards with replacement effects and rule-modifying static abilities.
 
 use std::sync::Arc;
 
@@ -275,6 +276,44 @@ pub const E4B_CARDS: [&str; 107] = {
     cards
 };
 
+/// The E4c cards after the E4b ones (plan E4c, decided 2): 12 cards of
+/// `tests/fixtures/synthetic-ir-cards.yaml` in the file's order (107 to 118),
+/// with replacement effects and rule-modifying static abilities. None of
+/// them creates a token.
+const E4C_ADDED: [&str; 12] = [
+    "Test Decay",
+    "Test Tapland",
+    "Test Frost Orb",
+    "Test Thief",
+    "Test Maniac",
+    "Test Abstainer",
+    "Test Vault",
+    "Test Diamond",
+    "Test Hoard Seer",
+    "Test Orb",
+    "Test Abolisher",
+    "Test Ballista",
+];
+
+/// Decided 2: new DefId i is E4C_CARDS[i] (E4B_CARDS, then 12 synthetic cards).
+/// The token definitions follow them in each pool, as in [`E4B_CARDS`]: the
+/// old pool's are where E4b's are, so the old DefId of each of the 12 E4c
+/// cards is four past its index.
+pub const E4C_CARDS: [&str; 119] = {
+    let mut cards = [""; 119];
+    let mut i = 0;
+    while i < E4B_CARDS.len() {
+        cards[i] = E4B_CARDS[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < E4C_ADDED.len() {
+        cards[E4B_CARDS.len() + j] = E4C_ADDED[j];
+        j += 1;
+    }
+    cards
+};
+
 /// [`E3B_CARDS`] and Test Rod (DefId 59), the one card only a parity test
 /// uses ([`card_sets_e3b_with_rod`]).
 const E3B_CARDS_WITH_ROD: [&str; 60] = {
@@ -328,6 +367,14 @@ pub fn card_sets_e4a() -> Result<CardSets, String> {
 /// creates it (K8).
 pub fn card_sets_e4b() -> Result<CardSets, String> {
     sets_of(&E4B_CARDS)
+}
+
+/// Decided 2: the E4b sets, then 12 synthetic cards, built as
+/// [`card_sets_e4b`] is. Each pool then has the same four tokens (the E4c
+/// cards create none): mettle-core's after the 119 cards, the old engine's
+/// each right after the first card that creates it (K8).
+pub fn card_sets_e4c() -> Result<CardSets, String> {
+    sets_of(&E4C_CARDS)
 }
 
 /// Both pools of `names`; new DefId i is `names[i]`, and its old DefId is
@@ -917,6 +964,148 @@ mod tests {
                 def.name
             );
         }
+    }
+
+    #[test] // plan E4c, decided 2
+    fn e4c_cards_extend_e4b() {
+        assert_eq!(&E4C_CARDS[..107], &E4B_CARDS[..]);
+        assert_eq!(
+            &E4C_CARDS[107..],
+            &[
+                "Test Decay",
+                "Test Tapland",
+                "Test Frost Orb",
+                "Test Thief",
+                "Test Maniac",
+                "Test Abstainer",
+                "Test Vault",
+                "Test Diamond",
+                "Test Hoard Seer",
+                "Test Orb",
+                "Test Abolisher",
+                "Test Ballista",
+            ]
+        );
+        // The 12 are in the synthetic YAML's order.
+        let yaml = parse_synthetic(
+            include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
+            "synthetic-ir-cards.yaml",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let at = |name: &str| {
+            yaml.iter()
+                .position(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no {name:?} in the YAML"))
+        };
+        let places: Vec<usize> = E4C_CARDS[107..].iter().map(|n| at(n)).collect();
+        assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
+    }
+
+    /// The E4c pools line up as [`e4b_sets_line_up_107_cards`]'s do: the 12
+    /// E4c cards create no token, so each old DefId is [`e4b_old_id`]'s,
+    /// four past its index, and mettle-core's tokens follow the 119 cards
+    /// in E4b's order (decided 2).
+    #[test] // plan E4c, decided 2, plan E4b decided 3
+    fn e4c_pools_line_up() {
+        let c = card_sets_e4c().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((c.new.len(), c.old.len(), c.old_ids.len()), (123, 123, 119));
+        let new_cards = (0..123)
+            .filter(|i| !c.new.get(mettle_core::DefId(*i)).is_token())
+            .count();
+        let old_cards = (0..123)
+            .filter(|i| !c.old.get(kiln_engine::DefId(*i)).token)
+            .count();
+        assert_eq!((new_cards, old_cards), (119, 119));
+        for (i, name) in E4C_CARDS.iter().enumerate() {
+            let new = c.new.get(mettle_core::DefId(def_id(i)));
+            assert!(!new.is_token(), "{name}");
+            assert_eq!(c.new.card_name(mettle_core::DefId(def_id(i))), *name);
+            assert_eq!(c.old_ids[i], kiln_engine::DefId(e4b_old_id(i)), "{name}");
+            let old = c.old.get(c.old_ids[i]);
+            assert_eq!(&old.name, name);
+            assert!(!old.token, "{name}");
+            let old_mana: Vec<(Vec<[u8; 6]>, bool)> = old
+                .mana_abilities
+                .iter()
+                .map(|m| (m.bags.to_vec(), m.tap_only))
+                .collect();
+            let new_mana: Vec<(Vec<[u8; 6]>, bool)> = new
+                .front()
+                .mana_abilities()
+                .iter()
+                .map(|m| (m.bags.to_vec(), m.tap_only))
+                .collect();
+            assert_eq!(old_mana, new_mana, "{name}");
+            assert_eq!(
+                old.type_line.has_type(CardType::Land),
+                new.front().is_land(),
+                "{name}"
+            );
+        }
+        let new_tokens: Vec<&str> = (119..123)
+            .map(|i| c.new.card_name(mettle_core::DefId(i)))
+            .collect();
+        assert_eq!(
+            new_tokens,
+            ["Treasure", "Clue", "Beast Token", "Zombie Army Token"]
+        );
+        for (old, token) in [
+            (83, "Treasure"),
+            (85, "Clue"),
+            (87, "Beast Token"),
+            (105, "Zombie Army Token"),
+        ] {
+            let def = c.old.get(kiln_engine::DefId(old));
+            assert_eq!((def.name.as_str(), def.token), (token, true));
+        }
+        // mettle-core is given each old definition's characteristics and
+        // printed abilities, the 12 E4c cards' replacement effects and
+        // static abilities included; the old engine appends abilities only
+        // to E4b's Test Hoarder and Test Warden.
+        let (old, old_ids, inputs) = inputs_of(&E4C_CARDS).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((old_ids.len(), inputs.len()), (119, 119));
+        let mut appended = Vec::new();
+        for (i, input) in inputs.iter().enumerate() {
+            let def = old.get(old_ids[i]);
+            let [face] = input.faces.as_slice() else {
+                panic!("{}: one face", def.name)
+            };
+            assert_eq!(
+                (
+                    &face.name,
+                    &face.mana_cost,
+                    &face.type_line,
+                    face.colors,
+                    face.power,
+                    face.toughness,
+                    face.loyalty
+                ),
+                (
+                    &def.name,
+                    &def.mana_cost,
+                    &def.type_line,
+                    def.colors,
+                    def.power,
+                    def.toughness,
+                    def.loyalty
+                ),
+                "{}",
+                def.name
+            );
+            let printed = printed_abilities(def).unwrap_or_else(|e| panic!("{e}"));
+            assert!(printed.len() >= face.abilities.len(), "{}", def.name);
+            assert_eq!(
+                printed[..face.abilities.len()],
+                face.abilities,
+                "{}",
+                def.name
+            );
+            if printed.len() > face.abilities.len() {
+                appended.push((def.name.as_str(), printed.len() - face.abilities.len()));
+            }
+            assert_eq!(def.hidden_from, None, "{}", def.name);
+        }
+        assert_eq!(appended, [("Test Hoarder", 1), ("Test Warden", 1)]);
     }
 
     #[test] // task 9: the one parity-only card after the 59

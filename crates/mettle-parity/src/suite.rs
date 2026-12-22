@@ -279,9 +279,15 @@ struct E2Row {
 }
 
 /// Configurations from rows: configuration `i` gets the seed
-/// `splitmix64(seed ^ i)`, `checks` on, and the decks `deck` makes from the
-/// row's share of lands.
-fn spell_configs(rows: Vec<E2Row>, seed: u64, deck: fn(u64) -> DeckKind) -> Vec<Config> {
+/// `splitmix64(seed ^ i)`, `checks` on, the decision cap `max_decisions`
+/// ([`GameSpec::max_decisions`]), and the decks `deck` makes from the row's
+/// share of lands.
+fn spell_configs(
+    rows: Vec<E2Row>,
+    seed: u64,
+    max_decisions: u64,
+    deck: fn(u64) -> DeckKind,
+) -> Vec<Config> {
     rows.into_iter()
         .enumerate()
         .map(|(i, r)| Config {
@@ -290,7 +296,7 @@ fn spell_configs(rows: Vec<E2Row>, seed: u64, deck: fn(u64) -> DeckKind) -> Vec<
             deck_size: r.deck_size,
             starting_life: r.life,
             max_turns: r.turns,
-            max_decisions: DEFAULT_MAX_DECISIONS,
+            max_decisions,
             pass_permille: r.pass,
             keep_permille: r.keep,
             concede_permille: r.concede,
@@ -313,36 +319,48 @@ fn spell_configs(rows: Vec<E2Row>, seed: u64, deck: fn(u64) -> DeckKind) -> Vec<
 /// applies to the deciding player and to the other players alike.
 /// Configuration `i` gets the seed `splitmix64(0x2026_1210 ^ i)`.
 pub fn e2() -> Vec<Config> {
-    spell_configs(e2_rows(), 0x2026_1210, |land_permille| DeckKind::Spells {
-        land_permille,
-    })
+    spell_configs(
+        e2_rows(),
+        0x2026_1210,
+        DEFAULT_MAX_DECISIONS,
+        |land_permille| DeckKind::Spells { land_permille },
+    )
 }
 
 /// The E3a gate: E2's 84 rows with E3 decks; seeds splitmix64(0x2026_E3A0 ^ i).
 /// The decks hold lands and the 38 other E3a cards ([`DeckKind::E3`]), so
 /// the suite needs [`crate::cards::card_sets_e3`]: 3,460 games.
 pub fn e3() -> Vec<Config> {
-    spell_configs(e2_rows(), 0x2026_E3A0, |land_permille| DeckKind::E3 {
-        land_permille,
-    })
+    spell_configs(
+        e2_rows(),
+        0x2026_E3A0,
+        DEFAULT_MAX_DECISIONS,
+        |land_permille| DeckKind::E3 { land_permille },
+    )
 }
 
 /// The E3b gate: E2's 84 rows with E3b decks; seeds splitmix64(0x2026_E3B0 ^ i).
 /// The decks hold lands and the 50 other E3b cards ([`DeckKind::E3b`]), so
 /// the suite needs [`crate::cards::card_sets_e3b`]: 3,460 games.
 pub fn e3b() -> Vec<Config> {
-    spell_configs(e2_rows(), 0x2026_E3B0, |land_permille| DeckKind::E3b {
-        land_permille,
-    })
+    spell_configs(
+        e2_rows(),
+        0x2026_E3B0,
+        DEFAULT_MAX_DECISIONS,
+        |land_permille| DeckKind::E3b { land_permille },
+    )
 }
 
 /// The E4a gate: E2's 84 rows with E4a decks; seeds splitmix64(0x2026_E4A0 ^ i).
 /// The decks hold lands and the 80 other E4a cards ([`DeckKind::E4a`]), so
 /// the suite needs [`crate::cards::card_sets_e4a`]: 3,460 games.
 pub fn e4a() -> Vec<Config> {
-    spell_configs(e2_rows(), 0x2026_E4A0, |land_permille| DeckKind::E4a {
-        land_permille,
-    })
+    spell_configs(
+        e2_rows(),
+        0x2026_E4A0,
+        DEFAULT_MAX_DECISIONS,
+        |land_permille| DeckKind::E4a { land_permille },
+    )
 }
 
 /// The decision cap of [`e4b`]'s rows. One of its games is Test Mirror's
@@ -357,16 +375,9 @@ pub const E4B_MAX_DECISIONS: u64 = 30_000;
 /// 98 other E4b cards ([`DeckKind::E4b`]), so the suite needs
 /// [`crate::cards::card_sets_e4b`]: 3,460 games.
 pub fn e4b() -> Vec<Config> {
-    let configs = spell_configs(e2_rows(), 0x2026_E4B0, |land_permille| DeckKind::E4b {
-        land_permille,
-    });
-    configs
-        .into_iter()
-        .map(|c| Config {
-            max_decisions: E4B_MAX_DECISIONS,
-            ..c
-        })
-        .collect()
+    spell_configs(e2_rows(), 0x2026_E4B0, E4B_MAX_DECISIONS, |land_permille| {
+        DeckKind::E4b { land_permille }
+    })
 }
 
 /// The rows of [`e2`], [`e3`], [`e3b`], [`e4a`] and [`e4b`].
@@ -441,17 +452,23 @@ fn e2_rows() -> Vec<E2Row> {
 /// decks that end by decking). Configuration `i` gets the seed
 /// `splitmix64(0x2026_1210 ^ i)`.
 pub fn e2_smoke() -> Vec<Config> {
-    spell_configs(e2_smoke_rows(), 0x2026_1210, |land_permille| {
-        DeckKind::Spells { land_permille }
-    })
+    spell_configs(
+        e2_smoke_rows(),
+        0x2026_1210,
+        DEFAULT_MAX_DECISIONS,
+        |land_permille| DeckKind::Spells { land_permille },
+    )
 }
 
 /// 3 games in each of E2-smoke's four rows, with E3 decks and seeds as [`e3`]: `splitmix64(0x2026_E3A0 ^ i)`.
 /// Like [`e3`], it needs [`crate::cards::card_sets_e3`].
 pub fn e3_smoke() -> Vec<Config> {
-    spell_configs(e2_smoke_rows(), 0x2026_E3A0, |land_permille| DeckKind::E3 {
-        land_permille,
-    })
+    spell_configs(
+        e2_smoke_rows(),
+        0x2026_E3A0,
+        DEFAULT_MAX_DECISIONS,
+        |land_permille| DeckKind::E3 { land_permille },
+    )
 }
 
 /// 30 games in each of E2-smoke's four rows, with E3b decks and seeds as
@@ -462,8 +479,8 @@ pub fn e3b_smoke() -> Vec<Config> {
         .into_iter()
         .map(|r| E2Row { games: GAMES, ..r })
         .collect();
-    spell_configs(rows, 0x2026_E3B0, |land_permille| DeckKind::E3b {
-        land_permille,
+    spell_configs(rows, 0x2026_E3B0, DEFAULT_MAX_DECISIONS, |land_permille| {
+        DeckKind::E3b { land_permille }
     })
 }
 
@@ -475,8 +492,8 @@ pub fn e4a_smoke() -> Vec<Config> {
         .into_iter()
         .map(|r| E2Row { games: GAMES, ..r })
         .collect();
-    spell_configs(rows, 0x2026_E4A0, |land_permille| DeckKind::E4a {
-        land_permille,
+    spell_configs(rows, 0x2026_E4A0, DEFAULT_MAX_DECISIONS, |land_permille| {
+        DeckKind::E4a { land_permille }
     })
 }
 
@@ -496,16 +513,12 @@ pub fn e4b_smoke() -> Vec<Config> {
         .into_iter()
         .map(|r| E2Row { games: GAMES, ..r })
         .collect();
-    let configs = spell_configs(rows, 0x2026_E4B0, |land_permille| DeckKind::E4b {
-        land_permille,
-    });
-    configs
-        .into_iter()
-        .map(|c| Config {
-            max_decisions: E4B_SMOKE_MAX_DECISIONS,
-            ..c
-        })
-        .collect()
+    spell_configs(
+        rows,
+        0x2026_E4B0,
+        E4B_SMOKE_MAX_DECISIONS,
+        |land_permille| DeckKind::E4b { land_permille },
+    )
 }
 
 /// The rows of [`e2_smoke`], [`e3_smoke`], [`e3b_smoke`], [`e4a_smoke`] and

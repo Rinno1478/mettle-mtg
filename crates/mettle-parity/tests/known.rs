@@ -5,8 +5,9 @@
 //! ([`conceding_at`]), found by the `#[ignore]`d search [`find_kd_scripts`].
 //! So are KD-2 for an activation and KD-3 for a mana ability's cost, in E3b
 //! games, found by [`find_e3b_kd_scripts`]. KD-5 to KD-7 are in
-//! `known_combat.rs`, KD-9 and KD-10 in `known_triggers.rs`; the helpers they
-//! share are in `common/mod.rs` (plan E4b, decided 20).
+//! `known_combat.rs`, KD-9 and KD-10 in `known_triggers.rs`, KD-11 in
+//! `known_replacement.rs`; the helpers they share are in `common/mod.rs`
+//! (plan E4b, decided 20).
 
 mod common;
 

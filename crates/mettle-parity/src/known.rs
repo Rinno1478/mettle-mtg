@@ -20,7 +20,8 @@ pub struct KnownDifference {
 }
 
 /// Every explained difference.
-pub const KNOWN: &[KnownDifference] = &[KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10];
+pub const KNOWN: &[KnownDifference] =
+    &[KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10, KD_11];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
 /// conceded before it, so nobody really takes that turn and every later turn
@@ -832,6 +833,94 @@ fn removed_after_leaving(events: &[String]) -> bool {
             .iter()
             .any(|e| event_kind(e) == "TriggerRemoved")
     })
+}
+
+/// KD-11. A token is created on the battlefield (CR 111.2), so it enters it,
+/// and a replacement effect that modifies how a permanent enters applies to
+/// it (CR 614.1d). Test Frost Orb makes the creatures of its controller's
+/// opponents enter tapped, tokens included (plan E4c, decided 16). The old
+/// engine creates every token untapped and applies no replacement effect to
+/// it (kiln `create_tokens`, M6), so a creature token of an opponent of a
+/// Frost Orb's controller enters untapped there and tapped in mettle-core.
+/// Test Beast Gift (its target's controller creates a Beast) and Test
+/// Muster's amass (a Zombie Army, CR 701.47a) make such tokens.
+///
+/// Recognised only as that: a state divergence where the states differ only
+/// in the tapped state of permanents, and each permanent that differs is a
+/// creature token (it has power and toughness), tapped in mettle-core and
+/// untapped in the old engine, that entered after the state at the last
+/// input ([`first_entered_since`]), and whose controller is an opponent of
+/// the controller of a Test Frost Orb on the battlefield: any other player
+/// (CR 102.2 with two players; CR 806.1, players compete as individuals,
+/// with more).
+pub const KD_11: KnownDifference = KnownDifference {
+    id: "KD-11",
+    cr: "111.2, 614.1d",
+    summary: "old engine creates a creature token untapped under an opponent's enters-tapped effect",
+    matches: kd_11,
+};
+
+fn kd_11(d: &Divergence) -> bool {
+    let (Some(before), Some(old), Some(new)) =
+        (&d.previous_summary, &d.old_summary, &d.new_summary)
+    else {
+        return false;
+    };
+    if d.kind != DivergenceKind::Summary || old.battlefield.len() != new.battlefield.len() {
+        return false;
+    }
+    // Only the tapped states differ.
+    let mut untapped = new.clone();
+    for (n, o) in untapped.battlefield.iter_mut().zip(&old.battlefield) {
+        n.tapped = o.tapped;
+    }
+    if untapped != *old {
+        return false;
+    }
+    let orbs: Vec<u8> = new
+        .battlefield
+        .iter()
+        .filter(|p| p.name == "Test Frost Orb")
+        .map(|p| p.controller)
+        .collect();
+    let entered = first_entered_since(before, old);
+    let mut differing = new
+        .battlefield
+        .iter()
+        .zip(&old.battlefield)
+        .enumerate()
+        .filter(|(_, (n, o))| n.tapped != o.tapped)
+        .peekable();
+    differing.peek().is_some()
+        && differing.all(|(i, (n, _))| {
+            n.tapped
+                && n.token
+                && n.power.is_some()
+                && i >= entered
+                && orbs.iter().any(|c| *c != n.controller)
+        })
+}
+
+/// The index in `now`'s battlefield from which every permanent surely
+/// entered after the state `before`. Both engines put a permanent that
+/// enters at the end of the battlefield's order and keep the others' order
+/// (the old engine also puts a permanent that phases in at the end, but no
+/// card of the suites phases), so the permanents of `now` that were there
+/// before are a subsequence of `before`'s battlefield, and every one that
+/// entered comes after them. The longest prefix of `now` that is such a
+/// subsequence, matched by name, owner and token-ness (which do not change
+/// on the battlefield), is taken as theirs: a permanent at or after the
+/// index this returns cannot be one of them.
+fn first_entered_since(before: &PublicSummary, now: &PublicSummary) -> usize {
+    let mut earlier = before.battlefield.iter();
+    now.battlefield
+        .iter()
+        .position(|p| {
+            !earlier
+                .by_ref()
+                .any(|q| q.name == p.name && q.owner == p.owner && q.token == p.token)
+        })
+        .unwrap_or(now.battlefield.len())
 }
 
 /// The id of the first known difference that explains `d`.

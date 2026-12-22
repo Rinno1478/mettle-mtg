@@ -154,9 +154,21 @@ pub enum DecisionDetail {
         proposed: Option<u64>,
         stops: Vec<u64>,
     },
+    /// Which of the replacement effects that would apply to a draw applies
+    /// (CR 616.1, 614.11), in the old engine's order: each by its source,
+    /// by name and place, and the number of its replacement ability, 1-based
+    /// as in `OrderTriggers` (the old engine's index plus one, mettle-core's
+    /// `AbilitySlot::number`; plan E4c, decided 19).
+    ChooseReplacement {
+        options: Vec<(ObjRef, u8)>,
+    },
     /// An old-engine kind mettle-core does not have (the tag says which).
     Other,
 }
+
+/// What both summaries show in place of the name of a card exiled face down
+/// (CR 406.3), which nobody may look at (plan E4c, decided 14).
+pub const FACE_DOWN: &str = "(face down)";
 
 /// An object by name and place: its zone and its index in that zone's order,
 /// a library counted from the top (0 is the top card); `gone` and 0 when it
@@ -385,6 +397,14 @@ impl DecisionSnapshot {
                 proposed: *proposed,
                 stops: stops.clone(),
             },
+            // The definition each option carries is its source's, which the
+            // source's name stands for.
+            K::ChooseReplacement { options } => DecisionDetail::ChooseReplacement {
+                options: options
+                    .iter()
+                    .map(|&(source, _, ability)| (old_ref(g, source), ability.saturating_add(1)))
+                    .collect(),
+            },
             _ => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
@@ -574,9 +594,15 @@ impl DecisionSnapshot {
                 proposed: *proposed,
                 stops: stops.clone(),
             },
-            // As the old engine's side does until its snapshot is added
-            // (plan E4c task 8).
-            K::ChooseReplacement { .. } => DecisionDetail::Other,
+            K::ChooseReplacement { options } => DecisionDetail::ChooseReplacement {
+                options: options
+                    .iter()
+                    .map(|o| {
+                        let number = u8::try_from(o.ability.slot.number()).unwrap_or(u8::MAX);
+                        (new_ref(g, o.source), number)
+                    })
+                    .collect(),
+            },
         };
         Some(DecisionSnapshot {
             id: d.id.0,
@@ -864,6 +890,8 @@ pub struct PublicSummary {
     pub step: String,
     pub players: Vec<PlayerSummary>,
     pub battlefield: Vec<PermanentSummary>,
+    /// Exile by card names in zone order; a card exiled face down, which
+    /// nobody may look at (CR 406.3), as [`FACE_DOWN`].
     pub exile: Vec<String>,
     pub stack: Vec<StackSummary>,
 }
@@ -940,6 +968,20 @@ impl PublicSummary {
                 modes: item.modes.to_vec(),
             })
             .collect();
+        // A card exiled face down shows no name (decided 14): the old
+        // engine's view hides exactly those in exile, from every seat
+        // (CR 406.3; its `face_down` list is not public).
+        let exile = g
+            .objects_in(ZoneId::Exile)
+            .into_iter()
+            .map(|id| {
+                if view.can_see(id) {
+                    name(id)
+                } else {
+                    FACE_DOWN.to_owned()
+                }
+            })
+            .collect();
         let turn = g.turn();
         PublicSummary {
             turn: turn.number,
@@ -947,7 +989,7 @@ impl PublicSummary {
             step: format!("{:?}", turn.step),
             players,
             battlefield,
-            exile: names(ZoneId::Exile),
+            exile,
             stack,
         }
     }
@@ -1030,6 +1072,18 @@ impl PublicSummary {
                 modes: item.cast().modes().to_vec(),
             })
             .collect();
+        // A card exiled face down shows no name (decided 14, CR 406.3).
+        let exile = s
+            .zone(ZoneId::Exile)
+            .iter()
+            .map(|&id| {
+                if s.object(id).is_some_and(|o| o.face().face_down) {
+                    FACE_DOWN.to_owned()
+                } else {
+                    name(id)
+                }
+            })
+            .collect();
         let turn = s.turn();
         PublicSummary {
             turn: turn.number(),
@@ -1037,7 +1091,7 @@ impl PublicSummary {
             step: format!("{:?}", turn.step()),
             players,
             battlefield,
-            exile: names(ZoneId::Exile),
+            exile,
             stack,
         }
     }

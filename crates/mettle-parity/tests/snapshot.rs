@@ -4,11 +4,12 @@
 
 use std::sync::Arc;
 
-use mettle_parity::cards::{CardSets, card_sets, card_sets_e4a};
+use mettle_parity::cards::{CardSets, card_sets, card_sets_e4a, card_sets_e4c};
 use mettle_parity::decks::{e4a_deck, land_deck};
 use mettle_parity::run::{DeckKind, GameSpec, Input, Owner, panic_texts, run_game};
 use mettle_parity::snapshot::{
-    ActionSnapshot, DecisionDetail, DecisionSnapshot, EndSnapshot, ObjRef, PublicSummary, TargetRef,
+    ActionSnapshot, DecisionDetail, DecisionSnapshot, EndSnapshot, FACE_DOWN, ObjRef,
+    PublicSummary, TargetRef,
 };
 
 /// A two-player game in both engines with these decks (new DefIds), seed `seed`.
@@ -452,4 +453,124 @@ fn shortcut_decisions_snapshot_alike() {
         EndSnapshot::of_new(&new),
         "the same ending"
     );
+}
+
+/// A 40-card deck cycling through `cycle`, names of `cards`' new pool.
+fn cycle_deck(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
+    let ids: Vec<u32> = cycle
+        .iter()
+        .map(|n| {
+            cards
+                .new
+                .by_name(n)
+                .map_or_else(|| panic!("no {n:?} in the pool"), |d| d.0)
+        })
+        .collect();
+    (0..40).map(|i| ids[i % ids.len()]).collect()
+}
+
+/// Whether `d` is a priority in its player's own main phase with an empty
+/// stack, the state being `s`.
+fn own_main(d: &DecisionSnapshot, s: &PublicSummary) -> bool {
+    d.tag == "Priority" && s.active == d.player && s.step.ends_with("Main") && s.stack.is_empty()
+}
+
+/// P1 (seat 0) casts Test Thieves over Islands and Swamps; once two are on
+/// the battlefield, P2 (seat 1) casts Test Insight. Each of its draws is
+/// one both Thieves would replace (CR 614.11), so P2 chooses which applies
+/// (CR 616.1): both engines ask the same decision, each option the Thief by
+/// place and its replacement ability's number, 1 (plan E4c, decided 19).
+#[test] // CR 616.1, CR 614.11
+fn choose_replacement_snapshots_match() {
+    let cards = card_sets_e4c().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [
+        cycle_deck(&cards, &["Test Island", "Test Swamp", "Test Thief"]),
+        cycle_deck(&cards, &["Test Island", "Test Insight"]),
+    ];
+    let (mut old, mut new) = games_with(&cards, &decks, 7);
+    let thieves = |s: &PublicSummary| -> Vec<ObjRef> {
+        s.battlefield
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.name == "Test Thief" && p.controller == 0)
+            .map(|(index, p)| ObjRef {
+                name: p.name.clone(),
+                zone: "Battlefield".to_owned(),
+                index,
+            })
+            .collect()
+    };
+    let choice = loop {
+        let d = snapshot(&old, &new);
+        let s = PublicSummary::of_new(&new);
+        assert_eq!(PublicSummary::of_old(&old), s);
+        if d.tag == "ChooseReplacement" {
+            break d;
+        }
+        let pick = own_main(&d, &s)
+            .then(|| {
+                option(&d, "Play ").or_else(|| match d.player {
+                    0 => option(&d, "Cast Test Thief"),
+                    _ if thieves(&s).len() >= 2 => option(&d, "Cast Test Insight"),
+                    _ => None,
+                })
+            })
+            .flatten();
+        apply(&mut old, &mut new, pick.unwrap_or(0));
+    };
+    let s = PublicSummary::of_new(&new);
+    let both = thieves(&s);
+    assert_eq!(both.len(), 2, "{s:?}");
+    assert_eq!((choice.player, choice.cr.as_str()), (1, "616.1"));
+    assert_eq!(
+        choice.detail,
+        DecisionDetail::ChooseReplacement {
+            options: both.into_iter().map(|t| (t, 1)).collect(),
+        }
+    );
+    assert_eq!(choice.labels, vec!["Apply Test Thief ability 1"; 2]);
+    // The second Thief's replacement applies: P1 draws instead (CR 614.6),
+    // and Insight's second draw asks again, alike in both engines.
+    let hand = s.players[0].hand.len();
+    apply(&mut old, &mut new, 1);
+    let again = snapshot(&old, &new);
+    let after = PublicSummary::of_new(&new);
+    assert_eq!(PublicSummary::of_old(&old), after);
+    assert_eq!(again.tag, "ChooseReplacement");
+    assert_eq!(again.detail, choice.detail);
+    assert_eq!(after.players[0].hand.len(), hand + 1);
+}
+
+/// P1 and P2 cast Test Hoard Seers over Swamps: the first exiles the top
+/// card of its caster's library face down (CR 406.3), a card nobody knows.
+/// Both summaries show it in exile as [`FACE_DOWN`], not by its name (plan
+/// E4c, decided 14).
+#[test] // CR 406.3, CR 400.7
+fn face_down_exile_is_masked_in_both_summaries() {
+    let cards = card_sets_e4c().unwrap_or_else(|e| panic!("{e}"));
+    let deck = cycle_deck(&cards, &["Test Swamp", "Test Hoard Seer"]);
+    let (mut old, mut new) = games_with(&cards, &[deck.clone(), deck], 7);
+    let summary = loop {
+        let d = snapshot(&old, &new);
+        let s = PublicSummary::of_new(&new);
+        assert_eq!(PublicSummary::of_old(&old), s);
+        if !s.exile.is_empty() {
+            break s;
+        }
+        let pick = own_main(&d, &s)
+            .then(|| option(&d, "Play ").or_else(|| option(&d, "Cast Test Hoard Seer")))
+            .flatten();
+        apply(&mut old, &mut new, pick.unwrap_or(0));
+    };
+    assert_eq!(summary.exile, vec![FACE_DOWN.to_owned()]);
+    assert_eq!(
+        PublicSummary::of_old(&old).exile,
+        vec![FACE_DOWN.to_owned()]
+    );
+    // mettle-core's exiled card is face down, and its name is not shown.
+    let s = new.state();
+    let exiled = s.zone(mettle_core::ZoneId::Exile);
+    assert_eq!(exiled.len(), 1);
+    let face = s.object(exiled[0]).map(|o| o.face().face_down);
+    assert_eq!(face, Some(true));
 }
