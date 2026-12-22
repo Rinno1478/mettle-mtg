@@ -63,22 +63,23 @@ impl Game {
     /// CR 701.13a: chosen objects are picked and exiled once the pick is
     /// done (H5); any other set's objects that are not in exile yet go
     /// there in order. The top of a library is exiled top first (H11).
-    pub(super) fn exile(&mut self, t: &mut EffectTask, set: &ObjSet) {
-        if let Some(p) = self.chosen_pick(&t.ctx, set, Purpose::Exile, AfterPick::Exile) {
+    pub(super) fn exile(&mut self, t: &mut EffectTask, set: &ObjSet, face_down: bool) {
+        let after = AfterPick::Exile { face_down };
+        if let Some(p) = self.chosen_pick(&t.ctx, set, Purpose::Exile, after) {
             t.frames.push(Frame::Pick(p));
             return;
         }
         let ids = self.set_now(&t.ctx, set);
-        self.exile_all(&mut t.ctx, &ids);
+        self.exile_all(&mut t.ctx, &ids, face_down);
     }
 
     /// CR 701.13a: each object still somewhere but exile goes to exile, in
-    /// this order (H9).
-    pub(super) fn exile_all(&mut self, ctx: &mut EffectCtx, ids: &[ObjectId]) {
+    /// this order (H9), face down (CR 406.3a) if `face_down`.
+    pub(super) fn exile_all(&mut self, ctx: &mut EffectCtx, ids: &[ObjectId], face_down: bool) {
         let who = ctx.controller;
         for &id in ids {
             if self.state().zone_of(id).is_some_and(|z| z != ZoneId::Exile) {
-                self.place(ctx, id, Dest::Exile, who);
+                self.place_as(ctx, id, Dest::Exile, who, face_down);
             }
         }
     }

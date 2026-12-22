@@ -180,6 +180,12 @@ impl GameObject {
         self.tapped = tapped;
     }
 
+    /// CR 406.3a: turns it face down (a card put into exile); a zone change
+    /// makes a new object, face up (CR 400.7).
+    pub(crate) fn set_face_down(&mut self, face_down: bool) {
+        self.face.face_down = face_down;
+    }
+
     pub(crate) fn set_knowledge(&mut self, knowledge: Knowledge) {
         self.knowledge = knowledge;
     }

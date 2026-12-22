@@ -77,6 +77,8 @@ pub(crate) struct MoveRequest {
     /// The X of "enters with X counters" (CR 107.3m): the resolving
     /// spell's X; 0 for any other move.
     pub(crate) x: u32,
+    /// CR 406.3: exiled face down, so that nobody knows what it is.
+    pub(crate) face_down: bool,
 }
 
 impl MoveRequest {
@@ -89,6 +91,15 @@ impl MoveRequest {
             controller: None,
             cause: MoveCause::Rule,
             x: 0,
+            face_down: false,
+        }
+    }
+
+    /// CR 406.3a: the move to exile puts the card there face down.
+    pub(crate) fn face_down(self) -> MoveRequest {
+        MoveRequest {
+            face_down: true,
+            ..self
         }
     }
 
@@ -127,8 +138,23 @@ fn created_knowledge(zone: ZoneId, seats: usize) -> Knowledge {
     }
 }
 
-/// Who knows what a moved object is and where it is (CR 400.2, CR 401.2).
-fn moved_knowledge(old: Knowledge, from: ZoneId, to: ZoneId, seats: usize) -> Knowledge {
+/// Who knows what a moved object is and where it is (CR 400.2, CR 401.2);
+/// `face_down` if it goes to exile face down (CR 406.3).
+fn moved_knowledge(
+    old: Knowledge,
+    from: ZoneId,
+    to: ZoneId,
+    seats: usize,
+    face_down: bool,
+) -> Knowledge {
+    // CR 406.3: a card exiled face down is known to nobody; where it is, is
+    // public (CR 400.2).
+    if face_down {
+        return Knowledge {
+            identity: PlayerSet::empty(),
+            position: PlayerSet::empty(),
+        };
+    }
     // Public zones show their contents to everybody: playing a land
     // (CR 305.1), discarding (CR 701.9a), and so on.
     if from.is_public() || to.is_public() {
@@ -278,7 +304,10 @@ impl Game {
             controller,
             cause,
             x,
+            face_down,
         } = req;
+        // CR 406.3a: only a card put into exile can be face down.
+        let face_down = face_down && to == ZoneId::Exile;
         let seats = self.state().player_count();
         let Some(old) = self.state().object(id) else {
             return MoveOutcome::Gone;
@@ -325,7 +354,7 @@ impl Game {
         let Some((_, from)) = self.state_mut().detach(Pipeline(()), id) else {
             return MoveOutcome::Gone;
         };
-        let knowledge = moved_knowledge(old_knowledge, from, to, seats);
+        let knowledge = moved_knowledge(old_knowledge, from, to, seats, face_down);
         let new = self.state_mut().attach(
             Pipeline(()),
             card,
@@ -335,6 +364,9 @@ impl Game {
             to,
             place,
         );
+        if face_down {
+            self.state_mut().set_face_down(new, true);
+        }
         if let Some(face) = cast_face {
             // CR 601.2a: the spell's controller is its caster.
             let item = StackItem::new(new, new_controller, CastInfo::new(from, face));
@@ -491,6 +523,31 @@ mod tests {
 
     fn drawn(g: &mut Game) -> ObjectId {
         g.draw(P1).unwrap_or_else(|| panic!("no card"))
+    }
+
+    #[test] // CR 406.3, CR 400.7
+    fn a_face_down_exile_is_known_to_nobody() {
+        let mut g = two_player_game();
+        let top = *g
+            .state()
+            .zone(ZoneId::Library(P1))
+            .last()
+            .unwrap_or_else(|| panic!("empty"));
+        let exiled = g
+            .move_object(MoveRequest::new(top, ZoneId::Exile).face_down())
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        let face = g.state().object(exiled).map(GameObject::face);
+        assert_eq!(face.map(|f| f.face_down), Some(true));
+        assert_eq!(knowledge(&g, exiled).identity, PlayerSet::empty());
+        // CR 400.7: it leaves exile as a new object, face up, known to all.
+        let dead = g
+            .move_object(MoveRequest::new(exiled, ZoneId::Graveyard(P1)))
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        let face = g.state().object(dead).map(GameObject::face);
+        assert_eq!(face.map(|f| f.face_down), Some(false));
+        assert_eq!(knowledge(&g, dead).identity, PlayerSet::all(2));
     }
 
     #[test] // CR 121.1, CR 400.7

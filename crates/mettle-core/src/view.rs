@@ -12,7 +12,8 @@ use crate::decision::{Action, DecisionKind, ManaStep, PendingDecision};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::state::{
-    Attacker, GameObject, GameResult, StackItem, StackItemKind, Step, Target, TurnState, ZoneId,
+    Attacker, GameObject, GameResult, GameState, StackItem, StackItemKind, Step, Target, TurnState,
+    ZoneId,
 };
 
 /// What anyone may know of a player.
@@ -129,7 +130,7 @@ impl<'g> PlayerView<'g> {
     }
 
     /// Whether this player may know what the object is: it is in a public zone
-    /// (CR 400.2) or its identity mask names them.
+    /// (CR 400.2) and not face down (CR 406.3), or its identity mask names them.
     pub fn can_see(&self, id: ObjectId) -> bool {
         self.seen(id).is_some()
     }
@@ -145,7 +146,10 @@ impl<'g> PlayerView<'g> {
     /// `zone_of` names (invariant (1)), so it is not looked up again.
     fn seen_in(&self, id: ObjectId, zone: ZoneId) -> Option<&'g GameObject> {
         let o = self.game.state().object(id)?;
-        (zone.is_public() || o.knowledge().identity.contains(self.me)).then_some(o)
+        // CR 406.3: a face-down object is known only to those its mask names,
+        // even in the public exile zone.
+        let open = zone.is_public() && !o.face().face_down;
+        (open || o.knowledge().identity.contains(self.me)).then_some(o)
     }
 
     /// The object, if this player can see it.
@@ -365,13 +369,11 @@ impl Game {
         let v = self.view(me);
         let state = self.state();
         let shown = self.shown_to(me);
-        let allowed = |id: ObjectId| -> bool {
-            let public = state.zone_of(id).is_some_and(ZoneId::is_public);
-            public
-                || shown.contains(&id)
-                || state
-                    .object(id)
-                    .is_some_and(|o| o.knowledge().identity.contains(me))
+        // What the view shows of an object (its name and the rest) needs
+        // `may_know`; listing an id in a public zone needs only the zone
+        // (decided 14: a face-down card's id is public, what it is, is not).
+        let may_list = |id: ObjectId| -> bool {
+            state.zone_of(id).is_some_and(ZoneId::is_public) || may_know(state, &shown, me, id)
         };
         for z in self.all_zones() {
             let listed = v.zone(z);
@@ -379,23 +381,23 @@ impl Game {
                 return Err(format!("{me}'s view lists the closed zone {z:?}"));
             }
             for id in state.zone(z) {
-                let shown = v.object(*id).is_some();
-                if shown != v.can_see(*id) {
+                let visible = v.object(*id).is_some();
+                if visible != v.can_see(*id) {
                     return Err(format!("{me}: object() and can_see() disagree on {id}"));
                 }
-                if shown && !allowed(*id) {
+                if visible && !may_know(state, &shown, me, *id) {
                     return Err(format!(
                         "{me}'s view shows {id} in {z:?} without knowing it"
                     ));
                 }
-                if listed.is_some() && !allowed(*id) {
+                if listed.is_some() && !may_list(*id) {
                     return Err(format!(
                         "{me}'s view lists {id} in {z:?} without knowing it"
                     ));
                 }
             }
         }
-        if v.hand().iter().any(|id| !allowed(*id)) {
+        if v.hand().iter().any(|id| !may_know(state, &shown, me, *id)) {
             return Err(format!("{me}'s hand() holds an object they do not know"));
         }
         if v.pending().is_some() && self.decider() != Some(me) {
@@ -459,6 +461,19 @@ impl Game {
         }
         Ok(())
     }
+}
+
+/// The audit's own judge of whether `me` may know what `id` is (decided 14):
+/// it is in a public zone and not face down (CR 406.3), or the pending
+/// decision shows it to `me`, or its identity mask names them. Written apart
+/// from the view's `seen_in` so that the audit does not copy the view's
+/// judgement.
+fn may_know(state: &GameState, shown: &[ObjectId], me: PlayerId, id: ObjectId) -> bool {
+    let Some(o) = state.object(id) else {
+        return false;
+    };
+    let open = state.zone_of(id).is_some_and(ZoneId::is_public) && !o.face().face_down;
+    open || shown.contains(&id) || o.knowledge().identity.contains(me)
 }
 
 /// The objects the options of a decision show: the cards to choose among,
@@ -571,8 +586,9 @@ mod tests {
     use crate::ids::{ObjectId, PlayerId};
     use crate::state::{Target, ZoneId};
     use crate::testing::{
-        BOLT, MOUNTAIN, MURDER, SWAMP, WALL, cast, def, e3, lands, main_phase, main_phase_in,
-        mixed, pass_until_resolved, put, setup, stack_library, zone_names,
+        BOLT, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, def, def_e4c, e3, e4c, lands,
+        main_phase, main_phase_in, mixed, pass_until_resolved, put, setup, stack_library,
+        zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -598,6 +614,67 @@ mod tests {
         pass_until_resolved(&mut g);
         assert_eq!(g.view(P3).object(wall).map(|o| o.damage), Some(3));
         for p in [P1, P2, P3] {
+            g.audit_view(p).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+
+    /// P1 casts Test Hoard Seer over a library with a Test Bear on top; the
+    /// Bear is exiled face down. Returns the game and the exiled object.
+    fn hoard_seer_resolved() -> (Game, ObjectId) {
+        let mut g = main_phase_in(e4c(), 2, vec![MURDER; 20]);
+        put(&mut g, def_e4c("Test Hoard Seer"), P1, ZoneId::Hand(P1));
+        put(&mut g, SWAMP, P1, ZoneId::Battlefield);
+        stack_library(&mut g, P1, &["Test Bear"]);
+        cast(&mut g, "Test Hoard Seer", &[]);
+        pass_until_resolved(&mut g);
+        let exiled = *g
+            .state()
+            .zone(ZoneId::Exile)
+            .last()
+            .unwrap_or_else(|| panic!("nothing exiled"));
+        (g, exiled)
+    }
+
+    #[test] // CR 406.3, CR 400.2
+    fn hoard_seers_exile_is_hidden_from_everyone() {
+        let (g, exiled) = hoard_seer_resolved();
+        for p in [P1, P2] {
+            let v = g.view(p);
+            // The id is listed in the public exile zone; what it is, is not shown.
+            assert_eq!(v.zone(ZoneId::Exile), Some(&[exiled][..]), "{p}");
+            assert!(v.object(exiled).is_none(), "{p}");
+            assert!(!v.can_see(exiled), "{p}");
+        }
+    }
+
+    #[test] // CR 406.3
+    fn the_audit_does_not_let_a_face_down_card_show() {
+        let (g, exiled) = hoard_seer_resolved();
+        for p in [P1, P2] {
+            assert!(!super::may_know(g.state(), &[], p, exiled), "{p}");
+        }
+        // Face up, a creature exiled by Test Exile is known to everybody.
+        let mut g = main_phase_in(e4c(), 2, vec![MURDER; 20]);
+        let bear = put(&mut g, def_e4c("Test Bear"), P2, ZoneId::Battlefield);
+        put(&mut g, def("Test Exile"), P1, ZoneId::Hand(P1));
+        put(&mut g, PLAINS, P1, ZoneId::Battlefield);
+        cast(&mut g, "Test Exile", &["Target Test Bear (P2)"]);
+        pass_until_resolved(&mut g);
+        assert!(g.state().object(bear).is_none());
+        let up = *g
+            .state()
+            .zone(ZoneId::Exile)
+            .last()
+            .unwrap_or_else(|| panic!("nothing exiled"));
+        for p in [P1, P2] {
+            assert!(super::may_know(g.state(), &[], p, up), "{p}");
+        }
+    }
+
+    #[test] // CR 406.3, Q52 (3)
+    fn the_audit_passes_hoard_seer() {
+        let (g, _) = hoard_seer_resolved();
+        for p in [P1, P2] {
             g.audit_view(p).unwrap_or_else(|e| panic!("{e}"));
         }
     }

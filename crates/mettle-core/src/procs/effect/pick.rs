@@ -44,7 +44,10 @@ pub(crate) enum AfterPick {
     ScryBottom,
     Discard,
     Sacrifice,
-    Exile,
+    /// Exiling (CR 701.13a), face down if `face_down` (CR 406.3a).
+    Exile {
+        face_down: bool,
+    },
     /// Tapping (CR 701.26a), as a cost is paid.
     Tap,
     /// Amassing (CR 701.47a): this many +1/+1 counters on the Army chosen.
@@ -201,7 +204,7 @@ impl Game {
             AfterPick::ScryBottom => self.scry_rest_on_top(t, who, p.candidates),
             AfterPick::Discard => self.discard_all(&mut t.ctx, who, &p.picked),
             AfterPick::Sacrifice => self.sacrifice_all(&mut t.ctx, &p.picked),
-            AfterPick::Exile => self.exile_all(&mut t.ctx, &p.picked),
+            AfterPick::Exile { face_down } => self.exile_all(&mut t.ctx, &p.picked, face_down),
             AfterPick::Tap => self.tap_all(&p.picked),
             AfterPick::Amass(n) => {
                 for &id in &p.picked {
@@ -232,6 +235,19 @@ impl Game {
         to: Dest,
         who: PlayerId,
     ) -> Option<ObjectId> {
+        self.place_as(ctx, id, to, who, false)
+    }
+
+    /// [`Game::place`], the card going to exile face down (CR 406.3a) if
+    /// `face_down`.
+    pub(super) fn place_as(
+        &mut self,
+        ctx: &mut EffectCtx,
+        id: ObjectId,
+        to: Dest,
+        who: PlayerId,
+        face_down: bool,
+    ) -> Option<ObjectId> {
         let owner = self.state().object(id).map(GameObject::owner)?;
         let (zone, place) = match to {
             Dest::Hand => (ZoneId::Hand(owner), Place::Top),
@@ -245,7 +261,10 @@ impl Game {
         if !reorder {
             self.record_known(ctx, id);
         }
-        let req = MoveRequest::new(id, zone).place(place).controller(who);
+        let mut req = MoveRequest::new(id, zone).place(place).controller(who);
+        if face_down {
+            req = req.face_down();
+        }
         self.move_object_with(req, &ctx.applied).moved()
     }
 }

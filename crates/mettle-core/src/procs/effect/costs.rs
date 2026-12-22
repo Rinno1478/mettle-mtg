@@ -123,7 +123,13 @@ impl Game {
                     .copied()
                     .filter(|id| *id != source && self.matches(f, *id, who, Some(&t.ctx)))
                     .collect();
-                let pick = Pick::exact(who, Purpose::Exile, candidates, 1, AfterPick::Exile);
+                let pick = Pick::exact(
+                    who,
+                    Purpose::Exile,
+                    candidates,
+                    1,
+                    AfterPick::Exile { face_down: false },
+                );
                 t.frames.push(Frame::Pick(pick));
             }
             CostPart::ExileFromGraveyard { count, other } => {
@@ -134,7 +140,13 @@ impl Game {
                     .copied()
                     .filter(|id| !*other || *id != source)
                     .collect();
-                let pick = Pick::exact(who, Purpose::Exile, candidates, *count, AfterPick::Exile);
+                let pick = Pick::exact(
+                    who,
+                    Purpose::Exile,
+                    candidates,
+                    *count,
+                    AfterPick::Exile { face_down: false },
+                );
                 t.frames.push(Frame::Pick(pick));
             }
         }

@@ -487,6 +487,13 @@ impl GameState {
         }
     }
 
+    /// CR 406.3a: turns an object face down or up.
+    pub(crate) fn set_face_down(&mut self, id: ObjectId, face_down: bool) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.set_face_down(face_down);
+        }
+    }
+
     /// Taps or untaps an object.
     pub(crate) fn set_tapped(&mut self, id: ObjectId, tapped: bool) {
         if let Some(o) = self.objects.get_mut(id) {
