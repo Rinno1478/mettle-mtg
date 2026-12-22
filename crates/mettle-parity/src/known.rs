@@ -1,10 +1,14 @@
 //! Known differences: places where mettle-core follows the Comprehensive Rules
-//! and the old engine does not or, for KD-8, a temporary gap that a named plan
-//! closes. Each one is listed with its rule; a divergence that matches none
-//! of them is a bug to fix.
+//! and the old engine does not. Each one is listed with its rule; a
+//! divergence that matches none of them is a bug to fix. KD-8, a temporary
+//! gap (loop shortcuts), was deleted when plan E4b brought CR 732 to
+//! mettle-core; its number is not used again.
 
 use crate::run::{Divergence, DivergenceKind, Input, Owner};
-use crate::snapshot::{DecisionDetail, DecisionSnapshot, ObjRef, PublicSummary};
+use crate::snapshot::{
+    ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, PublicSummary, StackSummary,
+    TargetRef,
+};
 
 /// One explained difference and how to recognise its divergence.
 #[derive(Debug, Clone, Copy)]
@@ -16,7 +20,7 @@ pub struct KnownDifference {
 }
 
 /// Every explained difference.
-pub const KNOWN: &[KnownDifference] = &[KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_8];
+pub const KNOWN: &[KnownDifference] = &[KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
 /// conceded before it, so nobody really takes that turn and every later turn
@@ -63,13 +67,14 @@ fn kd_1(d: &Divergence) -> bool {
 /// leaves the source where it was. Recognised only as that: the item on top
 /// of the old stack is not on the new stack, and removing it from the old
 /// state gives the new state exactly, except that a spell's card is the last
-/// card of its controller's hand. For an ability's item (named by its
-/// source's definition) more is required, since no E3b card can legitimately
-/// rewind one outside this shape: the last input is a concession, given at the
-/// `ChooseTarget` of that source on the battlefield (the state at `previous`
-/// shows it at that place), and the source is still in the new state at that
-/// place less the conceding seat's permanents below it, controlled by the
-/// item's controller.
+/// card of its controller's hand. For an activated ability's item (named by
+/// its source's definition) more is required, since no card can
+/// legitimately rewind one outside this shape: the last input is a
+/// concession, given at the `ChooseTarget` of that source on the battlefield
+/// (the state at `previous` shows it at that place), and the source is still
+/// in the new state at that place less the conceding seat's permanents below
+/// it, controlled by the item's controller. A triggered ability's item is
+/// never this: a trigger is not rewound but removed (KD-10).
 ///
 /// A spell whose choice of cost has no option left after a concession (a Test
 /// Will whose only target spell left) is not recognised: mettle-core rewinds
@@ -104,6 +109,8 @@ fn kd_2(d: &Divergence) -> bool {
             };
             player.hand.push(top.name);
         }
+        // A triggered ability is not cast or activated (CR 603.3d): KD-10.
+        Some(_) if top.triggered => return false,
         // An ability is activated through the same procedure (CR 602.2b):
         // no card goes anywhere, and the source stays where it was (the
         // stages before the cost is paid take nothing from it).
@@ -449,12 +456,15 @@ fn same_but_step(a: &PublicSummary, b: &PublicSummary) -> bool {
 /// both engines still in the declare blockers step (events compared by
 /// variant, `extra_blocks`):
 /// - by the player asked, a decision divergence where the old engine gives
-///   priority, and either mettle-core asks another player about a block and
-///   the states are the same, or mettle-core gives the same priority with a
-///   decision number one lower, the old engine shows no block, mettle-core's
-///   state with its blocks taken away is the old engine's, and its events
-///   are the old engine's with one `BlockerDeclared` more for each block it
-///   shows (none when no block was chosen before);
+///   priority, and either mettle-core asks another player about a block,
+///   the one it named just before the concession as the next to ask after
+///   the player asked (`new_next_defender`, `Game::defenders_after`), and
+///   the states are the same; or mettle-core, having named nobody, gives the
+///   same priority with a decision number one lower, the old engine shows no
+///   block, mettle-core's state with its blocks taken away is the old
+///   engine's, and its events are the old engine's with one
+///   `BlockerDeclared` more for each block it shows (none when no block was
+///   chosen before);
 /// - by another player, a state divergence (the decisions are the same)
 ///   where the old engine shows blocks of objects that are gone, its state
 ///   with those blocks taken away is mettle-core's, and its events are
@@ -499,15 +509,18 @@ fn declaration_ended(d: &Divergence, asked: u8, old: &PublicSummary, new: &Publi
     if d.kind != DivergenceKind::Decision || !matches!(o.detail, DecisionDetail::Priority { .. }) {
         return false;
     }
-    // mettle-core asks the next defender.
+    // mettle-core asks the next defender, the one it had to ask next after
+    // the player asked (plan E4b, decided 20).
     if matches!(n.detail, DecisionDetail::DeclareBlocker { .. }) {
-        return n.player != asked && old == new;
+        return n.player != asked && d.new_next_defender == Some(n.player) && old == new;
     }
-    // Both give the same priority, the old engine's one decision later.
+    // Both give the same priority, the old engine's one decision later:
+    // mettle-core had nobody after the player asked to ask.
     let mut renumbered = o.clone();
     renumbered.id = n.id;
     let shown = blocks_shown(new, |_| true);
-    o.id == n.id + 1
+    d.new_next_defender.is_none()
+        && o.id == n.id + 1
         && renumbered == *n
         && blocks_shown(old, |_| true) == 0
         && extra_blocks(&d.new_events, &d.old_events) == Some(shown)
@@ -626,41 +639,199 @@ fn kd_7(d: &Divergence) -> bool {
         && (old.turn, old.active) == (before.turn, before.active)
 }
 
-/// KD-8. **Temporary, and not an old-engine CR violation.** The old engine
-/// detects loops (CR 732) and, when only the player holding priority made
-/// choices in one, asks them to propose a shortcut (`ProposeShortcut`, CR
-/// 732.2a). mettle-core has no loop handling until plan E4b, so it gives that
-/// player an ordinary priority decision. Plan E4b deletes KD-8 when it brings
-/// CR 732; mettle-core must then match the old engine's `ProposeShortcut`.
-/// Seen in the E4a gate: Test Battery's remove-counter ability repeated by a
-/// random AI in a long game (turns 66 and 103).
+/// KD-9. A spell's mana value on the stack counts the value chosen for its X
+/// (CR 202.3e), and an effect that reads a spell gone from the stack uses
+/// its last known information, the spell as it last was on the stack
+/// (CR 608.2h). Test Drain counters a spell and, at the beginning of its
+/// controller's next main phase, adds {C} equal to that spell's mana value
+/// (a delayed trigger, CR 603.7). The old engine reads the countered spell's
+/// printed mana value, X counted as 0 (kiln `effects.rs`, `quantity`'s
+/// `ManaValueOf`, from the definition);
+/// mettle-core reads the mana value it had on the stack (plan E4b, decided
+/// 19). The two differ when Test Drain counters a spell cast with X of 1 or
+/// more (Test Fireball).
 ///
-/// Recognised only as that: a decision divergence where the old engine asks
-/// `ProposeShortcut` and mettle-core a `Priority` of the same player, with the
-/// same decision number and equal states. A `RespondShortcut` or a mandatory
-/// loop (CR 732.4) is not covered: if one shows, it stays unexplained.
-pub const KD_8: KnownDifference = KnownDifference {
-    id: "KD-8",
-    cr: "732.2a",
-    summary: "old engine proposes a loop shortcut (CR 732.2a); mettle-core has no loop handling until plan E4b",
-    matches: kd_8,
+/// Recognised only as that: a state divergence right after an answer to a
+/// priority, with Test Drain's triggered ability on top of the stack then;
+/// the states differ only in the colorless mana of that ability's
+/// controller, and mettle-core has more.
+pub const KD_9: KnownDifference = KnownDifference {
+    id: "KD-9",
+    cr: "202.3e, 608.2h",
+    summary: "old engine reads the X of a spell Test Drain countered as 0",
+    matches: kd_9,
 };
 
-fn kd_8(d: &Divergence) -> bool {
-    let (Some(old), Some(new), Some(old_state), Some(new_state)) = (
-        &d.old_decision,
-        &d.new_decision,
+fn kd_9(d: &Divergence) -> bool {
+    let (Some(Input::Choose(_)), Some(previous), Some(before), Some(old), Some(new)) = (
+        d.last_input,
+        &d.previous,
+        &d.previous_summary,
         &d.old_summary,
         &d.new_summary,
     ) else {
         return false;
     };
-    d.kind == DivergenceKind::Decision
-        && old.tag == "ProposeShortcut"
-        && new.tag == "Priority"
-        && old.player == new.player
-        && old.id == new.id
-        && old_state == new_state
+    let Some(top) = before.stack.last() else {
+        return false;
+    };
+    if d.kind != DivergenceKind::Summary
+        || !matches!(previous.detail, DecisionDetail::Priority { .. })
+        || !top.triggered
+        || top.name != "Test Drain"
+    {
+        return false;
+    }
+    let c = usize::from(top.controller);
+    let (Some(o), Some(n)) = (old.players.get(c), new.players.get(c)) else {
+        return false;
+    };
+    // Colorless is the last of W U B R G C.
+    let (o, n) = (o.mana_pool[5], n.mana_pool[5]);
+    let mut fixed = old.clone();
+    fixed.players[c].mana_pool[5] = n;
+    n > o && fixed == *new
+}
+
+/// KD-10. A triggered ability is put on the stack the next time a player
+/// would receive priority, and its targets are chosen then (CR 603.3d,
+/// CR 601.2c); a player who leaves the game takes their objects with them
+/// (CR 800.4a). When another player concedes while the controller chooses
+/// a target, taking every candidate for it, the ability can't have its
+/// target: mettle-core removes it from the stack (CR 603.3d: an ability
+/// with no legal target for a required target is removed) and logs
+/// `TriggerRemoved`. The old engine drops the target decision that has no
+/// option left and leaves the ability on the stack with no target.
+///
+/// Recognised only as that: the last input is a concession by a seat other
+/// than the player asked, given at a `ChooseTarget` whose every option is
+/// the conceding seat's (a player, or an object it owns or controls); the
+/// state then had a triggered ability of the player asked on top of the
+/// stack, of the source asked about. The old engine's stack still has that
+/// item on top, with no target; taking it away gives mettle-core's state
+/// exactly, which shows only the conceding seat leaving the state then
+/// without the item. mettle-core logged `TriggerRemoved` after the seat
+/// left, and the old engine did not. Both ask the player asked for
+/// priority, the old engine one decision later (it counted the target
+/// decision it dropped), with the same options, except that mettle-core,
+/// whose stack is empty, may offer more lands to play and spells to cast
+/// at sorcery speed (CR 307.1, CR 305.2).
+pub const KD_10: KnownDifference = KnownDifference {
+    id: "KD-10",
+    cr: "603.3d, 800.4a",
+    summary: "old engine leaves a trigger on the stack with no target when a concession takes its last candidate",
+    matches: kd_10,
+};
+
+fn kd_10(d: &Divergence) -> bool {
+    let (Some(Input::ConcedeSeat(seat)), Some(previous), Some(before), Some(old), Some(new)) = (
+        d.last_input,
+        &d.previous,
+        &d.previous_summary,
+        &d.old_summary,
+        &d.new_summary,
+    ) else {
+        return false;
+    };
+    let DecisionDetail::ChooseTarget { spell, targets, .. } = &previous.detail else {
+        return false;
+    };
+    let asker = previous.player;
+    let (Some(top), Some(old_top)) = (before.stack.last(), old.stack.last()) else {
+        return false;
+    };
+    let theirs = |t: &Option<TargetRef>| match t {
+        Some(TargetRef::Player(p)) => *p == seat,
+        Some(TargetRef::Object(o)) => object_of(before, o, seat),
+        None => false,
+    };
+    let trigger = |i: &StackSummary| {
+        i.triggered && i.name == spell.name && i.controller == asker && i.targets.is_empty()
+    };
+    // The decision numbers differ, so it is a decision divergence.
+    if d.kind != DivergenceKind::Decision
+        || seat == asker
+        || targets.is_empty()
+        || !targets.iter().all(theirs)
+        || !trigger(top)
+        || !trigger(old_top)
+    {
+        return false;
+    }
+    let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+        return false;
+    };
+    let mut removed = old.clone();
+    removed.stack.pop();
+    let mut gone = before.clone();
+    gone.stack.pop();
+    n.player == asker
+        && o.id == n.id + 1
+        && priority_with_more_sorcery_actions(o, n)
+        && removed == *new
+        && only_seat_left(&gone, new, seat)
+        && removed_after_leaving(&d.new_events)
+        && !removed_after_leaving(&d.old_events)
+}
+
+/// Whether `o` and `n` are the same priority decision apart from the
+/// decision number, except that `n` may offer more lands to play and spells
+/// to cast between `o`'s actions (sorcery-speed actions, which only an
+/// empty stack allows; CR 307.1, CR 305.2).
+fn priority_with_more_sorcery_actions(o: &DecisionSnapshot, n: &DecisionSnapshot) -> bool {
+    let (DecisionDetail::Priority { actions: oa }, DecisionDetail::Priority { actions: na }) =
+        (&o.detail, &n.detail)
+    else {
+        return false;
+    };
+    if (&o.tag, o.player, o.decider, &o.cr) != (&n.tag, n.player, n.decider, &n.cr)
+        || oa.len() != o.labels.len()
+        || na.len() != n.labels.len()
+    {
+        return false;
+    }
+    // Walk `n`'s actions: each is `o`'s next one, with the same label, or a
+    // sorcery-speed action `o` lacks.
+    let mut next = 0;
+    for (action, label) in na.iter().zip(&n.labels) {
+        if oa.get(next) == Some(action) && o.labels.get(next) == Some(label) {
+            next += 1;
+        } else if !matches!(
+            action,
+            ActionSnapshot::PlayLand(_) | ActionSnapshot::Cast(_)
+        ) {
+            return false;
+        }
+    }
+    next == oa.len()
+}
+
+/// Whether `o`, at its place in `s`, is `seat`'s: a permanent it owns or
+/// controls, a spell on the stack it controls, or a card in one of its
+/// zones.
+fn object_of(s: &PublicSummary, o: &ObjRef, seat: u8) -> bool {
+    match o.zone.as_str() {
+        "Battlefield" => s
+            .battlefield
+            .get(o.index)
+            .is_some_and(|p| p.name == o.name && (p.owner == seat || p.controller == seat)),
+        "Stack" => s
+            .stack
+            .get(o.index)
+            .is_some_and(|i| i.name == o.name && i.controller == seat),
+        zone => zone.ends_with(&format!("({})", mettle_types::PlayerId(seat))),
+    }
+}
+
+/// Whether a `TriggerRemoved` event follows the last `PlayerLeft` in an
+/// engine's last events.
+fn removed_after_leaving(events: &[String]) -> bool {
+    let left = events.iter().rposition(|e| event_kind(e) == "PlayerLeft");
+    left.is_some_and(|at| {
+        events[at..]
+            .iter()
+            .any(|e| event_kind(e) == "TriggerRemoved")
+    })
 }
 
 /// The id of the first known difference that explains `d`.

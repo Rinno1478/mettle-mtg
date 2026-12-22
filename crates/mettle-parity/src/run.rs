@@ -16,7 +16,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::cards::CardSets;
-use crate::decks::{e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, land_deck, policy_seed, spell_deck};
+use crate::decks::{
+    e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, land_deck, policy_seed, spell_deck,
+};
 use crate::known::explain;
 use crate::snapshot::{DecisionSnapshot, EndSnapshot, PublicSummary};
 
@@ -44,6 +46,9 @@ pub enum DeckKind {
     /// The nine E3b lands and the 80 other E4a cards ([`e4a_deck`]); needs
     /// [`crate::cards::card_sets_e4a`].
     E4a { land_permille: u64 },
+    /// The nine E3b lands and the 98 other E4b cards ([`e4b_deck`]); needs
+    /// [`crate::cards::card_sets_e4b`].
+    E4b { land_permille: u64 },
 }
 
 /// Who decides for the seats on the old engine's view.
@@ -196,6 +201,12 @@ pub struct Divergence {
     /// attacker (CR 508.8: not whether one still attacks); false when there
     /// is no mettle-core game or no combat. KD-5 reads it.
     pub new_declared_attackers: bool,
+    /// When `last_input` is a concession: the defending player mettle-core
+    /// would have asked next about a block after the conceding one, read
+    /// just before the concession (`Game::defenders_after`, CR 802.4);
+    /// `None` when there was none, or for any other input. KD-6 reads it
+    /// (plan E4b, decided 20).
+    pub new_next_defender: Option<u8>,
 }
 
 /// One game's outcome. `seed`, `decks` and `inputs` replay it.
@@ -253,8 +264,24 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             DeckKind::E4a { land_permille } => {
                 e4a_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
+            DeckKind::E4b { land_permille } => {
+                e4b_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
         })
         .collect();
+    run_game_with_decks(cards, spec, &decks, script)
+}
+
+/// [`run_game`] with these decks (new DefIds, one per seat) in place of the
+/// generated ones `spec.deck` names: for the tests that reproduce a known
+/// difference in a game whose decks they choose.
+#[doc(hidden)]
+pub fn run_game_with_decks(
+    cards: &CardSets,
+    spec: &GameSpec,
+    decks: &[Vec<u32>],
+    script: &[Input],
+) -> GameReport {
     let mut report = GameReport {
         seed: spec.seed,
         decks: decks
@@ -275,15 +302,7 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
     let mut played = Played::default();
     let owner = Cell::new(Owner::MettleParity);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        lockstep(
-            cards,
-            spec,
-            script,
-            &decks,
-            &mut report,
-            &mut played,
-            &owner,
-        )
+        lockstep(cards, spec, script, decks, &mut report, &mut played, &owner)
     }));
     let (old, new) = match &played.games {
         Some((o, n)) => (Some(o), Some(n)),
@@ -318,6 +337,7 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
         d.last_input = report.inputs.last().copied();
         d.previous = played.previous;
         d.previous_summary = played.previous_summary;
+        d.new_next_defender = played.next_defender;
         d.explained = explain(d);
     }
     report
@@ -332,6 +352,9 @@ struct Played {
     previous: Option<DecisionSnapshot>,
     /// The old engine's state then.
     previous_summary: Option<PublicSummary>,
+    /// For a concession, mettle-core's next defender to ask after the one
+    /// who conceded, read just before it ([`Divergence::new_next_defender`]).
+    next_defender: Option<u8>,
 }
 
 /// The loop of [`run_game`]; leaves the games and the last input's decision
@@ -508,6 +531,7 @@ fn lockstep(
         report.inputs.push(input);
         played.previous = Some(decision.clone());
         played.previous_summary = Some(summary);
+        played.next_defender = None;
         let (ro, rn) = match input {
             Input::Choose(option) => (
                 calling(owner, KilnEngine, || old.apply_option(option)),
@@ -521,6 +545,13 @@ fn lockstep(
                     Input::ConcedeSeat(p) => p,
                     Input::Choose(_) => unreachable!("an answer is not a concession"),
                 };
+                // KD-6 reads whom mettle-core would ask next about a block,
+                // before the concession changes the game (decided 20).
+                played.next_defender = calling(owner, MettleCore, || {
+                    new.defenders_after(mettle_core::PlayerId(p))
+                        .first()
+                        .map(|d| d.0)
+                });
                 let a = calling(owner, KilnEngine, || old.concede(PlayerId(p)));
                 let b = calling(owner, MettleCore, || new.concede(mettle_core::PlayerId(p)));
                 if a != b || !a {
@@ -753,6 +784,7 @@ fn diverge(
         new_decision,
         new_unpaired_first_strikers: new_unpaired,
         new_declared_attackers: new_declared,
+        new_next_defender: None,
     }
 }
 

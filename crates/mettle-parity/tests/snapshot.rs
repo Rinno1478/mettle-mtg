@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use mettle_parity::cards::{CardSets, card_sets};
-use mettle_parity::decks::land_deck;
-use mettle_parity::run::{Owner, panic_texts};
+use mettle_parity::cards::{CardSets, card_sets, card_sets_e4a};
+use mettle_parity::decks::{e4a_deck, land_deck};
+use mettle_parity::run::{DeckKind, GameSpec, Input, Owner, panic_texts, run_game};
 use mettle_parity::snapshot::{
-    ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, TargetRef,
+    ActionSnapshot, DecisionDetail, DecisionSnapshot, EndSnapshot, ObjRef, PublicSummary, TargetRef,
 };
 
 /// A two-player game in both engines with these decks (new DefIds), seed `seed`.
@@ -308,5 +308,148 @@ fn a_panic_is_told_on_the_side_that_panicked() {
             "panic in mettle-parity: boom",
             "panic in mettle-parity: boom"
         )
+    );
+}
+
+/// Both engines set up as `run_game` sets them up for `spec` with `decks`.
+fn games_of(
+    cards: &CardSets,
+    spec: &GameSpec,
+    decks: &[Vec<u32>],
+) -> (kiln_engine::Game, mettle_core::Game) {
+    let old = kiln_engine::Game::new(
+        Arc::clone(&cards.old),
+        &kiln_engine::GameSetup {
+            rules: kiln_engine::GameRules {
+                starting_life: spec.starting_life,
+                starting_hand_size: 7,
+                max_hand_size: 7,
+                turn_limit: Some(spec.max_turns),
+                log_events: true,
+            },
+            decks: decks
+                .iter()
+                .map(|d| d.iter().map(|i| cards.old_ids[*i as usize]).collect())
+                .collect(),
+            seed: spec.seed,
+            first_player: None,
+            commanders: Vec::new(),
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let new = mettle_core::Game::new(
+        Arc::clone(&cards.new),
+        &mettle_core::GameSetup {
+            rules: mettle_core::GameRules {
+                starting_life: spec.starting_life,
+                starting_hand_size: 7,
+                max_hand_size: 7,
+            },
+            options: mettle_core::GameOptions {
+                log_events: true,
+                limits: mettle_core::GameLimits {
+                    max_turns: Some(spec.max_turns),
+                    ..mettle_core::GameLimits::default()
+                },
+            },
+            decks: decks
+                .iter()
+                .map(|d| d.iter().map(|i| mettle_core::DefId(*i)).collect())
+                .collect(),
+            seed: spec.seed,
+            first_player: None,
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    (old, new)
+}
+
+/// The e4a gate's game 16 (Test Battery's counters spent again and again)
+/// replayed in both engines from its inputs up to the loop it finds (CR
+/// 732.2a); there the proposer repeats the loop the fewest times offered, so
+/// each other player is asked to accept or shorten it (CR 732.2b). Each
+/// snapshot agrees, and so does each state, to the game's end.
+#[test] // CR 732.2a, CR 732.2b, plan E4b decided 22
+fn shortcut_decisions_snapshot_alike() {
+    let cards = card_sets_e4a().unwrap_or_else(|e| panic!("{e}"));
+    let c = mettle_parity::suite::e4a()
+        .into_iter()
+        .find(|c| c.name == "p3-x100-land600-pass700-keep700-concede0-random")
+        .unwrap_or_else(|| panic!("the e4a row"));
+    let spec = c.spec(16);
+    let DeckKind::E4a { land_permille } = spec.deck else {
+        panic!("{spec:?}")
+    };
+    let played = run_game(&cards, &spec, &[]);
+    assert!(played.divergence.is_none(), "{:?}", played.divergence);
+    let decks: Vec<Vec<u32>> = (0..spec.players)
+        .map(|seat| e4a_deck(spec.seed, seat, spec.deck_size, land_permille))
+        .collect();
+    let (mut old, mut new) = games_of(&cards, &spec, &decks);
+    let mut inputs = played.inputs.iter();
+    let mut proposal: Option<DecisionSnapshot> = None;
+    let mut responses: Vec<DecisionSnapshot> = Vec::new();
+    while new.result().is_none() {
+        let Some(n) = DecisionSnapshot::of_new(&new) else {
+            break;
+        };
+        assert_eq!(DecisionSnapshot::of_old(&old).as_ref(), Some(&n));
+        assert_eq!(PublicSummary::of_old(&old), PublicSummary::of_new(&new));
+        let choice = match n.tag.as_str() {
+            "ProposeShortcut" if proposal.is_none() => {
+                proposal = Some(n.clone());
+                option(&n, "Repeat the loop ").unwrap_or_else(|| panic!("{n:?}"))
+            }
+            "RespondShortcut" => {
+                responses.push(n.clone());
+                0
+            }
+            // After the shortcut, the game goes on with the first option.
+            _ if proposal.is_some() => 0,
+            _ => match inputs.next() {
+                Some(Input::Choose(i)) => *i,
+                other => panic!("game 16 has no concession: {other:?}"),
+            },
+        };
+        apply(&mut old, &mut new, choice);
+    }
+    // The proposal: option 0 plays on, option i repeats the loop counts[i - 1]
+    // times (CR 732.2a).
+    let proposal = proposal.unwrap_or_else(|| panic!("no ProposeShortcut"));
+    let DecisionDetail::ProposeShortcut { counts } = &proposal.detail else {
+        panic!("{proposal:?}")
+    };
+    assert_eq!(proposal.cr, "732.2a");
+    assert!(!counts.is_empty(), "{proposal:?}");
+    let mut labels = vec!["Don't take a shortcut".to_owned()];
+    labels.extend(counts.iter().map(|n| format!("Repeat the loop {n} times")));
+    assert_eq!(proposal.labels, labels);
+    // Each other player in turn order: accept the proposed count (option
+    // 0), or shorten it to a stop, 0 first: act before the next iteration
+    // (CR 732.2b, CR 732.5).
+    assert_eq!(responses.len(), spec.players - 1, "{responses:?}");
+    for r in &responses {
+        let DecisionDetail::RespondShortcut { proposed, stops } = &r.detail else {
+            panic!("{r:?}")
+        };
+        assert_ne!(r.player, proposal.player);
+        assert_eq!((r.cr.as_str(), *proposed), ("732.2b", Some(counts[0])));
+        assert_eq!(stops.first(), Some(&0), "{r:?}");
+        assert!(stops.iter().all(|s| *s < counts[0]), "{r:?}");
+        let mut labels = vec![
+            format!("Accept {} iterations", counts[0]),
+            "Act before the next iteration".to_owned(),
+        ];
+        labels.extend(
+            stops[1..]
+                .iter()
+                .map(|s| format!("Stop after {s} iterations")),
+        );
+        assert_eq!(r.labels, labels);
+    }
+    assert_eq!(
+        EndSnapshot::of_old(&old),
+        EndSnapshot::of_new(&new),
+        "the same ending"
     );
 }

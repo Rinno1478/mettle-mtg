@@ -2,7 +2,8 @@
 //! compiled once more by mettle-core. E3a: those, then made-up IR cards from
 //! the synthetic YAML, built by each engine from the same YAML. E4a: the old
 //! test set's creatures join the cards taken from the old definitions, and
-//! each pool adds the tokens its cards create.
+//! each pool adds the tokens its cards create. E4b: more made-up cards with
+//! triggered abilities, and Parity Bloom (`cards/bloom.yaml`).
 
 use std::sync::Arc;
 
@@ -232,6 +233,48 @@ pub const E4A_CARDS: [&str; 89] = {
     cards
 };
 
+/// The E4b cards after the E4a ones (plan E4b, decided 2): 17 cards of
+/// `tests/fixtures/synthetic-ir-cards.yaml` (89 to 105), then Parity Bloom
+/// of `cards/bloom.yaml` (106).
+const E4B_ADDED: [&str; 18] = [
+    "Test Watcher",
+    "Test Leech",
+    "Test Herald",
+    "Test Breaker",
+    "Test Martyr",
+    "Test Mourner",
+    "Test Tactician",
+    "Test Archer Lord",
+    "Test Pact",
+    "Test Drain",
+    "Test Bonder",
+    "Test Hoarder",
+    "Test Muster",
+    "Test Warden",
+    "Test Mirror",
+    "Test Bond",
+    "Test Blood",
+    "Parity Bloom",
+];
+
+/// Decided 2: new DefId i is E4B_CARDS[i] (E4A_CARDS, 17 synthetic cards, Parity Bloom).
+/// The token definitions follow them in each pool, as in [`E4A_CARDS`]: the
+/// old pool puts Zombie Army Token right after Test Muster.
+pub const E4B_CARDS: [&str; 107] = {
+    let mut cards = [""; 107];
+    let mut i = 0;
+    while i < E4A_CARDS.len() {
+        cards[i] = E4A_CARDS[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < E4B_ADDED.len() {
+        cards[E4A_CARDS.len() + j] = E4B_ADDED[j];
+        j += 1;
+    }
+    cards
+};
+
 /// [`E3B_CARDS`] and Test Rod (DefId 59), the one card only a parity test
 /// uses ([`card_sets_e3b_with_rod`]).
 const E3B_CARDS_WITH_ROD: [&str; 60] = {
@@ -276,6 +319,15 @@ pub fn card_sets_e3b_with_rod() -> Result<CardSets, String> {
 /// that creates it (K8).
 pub fn card_sets_e4a() -> Result<CardSets, String> {
     sets_of(&E4A_CARDS)
+}
+
+/// Decided 2: the E4a sets, 17 synthetic cards, then Parity Bloom, built as
+/// [`card_sets_e4a`] is. Each pool then has the four tokens its cards create
+/// (Treasure, Clue, Beast Token and Zombie Army Token): mettle-core's after
+/// the 107 cards, the old engine's each right after the first card that
+/// creates it (K8).
+pub fn card_sets_e4b() -> Result<CardSets, String> {
+    sets_of(&E4B_CARDS)
 }
 
 /// Both pools of `names`; new DefId i is `names[i]`, and its old DefId is
@@ -342,7 +394,8 @@ fn inputs_of(
 }
 
 /// The made-up cards named `names`, in that order: from the synthetic YAML
-/// and the parity-only `cards/escapes.yaml` and `cards/rod.yaml`.
+/// and the parity-only `cards/escapes.yaml`, `cards/rod.yaml` and
+/// `cards/bloom.yaml`.
 fn synthetic_cards(names: &[&str]) -> Result<Vec<SyntheticCard>, String> {
     let read = |text: &str, file: &str| parse_synthetic(text, file).map_err(|e| e.to_string());
     let mut cards = read(
@@ -351,6 +404,7 @@ fn synthetic_cards(names: &[&str]) -> Result<Vec<SyntheticCard>, String> {
     )?;
     cards.extend(read(include_str!("../cards/escapes.yaml"), "escapes.yaml")?);
     cards.extend(read(include_str!("../cards/rod.yaml"), "rod.yaml")?);
+    cards.extend(read(include_str!("../cards/bloom.yaml"), "bloom.yaml")?);
     names
         .iter()
         .map(|name| {
@@ -675,6 +729,184 @@ mod tests {
             let as_card = mettle_core::DefId(def_id(89 + j));
             assert_eq!(both.card_name(as_card), def.name);
             let token = (92..95)
+                .map(mettle_core::DefId)
+                .find(|d| both.get(*d).is_token() && both.card_name(*d) == def.name)
+                .unwrap_or_else(|| panic!("no token {:?}", def.name));
+            assert_eq!(
+                both.get(token).faces(),
+                both.get(as_card).faces(),
+                "{}",
+                def.name
+            );
+        }
+    }
+
+    /// The old DefId of E4b card `i`: as [`e4a_old_id`] up to Test Muster
+    /// (101), then one more for Zombie Army Token, which the old pool puts
+    /// right after it (K8).
+    fn e4b_old_id(i: usize) -> u32 {
+        let shift = match i {
+            0..=82 => 0,
+            83 => 1,
+            84 => 2,
+            85..=101 => 3,
+            _ => 4,
+        };
+        def_id(i + shift)
+    }
+
+    #[test] // plan E4b, decided 2, decided 3
+    fn e4b_sets_line_up_107_cards() {
+        let c = card_sets_e4b().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(&E4B_CARDS[..89], &E4A_CARDS[..]);
+        assert_eq!(
+            &E4B_CARDS[89..],
+            &[
+                "Test Watcher",
+                "Test Leech",
+                "Test Herald",
+                "Test Breaker",
+                "Test Martyr",
+                "Test Mourner",
+                "Test Tactician",
+                "Test Archer Lord",
+                "Test Pact",
+                "Test Drain",
+                "Test Bonder",
+                "Test Hoarder",
+                "Test Muster",
+                "Test Warden",
+                "Test Mirror",
+                "Test Bond",
+                "Test Blood",
+                "Parity Bloom",
+            ]
+        );
+        // 107 cards in each pool, then their four tokens; building the new
+        // pool lowered every card and token (`CardPool::from_inputs`), and
+        // the old engine loaded every card, Parity Bloom included.
+        assert_eq!((c.new.len(), c.old.len(), c.old_ids.len()), (111, 111, 107));
+        let new_cards = (0..111)
+            .filter(|i| !c.new.get(mettle_core::DefId(*i)).is_token())
+            .count();
+        let old_cards = (0..111)
+            .filter(|i| !c.old.get(kiln_engine::DefId(*i)).token)
+            .count();
+        assert_eq!((new_cards, old_cards), (107, 107));
+        for (i, name) in E4B_CARDS.iter().enumerate() {
+            let new = c.new.get(mettle_core::DefId(def_id(i)));
+            assert!(!new.is_token(), "{name}");
+            assert_eq!(c.new.card_name(mettle_core::DefId(def_id(i))), *name);
+            assert_eq!(c.old_ids[i], kiln_engine::DefId(e4b_old_id(i)), "{name}");
+            let old = c.old.get(c.old_ids[i]);
+            assert_eq!(&old.name, name);
+            assert!(!old.token, "{name}");
+            let old_mana: Vec<(Vec<[u8; 6]>, bool)> = old
+                .mana_abilities
+                .iter()
+                .map(|m| (m.bags.to_vec(), m.tap_only))
+                .collect();
+            let new_mana: Vec<(Vec<[u8; 6]>, bool)> = new
+                .front()
+                .mana_abilities()
+                .iter()
+                .map(|m| (m.bags.to_vec(), m.tap_only))
+                .collect();
+            assert_eq!(old_mana, new_mana, "{name}");
+        }
+        for (old, token) in [
+            (83, "Treasure"),
+            (85, "Clue"),
+            (87, "Beast Token"),
+            (105, "Zombie Army Token"),
+        ] {
+            let def = c.old.get(kiln_engine::DefId(old));
+            assert_eq!((def.name.as_str(), def.token), (token, true));
+        }
+        // What mettle-core is given is the old definition's characteristics
+        // and printed abilities, in order. The old `CardDef::new` appends the
+        // triggered abilities of cumulative upkeep (Test Hoarder, CR 702.24a)
+        // and ward (Test Warden, CR 702.21a) after the printed ones, which
+        // mettle-core makes from the keyword by itself: the printed ones
+        // come first and are the same.
+        let (old, old_ids, inputs) = inputs_of(&E4B_CARDS).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((old_ids.len(), inputs.len()), (107, 107));
+        let mut appended = Vec::new();
+        for (i, input) in inputs.iter().enumerate() {
+            let def = old.get(old_ids[i]);
+            let [face] = input.faces.as_slice() else {
+                panic!("{}: one face", def.name)
+            };
+            assert_eq!(
+                (
+                    &face.name,
+                    &face.mana_cost,
+                    &face.type_line,
+                    face.colors,
+                    face.power,
+                    face.toughness,
+                    face.loyalty
+                ),
+                (
+                    &def.name,
+                    &def.mana_cost,
+                    &def.type_line,
+                    def.colors,
+                    def.power,
+                    def.toughness,
+                    def.loyalty
+                ),
+                "{}",
+                def.name
+            );
+            let printed = printed_abilities(def).unwrap_or_else(|e| panic!("{e}"));
+            assert!(printed.len() >= face.abilities.len(), "{}", def.name);
+            assert_eq!(
+                printed[..face.abilities.len()],
+                face.abilities,
+                "{}",
+                def.name
+            );
+            if printed.len() > face.abilities.len() {
+                appended.push((def.name.as_str(), printed.len() - face.abilities.len()));
+            }
+            assert_eq!(def.hidden_from, None, "{}", def.name);
+        }
+        assert_eq!(appended, [("Test Hoarder", 1), ("Test Warden", 1)]);
+    }
+
+    /// The four token definitions, matched by name as in
+    /// [`e4a_token_defs_match_by_name`]: Zombie Army Token joins them.
+    #[test] // CR 111.4, CR 111.10a, CR 701.47a, decided 7
+    fn e4b_token_defs_match_by_name() {
+        let c = card_sets_e4b().unwrap_or_else(|e| panic!("{e}"));
+        let mut new_tokens: Vec<&str> = (0..111)
+            .map(mettle_core::DefId)
+            .filter(|d| c.new.get(*d).is_token())
+            .map(|d| c.new.card_name(d))
+            .collect();
+        let old_tokens: Vec<&kiln_engine::CardDef> = (0..111)
+            .map(|i| c.old.get(kiln_engine::DefId(i)))
+            .filter(|d| d.token)
+            .collect();
+        let mut old_names: Vec<&str> = old_tokens.iter().map(|d| d.name.as_str()).collect();
+        new_tokens.sort_unstable();
+        old_names.sort_unstable();
+        assert_eq!(
+            new_tokens,
+            ["Beast Token", "Clue", "Treasure", "Zombie Army Token"]
+        );
+        assert_eq!(old_names, new_tokens);
+        let (_, _, mut inputs) = inputs_of(&E4B_CARDS).unwrap_or_else(|e| panic!("{e}"));
+        for def in &old_tokens {
+            inputs.push(new_input(def).unwrap_or_else(|e| panic!("{e}")));
+        }
+        let both = mettle_core::CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(both.len(), 111 + 4);
+        for (j, def) in old_tokens.iter().enumerate() {
+            let as_card = mettle_core::DefId(def_id(107 + j));
+            assert_eq!(both.card_name(as_card), def.name);
+            let token = (111..115)
                 .map(mettle_core::DefId)
                 .find(|d| both.get(*d).is_token() && both.card_name(*d) == def.name)
                 .unwrap_or_else(|| panic!("no token {:?}", def.name));

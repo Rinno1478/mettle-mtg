@@ -389,6 +389,12 @@ impl GameState {
         &mut self.procedure
     }
 
+    /// The task on top of the procedure stack: the one that asked the
+    /// pending decision, if any.
+    pub(crate) fn top_task(&self) -> Option<&crate::engine::Task> {
+        self.procedure.top_task()
+    }
+
     pub(crate) fn player_mut(&mut self, p: PlayerId) -> &mut PlayerState {
         self.players.get_mut(p)
     }

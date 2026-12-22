@@ -58,7 +58,8 @@ fn inputs(g: &GameEntry) -> String {
 }
 
 /// A stack, bottom first: each item's name, controller and targets, an
-/// object target by name and place (`Test Bolt (P1) -> Test Wall [Battlefield 2]`).
+/// object target by name and place (`Test Bolt (P1) -> Test Wall [Battlefield 2]`);
+/// an ability with its index, a triggered one marked so.
 fn stack_text(summary: Option<&PublicSummary>) -> String {
     let Some(summary) = summary else {
         return "(no game)".to_owned();
@@ -80,7 +81,8 @@ fn stack_text(summary: Option<&PublicSummary>) -> String {
                 })
                 .collect();
             if let Some(i) = item.ability {
-                let _ = write!(s, " [ability {i}]");
+                let kind = if item.triggered { "triggered " } else { "" };
+                let _ = write!(s, " [{kind}ability {i}]");
             }
             if !targets.is_empty() {
                 let _ = write!(s, " -> {}", targets.join(", "));
@@ -256,6 +258,7 @@ mod tests {
                     index: 2,
                 })],
                 ability: None,
+                triggered: false,
                 modes: Vec::new(),
             },
             StackSummary {
@@ -263,6 +266,7 @@ mod tests {
                 controller: 0,
                 targets: vec![TargetRef::Player(1)],
                 ability: None,
+                triggered: false,
                 modes: Vec::new(),
             },
             StackSummary {
@@ -270,12 +274,21 @@ mod tests {
                 controller: 0,
                 targets: Vec::new(),
                 ability: Some(0),
+                triggered: false,
+                modes: Vec::new(),
+            },
+            StackSummary {
+                name: "Test Herald".to_owned(),
+                controller: 1,
+                targets: vec![TargetRef::Player(0)],
+                ability: Some(0),
+                triggered: true,
                 modes: Vec::new(),
             },
         ];
         assert_eq!(
             stack_text(Some(&summary)),
-            "Test Murder (P2) -> Test Wall [Battlefield 2] | Test Bolt (P1) -> P2 | Test Insight (P1) [ability 0]"
+            "Test Murder (P2) -> Test Wall [Battlefield 2] | Test Bolt (P1) -> P2 | Test Insight (P1) [ability 0] | Test Herald (P2) [triggered ability 0] -> P1"
         );
     }
 
@@ -316,6 +329,7 @@ mod tests {
                     new_decision: None,
                     new_unpaired_first_strikers: 0,
                     new_declared_attackers: false,
+                    new_next_defender: None,
                 }),
             },
         };

@@ -1,0 +1,17 @@
+# The card only parity uses in the E4b pool (plan E4b, decided 2 and 17):
+# DefId 106, after the E4a pool's 89 cards and the 17 E4b cards, on both
+# engines (`card_sets_e4b`). Made-up card, in the `parse_synthetic` form. No
+# synthetic card has the "unused this turn" condition (L9); it is shaped after
+# `cards/defs/carpet-of-flowers.yaml` with no target, so it uses the stack.
+#
+# mettle-core keeps a copy for its unit tests (`PARITY_BLOOM_YAML` in
+# crates/mettle-core/src/testing.rs). The two must stay equal.
+
+- name: Parity Bloom
+  cost: "{1}{G}"
+  types: Enchantment
+  abilities:
+    - triggered:
+        trigger: { beginning_of: { step: main, whose: you } }
+        condition: unused_this_turn
+        effect: { may: { add_mana: { mana: { fixed: "{G}" } } } }

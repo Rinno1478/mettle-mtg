@@ -581,6 +581,41 @@ mod tests {
         assert_eq!((life(&g, P1), life(&g, P3)), (20, 20));
     }
 
+    /// The rewind of a trigger whose target slot lost its last candidate
+    /// (`rewind_cast`'s triggered arm): another player concedes, taking the
+    /// only artifact with them, while the controller chooses the target.
+    #[test] // CR 603.3d, CR 800.4a, CR 601.2c
+    fn a_trigger_whose_only_candidate_leaves_with_another_player_is_removed() {
+        let mut g = game(3);
+        let rock = permanent(&mut g, "Test Rock", P2);
+        let breaker = enter(&mut g, "Test Breaker", P1);
+        assert_eq!(asked(&g), Some((P1, "ChooseTarget")));
+        assert_eq!(g.option_labels(), ["Target Test Rock (P2)"]);
+        assert_eq!(stack(&g), [(breaker, P1, triggered("Test Breaker"))]);
+        checked(&g);
+        let from = g.events().len();
+        assert!(g.concede(P2));
+        assert!(g.state().object(rock).is_none());
+        // The slot has no candidate left: the ability is removed (CR 603.3d),
+        // not left on the stack with no target (the old engine, KD-10), and
+        // no cast is rewound.
+        assert!(g.state().stack().is_empty());
+        let events = &g.events()[from..];
+        assert!(events.contains(&Event::TriggerRemoved {
+            source: breaker,
+            ability: ability("Test Breaker", 0),
+        }));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::CastRewound { .. } | Event::BecameTarget { .. }))
+        );
+        assert_eq!(asked(&g), Some((P1, "Priority")));
+        checked(&g);
+        // P3 stays, untouched.
+        assert_eq!(life(&g, P3), 20);
+    }
+
     #[test] // CR 800.4d
     fn a_trigger_of_a_player_who_left_is_not_put() {
         use crate::state::{PendingTrigger, TriggerInfo};

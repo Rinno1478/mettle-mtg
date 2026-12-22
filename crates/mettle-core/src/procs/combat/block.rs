@@ -65,19 +65,7 @@ impl Game {
                 continue;
             }
             if !t.started {
-                // CR 509.1a: the untapped creatures the defending player
-                // controls, in battlefield order.
-                t.candidates = self
-                    .state()
-                    .zone(ZoneId::Battlefield)
-                    .iter()
-                    .copied()
-                    .filter(|&id| {
-                        let mut refusals = Vec::new();
-                        self.blocker_refusals(d, id, &mut refusals);
-                        refusals.is_empty()
-                    })
-                    .collect();
+                t.candidates = self.block_candidates(d);
                 t.next = 0;
                 t.started = true;
             }
@@ -92,30 +80,8 @@ impl Game {
                     continue;
                 }
                 let rest = &t.candidates[t.next + 1..];
-                let mut options: Vec<Option<ObjectId>> = Vec::new();
-                // When not blocking would strand a menace attacker, option 0
-                // isn't `None` (CR 702.111b).
-                if self.block_can_complete(d, &t.chosen, rest) {
-                    options.push(None);
-                }
-                for &attacker in &attackers {
-                    let mut refusals = Vec::new();
-                    self.pair_refusals(d, creature, attacker, &mut refusals);
-                    if !refusals.is_empty() {
-                        continue;
-                    }
-                    let mut trial = t.chosen.clone();
-                    trial.push((creature, attacker));
-                    if self.block_can_complete(d, &trial, rest) {
-                        options.push(Some(attacker));
-                    }
-                }
-                debug_assert!(
-                    !options.is_empty(),
-                    "menace feasibility always leaves an option"
-                );
-                if options.first() == Some(&None) && options.len() == 1 {
-                    // No legal block exists for this creature: not a choice.
+                let options = self.block_options(d, creature, &attackers, &t.chosen, rest);
+                if !is_a_choice(&options) {
                     t.next += 1;
                     continue;
                 }
@@ -135,6 +101,96 @@ impl Game {
             t.started = false;
         }
         self.declare_blocks(&t.chosen);
+    }
+
+    /// CR 509.1a: the untapped creatures `d` controls, in battlefield
+    /// order.
+    fn block_candidates(&self, d: PlayerId) -> Vec<ObjectId> {
+        self.state()
+            .zone(ZoneId::Battlefield)
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let mut refusals = Vec::new();
+                self.blocker_refusals(d, id, &mut refusals);
+                refusals.is_empty()
+            })
+            .collect()
+    }
+
+    /// What `creature` may answer, with `chosen` blocked so far and `rest`
+    /// of `d`'s candidates still to be asked: no block (option 0), unless
+    /// not blocking would strand a menace attacker (CR 702.111b), then each
+    /// attacker of `d`'s it can block with the declaration still legal.
+    fn block_options(
+        &self,
+        d: PlayerId,
+        creature: ObjectId,
+        attackers: &[ObjectId],
+        chosen: &[(ObjectId, ObjectId)],
+        rest: &[ObjectId],
+    ) -> Vec<Option<ObjectId>> {
+        let mut options: Vec<Option<ObjectId>> = Vec::new();
+        if self.block_can_complete(d, chosen, rest) {
+            options.push(None);
+        }
+        for &attacker in attackers {
+            let mut refusals = Vec::new();
+            self.pair_refusals(d, creature, attacker, &mut refusals);
+            if !refusals.is_empty() {
+                continue;
+            }
+            let mut trial = chosen.to_vec();
+            trial.push((creature, attacker));
+            if self.block_can_complete(d, &trial, rest) {
+                options.push(Some(attacker));
+            }
+        }
+        debug_assert!(
+            !options.is_empty(),
+            "menace feasibility always leaves an option"
+        );
+        options
+    }
+
+    /// Whether `d`, when their turn to declare comes with nothing blocked,
+    /// is asked about a creature: the first candidate that has a block
+    /// choice is asked (`block_step`).
+    fn asked_to_block(&self, d: PlayerId) -> bool {
+        let candidates = self.block_candidates(d);
+        let attackers = self.attackers_of(d);
+        candidates.iter().enumerate().any(|(i, &creature)| {
+            is_a_choice(&self.block_options(d, creature, &attackers, &[], &candidates[i + 1..]))
+        })
+    }
+
+    /// The defending players still to be asked about a block after
+    /// `departed`, in the block order of the declaration now running
+    /// (CR 802.4): the one deciding, if not `departed`, then each later one
+    /// still in the game who has a creature with a block choice
+    /// (CR 509.1a). Empty when no declaration of blockers is running or
+    /// `departed` is no defending player in it. mettle-parity's KD-6 reads
+    /// it just before a concession (plan E4b, decided 20): each defender's
+    /// blocks are judged apart (CR 802.4b), so the pairs others chose don't
+    /// change what a later defender is offered.
+    pub fn defenders_after(&self, departed: PlayerId) -> Vec<PlayerId> {
+        let Some(Task::DeclareBlockers(t)) = self.state().top_task() else {
+            return Vec::new();
+        };
+        let Some(at) = t.defenders.iter().position(|&p| p == departed) else {
+            return Vec::new();
+        };
+        t.defenders
+            .iter()
+            .enumerate()
+            .skip(at.max(t.defender))
+            .filter(|&(i, &p)| {
+                p != departed
+                    && self.in_game(p)
+                    && ((i == t.defender && t.started) || self.asked_to_block(p))
+            })
+            .map(|(_, &p)| p)
+            .collect()
     }
 
     /// CR 802.4: `d` has answered for every creature, so their blocks are
@@ -197,6 +253,12 @@ impl Game {
         t.next += 1;
         self.push_task(Task::DeclareBlockers(t));
     }
+}
+
+/// Whether a creature's options make a choice: with no legal block (only
+/// option 0, no block), it is not asked.
+fn is_a_choice(options: &[Option<ObjectId>]) -> bool {
+    options != [None]
 }
 
 #[cfg(test)]
@@ -609,6 +671,60 @@ mod tests {
         let combat = g.state().combat().unwrap_or_else(|| panic!("no combat"));
         assert!(combat.attackers().is_empty());
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// The read mettle-parity's KD-6 takes before a concession (plan E4b's
+    /// Task 9): who is still to be asked about a block after a defender.
+    #[test] // CR 802.4, CR 509.1a, CR 702.9b, CR 800.4a
+    fn defenders_after_names_the_defenders_still_to_be_asked() {
+        const P4: PlayerId = PlayerId(3);
+        let mut g = game(4);
+        attacker(&mut g, "Test Raider");
+        attacker(&mut g, "Test Bird");
+        attacker(&mut g, "Test Sentry");
+        defender(&mut g, "Test Bear", P2);
+        // P3's Bear can't block the flying Bird (CR 702.9b): P3 is not asked.
+        defender(&mut g, "Test Bear", P3);
+        defender(&mut g, "Test Wall", P4);
+        // No declaration is running yet.
+        assert_eq!(g.defenders_after(P2), []);
+        to_blocks(
+            &mut g,
+            &[
+                "Test Raider attacks P2",
+                "Test Bird attacks P3",
+                "Test Sentry attacks P4",
+            ],
+        );
+        assert_eq!(pending_is(&g), Some((P2, "DeclareBlocker")));
+        assert_eq!(g.defenders_after(P2), [P4]);
+        assert_eq!(g.defenders_after(P3), [P4]);
+        assert_eq!(g.defenders_after(P4), []);
+        // The attacking player is no defender.
+        assert_eq!(g.defenders_after(P1), []);
+        // Reading changes nothing.
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        // P2 concedes: the one asked next is the first the read named.
+        assert!(g.concede(P2));
+        assert_eq!(pending_is(&g), Some((P4, "DeclareBlocker")));
+        assert_eq!(g.defenders_after(P4), []);
+        choose(&mut g, "Test Wall doesn't block");
+        assert_eq!(pending_is(&g), Some((P1, "Priority")));
+        assert_eq!(g.defenders_after(P4), []);
+    }
+
+    /// When nobody after the defender can block, the declaration ends with
+    /// them: the read is empty, though those players are attacked.
+    #[test] // CR 802.4, CR 509.1a, CR 800.4a
+    fn defenders_after_is_empty_when_nobody_after_can_block() {
+        let (mut g, _, _, [_, _, wall3, bear3]) = pod();
+        // P3's creatures are tapped: they can't block (CR 509.1a).
+        g.state_mut().set_tapped(wall3, true);
+        g.state_mut().set_tapped(bear3, true);
+        assert_eq!(pending_is(&g), Some((P2, "DeclareBlocker")));
+        assert_eq!(g.defenders_after(P2), []);
+        assert!(g.concede(P2));
+        assert_eq!(pending_is(&g), Some((P1, "Priority")));
     }
 
     #[test] // CR 802.4, CR 509.1h, CR 506.4: a defender who finished keeps their blocks

@@ -1051,6 +1051,24 @@ mod tests {
         assert_eq!(tail(PARITY), tail(TEST_ONLY_YAML));
     }
 
+    /// Parity Bloom is mettle-parity's `cards/bloom.yaml` (plan E4b, Task 9),
+    /// which both engines read in parity: the two copies stay equal.
+    #[test]
+    fn parity_bloom_matches_the_parity_copy() {
+        const PARITY: &str = include_str!("../../mettle-parity/cards/bloom.yaml");
+        let tail = |s: &'static str| -> Vec<&'static str> {
+            let at = s
+                .find("- name: Parity Bloom")
+                .unwrap_or_else(|| panic!("no Parity Bloom"));
+            s[at..]
+                .lines()
+                .map(str::trim_end)
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+        assert_eq!(tail(PARITY), tail(PARITY_BLOOM_YAML));
+    }
+
     #[test]
     fn six_lands_in_order() {
         let pool = lands();

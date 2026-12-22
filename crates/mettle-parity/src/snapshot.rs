@@ -135,6 +135,25 @@ pub enum DecisionDetail {
     LegendRule {
         candidates: Vec<ObjRef>,
     },
+    /// The next of the player's triggered abilities to put on the stack
+    /// (CR 603.3b), in the order they triggered: each by the name of the
+    /// definition its ability belongs to (its source may be gone) and the
+    /// ability's number, the old engine's index plus one (plan E4b, L1).
+    OrderTriggers {
+        triggers: Vec<(String, u16)>,
+    },
+    /// Whether to take a shortcut through a loop (CR 732.2a): option 0
+    /// plays on, option `i` repeats it `counts[i - 1]` times.
+    ProposeShortcut {
+        counts: Vec<u64>,
+    },
+    /// Whether to accept a shortcut of `proposed` iterations (`None`: a
+    /// mandatory loop that never ends, CR 732.4) or shorten it to a stop
+    /// (CR 732.2b, 732.5).
+    RespondShortcut {
+        proposed: Option<u64>,
+        stops: Vec<u64>,
+    },
     /// An old-engine kind mettle-core does not have (the tag says which).
     Other,
 }
@@ -351,6 +370,21 @@ impl DecisionSnapshot {
             K::LegendRule { candidates } => DecisionDetail::LegendRule {
                 candidates: refs(candidates),
             },
+            K::OrderTriggers { triggers } => DecisionDetail::OrderTriggers {
+                triggers: triggers
+                    .iter()
+                    .map(|&(_, def, ability)| {
+                        (g.card_pool().get(def).name.clone(), u16::from(ability) + 1)
+                    })
+                    .collect(),
+            },
+            K::ProposeShortcut { counts } => DecisionDetail::ProposeShortcut {
+                counts: counts.clone(),
+            },
+            K::RespondShortcut { proposed, stops } => DecisionDetail::RespondShortcut {
+                proposed: *proposed,
+                stops: stops.clone(),
+            },
             _ => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
@@ -522,10 +556,24 @@ impl DecisionSnapshot {
                 remaining: *remaining,
                 recipients: recipients.iter().map(|t| new_target(g, *t)).collect(),
             },
-            // As the old side's (plan E4b's Task 9 snapshots them).
-            K::OrderTriggers { .. } | K::ProposeShortcut { .. } | K::RespondShortcut { .. } => {
-                DecisionDetail::Other
-            }
+            K::OrderTriggers { triggers } => DecisionDetail::OrderTriggers {
+                triggers: triggers
+                    .iter()
+                    .map(|&(_, ability)| {
+                        (
+                            g.pool().card_name(ability.card).to_owned(),
+                            ability.slot.number(),
+                        )
+                    })
+                    .collect(),
+            },
+            K::ProposeShortcut { counts } => DecisionDetail::ProposeShortcut {
+                counts: counts.clone(),
+            },
+            K::RespondShortcut { proposed, stops } => DecisionDetail::RespondShortcut {
+                proposed: *proposed,
+                stops: stops.clone(),
+            },
         };
         Some(DecisionSnapshot {
             id: d.id.0,
@@ -792,8 +840,13 @@ pub struct StackSummary {
     pub name: String,
     pub controller: u8,
     pub targets: Vec<TargetRef>,
-    /// `Some(i)`: activated ability `i` of the source; `None`: a spell.
+    /// `Some(i)`: ability `i` of the source (its definition's index);
+    /// `None`: a spell.
     pub ability: Option<u8>,
+    /// Whether the ability is a triggered one (CR 603.3), a delayed one
+    /// included (CR 603.7); false for a spell or an activated ability
+    /// (plan E4b, decided 22).
+    pub triggered: bool,
     /// The chosen modes (CR 700.2a), ascending.
     pub modes: Vec<u8>,
 }
@@ -878,6 +931,9 @@ impl PublicSummary {
                 controller: item.controller.0,
                 targets: item.targets.iter().map(|t| old_target(g, *t)).collect(),
                 ability: item.ability,
+                // The old engine marks each triggered item, delayed ones too,
+                // with what triggered it.
+                triggered: item.trigger.is_some(),
                 modes: item.modes.to_vec(),
             })
             .collect();
@@ -959,7 +1015,7 @@ impl PublicSummary {
                     .map(|t| new_target(g, *t))
                     .collect(),
                 // The old engine's item has the ability's index for a
-                // triggered ability too (plan E4b's Task 9 tells them apart).
+                // triggered ability too; `triggered` tells them apart.
                 ability: match item.kind() {
                     mettle_core::StackItemKind::Spell => None,
                     mettle_core::StackItemKind::Ability { ability }
@@ -967,6 +1023,7 @@ impl PublicSummary {
                         Some(new_activated_index(ability))
                     }
                 },
+                triggered: matches!(item.kind(), mettle_core::StackItemKind::Triggered { .. }),
                 modes: item.cast().modes().to_vec(),
             })
             .collect();
@@ -1115,7 +1172,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::cards::{CardSets, E3_CARDS, card_sets_e3, card_sets_e3b, card_sets_e4a};
+    use crate::cards::{
+        CardSets, E3_CARDS, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b,
+    };
 
     /// A two-player game in both engines with these decks (new DefIds).
     fn games(
@@ -2150,5 +2209,128 @@ mod tests {
             generation: 0,
         };
         let _ = old_attack_targets(&[None, Some(PlayerId(1))], &[pw]);
+    }
+
+    /// Games of Test Mourners in both engines (plan E4b), every creature
+    /// attacking and blocking whenever it may: a creature dying triggers
+    /// each other Mourner (CR 603.10a), so a player with two of them puts
+    /// two triggers on the stack in the order they choose (CR 603.3b). At
+    /// each decision the snapshots agree, and so do the states; the first
+    /// order decision is kept.
+    #[test] // CR 603.3b, CR 603.10a, plan E4b decided 22
+    fn trigger_decisions_snapshot_alike() {
+        let cards = card_sets_e4b().unwrap_or_else(|e| panic!("{e}"));
+        let deck = cycle_deck(
+            &cards,
+            &[
+                "Test Swamp",
+                "Test Mourner",
+                "Test Swamp",
+                "Test Mourner",
+                "Test Swamp",
+                "Test Bear",
+                "Test Forest",
+            ],
+        );
+        let casts = ["Test Mourner", "Test Bear"];
+        let mut seen: Option<(DecisionSnapshot, PublicSummary)> = None;
+        for seed in 0..40 {
+            if seen.is_some() {
+                break;
+            }
+            let (mut old, mut new) = games(&cards, &[deck.clone(), deck.clone()], seed);
+            while new.result().is_none() && seen.is_none() {
+                let d = snapshot(&old, &new);
+                if d.tag == "OrderTriggers" {
+                    seen = Some((d.clone(), PublicSummary::of_new(&new)));
+                }
+                let choice = creature_pilot(&new, &d, &casts, &[]);
+                apply(&mut old, &mut new, choice);
+                assert_eq!(
+                    PublicSummary::of_old(&old),
+                    PublicSummary::of_new(&new),
+                    "seed {seed}"
+                );
+            }
+        }
+        let (order, _) = seen.unwrap_or_else(|| panic!("no OrderTriggers"));
+        // Each trigger by its ability's definition name and number (the old
+        // index plus one), in the order they triggered; no decline.
+        let DecisionDetail::OrderTriggers { triggers } = &order.detail else {
+            panic!("{order:?}")
+        };
+        assert!(triggers.len() >= 2, "{order:?}");
+        assert!(
+            triggers
+                .iter()
+                .all(|t| *t == ("Test Mourner".to_owned(), 1)),
+            "{order:?}"
+        );
+        assert_eq!(order.cr, "603.3b");
+        assert_eq!(order.labels.len(), triggers.len());
+        assert!(
+            order
+                .labels
+                .iter()
+                .all(|l| l == "Put Test Mourner ability 1 on the stack"),
+            "{order:?}"
+        );
+    }
+
+    /// Games of Test Heralds and Test Pingers in both engines (plan E4b):
+    /// the Herald's enters trigger on the stack is marked triggered
+    /// (CR 603.3), the Pinger's activated ability is not (CR 602.2), and
+    /// both summaries agree on it.
+    #[test] // CR 603.3, CR 602.2, plan E4b decided 22
+    fn summaries_mark_triggered_abilities() {
+        let cards = card_sets_e4b().unwrap_or_else(|e| panic!("{e}"));
+        let deck = cycle_deck(
+            &cards,
+            &[
+                "Test Plains",
+                "Test Mountain",
+                "Test Herald",
+                "Test Plains",
+                "Test Pinger",
+                "Test Mountain",
+            ],
+        );
+        let mut found: BTreeMap<String, StackSummary> = BTreeMap::new();
+        // A trigger is on the stack before its controller chooses its
+        // targets (CR 603.3d): only a sighting with them counts.
+        let done = |found: &BTreeMap<String, StackSummary>| found.len() == 2;
+        for seed in 0..40 {
+            if done(&found) {
+                break;
+            }
+            let (mut old, mut new) = games(&cards, &[deck.clone(), deck.clone()], seed);
+            while new.result().is_none() && !done(&found) {
+                let d = snapshot(&old, &new);
+                let at = PublicSummary::of_new(&new);
+                assert_eq!(PublicSummary::of_old(&old), at, "seed {seed}");
+                for item in at.stack.iter().filter(|i| i.ability.is_some()) {
+                    if item.triggered && item.targets.is_empty() {
+                        continue;
+                    }
+                    found
+                        .entry(item.name.clone())
+                        .or_insert_with(|| item.clone());
+                }
+                let mut choice = creature_pilot(&new, &d, &["Test Herald", "Test Pinger"], &[]);
+                if d.tag == "Priority" && choice == 0 && new.state().stack().is_empty() {
+                    choice = option(&d, "Activate Test Pinger ability 1").unwrap_or(0);
+                }
+                apply(&mut old, &mut new, choice);
+            }
+        }
+        let herald = found
+            .get("Test Herald")
+            .unwrap_or_else(|| panic!("no Herald trigger"));
+        assert_eq!((herald.ability, herald.triggered), (Some(0), true));
+        assert_eq!(herald.targets.len(), 1, "{herald:?}");
+        let pinger = found
+            .get("Test Pinger")
+            .unwrap_or_else(|| panic!("no Pinger ability"));
+        assert_eq!((pinger.ability, pinger.triggered), (Some(0), false));
     }
 }

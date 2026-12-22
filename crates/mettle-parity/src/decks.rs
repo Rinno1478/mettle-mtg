@@ -1,6 +1,6 @@
 //! Generated decks for comparison games, in new DefIds (see
-//! [`crate::cards::E2_CARDS`], [`crate::cards::E3_CARDS`] and
-//! [`crate::cards::E4A_CARDS`]; the old engine gets
+//! [`crate::cards::E2_CARDS`], [`crate::cards::E3_CARDS`],
+//! [`crate::cards::E4A_CARDS`] and [`crate::cards::E4B_CARDS`]; the old engine gets
 //! [`crate::cards::CardSets::old_ids`]).
 
 use kiln_engine::rng::{GameRng, splitmix64};
@@ -90,6 +90,31 @@ fn e4a_spells() -> Vec<u32> {
 pub fn e4a_deck(game_seed: u64, seat: usize, size: usize, land_permille: u64) -> Vec<u32> {
     let mut rng = GameRng::new(splitmix64(game_seed ^ (0xDE4A_0000 + seat as u64)));
     let spells = e4a_spells();
+    (0..size)
+        .map(|_| {
+            if rng.below(1000) < land_permille {
+                E3B_LANDS[rng.index(E3B_LANDS.len())]
+            } else {
+                spells[rng.index(spells.len())]
+            }
+        })
+        .collect()
+}
+
+/// The 98 other cards of the E4b pool, ascending: DefIds 6 to 106 without
+/// the lands.
+fn e4b_spells() -> Vec<u32> {
+    (6..107).filter(|i| !E3B_LANDS.contains(i)).collect()
+}
+
+/// `size` cards of the E4b pool ([`crate::cards::E4B_CARDS`]): lands from
+/// E3B_LANDS, spells from the other 98 cards. Per card: below(1000) <
+/// land_permille picks `E3B_LANDS[index(9)]`, else one of the 98 others,
+/// ascending, by index(98). Its own stream per seat:
+/// splitmix64(game_seed ^ (0xDE4B_0000 + seat)). New DefIds; no token.
+pub fn e4b_deck(game_seed: u64, seat: usize, size: usize, land_permille: u64) -> Vec<u32> {
+    let mut rng = GameRng::new(splitmix64(game_seed ^ (0xDE4B_0000 + seat as u64)));
+    let spells = e4b_spells();
     (0..size)
         .map(|_| {
             if rng.below(1000) < land_permille {
@@ -261,6 +286,45 @@ mod tests {
         assert!([6, 58, 59, 75, 76, 88].iter().all(|i| drawn.contains(i)));
         // Not the E3b decks' stream.
         assert_ne!(e4a_deck(3, 1, 40, 450), e3b_deck(3, 1, 40, 450));
+    }
+
+    #[test] // plan E4b, decided 2
+    fn e4b_decks_draw_lands_and_spells_from_the_e4b_pool() {
+        let a = e4b_deck(3, 1, 800, 450);
+        assert_eq!(a, e4b_deck(3, 1, 800, 450));
+        assert_ne!(a, e4b_deck(3, 0, 800, 450));
+        assert_eq!(a.len(), 800);
+        assert!(a.iter().all(|i| *i < 107));
+        // Lands are the nine of E3b's, and each of them comes up.
+        let lands: Vec<u32> = a
+            .iter()
+            .copied()
+            .filter(|i| E3B_LANDS.contains(i))
+            .collect();
+        assert!(E3B_LANDS.iter().all(|l| lands.contains(l)));
+        // The first card follows the formula (the seed of seat 1).
+        let spells: Vec<u32> = (6..107).filter(|i| !E3B_LANDS.contains(i)).collect();
+        assert_eq!(spells.len(), 98);
+        let mut rng = GameRng::new(splitmix64(3 ^ 0xDE4B_0001));
+        let first = if rng.below(1000) < 450 {
+            E3B_LANDS[rng.index(9)]
+        } else {
+            spells[rng.index(98)]
+        };
+        assert_eq!(Some(first), a.first().copied());
+        // The two ends: all lands, no lands.
+        assert!(
+            e4b_deck(3, 0, 40, 1000)
+                .iter()
+                .all(|i| E3B_LANDS.contains(i))
+        );
+        let drawn = e4b_deck(3, 0, 2000, 0);
+        assert!(drawn.iter().all(|i| spells.contains(i)));
+        // The ends of the spell range and the new cards come up: Test Wall,
+        // Test Paladin, Test Watcher, Test Muster, Test Blood, Parity Bloom.
+        assert!([6, 88, 89, 101, 105, 106].iter().all(|i| drawn.contains(i)));
+        // Not the E4a decks' stream.
+        assert_ne!(e4b_deck(3, 1, 40, 450), e4a_deck(3, 1, 40, 450));
     }
 
     #[test]

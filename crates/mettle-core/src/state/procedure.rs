@@ -205,8 +205,7 @@ impl Procedure {
         self.tasks.pop()
     }
 
-    /// The task on top of the stack (tests only).
-    #[cfg(test)]
+    /// The task on top of the stack.
     pub(crate) fn top_task(&self) -> Option<&Task> {
         self.tasks.last()
     }
