@@ -5,16 +5,22 @@
 //! 6). The order is fixed and nobody is asked it (decided 7): of the E4c
 //! cards, only "enters tapped" and "enters with counters" ever meet on one
 //! event, and either order gives the same result.
+//!
+//! Draws a replacement effect may change (CR 614.11) are [`DrawTask`]s, one
+//! card each (decided 9, M7): one replacement that applies is applied, and
+//! when two or more do, the drawing player chooses which first (CR 616.1).
 
 use smallvec::SmallVec;
 
 use crate::card::{AbilityRef, EnterFilter, Replacement, StaticKinds};
+use crate::cr;
+use crate::decision::{DecisionKind, ReplacementOption};
 use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::effect::{EffectCtx, EffectTask};
-use crate::state::ZoneId;
+use crate::state::{GameObject, TriggerInfo, ZoneId};
 
 /// A replacement effect that has applied to an event (CR 614.5, decided 8):
 /// the object whose ability it is and the ability.
@@ -27,6 +33,15 @@ pub(crate) struct ReplacementRef {
 /// The replacement effects that have applied to an event and the events it
 /// became (CR 614.5): none of them applies again.
 pub(crate) type Applied = SmallVec<[ReplacementRef; 1]>;
+
+/// One card `player` draws, which replacement effects may change
+/// (CR 614.11, CR 121.2; decided 9): those of `applied` have applied to the
+/// event it replaces, and don't again (CR 614.5).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DrawTask {
+    pub(crate) player: PlayerId,
+    pub(crate) applied: Applied,
+}
 
 impl Game {
     /// Decided 6 (1), M3: `id` would enter the battlefield under
@@ -143,6 +158,139 @@ impl Game {
         let n = self.amount(&ctx, &amount);
         self.put_counters(new, counter, n);
     }
+
+    /// Decided 9, M7: the replacement effects that would apply to `p`
+    /// drawing a card now, in battlefield order and, within a permanent,
+    /// printed order. `by` is read from the source's controller; those of
+    /// `applied` are left out (CR 614.5), and so is "except the first one"
+    /// for the first card `p` draws in their draw step. A condition is judged
+    /// in the replacement's context; the library's size is not looked at
+    /// otherwise (CR 614.11). A game whose cards have no draw replacement
+    /// reads nothing.
+    pub(crate) fn draw_replacements(
+        &self,
+        p: PlayerId,
+        applied: &[ReplacementRef],
+    ) -> SmallVec<[ReplacementRef; 2]> {
+        let mut found = SmallVec::new();
+        if !self.runtime().cards().static_kinds().has(StaticKinds::DRAW) {
+            return found;
+        }
+        let first = self.state().turn().is_first_draw_in_draw_step(p);
+        for &source in self.state().zone(ZoneId::Battlefield) {
+            let (Some(o), Some(c)) = (self.state().object(source), self.chars(source)) else {
+                continue;
+            };
+            let you = o.controller();
+            for def in c.replacements() {
+                let Replacement::Draw {
+                    by,
+                    except_first_in_draw_step,
+                    condition,
+                    ..
+                } = &def.kind
+                else {
+                    continue;
+                };
+                let r = ReplacementRef {
+                    source,
+                    ability: c.ability(def.slot),
+                };
+                if applied.contains(&r)
+                    || !by.holds(you, p)
+                    || (*except_first_in_draw_step && first)
+                {
+                    continue;
+                }
+                if let Some(cond) = condition
+                    && !self.condition(&draw_ctx(r, you, p, applied), cond)
+                {
+                    continue;
+                }
+                found.push(r);
+            }
+        }
+        found
+    }
+
+    /// Decided 9, M7: `t.player` draws a card, unless they left the game.
+    /// With no replacement that applies, they draw (an empty library flags
+    /// them, CR 704.5b); one is applied; of two or more, they choose which
+    /// first (CR 616.1, CR 616.1e).
+    pub(crate) fn draw_task_step(&mut self, t: DrawTask) {
+        if !self.in_game(t.player) {
+            return;
+        }
+        let found = self.draw_replacements(t.player, &t.applied);
+        match found.as_slice() {
+            [] => {
+                self.draw(t.player);
+            }
+            [r] => self.apply_draw_replacement(&t, *r),
+            _ => {
+                let options = found
+                    .iter()
+                    .map(|r| ReplacementOption {
+                        source: r.source,
+                        ability: r.ability,
+                    })
+                    .collect();
+                let player = t.player;
+                self.decide(
+                    player,
+                    DecisionKind::ChooseReplacement { options },
+                    cr::CHOOSE_REPLACEMENT,
+                    Task::Draw(t),
+                );
+            }
+        }
+    }
+
+    /// The answer to `ChooseReplacement`: the replacements are found again
+    /// and the chosen one is applied (M7). Its effect is a new event, to
+    /// which the others may apply (CR 616.1f).
+    pub(crate) fn draw_answer(&mut self, t: &DrawTask, option: usize) {
+        let found = self.draw_replacements(t.player, &t.applied);
+        if let Some(r) = found.get(option) {
+            self.apply_draw_replacement(t, *r);
+        }
+    }
+
+    /// CR 614.6: the draw never happens. `Replaced` is logged and the
+    /// replacement's effect is pushed as an effect task, controlled by the
+    /// source's controller, with the drawing player as "that player" and
+    /// `applied` with this replacement added (CR 614.5, decided 8): the
+    /// draws it makes carry it.
+    fn apply_draw_replacement(&mut self, t: &DrawTask, r: ReplacementRef) {
+        let controller = self
+            .state()
+            .object(r.source)
+            .map_or(t.player, GameObject::controller);
+        let ctx = draw_ctx(r, controller, t.player, &t.applied);
+        self.log(Event::Replaced {
+            source: r.source,
+            ability: r.ability,
+        });
+        self.push_task(Task::Effect(Box::new(EffectTask::new(ctx))));
+    }
+}
+
+/// The context of draw replacement `r` (M7): `controller`'s, with the
+/// drawing player `drawer` as "that player" and `applied` with `r` added
+/// (CR 614.5, decided 8).
+fn draw_ctx(
+    r: ReplacementRef,
+    controller: PlayerId,
+    drawer: PlayerId,
+    applied: &[ReplacementRef],
+) -> EffectCtx {
+    let info = TriggerInfo {
+        player: Some(drawer),
+        ..TriggerInfo::default()
+    };
+    let mut ctx = EffectCtx::triggered(r.source, controller, r.ability, info);
+    ctx.applied = applied.iter().copied().chain([r]).collect();
+    ctx
 }
 
 #[cfg(test)]
@@ -155,14 +303,17 @@ mod tests {
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::{DefId, ObjectId, PlayerId};
-    use crate::state::{GameObject, Step, ZoneId};
+    use crate::procs::MoveRequest;
+    use crate::procs::effect::{EffectCtx, EffectTask};
+    use crate::state::{GameObject, GameResult, PlayerState, Step, ZoneId};
     use crate::testing::{
-        FOREST, MURDER, PLAINS, SWAMP, cast, choose, def_e4c, e4c, main_phase_in, pass_until,
-        pass_until_resolved, put, zone_names,
+        FOREST, MURDER, PLAINS, STUDY, SWAMP, cast, choose, def_e4c, e4c, main_phase_in,
+        pass_until, pass_until_resolved, put, setup, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
 
     /// P1's first main phase in an E4c game of `players` decks of Murder.
     fn game(players: usize) -> Game {
@@ -598,5 +749,341 @@ mod tests {
         assert_eq!((t.ctx.source, t.ctx.controller), (spell, P1));
         assert_eq!(t.ctx.ability, diamond_replacement(spell).ability);
         assert_eq!(t.ctx.applied.as_slice(), [diamond_replacement(spell)]);
+    }
+
+    /// A draw or a replaced draw, as logged.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Seen {
+        /// `Drew`: the player and whether it was the first card of their
+        /// draw step.
+        Drew(PlayerId, bool),
+        /// `Replaced`: the replacement effect's source.
+        Replaced(ObjectId),
+    }
+
+    /// The draws and replaced events logged after the `from`th event.
+    fn draws_seen(g: &Game, from: usize) -> Vec<Seen> {
+        g.events()[from..]
+            .iter()
+            .filter_map(|e| match e {
+                Event::Drew {
+                    player,
+                    first_in_draw_step,
+                    ..
+                } => Some(Seen::Drew(*player, *first_in_draw_step)),
+                Event::Replaced { source, .. } => Some(Seen::Replaced(*source)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn hand(g: &Game, p: PlayerId) -> usize {
+        g.state().zone(ZoneId::Hand(p)).len()
+    }
+
+    /// Test Probe: "Draw a card."
+    fn probe() -> DefId {
+        def_e4c("Test Probe")
+    }
+
+    /// `p` draws as `card`'s spell says ("draw N"), at once: the effect
+    /// runs over the priority that was asked, which performs state-based
+    /// actions again (CR 117.5) and is asked again once the effect is done.
+    fn effect_draw(g: &mut Game, card: DefId, p: PlayerId) {
+        let source = put(g, card, p, ZoneId::Graveyard(p));
+        let slot = g.pool().get(card).faces()[0]
+            .spell
+            .as_ref()
+            .map(|s| s.slot)
+            .unwrap_or_else(|| panic!("{card:?} is no spell"));
+        let ability = AbilityRef {
+            card,
+            face: 0,
+            slot,
+        };
+        let ctx = EffectCtx::new(source, p, ability);
+        g.state_mut().procedure_mut().recheck_top_priority();
+        g.push_task(Task::Effect(Box::new(EffectTask::new(ctx))));
+        g.ask_again();
+    }
+
+    /// Moves every card of `p`'s library to their graveyard.
+    fn empty_library(g: &mut Game, p: PlayerId) {
+        for id in g.state().zone(ZoneId::Library(p)).to_vec() {
+            g.move_object(MoveRequest::new(id, ZoneId::Graveyard(p)));
+        }
+    }
+
+    /// `p` has priority in `step` of turn `turn`.
+    fn priority_in(g: &Game, turn: u32, step: Step, p: PlayerId) -> bool {
+        g.state().turn().number() == turn
+            && g.state().turn().step() == step
+            && g.pending()
+                .is_some_and(|d| d.player == p && d.kind.tag() == "Priority")
+    }
+
+    /// A two-player E4c game P2 starts, at P2's priority in turn 1's draw
+    /// step: their draw was skipped (CR 103.8a), so the first card they
+    /// draw in this step is still to come.
+    fn p2_draw_step() -> Game {
+        let mut g = Game::new(e4c(), &setup(vec![vec![MURDER; 20]; 2], Some(P2)))
+            .unwrap_or_else(|e| panic!("{e}"));
+        pass_until(&mut g, |g| priority_in(g, 1, Step::Draw, P2));
+        assert!(priority_in(&g, 1, Step::Draw, P2), "over");
+        g
+    }
+
+    fn pending_tag(g: &Game) -> Option<(&'static str, PlayerId)> {
+        g.pending().map(|d| (d.kind.tag(), d.player))
+    }
+
+    #[test] // CR 614.11, CR 614.6, CR 121.2
+    fn thief_draws_instead_of_an_opponent() {
+        let mut g = game(2);
+        let thief = put(&mut g, def_e4c("Test Thief"), P1, ZoneId::Battlefield);
+        let (mine, theirs) = (hand(&g, P1), hand(&g, P2));
+        let start = g.events().len();
+        effect_draw(&mut g, probe(), P2);
+        assert_eq!(
+            draws_seen(&g, start),
+            [Seen::Replaced(thief), Seen::Drew(P1, false)]
+        );
+        let ability = AbilityRef {
+            card: def_e4c("Test Thief"),
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        assert!(g.events()[start..].contains(&Event::Replaced {
+            source: thief,
+            ability
+        }));
+        assert_eq!((hand(&g, P1), hand(&g, P2)), (mine + 1, theirs));
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 504.1, CR 614.11 (decided 9, M7)
+    fn thief_skips_the_first_draw_of_the_draw_step() {
+        let mut g = game(2);
+        let thief = put(&mut g, def_e4c("Test Thief"), P1, ZoneId::Battlefield);
+        let start = g.events().len();
+        pass_until(&mut g, |g| priority_in(g, 2, Step::Draw, P2));
+        assert!(priority_in(&g, 2, Step::Draw, P2), "over");
+        assert_eq!(draws_seen(&g, start), [Seen::Drew(P2, true)]);
+        // The next card P2 draws in the step is replaced.
+        let (mine, theirs) = (hand(&g, P1), hand(&g, P2));
+        let start = g.events().len();
+        effect_draw(&mut g, probe(), P2);
+        assert_eq!(
+            draws_seen(&g, start),
+            [Seen::Replaced(thief), Seen::Drew(P1, false)]
+        );
+        assert_eq!((hand(&g, P1), hand(&g, P2)), (mine + 1, theirs));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 121.4, CR 504.1 (M7)
+    fn an_empty_draw_keeps_the_first_draw_mark() {
+        let mut g = p2_draw_step();
+        assert!(g.state().turn().is_first_draw_in_draw_step(P2));
+        assert!(!g.state().turn().is_first_draw_in_draw_step(P1));
+        empty_library(&mut g, P2);
+        let start = g.events().len();
+        assert_eq!(g.draw(P2), None);
+        assert!(
+            g.state()
+                .player(P2)
+                .is_some_and(PlayerState::drew_from_empty)
+        );
+        assert!(g.state().turn().is_first_draw_in_draw_step(P2));
+        assert_eq!(draws_seen(&g, start), []);
+        // A card drawn uses the mark up.
+        let back = g.state().zone(ZoneId::Graveyard(P2))[0];
+        g.move_object(MoveRequest::new(back, ZoneId::Library(P2)));
+        assert!(g.draw(P2).is_some());
+        assert!(!g.state().turn().is_first_draw_in_draw_step(P2));
+        assert_eq!(draws_seen(&g, start), [Seen::Drew(P2, true)]);
+    }
+
+    #[test] // CR 616.1, CR 616.1e, CR 616.1f, CR 614.5
+    fn two_thieves_each_apply_once() {
+        let thief = def_e4c("Test Thief");
+        for option in [0, 1] {
+            let mut g = game(3);
+            let thieves = [
+                put(&mut g, thief, P1, ZoneId::Battlefield),
+                put(&mut g, thief, P2, ZoneId::Battlefield),
+            ];
+            let before = [P1, P2, P3].map(|p| hand(&g, p));
+            let start = g.events().len();
+            effect_draw(&mut g, probe(), P3);
+            let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+            assert_eq!((d.player, d.cr.to_string()), (P3, "616.1".to_owned()));
+            let DecisionKind::ChooseReplacement { options } = &d.kind else {
+                panic!("{d:?}");
+            };
+            let sources: Vec<ObjectId> = options.iter().map(|o| o.source).collect();
+            assert_eq!(sources, thieves, "battlefield order");
+            assert_eq!(g.option_labels(), ["Apply Test Thief ability 1"; 2]);
+            assert_eq!(draws_seen(&g, start), []);
+            g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+            g.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
+            // The chosen Thief's controller would draw; the other Thief
+            // replaces that, and the card is drawn once both applied.
+            let i = usize::try_from(option).unwrap_or(0);
+            let (chosen, other) = (thieves[i], thieves[1 - i]);
+            let last = [P2, P1][i];
+            assert_eq!(
+                draws_seen(&g, start),
+                [
+                    Seen::Replaced(chosen),
+                    Seen::Replaced(other),
+                    Seen::Drew(last, false)
+                ],
+                "option {option}"
+            );
+            let after = [P1, P2, P3].map(|p| hand(&g, p));
+            let expected = [P1, P2, P3].map(|p| usize::from(p == last));
+            for k in 0..3 {
+                assert_eq!(after[k], before[k] + expected[k], "option {option}");
+            }
+            assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+            g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+
+    #[test] // CR 614.11, CR 121.6a, CR 104.2a
+    fn maniac_wins_instead_of_drawing_from_an_empty_library() {
+        let mut g = game(2);
+        let maniac = put(&mut g, def_e4c("Test Maniac"), P1, ZoneId::Battlefield);
+        empty_library(&mut g, P1);
+        let start = g.events().len();
+        effect_draw(&mut g, probe(), P1);
+        assert_eq!(draws_seen(&g, start), [Seen::Replaced(maniac)]);
+        assert_eq!(
+            g.result(),
+            Some(&GameResult::Win {
+                winner: P1,
+                turn: 1
+            })
+        );
+    }
+
+    #[test] // CR 614.11
+    fn maniac_does_nothing_with_cards_in_the_library() {
+        let mut g = game(2);
+        put(&mut g, def_e4c("Test Maniac"), P1, ZoneId::Battlefield);
+        let mine = hand(&g, P1);
+        let start = g.events().len();
+        effect_draw(&mut g, probe(), P1);
+        assert_eq!(draws_seen(&g, start), [Seen::Drew(P1, false)]);
+        assert_eq!(hand(&g, P1), mine + 1);
+        assert!(g.result().is_none());
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+    }
+
+    #[test] // CR 616.1, CR 616.1e, CR 614.11
+    fn thief_and_maniac_ask_for_the_order() {
+        for label in ["Apply Test Maniac ability 1", "Apply Test Thief ability 1"] {
+            let mut g = game(2);
+            let maniac = put(&mut g, def_e4c("Test Maniac"), P1, ZoneId::Battlefield);
+            let thief = put(&mut g, def_e4c("Test Thief"), P2, ZoneId::Battlefield);
+            empty_library(&mut g, P1);
+            let theirs = hand(&g, P2);
+            let start = g.events().len();
+            effect_draw(&mut g, probe(), P1);
+            assert_eq!(pending_tag(&g), Some(("ChooseReplacement", P1)));
+            assert_eq!(
+                g.option_labels(),
+                ["Apply Test Maniac ability 1", "Apply Test Thief ability 1"]
+            );
+            g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+            choose(&mut g, label);
+            if label.contains("Maniac") {
+                assert_eq!(draws_seen(&g, start), [Seen::Replaced(maniac)]);
+                assert!(matches!(
+                    g.result(),
+                    Some(GameResult::Win { winner: P1, .. })
+                ));
+            } else {
+                // P2 draws instead; the Maniac is about P1's draws only.
+                assert_eq!(
+                    draws_seen(&g, start),
+                    [Seen::Replaced(thief), Seen::Drew(P2, false)]
+                );
+                assert_eq!(hand(&g, P2), theirs + 1);
+                assert!(g.result().is_none());
+                assert!(g.state().player(P1).is_some_and(PlayerState::in_game));
+                g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+            }
+        }
+    }
+
+    #[test] // CR 614.6, CR 704.5b, CR 121.4
+    fn a_replaced_draw_from_an_empty_library_loses_nothing() {
+        let mut g = game(2);
+        let thief = put(&mut g, def_e4c("Test Thief"), P1, ZoneId::Battlefield);
+        empty_library(&mut g, P2);
+        let start = g.events().len();
+        effect_draw(&mut g, probe(), P2);
+        assert_eq!(
+            draws_seen(&g, start),
+            [Seen::Replaced(thief), Seen::Drew(P1, false)]
+        );
+        assert!(g.result().is_none());
+        assert!(g.state().player(P2).is_some_and(PlayerState::in_game));
+        assert!(
+            !g.state()
+                .player(P2)
+                .is_some_and(PlayerState::drew_from_empty)
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // Without the Thief, the same draw loses the game (CR 704.5b).
+        let mut g = game(2);
+        empty_library(&mut g, P2);
+        effect_draw(&mut g, probe(), P2);
+        assert!(matches!(
+            g.result(),
+            Some(GameResult::Win { winner: P1, .. })
+        ));
+    }
+
+    #[test] // CR 614.11a, CR 121.2, CR 504.1
+    fn draws_resume_after_a_replacement() {
+        let mut g = p2_draw_step();
+        let thief = put(&mut g, def_e4c("Test Thief"), P1, ZoneId::Battlefield);
+        let start = g.events().len();
+        effect_draw(&mut g, STUDY, P2);
+        // The first card is P2's first in the step; each later one is
+        // replaced, and the next is drawn once the replacement is done.
+        assert_eq!(
+            draws_seen(&g, start),
+            [
+                Seen::Drew(P2, true),
+                Seen::Replaced(thief),
+                Seen::Drew(P1, false),
+                Seen::Replaced(thief),
+                Seen::Drew(P1, false),
+            ]
+        );
+        assert_eq!(pending_tag(&g), Some(("Priority", P2)));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // Q55, CR 616.1, CR 800.4a
+    fn choose_replacement_is_asked_again_unchanged() {
+        let mut g = game(3);
+        let thief = def_e4c("Test Thief");
+        put(&mut g, thief, P1, ZoneId::Battlefield);
+        put(&mut g, thief, P2, ZoneId::Battlefield);
+        let start = g.events().len();
+        effect_draw(&mut g, probe(), P3);
+        assert_eq!(pending_tag(&g), Some(("ChooseReplacement", P3)));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        // The drawing player leaves: their draw is gone (CR 800.4a).
+        assert!(g.concede(P3));
+        assert_eq!(draws_seen(&g, start), []);
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

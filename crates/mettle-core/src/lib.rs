@@ -31,7 +31,7 @@ pub use cost::SymbolPay;
 pub use counters::CounterKind;
 pub use decision::{
     Action, Choice, ChoiceError, DecisionKind, ManaStep, OptionalKind, PaymentPlan,
-    PendingDecision, Purpose,
+    PendingDecision, Purpose, ReplacementOption,
 };
 pub use events::Event;
 pub use game::Game;

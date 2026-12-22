@@ -14,6 +14,7 @@ use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::effect::EffectTask;
 use crate::procs::loops::ShortcutTask;
+use crate::procs::replace::DrawTask;
 use crate::state::{GameResult, PlayerState, Target};
 
 type Players = SmallVec<[PlayerId; 8]>;
@@ -94,6 +95,9 @@ pub(crate) enum Task {
     /// priority is under this task): its shortcut is proposed, answered by
     /// each other player, then taken (L13).
     Shortcut(ShortcutTask),
+    /// CR 121.2, CR 614.11: one card drawn that a replacement effect may
+    /// change (decided 9).
+    Draw(DrawTask),
     // The test-only variants come last, so the production variants number
     // the same in every build (the derived hash counts them).
     /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
@@ -277,6 +281,7 @@ impl Game {
                 Task::CombatDamage(t) => self.damage_step(t),
                 Task::PutTriggers(t) => self.put_triggers_step(t),
                 Task::Shortcut(t) => self.shortcut_step(t),
+                Task::Draw(t) => self.draw_task_step(t),
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
                 #[cfg(test)]
@@ -308,6 +313,7 @@ impl Game {
             Task::CombatDamage(t) => self.damage_answer(t.clone(), decision, option),
             Task::PutTriggers(t) => self.put_triggers_answer(t.clone(), &decision, option),
             Task::Shortcut(t) => self.shortcut_answer(t.clone(), &decision, option),
+            Task::Draw(t) => self.draw_answer(t, option),
             #[cfg(test)]
             Task::TestBumpThenAsk | Task::TestLogThenAsk => {}
             Task::OpeningHands

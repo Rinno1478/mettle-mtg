@@ -375,7 +375,10 @@ impl Game {
     /// a state-based action, CR 704.5b). L2: the first card the active
     /// player draws in their draw step is marked as such: the one of the
     /// turn-based action (CR 504.1), or, when that draw was skipped (CR
-    /// 103.8a), the first other one, as in the old engine.
+    /// 103.8a), the first other one, as in the old engine. Only a card
+    /// drawn uses the mark up (M7). A draw a replacement effect changed
+    /// never comes here (CR 614.6), so it neither uses the mark nor flags
+    /// the player.
     pub(crate) fn draw(&mut self, p: PlayerId) -> Option<ObjectId> {
         let Some(&top) = self.state().zone(ZoneId::Library(p)).last() else {
             self.state_mut().player_mut(p).flag_empty_draw();

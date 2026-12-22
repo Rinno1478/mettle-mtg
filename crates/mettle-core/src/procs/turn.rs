@@ -1,9 +1,11 @@
 //! Turns and steps (CR 500 to 514).
 
+use crate::card::StaticKinds;
 use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
+use crate::procs::replace::{Applied, DrawTask};
 use crate::state::{AbortReason, Combat, GameResult, Step, ZoneId};
 
 impl Game {
@@ -127,8 +129,16 @@ impl Game {
                     && turn.number() == 1
                     && active == turn.starting_player();
                 if self.in_game(active) && !skip {
-                    // CR 504.1
-                    self.draw(active);
+                    // CR 504.1. Through a draw task whenever the game's
+                    // cards have a draw replacement (CR 614.11, M7).
+                    if self.runtime().cards().static_kinds().has(StaticKinds::DRAW) {
+                        self.push_task(Task::Draw(DrawTask {
+                            player: active,
+                            applied: Applied::new(),
+                        }));
+                    } else {
+                        self.draw(active);
+                    }
                 }
             }
             // No priority in the cleanup step (CR 514.3).

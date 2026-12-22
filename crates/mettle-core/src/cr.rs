@@ -51,6 +51,8 @@ pub(crate) const ORDER_TRIGGERS: CrRef = CrRef::from_parts(603, Some(3), Some('b
 pub(crate) const PROPOSE_SHORTCUT: CrRef = CrRef::from_parts(732, Some(2), Some('a'));
 /// CR 732.2b: each other player accepts or shortens a shortcut.
 pub(crate) const RESPOND_SHORTCUT: CrRef = CrRef::from_parts(732, Some(2), Some('b'));
+/// CR 616.1: the affected player chooses which replacement effect applies.
+pub(crate) const CHOOSE_REPLACEMENT: CrRef = CrRef::from_parts(616, Some(1), None);
 
 #[cfg(test)]
 mod tests {
@@ -83,6 +85,7 @@ mod tests {
             (ORDER_TRIGGERS, "603.3b"),
             (PROPOSE_SHORTCUT, "732.2a"),
             (RESPOND_SHORTCUT, "732.2b"),
+            (CHOOSE_REPLACEMENT, "616.1"),
         ] {
             assert_eq!(text.parse::<CrRef>().ok(), Some(c));
             assert_eq!(c.to_string(), text);

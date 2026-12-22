@@ -209,6 +209,16 @@ impl Game {
                 _ if stops[i - 1] == 0 => "Act before the next iteration".to_owned(),
                 _ => format!("Stop after {} iterations", stops[i - 1]),
             },
+            // M7: the definition's name and the ability's number, so two
+            // copies of one card give the same label.
+            DecisionKind::ChooseReplacement { options } => {
+                let ability = options[i].ability;
+                format!(
+                    "Apply {} ability {}",
+                    self.pool().card_name(ability.card),
+                    ability.slot.number()
+                )
+            }
         }
     }
 

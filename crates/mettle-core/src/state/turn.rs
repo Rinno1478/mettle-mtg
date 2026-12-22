@@ -148,9 +148,15 @@ impl TurnState {
     /// they draw in each of their draw steps" leaves out; if so, it is
     /// recorded, so the next one is not.
     pub(crate) fn first_draw_in_draw_step(&mut self, p: PlayerId) -> bool {
-        let first = p == self.active && self.step == Step::Draw && !self.drew_in_draw_step;
+        let first = self.is_first_draw_in_draw_step(p);
         self.drew_in_draw_step |= first;
         first
+    }
+
+    /// Decided 9: first_draw_in_draw_step without recording it, for
+    /// "except the first one" when replacements are looked for.
+    pub(crate) fn is_first_draw_in_draw_step(&self, p: PlayerId) -> bool {
+        p == self.active && self.step == Step::Draw && !self.drew_in_draw_step
     }
 
     /// The steps still to come this turn, next first.

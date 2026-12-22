@@ -225,14 +225,21 @@ pub(crate) enum Frame {
     UnlessPaid { path: Path, payer: PlayerId },
     /// A step of a card-specific procedure (decided 13).
     Escape(EscapeFrame),
+    /// `who` draws `left` more cards, one at a time (CR 121.2): the rest of
+    /// a sequence of draws, after a draw a replacement effect changed
+    /// (CR 614.11a, decided 9).
+    Draws { who: PlayerId, left: u32 },
 }
 
 /// What running one frame did. `Asked`: the frame pushed itself back and
 /// handed the task to `decide` (decided 4), so `effect_step` stops.
+/// `Yielded`: the frame put the task back under another task, a draw a
+/// replacement effect may change (CR 614.11a), so `effect_step` stops too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Flow {
     Continue,
     Asked,
+    Yielded,
 }
 
 /// The path of child `i` of the node at `path`.
@@ -341,6 +348,7 @@ impl Game {
                 Flow::Continue
             }
             Frame::Escape(f) => (escapes::procedure(f.id).step)(self, t, f),
+            Frame::Draws { who, left } => self.draws(t, who, left),
         }
     }
 
@@ -475,10 +483,7 @@ impl Game {
             Eff::Draw { who, amount } => {
                 let n = self.amount(&t.ctx, amount);
                 if let Some(p) = self.player_ref(&t.ctx, who) {
-                    // CR 121.2: one card at a time.
-                    for _ in 0..n {
-                        self.draw(p);
-                    }
+                    return self.draws(t, p, n);
                 }
             }
             Eff::GainLife { who, amount } => {

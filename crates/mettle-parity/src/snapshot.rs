@@ -574,6 +574,9 @@ impl DecisionSnapshot {
                 proposed: *proposed,
                 stops: stops.clone(),
             },
+            // As the old engine's side does until its snapshot is added
+            // (plan E4c task 8).
+            K::ChooseReplacement { .. } => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
             id: d.id.0,

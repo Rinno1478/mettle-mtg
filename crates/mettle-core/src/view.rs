@@ -491,6 +491,9 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
         // The sources of the triggered abilities, in public view on the
         // battlefield; a dies trigger's source is gone (CR 603.10a).
         DecisionKind::OrderTriggers { triggers } => triggers.iter().map(|(s, _)| *s).collect(),
+        // The sources of the replacement effects, permanents in public view
+        // on the battlefield.
+        DecisionKind::ChooseReplacement { options } => options.iter().map(|o| o.source).collect(),
         DecisionKind::Priority { actions } => actions
             .iter()
             .filter_map(|a| match *a {
