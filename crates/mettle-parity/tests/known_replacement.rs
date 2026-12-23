@@ -254,8 +254,19 @@ fn kd_11_is_only_a_new_creature_token_tapped_in_mettle_core() {
             }
         });
     });
-    // Not a state divergence, or the state then is unknown.
-    refused(|d| d.kind = DivergenceKind::Decision);
+    // Not a state divergence (a decision one is KD-11's only for a decision
+    // that reads whether a permanent is tapped, the same on both sides), or
+    // the state then is unknown.
+    refused(|d| {
+        d.kind = DivergenceKind::Decision;
+        for x in [&mut d.old_decision, &mut d.new_decision]
+            .into_iter()
+            .flatten()
+        {
+            x.tag = "DeclareBlocker".to_owned();
+        }
+    });
+    refused(|d| d.kind = DivergenceKind::Ending);
     refused(|d| d.previous_summary = None);
 }
 

@@ -21,7 +21,8 @@ pub struct KnownDifference {
 
 /// Every explained difference.
 pub const KNOWN: &[KnownDifference] = &[
-    KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10, KD_11, KD_12, KD_13, KD_14,
+    KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10, KD_11, KD_12, KD_13, KD_14, KD_15,
+    KD_16, KD_17,
 ];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
@@ -857,13 +858,11 @@ fn removed_after_leaving(events: &[String]) -> bool {
 /// input ([`first_entered_since`]), and whose controller is an opponent of
 /// the controller of a Test Frost Orb on the battlefield: any other player
 /// (CR 102.2 with two players; CR 806.1, players compete as individuals,
-/// with more). It recognises only that summary form: no E4c card's next
-/// decision depends on whether a creature token is tapped, so the summary
-/// shows the difference first. A later plan that adds a cost or a filter
-/// that reads the tapped state (tapping an untapped creature as a cost,
-/// "target tapped creature") could make it show first as a decision
-/// divergence, in the options of the next decision; that plan should
-/// extend KD-11 rather than treat it as a new bug.
+/// with more). It recognises the summary form, and the decision form where
+/// the next decision's options read the tapped token (a token copy of a
+/// creature with a tap ability, E4d: a Priority decision, or another of
+/// [`READS_TAPPED`]), the same in tag, asker and rule on both sides, the
+/// states differing only as above.
 pub const KD_11: KnownDifference = KnownDifference {
     id: "KD-11",
     cr: "111.2, 614.1d",
@@ -877,7 +876,7 @@ fn kd_11(d: &Divergence) -> bool {
     else {
         return false;
     };
-    if d.kind != DivergenceKind::Summary || old.battlefield.len() != new.battlefield.len() {
+    if !summary_or_tapped_decision(d) || old.battlefield.len() != new.battlefield.len() {
         return false;
     }
     // Only the tapped states differ.
@@ -1188,14 +1187,24 @@ fn kd_13_damage(d: &Divergence) -> bool {
 /// its death. The old engine looks back at the object's printed abilities
 /// and printed type line (N7): its Martyr triggers, and its Mourner does
 /// not. Recognised only as that: the difference is one triggered ability on
-/// one engine's stack ([`stack_less`]) or one more option in an
-/// `OrderTriggers`, with nothing else different; and the state at the last
+/// one engine's stack ([`stack_extras`]) or one more option in an
+/// `OrderTriggers`, with nothing else different (mettle-core can have one
+/// for each Mourner and each animated permanent that left); and the state at the last
 /// input shows what made it:
 ///
 /// - the old engine has the trigger, a Test Humbler was on the battlefield
-///   and the trigger's source, a creature of that name, is gone;
+///   and the trigger's source, a creature of that name, is gone: a Martyr's
+///   own dies trigger (one), or a Mourner's trigger for each creature that
+///   left with it or after it (the Mourner itself had none under the
+///   Humbler); the source may have left earlier in the resolution of the
+///   spell that is on the stack before ([`trigger_source_left`]);
 /// - mettle-core has the trigger, a Test Opal was on the battlefield and a
 ///   permanent that prints no power is gone (it died a creature).
+///
+/// The triggers show in the stack of a state divergence, or of a decision
+/// one between two Priority decisions (the old and the new have different
+/// options with a nonempty stack), or in the order to choose, one engine
+/// asking it and the other, with nothing to order, asking something else.
 ///
 /// This reads the cards on the battlefield, not what mettle-core last knew
 /// of the dead object (its `Known`), which is not kept once nothing
@@ -1235,19 +1244,52 @@ pub const OPAL_ANIMATES: &[&str] = &[
     "Test Anthem",
 ];
 
-/// Whether `more` is `fewer` and one triggered item more, in order.
-fn stack_less(more: &[StackSummary], fewer: &[StackSummary]) -> Option<usize> {
-    if more.len() != fewer.len() + 1 {
-        return None;
+/// The items of `more` that are not in `fewer`, when `fewer` is `more` with
+/// some items taken out, in order; `None` if it is not.
+fn extras<'a, T: PartialEq>(more: &'a [T], fewer: &[T]) -> Option<Vec<&'a T>> {
+    let mut kept = fewer.iter().peekable();
+    let mut out = Vec::new();
+    for m in more {
+        if kept.peek() == Some(&m) {
+            kept.next();
+        } else {
+            out.push(m);
+        }
     }
-    (0..more.len()).find(|&i| {
-        more[i].triggered
-            && more
-                .iter()
-                .enumerate()
-                .filter(|(j, _)| *j != i)
-                .map(|(_, s)| s)
-                .eq(fewer.iter())
+    (kept.next().is_none() && !out.is_empty()).then_some(out)
+}
+
+/// The triggered items `more` has beyond `fewer`, all of one name, as that
+/// name and their number (see [`extras`]).
+fn stack_extras(more: &[StackSummary], fewer: &[StackSummary]) -> Option<(String, usize)> {
+    let out = extras(more, fewer)?;
+    let first = out.first()?;
+    out.iter()
+        .all(|s| s.triggered && s.name == first.name)
+        .then(|| (first.name.clone(), out.len()))
+}
+
+/// Whether the old engine's events show a trigger whose source left the
+/// battlefield at the same time: a `Triggered` event of an object and a
+/// `ZoneChange` from the battlefield of that same object. A creature a
+/// resolving spell made leave earlier in the resolution (a sacrifice
+/// decided at an earlier decision of it, or one that needed no decision) is
+/// not in the state at the last input, so `left_since` cannot see it.
+fn trigger_source_left(events: &[String]) -> bool {
+    const SOURCE: &str = "Triggered { source: ";
+    events.iter().any(|e| {
+        let Some(rest) = e.strip_prefix(SOURCE) else {
+            return false;
+        };
+        let Some(end) = rest.find(" }") else {
+            return false;
+        };
+        let object = &rest[..end + 2];
+        events.iter().any(|z| {
+            z.starts_with("ZoneChange {")
+                && z.contains("from: Battlefield")
+                && z.contains(&format!("old: {object}"))
+        })
     })
 }
 
@@ -1278,75 +1320,318 @@ fn kd_14(d: &Divergence) -> bool {
     else {
         return false;
     };
-    // Who has the extra trigger, and its name.
-    let (old_has, name) = match d.kind {
-        DivergenceKind::Summary => {
-            let extra = |more: &PublicSummary, fewer: &PublicSummary| {
-                let i = stack_less(&more.stack, &fewer.stack)?;
-                let mut same = more.clone();
-                let item = same.stack.remove(i);
-                (same == *fewer).then_some(item.name)
-            };
-            match (extra(old, new), extra(new, old)) {
-                (Some(n), None) => (true, n),
-                (None, Some(n)) => (false, n),
-                _ => return false,
+    // Who has the extra triggers, their name and how many.
+    let (old_has, name, count) = if old != new {
+        // The triggers are on a stack. A decision divergence with different
+        // stacks is one of the same kind of decision (Priority, with other
+        // options for sorcery-speed actions), shown before the states.
+        match d.kind {
+            DivergenceKind::Summary => {}
+            DivergenceKind::Decision => {
+                let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+                    return false;
+                };
+                if (&o.tag, o.player, o.decider, &o.cr) != (&n.tag, n.player, n.decider, &n.cr)
+                    || o.tag != "Priority"
+                {
+                    return false;
+                }
             }
+            _ => return false,
         }
+        let extra = |more: &PublicSummary, fewer: &PublicSummary| {
+            let (name, count) = stack_extras(&more.stack, &fewer.stack)?;
+            let mut same = more.clone();
+            same.stack = fewer.stack.clone();
+            (same == *fewer).then_some((name, count))
+        };
+        match (extra(old, new), extra(new, old)) {
+            (Some((n, c)), None) => (true, n, c),
+            (None, Some((n, c))) => (false, n, c),
+            _ => return false,
+        }
+    } else {
+        // The states are alike: the triggers are in an order to choose, in
+        // one engine's decision (or both's, one with more), the other
+        // engine asking something else, having none to order.
+        if d.kind != DivergenceKind::Decision {
+            return false;
+        }
+        let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+            return false;
+        };
+        let list = |x: &DecisionSnapshot| match &x.detail {
+            DecisionDetail::OrderTriggers { triggers } => Some(triggers.clone()),
+            _ => None,
+        };
+        let (ot, nt) = match (list(o), list(n)) {
+            (Some(ot), Some(nt)) => {
+                if (&o.tag, o.player, o.decider, &o.cr) != (&n.tag, n.player, n.decider, &n.cr) {
+                    return false;
+                }
+                (ot, nt)
+            }
+            (Some(ot), None) => (ot, Vec::new()),
+            (None, Some(nt)) => (Vec::new(), nt),
+            (None, None) => return false,
+        };
+        let more_of = |more: &[(String, u16)], fewer: &[(String, u16)]| {
+            let out = extras(more, fewer)?;
+            let first = out.first()?;
+            out.iter()
+                .all(|t| t.0 == first.0)
+                .then(|| (first.0.clone(), out.len()))
+        };
+        match (more_of(&ot, &nt), more_of(&nt, &ot)) {
+            (Some((n, c)), None) => (true, n, c),
+            (None, Some((n, c))) => (false, n, c),
+            _ => return false,
+        }
+    };
+    let gone = left_since(before, new);
+    if old_has {
+        // The old engine's triggers are printed ones of creatures that left,
+        // under a Humbler (which affects every creature): a Martyr's own dies
+        // trigger, or a Mourner's trigger for each creature that left
+        // with it or after it.
+        if !before.battlefield.iter().any(|p| p.name == HUMBLER) {
+            return false;
+        }
+        let creatures = gone.iter().filter(|p| p.power.is_some()).count();
+        let own = gone
+            .iter()
+            .filter(|p| p.name == name && p.power.is_some())
+            .count();
+        (count == 1
+            && DIES_THIS.contains(&name.as_str())
+            && (own > 0 || d.last_input.is_some() && trigger_source_left(&d.old_events)))
+            || (DIES_OTHER_CREATURE.contains(&name.as_str()) && own > 0 && count <= own * creatures)
+    } else {
+        // mettle-core's trigger is a dies trigger on other creatures, and
+        // what left is an enchantment an Opal makes a creature.
+        // Each Mourner triggers once for each such permanent that left.
+        let animated = gone
+            .iter()
+            .filter(|p| p.power.is_none() && OPAL_ANIMATES.contains(&p.name.as_str()))
+            .count();
+        let mourners = before.battlefield.iter().filter(|p| p.name == name).count();
+        DIES_OTHER_CREATURE.contains(&name.as_str())
+            && before.battlefield.iter().any(|p| p.name == OPAL)
+            && animated > 0
+            && count <= animated * mourners
+    }
+}
+
+/// KD-15. A land that enters the battlefield under Test Moon has the
+/// characteristics Moon gives it as it enters, so it has none of its
+/// printed abilities and a replacement effect of those does not apply to it
+/// (CR 614.12, CR 305.7, CR 613.1d). A Test Tapland played under a Moon
+/// is an untapped Mountain in mettle-core. The old engine applies a land's
+/// printed "enters tapped" (kiln `replacement`, N7), so its Tapland enters
+/// tapped. Recognised only as that: a state divergence, or a decision one of
+/// a kind that reads whether lands are tapped, where the two states differ
+/// only in the tapped state of Test Taplands, each tapped in the old engine
+/// and untapped in mettle-core, that entered since the state at the last
+/// input ([`first_entered_since`]), with a Test Moon on mettle-core's
+/// battlefield. The decision's tag, player, decider and rule are the same.
+pub const KD_15: KnownDifference = KnownDifference {
+    id: "KD-15",
+    cr: "614.12, 305.7",
+    summary: "old engine applies the printed enters-tapped of a land that entered under Test Moon",
+    matches: kd_15,
+};
+
+/// The decisions whose options depend on whether a permanent is tapped: what
+/// can be cast or activated, and how mana is paid.
+const READS_TAPPED: &[&str] = &["Priority", "PayMana", "ChooseSymbolPay", "ChooseCost"];
+
+/// Whether `d` is a state divergence, or a decision one of a kind that reads
+/// whether permanents are tapped ([`READS_TAPPED`]) and the same in tag, asker
+/// and rule on both sides: the decision shows first when the next decision's
+/// options depend on a tapped state.
+fn summary_or_tapped_decision(d: &Divergence) -> bool {
+    match d.kind {
+        DivergenceKind::Summary => true,
         DivergenceKind::Decision => {
             let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
                 return false;
             };
-            if old != new
-                || (&o.tag, o.player, o.decider, &o.cr) != (&n.tag, n.player, n.decider, &n.cr)
-            {
-                return false;
-            }
-            let (
-                DecisionDetail::OrderTriggers { triggers: ot },
-                DecisionDetail::OrderTriggers { triggers: nt },
-            ) = (&o.detail, &n.detail)
-            else {
-                return false;
-            };
-            let one_more = |more: &[(String, u16)], fewer: &[(String, u16)]| {
-                (more.len() == fewer.len() + 1)
-                    .then(|| {
-                        (0..more.len()).find(|&i| {
-                            more.iter()
-                                .enumerate()
-                                .filter(|(j, _)| *j != i)
-                                .map(|(_, t)| t)
-                                .eq(fewer.iter())
-                        })
-                    })
-                    .flatten()
-                    .map(|i| more[i].0.clone())
-            };
-            match (one_more(ot, nt), one_more(nt, ot)) {
-                (Some(n), None) => (true, n),
-                (None, Some(n)) => (false, n),
-                _ => return false,
-            }
+            (&o.tag, o.player, o.decider, &o.cr) == (&n.tag, n.player, n.decider, &n.cr)
+                && READS_TAPPED.contains(&o.tag.as_str())
         }
-        _ => return false,
-    };
-    let gone = left_since(before, new);
-    if old_has {
-        // The old engine's trigger is the printed dies trigger of a creature
-        // that left, under a Humbler (which affects every creature).
-        DIES_THIS.contains(&name.as_str())
-            && before.battlefield.iter().any(|p| p.name == HUMBLER)
-            && gone.iter().any(|p| p.name == name && p.power.is_some())
-    } else {
-        // mettle-core's trigger is a dies trigger on other creatures, and
-        // what left is an enchantment an Opal makes a creature.
-        DIES_OTHER_CREATURE.contains(&name.as_str())
-            && before.battlefield.iter().any(|p| p.name == OPAL)
-            && gone
-                .iter()
-                .any(|p| p.power.is_none() && OPAL_ANIMATES.contains(&p.name.as_str()))
+        _ => false,
     }
+}
+
+fn kd_15(d: &Divergence) -> bool {
+    let (Some(before), Some(old), Some(new)) =
+        (&d.previous_summary, &d.old_summary, &d.new_summary)
+    else {
+        return false;
+    };
+    if !summary_or_tapped_decision(d) {
+        return false;
+    }
+    if old.battlefield.len() != new.battlefield.len()
+        || !new.battlefield.iter().any(|p| p.name == MOON)
+    {
+        return false;
+    }
+    // Only the tapped states differ.
+    let mut same = new.clone();
+    for (n, o) in same.battlefield.iter_mut().zip(&old.battlefield) {
+        n.tapped = o.tapped;
+    }
+    if same != *old {
+        return false;
+    }
+    let entered = first_entered_since(before, old);
+    let mut differing = new
+        .battlefield
+        .iter()
+        .zip(&old.battlefield)
+        .enumerate()
+        .filter(|(_, (n, o))| n.tapped != o.tapped)
+        .peekable();
+    differing.peek().is_some()
+        && differing.all(|(i, (n, o))| n.name == TAPLAND && o.tapped && !n.tapped && i >= entered)
+}
+
+/// Test Moon and Test Tapland, the cards KD-15 is about.
+pub const MOON: &str = "Test Moon";
+pub const TAPLAND: &str = "Test Tapland";
+
+/// KD-16. A permanent enters the battlefield with the types it would have
+/// there, so an enchantment that enters under a Test Opal is a creature as
+/// it enters, and a replacement effect for creatures entering applies to it
+/// (CR 614.12, CR 613.1d). Test Frost Orb makes the creatures of its
+/// controller's opponents enter tapped (CR 614.1d); an opponent's non-Aura
+/// enchantment ([`OPAL_ANIMATES`]) that enters under an Opal enters tapped
+/// in mettle-core. The old engine reads a permanent's printed type line
+/// there (N7), so it enters untapped. Recognised only as that: a state
+/// divergence where the states differ only in the tapped state of permanents,
+/// each a card of [`OPAL_ANIMATES`] (no token), tapped in mettle-core and
+/// untapped in the old engine, that entered since the state at the last
+/// input ([`first_entered_since`]), with a Test Opal on the battlefield and
+/// a Test Frost Orb there whose controller is not the permanent's. A Test
+/// Opal is such a card when another Opal is on the battlefield.
+pub const KD_16: KnownDifference = KnownDifference {
+    id: "KD-16",
+    cr: "614.12, 613.1d, 614.1d",
+    summary: "old engine enters an enchantment untapped that a Test Opal makes a creature under a Test Frost Orb",
+    matches: kd_16,
+};
+
+/// Test Frost Orb, the card KD-11 and KD-16 are about.
+pub const FROST_ORB: &str = "Test Frost Orb";
+
+fn kd_16(d: &Divergence) -> bool {
+    let (Some(before), Some(old), Some(new)) =
+        (&d.previous_summary, &d.old_summary, &d.new_summary)
+    else {
+        return false;
+    };
+    if d.kind != DivergenceKind::Summary
+        || old.battlefield.len() != new.battlefield.len()
+        || !new.battlefield.iter().any(|p| p.name == OPAL)
+    {
+        return false;
+    }
+    let mut same = new.clone();
+    for (n, o) in same.battlefield.iter_mut().zip(&old.battlefield) {
+        n.tapped = o.tapped;
+    }
+    if same != *old {
+        return false;
+    }
+    let entered = first_entered_since(before, old);
+    let mut differing = new
+        .battlefield
+        .iter()
+        .zip(&old.battlefield)
+        .enumerate()
+        .filter(|(_, (n, o))| n.tapped != o.tapped)
+        .peekable();
+    differing.peek().is_some()
+        && differing.all(|(i, (n, o))| {
+            n.tapped
+                && !o.tapped
+                && !n.token
+                && i >= entered
+                && (OPAL_ANIMATES.contains(&n.name.as_str())
+                    // An Opal is an enchantment another Opal animates.
+                    || n.name == OPAL && new.battlefield.iter().filter(|p| p.name == OPAL).count() > 1)
+                && new
+                    .battlefield
+                    .iter()
+                    .any(|p| p.name == FROST_ORB && p.controller != n.controller)
+        })
+}
+
+/// KD-17. A permanent enters with the abilities it would have there, so a
+/// creature that enters under a Test Humbler has none, and its "enters with
+/// counters" does not apply (CR 614.12, CR 613.1f). Test Ballista cast for X
+/// enters with X +1/+1 counters; under a Humbler it enters as a 1/1 with
+/// none in mettle-core. The old engine applies the printed replacement
+/// effect (N7), so its Ballista has the counters. Recognised only as that:
+/// a state divergence where the states differ only in one Test Ballista,
+/// which has `n` +1/+1 counters and `n` more power and toughness in the old
+/// engine and no counters in mettle-core, that entered since the state at the
+/// last input ([`first_entered_since`]), with a Test Humbler on the
+/// battlefield.
+pub const KD_17: KnownDifference = KnownDifference {
+    id: "KD-17",
+    cr: "614.12, 613.1f",
+    summary: "old engine enters a creature with its printed counters under a Test Humbler",
+    matches: kd_17,
+};
+
+/// Test Ballista, the card KD-17 is about.
+pub const BALLISTA: &str = "Test Ballista";
+
+fn kd_17(d: &Divergence) -> bool {
+    let (Some(before), Some(old), Some(new)) =
+        (&d.previous_summary, &d.old_summary, &d.new_summary)
+    else {
+        return false;
+    };
+    if d.kind != DivergenceKind::Summary
+        || old.battlefield.len() != new.battlefield.len()
+        || !new.battlefield.iter().any(|p| p.name == HUMBLER)
+    {
+        return false;
+    }
+    let entered = first_entered_since(before, old);
+    let mut same = new.clone();
+    let mut differing = 0;
+    for (i, (n, o)) in same
+        .battlefield
+        .iter_mut()
+        .zip(&old.battlefield)
+        .enumerate()
+    {
+        if n.counters == o.counters && n.power == o.power && n.toughness == o.toughness {
+            continue;
+        }
+        let [(kind, count)] = o.counters.as_slice() else {
+            return false;
+        };
+        let more = i32::try_from(*count).unwrap_or(i32::MAX);
+        if i < entered
+            || n.name != BALLISTA
+            || kind != "+1/+1"
+            || !n.counters.is_empty()
+            || o.power != n.power.map(|p| p.saturating_add(more))
+            || o.toughness != n.toughness.map(|t| t.saturating_add(more))
+        {
+            return false;
+        }
+        n.counters.clone_from(&o.counters);
+        n.power = o.power;
+        n.toughness = o.toughness;
+        differing += 1;
+    }
+    differing == 1 && same == *old
 }
 
 /// The id of the first known difference that explains `d`.

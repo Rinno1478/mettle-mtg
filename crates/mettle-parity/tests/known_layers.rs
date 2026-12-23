@@ -1,6 +1,9 @@
 //! The known differences of continuous effects and layers (plan E4d):
-//! KD-12 (a kicked spell's copy), KD-13 (protection against a token copy)
-//! and KD-14 (a look back at what an object last was), each recognised as
+//! KD-12 (a kicked spell's copy), KD-13 (protection against a token copy),
+//! KD-14 (a look back at what an object last was), KD-15 (a land that
+//! enters under Test Moon), KD-16 (an enchantment an Opal animates entering
+//! under a Frost Orb) and KD-17 (a Ballista entering under a Humbler), each
+//! recognised as
 //! exactly its shape and nothing else and reproduced by an E4d game against
 //! the old engine (spec §5.9). The game's inputs come from a pilot played on
 //! the old engine alone ([`piloted`]), with chosen decks.
@@ -1027,6 +1030,500 @@ fn kd_14_not_for_unrelated_triggers_or_departures() {
         new_now(d, |s| s.battlefield.push(creature("Test Martyr", 0, 1, 1)));
         if let Some(s) = &mut d.old_summary {
             s.battlefield.push(creature("Test Martyr", 0, 1, 1));
+        }
+    });
+}
+
+/// KD-15's shape: P1 played a Test Tapland under a Test Moon (the state
+/// before shows the Moon and no Tapland); it is tapped in the old engine and
+/// untapped in mettle-core, and the next decision is P1's priority.
+fn moon_tapland_entered() -> Divergence {
+    let mut before = common::summary(5, 0, [true, true, false]);
+    before.step = "PrecombatMain".to_owned();
+    before.battlefield = vec![permanent("Test Moon", 1), permanent("Test Mountain", 0)];
+    let mut new = before.clone();
+    new.battlefield.push(permanent("Test Tapland", 0));
+    let mut old = new.clone();
+    old.battlefield[2].tapped = true;
+    let mut d = divergence(DivergenceKind::Summary, old, new);
+    d.last_input = Some(Input::Choose(1));
+    d.previous = Some(priority(40, 0));
+    d.previous_summary = Some(before);
+    d
+}
+
+/// [`moon_tapland_entered`] as the next decision's difference: the old
+/// engine cannot tap the Tapland for mana.
+fn moon_tapland_decision() -> Divergence {
+    let mut d = moon_tapland_entered();
+    d.kind = DivergenceKind::Decision;
+    d.old_decision = Some(priority(41, 0));
+    d.new_decision = Some(priority(41, 0));
+    d
+}
+
+#[test] // CR 614.12, CR 305.7
+fn kd_15_is_only_a_land_that_entered_tapped_under_a_moon() {
+    assert_eq!(explain(&moon_tapland_entered()), Some("KD-15"));
+    assert_eq!(explain(&moon_tapland_decision()), Some("KD-15"));
+    // Any of the decisions that read whether a land is tapped.
+    for tag in ["PayMana", "ChooseSymbolPay", "ChooseCost"] {
+        let mut d = moon_tapland_decision();
+        for x in [&mut d.old_decision, &mut d.new_decision]
+            .into_iter()
+            .flatten()
+        {
+            x.tag = tag.to_owned();
+        }
+        assert_eq!(explain(&d), Some("KD-15"), "{tag}");
+    }
+}
+
+#[test] // CR 614.12, CR 305.7
+fn kd_15_not_without_a_moon_or_for_other_differences() {
+    // No Moon on mettle-core's battlefield.
+    refused_from(moon_tapland_entered(), |d| {
+        new_now(d, |s| {
+            s.battlefield.remove(0);
+        });
+        if let Some(s) = &mut d.old_summary {
+            s.battlefield.remove(0);
+        }
+    });
+    // Another land: the difference is no Tapland's.
+    refused_from(moon_tapland_entered(), |d| {
+        new_now(d, |s| s.battlefield[2].name = "Test Island".into());
+        if let Some(s) = &mut d.old_summary {
+            s.battlefield[2].name = "Test Island".into();
+        }
+    });
+    // Tapped in mettle-core and untapped in the old engine: the other way.
+    refused_from(moon_tapland_entered(), |d| {
+        new_now(d, |s| s.battlefield[2].tapped = true);
+        if let Some(s) = &mut d.old_summary {
+            s.battlefield[2].tapped = false;
+        }
+    });
+    // A Tapland that was there before the last input.
+    refused_from(moon_tapland_entered(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield.push(permanent("Test Tapland", 0));
+        }
+    });
+    // Something else differs too: a life, a tapped Mountain.
+    refused_from(moon_tapland_entered(), |d| {
+        new_now(d, |s| s.players[1].life = 17);
+    });
+    refused_from(moon_tapland_entered(), |d| {
+        new_now(d, |s| s.battlefield[1].tapped = true);
+    });
+    // A decision of another kind, another asker, or another rule.
+    refused_from(moon_tapland_decision(), |d| {
+        for x in [&mut d.old_decision, &mut d.new_decision]
+            .into_iter()
+            .flatten()
+        {
+            x.tag = "DeclareAttacker".to_owned();
+        }
+    });
+    refused_from(moon_tapland_decision(), |d| {
+        if let Some(n) = &mut d.new_decision {
+            n.player = 1;
+        }
+    });
+    refused_from(moon_tapland_decision(), |d| {
+        if let Some(n) = &mut d.new_decision {
+            n.cr = "117.1".to_owned();
+        }
+    });
+    // The state before is unknown, or it is not a decision or state divergence.
+    refused_from(moon_tapland_entered(), |d| d.previous_summary = None);
+    refused_from(moon_tapland_entered(), |d| d.kind = DivergenceKind::Ending);
+}
+
+/// P1 casts a Test Moon, then plays a Test Tapland: mettle-core's is an
+/// untapped Mountain, the old engine's enters tapped.
+#[test] // CR 614.12, CR 305.7, spec §5.9: a test that reproduces it
+fn kd_15_a_tapland_under_a_moon_is_explained() {
+    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [
+        deck(
+            &cards,
+            &[
+                "Test Mountain",
+                "Test Mountain",
+                "Test Moon",
+                "Test Mountain",
+                "Test Mountain",
+                "Test Tapland",
+            ],
+        ),
+        deck(&cards, &["Test Mountain"]),
+    ];
+    let (_, r) = lockstep(&cards, &decks, 11, |d, s| {
+        let choice = match &d.detail {
+            DecisionDetail::Priority { .. } if own_main(d, s) && d.player == 0 => {
+                if controlled(s, 0, "Test Moon") + controlled(s, 1, "Test Moon") > 0 {
+                    labelled(d, "Play Test Tapland")
+                } else if untapped(s, 0, "Test Mountain") >= 3 {
+                    labelled(d, "Cast Test Moon")
+                } else {
+                    labelled(d, "Play Test Mountain")
+                }
+            }
+            _ => None,
+        };
+        Input::Choose(choice.unwrap_or(0))
+    });
+    let d = r.divergence.unwrap_or_else(|| panic!("no divergence"));
+    assert_eq!(d.explained, Some("KD-15"), "{d:?}");
+    let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+        panic!("{d:?}")
+    };
+    let tapland = |s: &PublicSummary| {
+        s.battlefield
+            .iter()
+            .find(|p| p.name == "Test Tapland")
+            .map(|p| p.tapped)
+    };
+    assert_eq!((tapland(old), tapland(new)), (Some(true), Some(false)));
+}
+
+/// KD-14's Humbler shape, as a death that happened earlier in the
+/// resolution of the spell whose last decision is the last input (a Test
+/// Purge's sacrifice): the Martyr is not in the state before, and the old
+/// engine's events show its trigger and its leaving the battlefield.
+fn humbled_martyr_died_earlier() -> Divergence {
+    let mut d = humbled_martyr_died();
+    if let Some(b) = &mut d.previous_summary {
+        b.battlefield.remove(1);
+    }
+    d.old_events = vec![
+        "Sacrificed { object: ObjectId { index: 160, generation: 2 } }".to_owned(),
+        "Triggered { source: ObjectId { index: 160, generation: 2 }, def: DefId(96), ability: 0, controller: PlayerId(0) }".to_owned(),
+        "ZoneChange { def: DefId(96), owner: PlayerId(0), controller: PlayerId(0), power: 1, toughness: 1, from: Battlefield, to: Graveyard(PlayerId(0)), old: ObjectId { index: 160, generation: 2 }, new: ObjectId { index: 160, generation: 3 } }".to_owned(),
+    ];
+    d
+}
+
+#[test] // CR 603.10a
+fn kd_14_a_martyr_that_died_earlier_in_the_resolution() {
+    assert_eq!(explain(&humbled_martyr_died_earlier()), Some("KD-14"));
+    // Without the events that show the trigger's source leave, or with a
+    // leaving of another object, or one that did not leave the battlefield.
+    refused_from(humbled_martyr_died_earlier(), |d| d.old_events.clear());
+    refused_from(humbled_martyr_died_earlier(), |d| {
+        d.old_events[2] =
+            d.old_events[2].replace("old: ObjectId { index: 160", "old: ObjectId { index: 161");
+    });
+    refused_from(humbled_martyr_died_earlier(), |d| {
+        d.old_events[2] = d.old_events[2].replace("from: Battlefield", "from: Hand(PlayerId(0))");
+    });
+    // Without a Humbler.
+    refused_from(humbled_martyr_died_earlier(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield.remove(0);
+        }
+    });
+}
+
+/// KD-16's shape: P2's Test Abstainer (an enchantment) entered under P2's
+/// Test Opal and P1's Test Frost Orb: tapped in mettle-core, untapped in the
+/// old engine.
+fn opal_enchantment_entered() -> Divergence {
+    let mut before = common::summary(5, 1, [true, true, false]);
+    before.step = "PrecombatMain".to_owned();
+    before.battlefield = vec![permanent("Test Frost Orb", 0), permanent("Test Opal", 1)];
+    let mut old = before.clone();
+    old.battlefield.push(permanent("Test Abstainer", 1));
+    let mut new = old.clone();
+    new.battlefield[2].tapped = true;
+    let mut d = divergence(DivergenceKind::Summary, old, new);
+    d.last_input = Some(Input::Choose(0));
+    d.previous = Some(priority(60, 1));
+    d.previous_summary = Some(before);
+    d
+}
+
+#[test] // CR 614.12, CR 613.1d, CR 614.1d
+fn kd_16_is_only_an_opals_enchantment_entering_tapped_under_an_orb() {
+    assert_eq!(explain(&opal_enchantment_entered()), Some("KD-16"));
+    // No Opal, no Orb, or an Orb of the permanent's own controller.
+    refused_from(opal_enchantment_entered(), |d| {
+        new_now(d, |s| s.battlefield[1].name = "Test Anthem".into());
+    });
+    refused_from(opal_enchantment_entered(), |d| {
+        new_now(d, |s| s.battlefield[0].name = "Test Rock".into());
+    });
+    refused_from(opal_enchantment_entered(), |d| {
+        new_now(d, |s| s.battlefield[0].controller = 1);
+    });
+    // A card an Opal does not animate (a land), a token, an Aura-less
+    // permanent that was there before, or the other way round.
+    refused_from(opal_enchantment_entered(), |d| {
+        for s in [&mut d.old_summary, &mut d.new_summary]
+            .into_iter()
+            .flatten()
+        {
+            s.battlefield[2].name = "Test Mountain".into();
+        }
+    });
+    refused_from(opal_enchantment_entered(), |d| {
+        for s in [&mut d.old_summary, &mut d.new_summary]
+            .into_iter()
+            .flatten()
+        {
+            s.battlefield[2].token = true;
+        }
+    });
+    refused_from(opal_enchantment_entered(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield.push(permanent("Test Abstainer", 1));
+        }
+    });
+    refused_from(opal_enchantment_entered(), |d| {
+        new_now(d, |s| s.battlefield[2].tapped = false);
+        if let Some(s) = &mut d.old_summary {
+            s.battlefield[2].tapped = true;
+        }
+    });
+    // Something else differs, or it is a decision divergence.
+    refused_from(opal_enchantment_entered(), |d| {
+        new_now(d, |s| s.players[0].life = 3);
+    });
+    refused_from(opal_enchantment_entered(), |d| {
+        d.kind = DivergenceKind::Decision;
+    });
+    refused_from(opal_enchantment_entered(), |d| d.previous_summary = None);
+}
+
+/// KD-17's shape: P1's Test Ballista cast for 3 entered under P2's Test
+/// Humbler with 3 counters on the old engine's, a 4/4, and none on
+/// mettle-core's, a 1/1.
+fn humbled_ballista_entered() -> Divergence {
+    let mut before = common::summary(5, 0, [true, true, false]);
+    before.step = "PrecombatMain".to_owned();
+    before.battlefield = vec![permanent("Test Humbler", 1)];
+    let mut new = before.clone();
+    new.battlefield.push(creature("Test Ballista", 0, 1, 1));
+    let mut old = new.clone();
+    old.battlefield[1] = creature("Test Ballista", 0, 4, 4);
+    old.battlefield[1].counters = vec![("+1/+1".to_owned(), 3)];
+    let mut d = divergence(DivergenceKind::Summary, old, new);
+    d.last_input = Some(Input::Choose(0));
+    d.previous = Some(priority(60, 0));
+    d.previous_summary = Some(before);
+    d
+}
+
+#[test] // CR 614.12, CR 613.1f
+fn kd_17_is_only_a_ballistas_counters_under_a_humbler() {
+    assert_eq!(explain(&humbled_ballista_entered()), Some("KD-17"));
+    // No Humbler.
+    refused_from(humbled_ballista_entered(), |d| {
+        new_now(d, |s| s.battlefield[0].name = "Test Opal".into());
+    });
+    // Another creature, other counters, or a different number of counters
+    // from the points.
+    refused_from(humbled_ballista_entered(), |d| {
+        for s in [&mut d.old_summary, &mut d.new_summary]
+            .into_iter()
+            .flatten()
+        {
+            s.battlefield[1].name = "Test Bear".into();
+        }
+    });
+    refused_from(humbled_ballista_entered(), |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.battlefield[1].counters = vec![("-1/-1".to_owned(), 3)];
+        }
+    });
+    refused_from(humbled_ballista_entered(), |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.battlefield[1].power = Some(5);
+        }
+    });
+    // Counters in mettle-core too, or one that was there before.
+    refused_from(humbled_ballista_entered(), |d| {
+        new_now(d, |s| {
+            s.battlefield[1].counters = vec![("+1/+1".to_owned(), 1)];
+        });
+    });
+    refused_from(humbled_ballista_entered(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield.push(creature("Test Ballista", 0, 1, 1));
+        }
+    });
+    // Something else differs, or it is a decision divergence.
+    refused_from(humbled_ballista_entered(), |d| {
+        new_now(d, |s| s.players[1].life = 3);
+    });
+    refused_from(humbled_ballista_entered(), |d| {
+        d.kind = DivergenceKind::Decision;
+    });
+}
+
+/// KD-14 with two Mourners and one animated enchantment that died: mettle-core
+/// has two Mourner triggers the old engine lacks, one for each Mourner.
+#[test] // CR 603.10a
+fn kd_14_has_one_trigger_for_each_mourner() {
+    let mut d = animated_enchantment_died();
+    if let Some(b) = &mut d.previous_summary {
+        b.battlefield.push(creature("Test Mourner", 0, 2, 2));
+    }
+    for s in [&mut d.old_summary, &mut d.new_summary]
+        .into_iter()
+        .flatten()
+    {
+        s.battlefield.push(creature("Test Mourner", 0, 2, 2));
+    }
+    if let Some(s) = &mut d.new_summary {
+        s.stack = vec![trigger("Test Mourner", 0), trigger("Test Mourner", 0)];
+    }
+    assert_eq!(explain(&d), Some("KD-14"));
+    // Three would be more than a Mourner each.
+    refused_from(d, |d| {
+        new_now(d, |s| s.stack.push(trigger("Test Mourner", 0)));
+    });
+}
+
+/// KD-14's Mourner shape: a Test Mourner under a Test Humbler died with a
+/// Test Bear in P2's Reckoning; only the old engine has Mourner triggers
+/// (two Bears died after it: two triggers to order), mettle-core going on.
+fn humbled_mourner_orders() -> Divergence {
+    let mut before = common::summary(7, 0, [true, true, false]);
+    before.step = "PrecombatMain".to_owned();
+    before.battlefield = vec![
+        permanent("Test Humbler", 0),
+        creature("Test Mourner", 0, 1, 1),
+        creature("Test Bear", 1, 1, 1),
+        creature("Test Bear", 1, 1, 1),
+    ];
+    before.stack = vec![common::spell("Test Reckoning", 1)];
+    let mut state = before.clone();
+    state.stack.clear();
+    state.battlefield.truncate(1);
+    let mut d = divergence(DivergenceKind::Decision, state.clone(), state);
+    d.last_input = Some(Input::Choose(0));
+    d.previous = Some(priority(80, 1));
+    d.previous_summary = Some(before);
+    d.old_decision = Some(common::decision(
+        90,
+        "OrderTriggers",
+        0,
+        DecisionDetail::OrderTriggers {
+            triggers: vec![("Test Mourner".to_owned(), 1); 2],
+        },
+    ));
+    d.new_decision = Some(priority(90, 0));
+    d
+}
+
+#[test] // CR 603.10a
+fn kd_14_a_humbled_mourner_that_died_with_others() {
+    assert_eq!(explain(&humbled_mourner_orders()), Some("KD-14"));
+    // More triggers than the creatures that left with it can give.
+    refused_from(humbled_mourner_orders(), |d| {
+        if let Some(o) = &mut d.old_decision {
+            o.detail = DecisionDetail::OrderTriggers {
+                triggers: vec![("Test Mourner".to_owned(), 1); 4],
+            };
+        }
+    });
+    // No Humbler, or no Mourner that left.
+    refused_from(humbled_mourner_orders(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield.remove(0);
+        }
+    });
+    refused_from(humbled_mourner_orders(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield[1].name = "Test Bear".into();
+        }
+    });
+    // The states differ besides.
+    refused_from(humbled_mourner_orders(), |d| {
+        new_now(d, |s| s.players[0].life = 3);
+    });
+}
+
+/// KD-14 as a decision divergence of two Priority decisions whose stacks
+/// differ in the triggers (mettle-core's stack holds a Mourner trigger for
+/// each Mourner, so the old engine offers actions only for an empty stack).
+#[test] // CR 603.10a
+fn kd_14_a_priority_decision_with_the_triggers_on_a_stack() {
+    let mut d = animated_enchantment_died();
+    d.kind = DivergenceKind::Decision;
+    d.old_decision = Some(priority(90, 0));
+    d.new_decision = Some(priority(90, 0));
+    assert_eq!(explain(&d), Some("KD-14"));
+    // Of another kind of decision, or another asker.
+    refused_from(d.clone(), |d| {
+        if let Some(n) = &mut d.new_decision {
+            n.tag = "PayMana".to_owned();
+        }
+    });
+    refused_from(d, |d| {
+        if let Some(n) = &mut d.new_decision {
+            n.player = 1;
+        }
+    });
+}
+
+/// KD-11's decision form: the creature token that entered untapped in the old
+/// engine is tapped in mettle-core, and the decision after is P1's priority
+/// whose actions differ (the token can be tapped for mana).
+#[test] // CR 111.2, CR 614.1d
+fn kd_11_a_decision_that_reads_the_tapped_token() {
+    let mut before = common::summary(5, 0, [true, true, false]);
+    before.step = "PrecombatMain".to_owned();
+    before.battlefield = vec![permanent("Test Frost Orb", 1)];
+    let mut old = before.clone();
+    let mut token = creature("Test Elf", 0, 1, 1);
+    token.token = true;
+    old.battlefield.push(token);
+    let mut new = old.clone();
+    new.battlefield[1].tapped = true;
+    let mut d = divergence(DivergenceKind::Decision, old, new);
+    d.last_input = Some(Input::Choose(0));
+    d.previous = Some(priority(60, 0));
+    d.previous_summary = Some(before);
+    d.old_decision = Some(priority(61, 0));
+    d.new_decision = Some(priority(61, 0));
+    assert_eq!(explain(&d), Some("KD-11"));
+    refused_from(d.clone(), |d| {
+        for x in [&mut d.old_decision, &mut d.new_decision]
+            .into_iter()
+            .flatten()
+        {
+            x.tag = "DeclareBlocker".to_owned();
+        }
+    });
+    refused_from(d, |d| {
+        if let Some(n) = &mut d.new_decision {
+            n.player = 1;
+        }
+    });
+}
+
+/// KD-16 for an Opal that enters under another Opal.
+#[test] // CR 614.12, CR 613.1d
+fn kd_16_an_opal_under_another_opal() {
+    let mut d = opal_enchantment_entered();
+    for s in [&mut d.old_summary, &mut d.new_summary]
+        .into_iter()
+        .flatten()
+    {
+        s.battlefield[2].name = "Test Opal".into();
+    }
+    assert_eq!(explain(&d), Some("KD-16"));
+    // With no other Opal it animates nothing (it does not animate itself).
+    refused_from(d, |d| {
+        for s in [&mut d.old_summary, &mut d.new_summary]
+            .into_iter()
+            .flatten()
+        {
+            s.battlefield[1].name = "Test Anthem".into();
         }
     });
 }
