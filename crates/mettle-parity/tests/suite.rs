@@ -1,12 +1,13 @@
 use mettle_parity::cards::{
     CardSets, card_sets, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b, card_sets_e4c,
+    card_sets_e4d,
 };
 use mettle_parity::report::render_json;
 use mettle_parity::run::DeckKind;
 use mettle_parity::snapshot::EndSnapshot;
 use mettle_parity::suite::{
     Config, SuiteReport, e1, e2, e2_smoke, e3_smoke, e3b_smoke, e4a_smoke, e4b_smoke, e4c_smoke,
-    run_suite, select, smoke,
+    e4d_smoke, run_suite, select, smoke,
 };
 
 /// Runs a smoke set on two threads and checks that it played `games` games
@@ -184,6 +185,27 @@ fn e4c_smoke_has_no_unexplained_divergence() {
     assert!(replaced > 0, "no replacement effect replaced an event");
     // No game reaches the decision cap, as measured (plan E4c, Task 9): a
     // new runaway game must not hide behind the cap.
+    let capped: Vec<(&str, u64)> = r
+        .games
+        .iter()
+        .filter(|g| g.report.end.as_ref().is_some_and(EndSnapshot::is_capped))
+        .map(|g| (g.config.as_str(), g.index))
+        .collect();
+    assert_eq!(capped, Vec::<(&str, u64)>::new());
+    assert_eq!(r.capped(), 0);
+}
+
+#[test] // plan E4d, Task 9
+fn e4d_smoke_has_no_unexplained_divergence() {
+    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let r = run_smoke(&cards, &e4d_smoke(), 120);
+    // Attaching logs `Attached` (CR 303.4, 301.5) and a copy logs
+    // `CopyCreated` or a Copy token's `TokenCreated` (CR 707.10, 707.2);
+    // the reports count both from mettle-core's log.
+    let attached: u64 = r.games.iter().map(|g| g.report.attached).sum();
+    let copies: u64 = r.games.iter().map(|g| g.report.copies).sum();
+    assert!(attached > 0, "nothing was attached");
+    assert!(copies > 0, "nothing was copied");
     let capped: Vec<(&str, u64)> = r
         .games
         .iter()

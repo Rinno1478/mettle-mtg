@@ -395,7 +395,22 @@ pub fn e4c() -> Vec<Config> {
     })
 }
 
-/// The rows of [`e2`], [`e3`], [`e3b`], [`e4a`], [`e4b`] and [`e4c`].
+/// The decision cap of [`e4d`]'s rows: [`E4C_MAX_DECISIONS`], as its decks
+/// keep the E4b cards and with them Test Mirror's endless chain (plan E4d,
+/// Task 9).
+pub const E4D_MAX_DECISIONS: u64 = E4C_MAX_DECISIONS;
+
+/// The E4d gate: E2's 84 rows with E4d decks; seeds splitmix64(0x2026_E4D0 ^ i),
+/// and the decision cap [`E4D_MAX_DECISIONS`]. The decks hold eleven lands and
+/// the 120 other E4d cards ([`DeckKind::E4d`]), so the suite needs
+/// [`crate::cards::card_sets_e4d`]: 3,460 games.
+pub fn e4d() -> Vec<Config> {
+    spell_configs(e2_rows(), 0x2026_E4D0, E4D_MAX_DECISIONS, |land_permille| {
+        DeckKind::E4d { land_permille }
+    })
+}
+
+/// The rows of [`e2`], [`e3`], [`e3b`], [`e4a`], [`e4b`], [`e4c`] and [`e4d`].
 fn e2_rows() -> Vec<E2Row> {
     // (label, deck size, life, turn limit)
     const DECKS: [(&str, usize, i64, u32); 2] = [("c40", 40, 20, 200), ("x100", 100, 40, 500)];
@@ -557,8 +572,29 @@ pub fn e4c_smoke() -> Vec<Config> {
     )
 }
 
+/// The decision cap of [`e4d_smoke`]'s rows: [`E4C_SMOKE_MAX_DECISIONS`]
+/// (plan E4d, Task 9).
+pub const E4D_SMOKE_MAX_DECISIONS: u64 = E4C_SMOKE_MAX_DECISIONS;
+
+/// 30 games in each of E2-smoke's four rows, with E4d decks and the same seed
+/// formula as [`e4d`]: `splitmix64(0x2026_E4D0 ^ i)`, and the decision cap
+/// [`E4D_SMOKE_MAX_DECISIONS`]. Needs [`crate::cards::card_sets_e4d`].
+pub fn e4d_smoke() -> Vec<Config> {
+    const GAMES: u64 = 30;
+    let rows = e2_smoke_rows()
+        .into_iter()
+        .map(|r| E2Row { games: GAMES, ..r })
+        .collect();
+    spell_configs(
+        rows,
+        0x2026_E4D0,
+        E4D_SMOKE_MAX_DECISIONS,
+        |land_permille| DeckKind::E4d { land_permille },
+    )
+}
+
 /// The rows of [`e2_smoke`], [`e3_smoke`], [`e3b_smoke`], [`e4a_smoke`],
-/// [`e4b_smoke`] and [`e4c_smoke`].
+/// [`e4b_smoke`], [`e4c_smoke`] and [`e4d_smoke`].
 fn e2_smoke_rows() -> Vec<E2Row> {
     let random = |name: &str, players, deck_size, turns, land, pass, keep, concede| E2Row {
         name: name.to_owned(),
@@ -860,6 +896,37 @@ mod tests {
         assert_derived_from_e2(e2_smoke_capped, smoke, 0x2026_E4C0, e4c);
     }
 
+    #[test] // plan E4d, Task 9
+    fn e4d_has_the_e2_rows_with_e4d_decks() {
+        let configs = e4d();
+        assert_eq!(configs.len(), 84);
+        assert_eq!(configs.iter().map(|c| c.games).sum::<u64>(), 3_460);
+        assert!(
+            configs
+                .iter()
+                .all(|c| matches!(c.deck, DeckKind::E4d { .. }))
+        );
+        let e4d = |land_permille| DeckKind::E4d { land_permille };
+        let e2_capped = e2()
+            .into_iter()
+            .map(|c| Config {
+                max_decisions: E4D_MAX_DECISIONS,
+                ..c
+            })
+            .collect();
+        assert_derived_from_e2(e2_capped, configs, 0x2026_E4D0, e4d);
+        let smoke = e4d_smoke();
+        assert_eq!(smoke.iter().map(|c| c.games).sum::<u64>(), 120);
+        let e2_smoke_capped = e2_smoke_with_30_games()
+            .into_iter()
+            .map(|c| Config {
+                max_decisions: E4D_SMOKE_MAX_DECISIONS,
+                ..c
+            })
+            .collect();
+        assert_derived_from_e2(e2_smoke_capped, smoke, 0x2026_E4D0, e4d);
+    }
+
     #[test] // plan E4b, Task 10, and plan E4c, Task 9: the harness's decision cap
     fn every_suite_row_has_its_decision_cap() {
         for (cap, configs) in [
@@ -867,6 +934,8 @@ mod tests {
             (E4B_SMOKE_MAX_DECISIONS, e4b_smoke()),
             (E4C_MAX_DECISIONS, e4c()),
             (E4C_SMOKE_MAX_DECISIONS, e4c_smoke()),
+            (E4D_MAX_DECISIONS, e4d()),
+            (E4D_SMOKE_MAX_DECISIONS, e4d_smoke()),
         ] {
             for c in configs {
                 assert_eq!(c.max_decisions, cap, "{}", c.name);

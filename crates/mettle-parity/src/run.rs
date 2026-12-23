@@ -21,7 +21,7 @@ use crate::decks::{
     policy_seed, spell_deck,
 };
 use crate::known::explain;
-use crate::snapshot::{DecisionSnapshot, EndSnapshot, PublicSummary};
+use crate::snapshot::{DecisionSnapshot, EndSnapshot, PublicSummary, new_option_for_old};
 
 /// How many of each engine's last events a divergence carries.
 const LAST_EVENTS: usize = 12;
@@ -283,6 +283,14 @@ pub struct GameReport {
     /// report's bytes either.
     #[serde(skip)]
     pub replaced: u64,
+    /// Attachments (`Attached`, CR 303.4, 301.5) in mettle-core's log. Not in
+    /// the report's bytes; the e4d-smoke test reads it.
+    #[serde(skip)]
+    pub attached: u64,
+    /// Copies (`CopyCreated`, and `TokenCreated` of the Copy token; CR 707.10,
+    /// 707.2) in mettle-core's log. Not in the report's bytes either.
+    #[serde(skip)]
+    pub copies: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -352,6 +360,8 @@ pub fn run_game_with_decks(
         triggers_stacked: 0,
         entered_tapped: 0,
         replaced: 0,
+        attached: 0,
+        copies: 0,
         end: None,
         divergence: None,
     };
@@ -417,7 +427,11 @@ fn count_replacements(new: &mettle_core::Game, from: usize, report: &mut GameRep
     use mettle_core::{Event, ZoneId};
     let events = new.events();
     let mut entered: Vec<mettle_core::ObjectId> = Vec::new();
+    let copy_token = new.pool().by_name("Copy token");
     for e in events.get(from..).unwrap_or_default() {
+        if matches!(e, Event::TokenCreated { card, .. } if Some(*card) == copy_token) {
+            report.copies += 1;
+        }
         match e {
             Event::ZoneChange {
                 to: ZoneId::Battlefield,
@@ -429,6 +443,8 @@ fn count_replacements(new: &mettle_core::Game, from: usize, report: &mut GameRep
                 entered.retain(|id| id != object);
             }
             Event::Replaced { .. } => report.replaced += 1,
+            Event::Attached { .. } => report.attached += 1,
+            Event::CopyCreated { .. } => report.copies += 1,
             _ => {}
         }
     }
@@ -685,10 +701,15 @@ fn lockstep(
         played.previous_summary = Some(summary);
         played.next_defender = None;
         let (ro, rn) = match input {
-            Input::Choose(option) => (
-                calling(owner, KilnEngine, || old.apply_option(option)),
-                calling(owner, MettleCore, || new.apply_option(option)),
-            ),
+            Input::Choose(option) => {
+                // Before the old engine moves: its name choices hold hidden
+                // definitions mettle-core's do not.
+                let new_option = calling(owner, KilnEngine, || new_option_for_old(old, option));
+                (
+                    calling(owner, KilnEngine, || old.apply_option(option)),
+                    calling(owner, MettleCore, || new.apply_option(new_option)),
+                )
+            }
             Input::Concede | Input::ConcedeSeat(_) => {
                 // Not an answer to a decision: both engines derive the game
                 // again and the next loop compares what they now ask.
