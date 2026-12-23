@@ -32,7 +32,7 @@ use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::escapes::{self, EscapeFrame};
 use crate::procs::replace::Applied;
-use crate::state::{Target, TriggerInfo};
+use crate::state::{Duration, Target, TriggerInfo, ZoneId};
 
 /// A resumable effect: its context and its frames, the last on top.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -546,10 +546,42 @@ impl Game {
                 store: *store,
             }),
             Eff::Escape(id) => (escapes::procedure(*id).start)(self, t),
-            // Only the E4d test pool carries these until the plan's tasks
-            // run them.
-            Eff::Pump { .. } | Eff::GainKeywords { .. } | Eff::GainControl { .. } => {
-                // filled by plan E4d Task 4
+            // CR 611.2c, CR 611.2d: the set is fixed as the effect resolves
+            // and the amounts are worked out once (N9).
+            Eff::Pump {
+                what,
+                power,
+                toughness,
+            } => {
+                let set = self.set_now(&t.ctx, what).into_iter().collect();
+                let clamp =
+                    |v: i64| i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX });
+                let (power, toughness) = (
+                    clamp(self.quantity(&t.ctx, power)),
+                    clamp(self.quantity(&t.ctx, toughness)),
+                );
+                self.pump(set, power, toughness);
+            }
+            Eff::GainKeywords { what, keywords } => {
+                let set = self.set_now(&t.ctx, what).into_iter().collect();
+                self.grant_keywords(set, *keywords);
+            }
+            // CR 613.1b: the controller of the effect gains control.
+            Eff::GainControl {
+                what,
+                until_end_of_turn,
+            } => {
+                let duration = if *until_end_of_turn {
+                    Duration::EndOfTurn
+                } else {
+                    Duration::Permanent
+                };
+                let to = t.ctx.controller;
+                for id in self.set_now(&t.ctx, what) {
+                    if self.state().zone_of(id) == Some(ZoneId::Battlefield) {
+                        self.gain_control(id, to, duration);
+                    }
+                }
             }
             Eff::Attach => {
                 // filled by plan E4d Task 5

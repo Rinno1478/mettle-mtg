@@ -218,6 +218,12 @@ impl Game {
             }
             // CR 511.3: the combat is over, with no event (K1).
             Step::EndCombat => self.state_mut().end_combat(),
+            // CR 514.3a: another cleanup step begins at once (decided 8).
+            Step::Cleanup if self.state().turn().extra_cleanup() => {
+                let turn = self.state_mut().turn_mut();
+                turn.set_extra_cleanup(false);
+                turn.add_step_next(Step::Cleanup);
+            }
             _ => {}
         }
         let Some(next) = self.state_mut().turn_mut().next_step() else {

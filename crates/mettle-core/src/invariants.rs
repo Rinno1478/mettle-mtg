@@ -6,7 +6,7 @@ use crate::decision::DecisionKind;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
 use crate::procs::loops::{HISTORY, LOOP_MIN_DECISIONS};
-use crate::state::{PlayerState, PlayerStatus, StackItem, Step, ZoneId};
+use crate::state::{GameObject, PlayerState, PlayerStatus, StackItem, Step, ZoneId};
 
 impl Game {
     /// Every zone of this game, per-player zones in seat order.
@@ -272,6 +272,22 @@ impl Game {
             if *cached != fresh {
                 return Err(format!(
                     "the layer cache holds {cached:?}, but the layers give {fresh:?}"
+                ));
+            }
+        }
+
+        // (17) No permanent is controlled by a player who left the game
+        // (CR 800.4a, decided 9); as with (6), the winner has not left.
+        for &id in state.zone(ZoneId::Battlefield) {
+            let Some(who) = state.object(id).map(GameObject::controller) else {
+                continue;
+            };
+            let left = state
+                .player(who)
+                .is_none_or(|s| matches!(s.status(), PlayerStatus::Lost(_)));
+            if left {
+                return Err(format!(
+                    "{id} is controlled by {who}, who has left the game"
                 ));
             }
         }
@@ -960,5 +976,20 @@ mod tests {
             .set_layers(LayerState::default());
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(e.contains("layer cache"), "{e}");
+    }
+
+    #[test] // CR 800.4a, decided 9
+    fn no_permanent_is_controlled_by_one_who_left() {
+        use crate::testing::{def_e4d, e4d, main_phase_in};
+        let mut g = main_phase_in(e4d(), 3, vec![MURDER; 20]);
+        let bear = put(&mut g, def_e4d("Test Bear"), P1, ZoneId::Battlefield);
+        assert!(g.concede(P2));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        g.state_mut().set_controller(bear, P2, 1);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(
+            e.contains("is controlled by P2, who has left the game"),
+            "{e}"
+        );
     }
 }

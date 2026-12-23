@@ -55,6 +55,9 @@ pub struct TurnState {
     /// L2: the active player has drawn a card in this turn's draw step
     /// (CR 504.1); cleared as a turn begins.
     drew_in_draw_step: bool,
+    /// CR 514.3a: another cleanup step follows this one (decided 8, N8);
+    /// cleared as it begins and as a turn begins.
+    extra_cleanup: bool,
 }
 
 impl TurnState {
@@ -74,6 +77,7 @@ impl TurnState {
             upcoming: Vec::new(),
             activated: Vec::new(),
             drew_in_draw_step: false,
+            extra_cleanup: false,
         }
     }
 
@@ -123,6 +127,7 @@ impl TurnState {
         self.upcoming.clear();
         self.activated.clear();
         self.drew_in_draw_step = false;
+        self.extra_cleanup = false;
         if let Some(n) = self.own_turns.get_mut(usize::from(next.0)) {
             *n += 1;
         }
@@ -157,6 +162,15 @@ impl TurnState {
     /// "except the first one" when replacements are looked for.
     pub(crate) fn is_first_draw_in_draw_step(&self, p: PlayerId) -> bool {
         p == self.active && self.step == Step::Draw && !self.drew_in_draw_step
+    }
+
+    /// CR 514.3a: whether another cleanup step follows the one in progress.
+    pub(crate) fn extra_cleanup(&self) -> bool {
+        self.extra_cleanup
+    }
+
+    pub(crate) fn set_extra_cleanup(&mut self, on: bool) {
+        self.extra_cleanup = on;
     }
 
     /// The steps still to come this turn, next first.

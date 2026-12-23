@@ -362,7 +362,6 @@ impl GameState {
 
     /// CR 613.7b: saves an effect a spell or ability made; its timestamp is
     /// taken here.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 4"))]
     pub(crate) fn add_effect(
         &mut self,
         affected: SmallVec<[ObjectId; 1]>,
@@ -376,7 +375,6 @@ impl GameState {
     /// object left (N8); then reverts control (CR 613.1b, decided 9): an
     /// object whose change of control ended goes to the `to` of the newest
     /// one still saved, or else to the `from` of the oldest one that ended.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 4"))]
     pub(crate) fn end_effects(&mut self, ending: impl Fn(&ContinuousEffect) -> bool, turn: u32) {
         let objects = &self.objects;
         let ended = self.continuous.end(ending, |id| objects.get(id).is_some());
@@ -400,7 +398,6 @@ impl GameState {
     /// CR 302.6, CR 506.4: a permanent that changes controller is new to
     /// its new controller this `turn` and leaves combat; nothing changes if
     /// `p` already controls it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 4"))]
     pub(crate) fn set_controller(&mut self, id: ObjectId, p: PlayerId, turn: u32) {
         let Some(o) = self.objects.get_mut(id) else {
             return;

@@ -33,12 +33,9 @@ pub(crate) struct ContinuousEffect {
 
 /// What an effect does, by the layer it applies in (CR 613.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "made from plan E4d Task 4 on (Tasks 4 to 8)")
-)]
 pub(crate) enum LayerEffect {
     /// Layer 1, CR 707.2.
+    #[cfg_attr(not(test), expect(dead_code, reason = "made from plan E4d Task 6"))]
     Copy(CopyValues),
     /// Layer 2. `to` took control of the object from `from`; `from` is kept
     /// to revert (decided 9, CR 613.1b).
@@ -61,7 +58,6 @@ pub(crate) struct CopyValues {
 
 /// How long an effect lasts (CR 611.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(not(test), expect(dead_code, reason = "made from plan E4d Task 4 on"))]
 pub(crate) enum Duration {
     /// "Until end of turn" (CR 514.2).
     EndOfTurn,

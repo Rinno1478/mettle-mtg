@@ -26,6 +26,33 @@ use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
 use crate::state::{GameObject, LossReason, ZoneId};
 
+/// What a check finds to perform, apart from the legend rule's groups: the
+/// pure half of a check (CR 704.3), which `sba` performs and `sba_would_act`
+/// only asks about.
+#[derive(Debug)]
+struct SbaChecks {
+    /// CR 704.5a, CR 704.5b: players who lose, in seat order.
+    losers: Vec<(PlayerId, LossReason)>,
+    /// CR 704.5f, CR 704.5g, CR 704.5h: creatures that die, in battlefield
+    /// order.
+    dying: Vec<(ObjectId, Death)>,
+    /// CR 704.5d: tokens in a zone other than the battlefield, in arena
+    /// order.
+    tokens: Vec<ObjectId>,
+    /// CR 704.5q: the permanents with both kinds of counters.
+    pairs: Vec<(ObjectId, u32)>,
+}
+
+impl SbaChecks {
+    /// Whether the check performs anything.
+    fn any(&self) -> bool {
+        !self.losers.is_empty()
+            || !self.dying.is_empty()
+            || !self.tokens.is_empty()
+            || !self.pairs.is_empty()
+    }
+}
+
 /// How a creature dies to a state-based action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Death {
@@ -52,29 +79,16 @@ impl Game {
             );
             return;
         }
-        let losers: Vec<(PlayerId, LossReason)> = self
-            .state()
-            .seats()
-            .filter(|p| self.in_game(*p))
-            .filter_map(|p| {
-                let player = self.state().player(p)?;
-                if player.life() <= 0 {
-                    Some((p, LossReason::ZeroLife))
-                } else if player.drew_from_empty() {
-                    Some((p, LossReason::DrewFromEmptyLibrary))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let dying: Vec<(ObjectId, Death)> = self
-            .state()
-            .zone(ZoneId::Battlefield)
-            .iter()
-            .filter_map(|&id| self.death(id).map(|d| (id, d)))
-            .collect();
-        let tokens = self.take_tokens_off_battlefield();
-        let pairs = self.counter_pairs();
+        let checks = self.sba_checks();
+        let acting = checks.any();
+        let SbaChecks {
+            losers,
+            dying,
+            tokens,
+            pairs,
+        } = checks;
+        // The cache holds only what this check performs (K9).
+        self.runtime_mut().caches_mut().take_tokens_left();
         // CR 704.5j: the rest of each group go to their owners' graveyards,
         // not destroyed.
         let legend_out: Vec<ObjectId> = t
@@ -120,14 +134,49 @@ impl Game {
         if !losers.is_empty() {
             self.players_lose(&losers);
         }
-        let performed = !losers.is_empty()
-            || !dying.is_empty()
-            || !pairs.is_empty()
-            || !tokens.is_empty()
-            || !legend_out.is_empty();
+        let performed = acting || !legend_out.is_empty();
         if performed && self.result().is_none() {
             self.push_task(Task::Sba(SbaTask::default()));
         }
+    }
+
+    /// What a check performs, found from the state as it is (the part of a
+    /// check that reads and changes nothing).
+    fn sba_checks(&self) -> SbaChecks {
+        let losers: Vec<(PlayerId, LossReason)> = self
+            .state()
+            .seats()
+            .filter(|p| self.in_game(*p))
+            .filter_map(|p| {
+                let player = self.state().player(p)?;
+                if player.life() <= 0 {
+                    Some((p, LossReason::ZeroLife))
+                } else if player.drew_from_empty() {
+                    Some((p, LossReason::DrewFromEmptyLibrary))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let dying: Vec<(ObjectId, Death)> = self
+            .state()
+            .zone(ZoneId::Battlefield)
+            .iter()
+            .filter_map(|&id| self.death(id).map(|d| (id, d)))
+            .collect();
+        SbaChecks {
+            losers,
+            dying,
+            tokens: self.tokens_off_battlefield(),
+            pairs: self.counter_pairs(),
+        }
+    }
+
+    /// CR 514.3a: whether a check would perform anything: a player to lose,
+    /// a creature to die, a token to cease to exist, counters to cancel or
+    /// a legend-rule group to put right. The same judge `sba` performs from.
+    pub(crate) fn sba_would_act(&self) -> bool {
+        self.sba_checks().any() || !self.legend_groups().is_empty()
     }
 
     /// The answer to a legend-rule question: the chosen permanent stays.
@@ -177,9 +226,9 @@ impl Game {
 
     /// CR 704.5d: the tokens in a zone other than the battlefield, in arena
     /// order: those the cache holds (K9), less those that left the game
-    /// with their owner (CR 800.4a). It empties the cache.
-    fn take_tokens_off_battlefield(&mut self) -> Vec<ObjectId> {
-        let mut tokens = self.runtime_mut().caches_mut().take_tokens_left();
+    /// with their owner (CR 800.4a).
+    fn tokens_off_battlefield(&self) -> Vec<ObjectId> {
+        let mut tokens = self.runtime().caches().tokens_left().to_vec();
         tokens.retain(|id| self.state().object(*id).is_some());
         // Live objects have slots of their own, so id order is arena order.
         tokens.sort_unstable();
@@ -386,6 +435,45 @@ mod tests {
         // The token ceased to exist, with no event.
         assert!(g.state().object(token).is_none());
         assert!(g.state().zone(ZoneId::Battlefield).contains(&second));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 514.3a: the judge of cleanup agrees with the check
+    fn sba_would_act_agrees_with_the_check() {
+        let mut g = main_phase_in(e4a(), 3, vec![def_a("Test Beast Gift"); 20]);
+        assert!(!g.sba_would_act());
+        let (beast, bear, wurm) = (def_a("Beast Token"), def_a("Test Bear"), def_a("Test Wurm"));
+        // Each thing a check performs, one at a time, is judged.
+        let token = g.create_tokens(beast, P2, 1)[0];
+        g.move_object(MoveRequest::new(token, ZoneId::Graveyard(P2)))
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        assert!(g.sba_would_act(), "a token off the battlefield");
+        g.sba(crate::engine::SbaTask::default());
+        assert!(!g.sba_would_act());
+        let wurm = place(&mut g, wurm, P3);
+        g.put_counters(wurm, CounterKind::PLUS_ONE, 1);
+        g.put_counters(wurm, CounterKind::MINUS_ONE, 1);
+        assert!(g.sba_would_act(), "counters to cancel");
+        g.sba(crate::engine::SbaTask::default());
+        assert!(!g.sba_would_act());
+        let bear = place(&mut g, bear, P1);
+        g.state_mut().add_damage(bear, 2);
+        assert!(g.sba_would_act(), "a creature with lethal damage");
+        g.sba(crate::engine::SbaTask::default());
+        assert!(!g.sba_would_act());
+        // A legend-rule group waits for its choice, whatever came before.
+        two_champions(&mut g, P1);
+        assert!(g.sba_would_act(), "a legend-rule group");
+        let life = g
+            .state()
+            .player(P3)
+            .map_or(0, crate::state::PlayerState::life);
+        g.state_mut().player_mut(P3).add_life(-life);
+        g.ask_again();
+        choose(&mut g, "Keep Test Champion [2]");
+        assert!(!g.sba_would_act());
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 

@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 3_732_221_709_694_137_393);
+    assert_eq!(g.state_hash(), 14_986_441_690_233_466_401);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -372,14 +372,14 @@ fn maybe() -> CardInput {
 // every value here changed, the first one's too, with the version. The
 // Diamond pin is new (Q55, Minor 7): the first over a non-empty
 // EffectCtx.applied (Test Diamond's own "instead" question).
-const PINNED_AT_DIAMOND: u64 = 11_801_188_908_532_180_888;
-const PINNED_AT_MAY: u64 = 7_274_954_079_471_544_945;
-const PINNED_WITH_ACTIONS: u64 = 13_162_883_581_721_889_508;
-const PINNED_WITH_STACK: u64 = 15_558_857_463_762_236_491;
-const PINNED_MID_PAYMENT: u64 = 2_185_178_684_250_541_915;
-const PINNED_AFTER_CONCESSION: u64 = 9_886_347_629_146_973_511;
-const PINNED_AT_DISCARD: u64 = 3_249_359_587_409_993_428;
-const PINNED_WITH_MANA: u64 = 3_590_964_890_182_588_051;
+const PINNED_AT_DIAMOND: u64 = 13_325_094_866_946_319_032;
+const PINNED_AT_MAY: u64 = 6_794_468_171_329_267_055;
+const PINNED_WITH_ACTIONS: u64 = 7_586_130_446_371_646_220;
+const PINNED_WITH_STACK: u64 = 10_826_186_367_762_544_607;
+const PINNED_MID_PAYMENT: u64 = 17_953_766_639_723_906_137;
+const PINNED_AFTER_CONCESSION: u64 = 8_516_404_848_962_776_649;
+const PINNED_AT_DISCARD: u64 = 14_520_056_732_713_560_572;
+const PINNED_WITH_MANA: u64 = 17_566_286_242_704_864_069;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {
