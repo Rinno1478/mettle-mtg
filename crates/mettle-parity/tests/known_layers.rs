@@ -1463,8 +1463,17 @@ fn kd_14_a_humbled_mourner_that_died_with_others() {
     refused_from(humbled_mourner_orders(), |d| {
         new_now(d, |s| s.players[0].life = 3);
     });
-    // The other engine asks another kind of decision, or another player,
-    // not the priority it goes on to with nothing to order.
+    // The triggers' controller orders them and need not be the active
+    // player: the other engine goes on to the active player's priority.
+    let mut other = humbled_mourner_orders();
+    if let Some(o) = &mut other.old_decision {
+        o.player = 1;
+        o.decider = 1;
+    }
+    assert_eq!(explain(&other), Some("KD-14"));
+    // The other engine asks another kind of decision, or a player who is
+    // not the active one, not the priority it goes on to with nothing to
+    // order.
     refused_from(humbled_mourner_orders(), |d| {
         if let Some(n) = &mut d.new_decision {
             n.tag = "PayMana".to_owned();
@@ -1473,6 +1482,7 @@ fn kd_14_a_humbled_mourner_that_died_with_others() {
     refused_from(humbled_mourner_orders(), |d| {
         if let Some(n) = &mut d.new_decision {
             n.player = 1;
+            n.decider = 1;
         }
     });
 }

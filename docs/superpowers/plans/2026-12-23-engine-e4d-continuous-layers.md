@@ -1353,7 +1353,7 @@ Expected: すべて通る。リンクの確かめの出力は空。mettle-core �
 git add crates/mettle-parity crates/mettle-mtg
 git commit -m "mettle dev parity: the E4d gate (131 synthetic cards, continuous effects and layers) matches the old engine decision by decision"
 git add CLAUDE.md docs
-git commit -m "docs: plan E4d done; the E4d gate, KD-12 to KD-14, the E4 re-split into E4e and E4f, and the layer behaviours parity cannot see in Testing Strategy, Q47, Q54, Q55 and the plan's Execution notes"
+git commit -m "docs: plan E4d done; the E4d gate, KD-12 to KD-17, the E4 re-split into E4e and E4f, and the layer behaviours parity cannot see in Testing Strategy, Q47, Q54, Q55 and the plan's Execution notes"
 ```
 
 ---
@@ -1373,10 +1373,16 @@ git commit -m "docs: plan E4d done; the E4d gate, KD-12 to KD-14, the E4 re-spli
 - **R-f**：照合の見え方（`snapshot.rs`）は、古いエンジンの隠れた「(intrinsic)」の土地タイプの定義を名前の選択肢から外し、`new_option_for_old` で古い選択肢を mettle-core の選択肢に対応づける（隠れたものは「このゲームにない名前」）。KD にはしない。その定義は古いエンジンの実装の産物でカードではなく（プールの対応も隠している）、それを指名しても、このゲームにない名前を指名するのと同じことで、KD にすると e4d-smoke のゲームの約19%が最初の名前の選択で止まる。記録した入力は古い番号のまま。古いエンジンが名前でない名前を出すのは CR 201.4 からのずれで、Q54 に書いた。
 - **R-g**：9a のコードを、9c の後にまとめてではなく、9a の直後（38b656d..6a2af4c）にレビューした。KD、組、見え方の正規化は 9a にすべて入っていて、9b と 9c の後で直すと、測った速さとゲートの数が無効になる。9b と 9c は一緒に1回レビューする。
 - **R-h**：Step 6 の「`expect(dead_code)` も `allow(dead_code)` も残っていない」は、「E4d が足したものが残っていない」と読む。残っている5つ（`state/combat.rs`、`objects.rs`、`turn.rs` の `cfg_attr(not(test), expect(dead_code))` と、2つの `tests/common/mod.rs` の `allow(dead_code)`）はどれも前の計画から main にあり、理由が付いている。E4d は `objects.rs` の1つを外した。
+- **R-i**：最後のブランチ全体のレビューは、d74e40c..de60096（E4d の15コミット）を sonnet で行った。opus のサブエージェントは12月26日の朝まで使えず、計画は待たない。見落としがありうるので、マージの前に、12月26日以降の opus のレビューを頼める。
+- **R-j**：最後のレビューは、重ならない道に分けて、sonnet の2つの席で並べて行った。（A）`crates/mettle-core`、（B）`crates/mettle-parity`、`crates/mettle-mtg`、`CLAUDE.md`、文書。全体は 900 KB で、1つの sonnet の文脈には収まらない。席をまたぐ問題は、互いの境界の一覧で確かめた。
+- **R-k**：`affected` の絞り込みが部分ごとに違う `Multi` の層の常在型能力は、lowering で拒否する（理由は「(plan E4)」で終わる）。古いエンジンは最初の部分の集合を使い回す（N3）が、それは CR 613 から外れていて、合成のカードでは照合から見えない。サポート済みのカードを誤って動かさない（構築による正しさ）ほうをとる。コストは、そういう実カードが E4f で部分ごとに集合を持つまで mettle-core で未対応になること。
+- **R-l**：最後の直しの波は、B の Important 2つ、A の Important（R-k）、2人のレビュアーが「この波で直す」とした軽いもの、KD-12 のダメージの量を固定すること、層6の timestamp の順のテストを入れる。残りは先送りにする。
+- **R-m**：レビュアーが「判断しない」とした所は、すべて受け入れる。直しの波は、Q55 に次を載せる：能力に対するプロテクションをソースの定義で判定すること（層5の色の変更が来ると効く）、部分的な依存の輪（古いエンジンの動き N3、CR 613.8b）、`Known` に面の番号がないこと（実際の MDFC）、パーマネント呪文のコピーの項目に並べる CR 111.13、コピーできる定義が P/T を持たないときの `PermanentSummary` が層で決まる P/T を隠すこと。
 
 ### 計画の文から離れた所
 
 - **Task 4 の追加のクリーンアップ（CR 514.3a）**：計画の Step 3 と N8 は `EndStep` を積むとしていたが、実装が積むのは `Priority{checked:false}` だけ。全員がパスした枝がすでに `EndStep` を積むので、古いエンジンのように2回積むと古い `EndStep` が残る。照合の判断は変わらない。
+- **R-k**（上）：最後のレビューの直しの波で、`affected` の絞り込みが部分ごとに違う `Multi` の層の常在型能力を拒否した。決めたことの N3 は古いエンジンの「最初の部分の集合を使い回す」動きを写すとしていたが、それをやめた。
 - **R-f**（上）：古いエンジンの名前の選択肢の正規化。KD ではなく、見え方の変更。
 - **R-h**（上）：Step 6 の `dead_code` の読み方。
 - **Task 4 の修正**：レビューで、泥棒の連鎖（P1 が P3 の Bear を奪い、P2 が P1 から奪い、P1 が抜けてから P2 が抜ける）で Bear が抜けた P1 に戻ることが見つかった。古いほうのコントロールの効果が終わるとき、残っている一番古い効果が、終わった効果の `from` を引き継ぐようにした（`keep_base_controller`。CR 613.1b）。

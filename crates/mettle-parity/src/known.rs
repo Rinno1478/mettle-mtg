@@ -1224,7 +1224,9 @@ fn kd_13_damage(d: &Divergence) -> bool {
 /// The triggers show in the stack of a state divergence, or of a decision
 /// one between two Priority decisions (the old and the new have different
 /// options with a nonempty stack), or in the order to choose, one engine
-/// asking it and the other, with nothing to order, asking something else.
+/// asking it and the other, with nothing to order, asking the active
+/// player's priority (the triggers' controller, who orders them, need not be
+/// the active player).
 ///
 /// This reads the cards on the battlefield, not what mettle-core last knew
 /// of the dead object (its `Known`), which is not kept once nothing
@@ -1367,16 +1369,17 @@ fn kd_14(d: &Divergence) -> bool {
                 }
                 (ot, nt)
             }
-            // One engine orders; the other has nothing to order and goes on
-            // to the same player's priority.
+            // One engine orders (the triggers' controller, who need not be
+            // the active player); the other has nothing to order and goes on
+            // to the active player's priority.
             (Some(ot), None) => {
-                if n.tag != "Priority" || (n.player, n.decider) != (o.player, o.decider) {
+                if n.tag != "Priority" || (n.player, n.decider) != (old.active, old.active) {
                     return false;
                 }
                 (ot, Vec::new())
             }
             (None, Some(nt)) => {
-                if o.tag != "Priority" || (o.player, o.decider) != (n.player, n.decider) {
+                if o.tag != "Priority" || (o.player, o.decider) != (old.active, old.active) {
                     return false;
                 }
                 (Vec::new(), nt)
