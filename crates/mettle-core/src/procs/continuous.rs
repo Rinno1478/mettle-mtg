@@ -238,6 +238,36 @@ mod tests {
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
+    #[test] // CR 800.4a, CR 613.1b: a thief who stole from a thief leaves too
+    fn two_thieves_leaving_in_turn_return_the_object_to_its_owner() {
+        let mut g = game(4);
+        let stolen = bear(&mut g, P3);
+        g.gain_control(stolen, P1, Duration::Permanent);
+        g.gain_control(stolen, P2, Duration::Permanent);
+        assert!(g.concede(P1));
+        assert_eq!(controller(&g, stolen), Some(P2));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        assert!(g.concede(P2));
+        assert_eq!(controller(&g, stolen), Some(P3));
+        assert_eq!(g.state().zone_of(stolen), Some(BF));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 800.4a, CR 613.1b: both thieves lose at once
+    fn two_thieves_losing_together_return_the_object_to_its_owner() {
+        let mut g = game(4);
+        let stolen = bear(&mut g, P3);
+        g.gain_control(stolen, P1, Duration::Permanent);
+        g.gain_control(stolen, P2, Duration::Permanent);
+        g.players_lose(&[
+            (P1, crate::state::LossReason::Conceded),
+            (P2, crate::state::LossReason::Conceded),
+        ]);
+        g.ask_again();
+        assert_eq!(controller(&g, stolen), Some(P3));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
     #[test] // CR 613.1b, CR 611.2a: Review Focus, two steals ending together
     fn two_steals_ending_together_return_to_the_first_controller() {
         let mut g = game(3);

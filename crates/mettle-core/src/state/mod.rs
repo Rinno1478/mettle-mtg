@@ -378,6 +378,7 @@ impl GameState {
     pub(crate) fn end_effects(&mut self, ending: impl Fn(&ContinuousEffect) -> bool, turn: u32) {
         let objects = &self.objects;
         let ended = self.continuous.end(ending, |id| objects.get(id).is_some());
+        self.continuous.keep_base_controller(&ended);
         let mut reverted: SmallVec<[ObjectId; 2]> = SmallVec::new();
         for e in &ended {
             let LayerEffect::Control { from, .. } = e.effect else {
@@ -855,6 +856,22 @@ mod tests {
         s.end_effects(end_of_turn, 2);
         assert_eq!(controller_of(&s, ids[0]), Some(P2));
         assert_eq!(s.continuous().effects().len(), 1);
+    }
+
+    #[test] // CR 613.1b: the controller with no effect is the oldest one's `from`
+    fn an_older_control_ending_under_a_newer_one_keeps_the_base_controller() {
+        let end_of_turn = |e: &ContinuousEffect| e.duration == Duration::EndOfTurn;
+        let permanent = |e: &ContinuousEffect| e.duration == Duration::Permanent;
+        // P3's object: P1 takes it until end of turn, then P2 for good.
+        let (mut s, ids) = with_permanents(&[P3]);
+        gain(&mut s, ids[0], P1, Duration::EndOfTurn);
+        gain(&mut s, ids[0], P2, Duration::Permanent);
+        s.end_effects(end_of_turn, 2);
+        assert_eq!(controller_of(&s, ids[0]), Some(P2));
+        // The effect left remembers P3, not P1, who is gone.
+        s.end_effects(permanent, 3);
+        assert_eq!(controller_of(&s, ids[0]), Some(P3));
+        assert!(s.continuous().effects().is_empty());
     }
 
     #[test] // N8

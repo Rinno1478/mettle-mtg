@@ -122,6 +122,39 @@ impl Continuous {
         ended_control
     }
 
+    /// CR 613.1b: the controller an object has with no change of control is
+    /// the `from` of the oldest one. When changes of control that ended
+    /// (`ended`, in the order made) were all older than the ones still
+    /// saved for an object, the oldest saved one takes over that `from`, so
+    /// the base is not lost when the saved ones end later.
+    pub(crate) fn keep_base_controller(&mut self, ended: &[ContinuousEffect]) {
+        let mut done: SmallVec<[ObjectId; 2]> = SmallVec::new();
+        for e in ended {
+            let LayerEffect::Control { from, .. } = e.effect else {
+                continue;
+            };
+            for &id in &e.affected {
+                if done.contains(&id) {
+                    continue;
+                }
+                done.push(id);
+                // `ended` is in the order made: `e` is the object's oldest.
+                let oldest_saved = self
+                    .effects
+                    .iter_mut()
+                    .filter(|s| s.affected.contains(&id))
+                    .filter(|s| matches!(s.effect, LayerEffect::Control { .. }))
+                    .min_by_key(|s| s.timestamp);
+                if let Some(saved) = oldest_saved
+                    && saved.timestamp > e.timestamp
+                    && let LayerEffect::Control { to, .. } = saved.effect
+                {
+                    saved.effect = LayerEffect::Control { to, from };
+                }
+            }
+        }
+    }
+
     /// The `to` of the newest change of control still saved for `id`.
     pub(crate) fn latest_controller(&self, id: ObjectId) -> Option<PlayerId> {
         self.effects
