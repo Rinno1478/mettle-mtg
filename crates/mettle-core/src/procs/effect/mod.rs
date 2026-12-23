@@ -17,7 +17,7 @@ mod refs;
 
 use std::sync::Arc;
 
-use mettle_types::CrRef;
+use mettle_types::{Colors, CrRef};
 use smallvec::{SmallVec, smallvec};
 
 pub(crate) use pick::{AfterPick, Pick};
@@ -171,6 +171,14 @@ pub(crate) struct Known {
     /// Its mana value when this was known: a spell on the stack counts the
     /// X chosen for it (CR 202.3e).
     pub(crate) mana_value: u32,
+    /// What it last was, for a look back (CR 603.10a; decided 14): the
+    /// definition it had after layer 1, and its types, supertypes and
+    /// colors and whether it had its abilities, after the layers.
+    pub(crate) copiable: DefId,
+    pub(crate) types: u16,
+    pub(crate) supertypes: u8,
+    pub(crate) colors: Colors,
+    pub(crate) abilities: bool,
 }
 
 /// One step of an effect. A `path` names the effect node the step is about.

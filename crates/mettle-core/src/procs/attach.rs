@@ -11,6 +11,7 @@ use crate::chars::Chars;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::ObjectId;
+use crate::procs::creatures::Quality;
 use crate::state::{GameObject, ZoneId};
 
 impl Game {
@@ -90,7 +91,7 @@ impl Game {
             return false;
         }
         // CR 702.16c: not an object with protection from the Aura.
-        if self.protected_from(host, c.def_id(), controller) {
+        if self.protected_from(host, Quality::Object(id), controller) {
             return false;
         }
         // CR 303.4a, CR 702.5a: what the Aura can enchant.
@@ -113,7 +114,7 @@ impl Game {
             && self
                 .chars(host)
                 .is_some_and(|h| h.has_type(CardType::Creature))
-            && !self.protected_from(host, c.def_id(), controller)
+            && !self.protected_from(host, Quality::Object(id), controller)
     }
 }
 

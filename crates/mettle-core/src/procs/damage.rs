@@ -9,6 +9,7 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
+use crate::procs::creatures::Quality;
 use crate::state::{GameObject, Target, ZoneId};
 
 impl Game {
@@ -51,10 +52,11 @@ impl Game {
                 self.lose_life(p, amount);
             }
             Target::Object(id) => {
-                // CR 702.16e: protection reads the source's definition and
-                // controller; a source that is gone is read as no source.
+                // CR 702.16e: protection reads the source's characteristics
+                // after the layers and its controller; a source that is
+                // gone is read as no source.
                 if let Some(src) = self.state().object(source)
-                    && self.protected_from(id, src.card(), src.controller())
+                    && self.protected_from(id, Quality::Object(source), src.controller())
                 {
                     self.log(Event::DamagePrevented {
                         source,

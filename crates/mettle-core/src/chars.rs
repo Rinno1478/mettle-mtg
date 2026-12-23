@@ -18,6 +18,7 @@ use crate::counters::CounterKind;
 use crate::game::Game;
 use crate::ids::{DefId, NameId, ObjectId, PlayerId};
 use crate::layers::{Characteristics, LayerState};
+use crate::procs::effect::Known;
 use crate::state::ZoneId;
 
 /// An object's characteristics as rule code reads them (CR 109.3).
@@ -34,6 +35,21 @@ pub(crate) struct Chars<'g> {
     /// printed values, as every object does in a game the layers can't
     /// change.
     layered: Option<&'g Characteristics>,
+    /// What a gone object last was (CR 603.10a; decided 14): overrides the
+    /// definition's types, colors, abilities and power and toughness.
+    looked: Option<LookedBack>,
+}
+
+/// The characteristics an object last had on the battlefield, as `Known`
+/// holds them (decided 14).
+#[derive(Debug, Clone, Copy)]
+struct LookedBack {
+    types: u16,
+    supertypes: u8,
+    colors: Colors,
+    abilities: bool,
+    power: Option<i32>,
+    toughness: Option<i32>,
 }
 
 impl Game {
@@ -60,6 +76,7 @@ impl Game {
             // Not 0 on an overflow: the count of counters is what is huge.
             counter_pt: i32::try_from(net).unwrap_or(if net > 0 { i32::MAX } else { i32::MIN }),
             layered,
+            looked: None,
         })
     }
 
@@ -105,6 +122,27 @@ impl<'g> Chars<'g> {
             pool,
             counter_pt: 0,
             layered: None,
+            looked: None,
+        }
+    }
+
+    /// CR 603.10a (decided 14): what an object that is gone last was on the
+    /// battlefield: the face of the definition it last had after layer 1
+    /// (`k.copiable`), with the types, supertypes, colors, power and
+    /// toughness it last had, and no abilities if it had lost them.
+    /// Subtypes are those the definition prints.
+    pub(crate) fn looked_back(pool: &'g CardPool, k: &Known) -> Chars<'g> {
+        let creature = k.types & type_bit(CardType::Creature) != 0;
+        Chars {
+            looked: Some(LookedBack {
+                types: k.types,
+                supertypes: k.supertypes,
+                colors: k.colors,
+                abilities: k.abilities,
+                power: creature.then_some(k.power),
+                toughness: creature.then_some(k.toughness),
+            }),
+            ..Chars::printed(pool, k.copiable)
         }
     }
 
@@ -143,17 +181,26 @@ impl<'g> Chars<'g> {
 
     /// The card types; bit i is `CardType::ALL[i]`.
     pub(crate) fn types(&self) -> u16 {
-        self.layered.map_or(self.def.types, |l| l.types)
+        match (self.looked, self.layered) {
+            (Some(k), _) => k.types,
+            (None, l) => l.map_or(self.def.types, |l| l.types),
+        }
     }
 
     /// The supertypes; bit i is `Supertype::ALL[i]`.
     pub(crate) fn supertypes(&self) -> u8 {
-        self.layered.map_or(self.def.supertypes, |l| l.supertypes)
+        match (self.looked, self.layered) {
+            (Some(k), _) => k.supertypes,
+            (None, l) => l.map_or(self.def.supertypes, |l| l.supertypes),
+        }
     }
 
     /// Its colors (CR 105.2).
     pub(crate) fn colors(&self) -> Colors {
-        self.layered.map_or(self.def.colors, |l| l.colors)
+        match (self.looked, self.layered) {
+            (Some(k), _) => k.colors,
+            (None, l) => l.map_or(self.def.colors, |l| l.colors),
+        }
     }
 
     /// The subtypes, ids of the pool's subtype table, sorted.
@@ -163,8 +210,11 @@ impl<'g> Chars<'g> {
     }
 
     /// Whether it still has the abilities its definition prints (CR 613.1f).
-    fn has_abilities(&self) -> bool {
-        self.layered.is_none_or(|l| l.abilities)
+    pub(crate) fn has_abilities(&self) -> bool {
+        match (self.looked, self.layered) {
+            (Some(k), _) => k.abilities,
+            (None, l) => l.is_none_or(|l| l.abilities),
+        }
     }
 
     /// The mana cost's symbols, if the face has a cost (CR 202.1a).
@@ -189,17 +239,26 @@ impl<'g> Chars<'g> {
     /// The power through layer 7c and the counters' change (CR 613.4c); none
     /// if it has no power.
     pub(crate) fn power(&self) -> Option<i32> {
-        let base = self.layered.map_or(self.def.power, |l| l.power);
+        let base = match self.looked {
+            Some(k) => k.power,
+            None => self.layered.map_or(self.def.power, |l| l.power),
+        };
         base.map(|p| p.saturating_add(self.counter_pt))
     }
 
     /// The toughness through layer 7c and the counters' change (CR 613.4c).
     pub(crate) fn toughness(&self) -> Option<i32> {
-        let base = self.layered.map_or(self.def.toughness, |l| l.toughness);
+        let base = match self.looked {
+            Some(k) => k.toughness,
+            None => self.layered.map_or(self.def.toughness, |l| l.toughness),
+        };
         base.map(|t| t.saturating_add(self.counter_pt))
     }
 
     pub(crate) fn keywords(&self) -> Keywords {
+        if self.looked.is_some_and(|k| !k.abilities) {
+            return Keywords::default();
+        }
         self.layered.map_or(self.def.keywords, |l| l.keywords)
     }
 

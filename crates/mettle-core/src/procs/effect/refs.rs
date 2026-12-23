@@ -209,6 +209,7 @@ impl Game {
                 .map_or(0, |i| i.cast().x()),
             _ => 0,
         };
+        let now = c.unwrap_or_else(|| Chars::printed(self.pool(), o.card()));
         Some(Known {
             power: c.and_then(|c| c.power()).unwrap_or(0),
             toughness: c.and_then(|c| c.toughness()).unwrap_or(0),
@@ -216,6 +217,11 @@ impl Game {
             owner: o.owner(),
             card: o.card(),
             mana_value: c.map_or(0, |c| c.mana_value(x)),
+            copiable: now.def_id(),
+            types: now.types(),
+            supertypes: now.supertypes(),
+            colors: now.colors(),
+            abilities: now.has_abilities(),
         })
     }
 
@@ -251,7 +257,7 @@ impl Game {
             (Some(o), Some(c)) => (c, o.controller(), o.owner(), o.card(), false),
             _ => match ctx.and_then(|ctx| ctx.looked_back_at(id)) {
                 Some(k) => {
-                    let printed = Chars::printed(self.pool(), k.card);
+                    let printed = Chars::looked_back(self.pool(), &k);
                     (printed, k.controller, k.owner, k.card, true)
                 }
                 None => return false,
@@ -616,6 +622,7 @@ mod tests {
         let mut g = main_phase(2, vec![MURDER; 20]);
         let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
         let mut c = ctx(&g, P1);
+        let printed = crate::chars::Chars::printed(g.pool(), WALL);
         let now = Known {
             power: 0,
             toughness: 4,
@@ -623,6 +630,11 @@ mod tests {
             owner: P2,
             card: WALL,
             mana_value: 2,
+            copiable: WALL,
+            types: printed.types(),
+            supertypes: printed.supertypes(),
+            colors: printed.colors(),
+            abilities: true,
         };
         assert_eq!(g.known(&c, wall), Some(now));
         g.record_known(&mut c, wall);
