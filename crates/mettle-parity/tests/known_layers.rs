@@ -951,3 +951,82 @@ fn kd_14_not_with_other_differences() {
     // Not a decision or state divergence.
     refused_from(humbled_martyr_died(), |d| d.kind = DivergenceKind::Ending);
 }
+
+/// KD-14's lists are what the pool says: the cards with a dies trigger on
+/// themselves or on other creatures, the non-Aura enchantments an Opal
+/// animates, and the names of Humbler and Opal.
+#[test] // CR 603.10a
+fn kd_14_names_match_the_pool() {
+    use mettle_cards::ir::{Ability, Trigger};
+    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let (mut this, mut other, mut animated) = (Vec::new(), Vec::new(), Vec::new());
+    for id in &cards.old_ids {
+        let def = cards.old.get(*id);
+        for a in &def.abilities {
+            if let Ability::Triggered(t) = a
+                && let Trigger::Dies(f) = &t.trigger
+            {
+                if f.this {
+                    this.push(def.name.as_str());
+                } else if f.other && f.types.iter().any(|t| t == "creature") {
+                    other.push(def.name.as_str());
+                }
+            }
+        }
+        if def.is(mettle_types::CardType::Enchantment)
+            && !def.type_line.has_subtype("Aura")
+            && def.name != mettle_parity::known::OPAL
+        {
+            animated.push(def.name.as_str());
+        }
+    }
+    this.dedup();
+    other.dedup();
+    assert_eq!(this, mettle_parity::known::DIES_THIS);
+    assert_eq!(other, mettle_parity::known::DIES_OTHER_CREATURE);
+    assert_eq!(animated, mettle_parity::known::OPAL_ANIMATES);
+    for name in [mettle_parity::known::HUMBLER, mettle_parity::known::OPAL] {
+        assert!(cards.new.by_name(name).is_some(), "{name}");
+    }
+    assert_eq!(mettle_parity::known::HUMBLER, "Test Humbler");
+    assert_eq!(mettle_parity::known::OPAL, "Test Opal");
+}
+
+#[test] // CR 603.10a
+fn kd_14_not_for_unrelated_triggers_or_departures() {
+    // Opal present, a land left, an unrelated core-only trigger.
+    let mut land = animated_enchantment_died();
+    if let Some(b) = &mut land.previous_summary {
+        b.battlefield[1] = permanent("Test Mountain", 0);
+    }
+    if let Some(s) = &mut land.new_summary {
+        s.players[0].graveyard = vec!["Test Mountain".into()];
+        s.stack = vec![trigger("Test Watcher", 0)];
+    }
+    if let Some(s) = &mut land.old_summary {
+        s.players[0].graveyard = vec!["Test Mountain".into()];
+    }
+    refused_from(land.clone(), |_| {});
+    // Even with the Mourner's trigger, a land left is no Opal's creature.
+    refused_from(land, |d| {
+        new_now(d, |s| s.stack = vec![trigger("Test Mourner", 0)]);
+    });
+    // Opal present, an Anthem left, but the core-only trigger is no dies one.
+    refused_from(animated_enchantment_died(), |d| {
+        new_now(d, |s| s.stack = vec![trigger("Test Watcher", 0)]);
+    });
+    // Humbler present, a different creature died, an unrelated old trigger.
+    refused_from(humbled_martyr_died(), |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.stack = vec![trigger("Test Watcher", 0)];
+        }
+    });
+    // Humbler present, but the Martyr is still on the battlefield: nothing
+    // of that name left.
+    refused_from(humbled_martyr_died(), |d| {
+        new_now(d, |s| s.battlefield.push(creature("Test Martyr", 0, 1, 1)));
+        if let Some(s) = &mut d.old_summary {
+            s.battlefield.push(creature("Test Martyr", 0, 1, 1));
+        }
+    });
+}

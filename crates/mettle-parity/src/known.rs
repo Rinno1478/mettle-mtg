@@ -1207,6 +1207,34 @@ pub const KD_14: KnownDifference = KnownDifference {
     matches: kd_14,
 };
 
+/// Test Humbler and Test Opal, the cards KD-14 is about.
+pub const HUMBLER: &str = "Test Humbler";
+pub const OPAL: &str = "Test Opal";
+
+/// The creature cards of the E4d pool with a "dies: this" trigger.
+pub const DIES_THIS: &[&str] = &["Test Martyr"];
+
+/// The cards of the E4d pool with a trigger on another creature dying.
+pub const DIES_OTHER_CREATURE: &[&str] = &["Test Mourner"];
+
+/// The non-Aura enchantments of the E4d pool other than Test Opal: what an
+/// Opal makes a creature (a test checks the list against the pool).
+pub const OPAL_ANIMATES: &[&str] = &[
+    "Test Enchantment",
+    "Test Watcher",
+    "Test Leech",
+    "Test Tactician",
+    "Test Hoarder",
+    "Test Mirror",
+    "Test Bond",
+    "Test Blood",
+    "Parity Bloom",
+    "Test Abstainer",
+    "Test Moon",
+    "Test Humbler",
+    "Test Anthem",
+];
+
 /// Whether `more` is `fewer` and one triggered item more, in order.
 fn stack_less(more: &[StackSummary], fewer: &[StackSummary]) -> Option<usize> {
     if more.len() != fewer.len() + 1 {
@@ -1305,11 +1333,19 @@ fn kd_14(d: &Divergence) -> bool {
     };
     let gone = left_since(before, new);
     if old_has {
-        before.battlefield.iter().any(|p| p.name == "Test Humbler")
+        // The old engine's trigger is the printed dies trigger of a creature
+        // that left, under a Humbler (which affects every creature).
+        DIES_THIS.contains(&name.as_str())
+            && before.battlefield.iter().any(|p| p.name == HUMBLER)
             && gone.iter().any(|p| p.name == name && p.power.is_some())
     } else {
-        before.battlefield.iter().any(|p| p.name == "Test Opal")
-            && gone.iter().any(|p| p.power.is_none())
+        // mettle-core's trigger is a dies trigger on other creatures, and
+        // what left is an enchantment an Opal makes a creature.
+        DIES_OTHER_CREATURE.contains(&name.as_str())
+            && before.battlefield.iter().any(|p| p.name == OPAL)
+            && gone
+                .iter()
+                .any(|p| p.power.is_none() && OPAL_ANIMATES.contains(&p.name.as_str()))
     }
 }
 
