@@ -526,6 +526,19 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
                 _ => None,
             })
             .collect(),
+        // The copy is on the stack, in public view; so are the objects it
+        // targets or could target (permanents, or spells on the stack).
+        DecisionKind::ChangeTarget {
+            spell,
+            current,
+            options,
+            ..
+        } => std::iter::once(*spell)
+            .chain(std::iter::once(current).chain(options).filter_map(|t| match t {
+                Target::Object(id) => Some(*id),
+                Target::Player(_) => None,
+            }))
+            .collect(),
         DecisionKind::PayMana { plans, .. } => plans
             .iter()
             .flat_map(|p| p.activations.iter().map(|(id, _, _)| *id))

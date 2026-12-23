@@ -230,6 +230,14 @@ pub(crate) enum Frame {
     /// a sequence of draws, after a draw a replacement effect changed
     /// (CR 614.11a, decided 9).
     Draws { who: PlayerId, left: u32 },
+    /// CR 707.10c: `chooser` keeps or changes target number `index` of the
+    /// copy `copy` (decided 12). Asked, or passed over, one target at a
+    /// time; the answer pushes the frame of the next.
+    ChangeTargets {
+        copy: ObjectId,
+        index: u8,
+        chooser: PlayerId,
+    },
 }
 
 /// What running one frame did. `Asked`: the frame pushed itself back and
@@ -357,6 +365,11 @@ impl Game {
             }
             Frame::Escape(f) => (escapes::procedure(f.id).step)(self, t, f),
             Frame::Draws { who, left } => self.draws(t, who, left),
+            Frame::ChangeTargets {
+                copy,
+                index,
+                chooser,
+            } => self.change_target_step(t, copy, index, chooser),
         }
     }
 
@@ -599,8 +612,31 @@ impl Game {
                     self.attach(t.ctx.source, host);
                 }
             }
-            Eff::CreateTokenCopy { .. } | Eff::CopySpell { .. } => {
-                // filled by plan E4d Task 6
+            // CR 707.2, CR 111.2: a token that is a copy of each object (decided
+            // 11), with the exception's keywords (CR 707.9a).
+            Eff::CreateTokenCopy { of, keywords } => {
+                let you = t.ctx.controller;
+                for id in self.set_now(&t.ctx, of) {
+                    self.create_token_copy(id, you, *keywords);
+                }
+            }
+            // CR 707.10: a copy of each spell, on top of the stack (decided
+            // 12). With new targets, its controller then chooses them, copy
+            // by copy (CR 707.10c, N15): the frames go the other way, the
+            // last copy's first, as the old engine's do.
+            Eff::CopySpell { what, new_targets } => {
+                let you = t.ctx.controller;
+                for id in self.set_now(&t.ctx, what) {
+                    if let Some(copy) = self.copy_spell(id, you)
+                        && *new_targets
+                    {
+                        t.frames.push(Frame::ChangeTargets {
+                            copy,
+                            index: 0,
+                            chooser: you,
+                        });
+                    }
+                }
             }
         }
         Flow::Continue
@@ -668,6 +704,24 @@ impl Game {
                     except,
                 };
                 return self.pay_mana_answer(plans, option, pay);
+            }
+            // CR 707.10c: option 0 keeps the target; then the next target.
+            (
+                Some(Frame::ChangeTargets {
+                    copy,
+                    index,
+                    chooser,
+                }),
+                DecisionKind::ChangeTarget { options, .. },
+            ) => {
+                if let Some(&new) = option.checked_sub(1).and_then(|i| options.get(i)) {
+                    self.change_target(copy, index, new);
+                }
+                t.frames.push(Frame::ChangeTargets {
+                    copy,
+                    index: index.saturating_add(1),
+                    chooser,
+                });
             }
             // A card-specific procedure answers its own questions (decided 13).
             (Some(Frame::Escape(f)), _) => {

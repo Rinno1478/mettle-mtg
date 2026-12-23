@@ -219,7 +219,6 @@ impl CardPool {
 
     /// CR 707.2: the definition of the tokens that are copies, if a card of
     /// the pool makes one (plan E4d, decided 7).
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 6"))]
     pub(crate) fn copy_token(&self) -> Option<DefId> {
         self.copy_token
     }

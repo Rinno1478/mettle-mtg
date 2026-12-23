@@ -47,6 +47,9 @@ impl Game {
         let mut owned_all = vec![0usize; seats];
         // The tokens off the battlefield, in arena order (for 11).
         let mut tokens_off: Vec<ObjectId> = Vec::new();
+        // The copies of spells in a zone other than the stack or the
+        // battlefield, in arena order (for 11b).
+        let mut copies_off: Vec<ObjectId> = Vec::new();
         for (id, o) in state.objects() {
             let Some(zone) = listed.get(&id) else {
                 return Err(format!("{id} is alive but in no zone"));
@@ -107,10 +110,15 @@ impl Game {
             if token && *zone != ZoneId::Battlefield {
                 tokens_off.push(id);
             }
+            if o.is_spell_copy() && !matches!(zone, ZoneId::Stack | ZoneId::Battlefield) {
+                copies_off.push(id);
+            }
             let seat = usize::from(o.owner().0);
             match (owned.get_mut(seat), owned_all.get_mut(seat)) {
                 (Some(n), Some(all)) => {
-                    *n += usize::from(!token);
+                    // (7b) A copy of a spell is no card of the deck either
+                    // (CR 707.10, CR 704.5e).
+                    *n += usize::from(!token && !o.is_spell_copy());
                     *all += 1;
                 }
                 _ => return Err(format!("{id} has the unknown owner {}", o.owner())),
@@ -147,7 +155,7 @@ impl Game {
         }
 
         // (7) a player in the game owns all their deck (the objects that are no
-        // tokens), (8) one who left owns nothing, tokens included (CR 800.4a).
+        // tokens or copies of spells), (8) one who left owns nothing, tokens included (CR 800.4a).
         for p in state.seats() {
             let count = owned[usize::from(p.0)];
             if matches!(
@@ -210,6 +218,23 @@ impl Game {
         if cached != tokens_off {
             return Err(format!(
                 "the tokens off the battlefield are {tokens_off:?}, but the cache holds {cached:?}"
+            ));
+        }
+
+        // (11b) The copies of spells off the stack are the cache's objects
+        // that still exist (CR 704.5e), as the tokens are (11).
+        let mut cached: Vec<ObjectId> = self
+            .runtime()
+            .caches()
+            .copies_left()
+            .iter()
+            .copied()
+            .filter(|id| state.object(*id).is_some())
+            .collect();
+        cached.sort_unstable();
+        if cached != copies_off {
+            return Err(format!(
+                "the copies of spells off the stack are {copies_off:?}, but the cache holds {cached:?}"
             ));
         }
 

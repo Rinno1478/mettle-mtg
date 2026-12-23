@@ -35,7 +35,6 @@ pub(crate) struct ContinuousEffect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LayerEffect {
     /// Layer 1, CR 707.2.
-    #[cfg_attr(not(test), expect(dead_code, reason = "made from plan E4d Task 6"))]
     Copy(CopyValues),
     /// Layer 2. `to` took control of the object from `from`; `from` is kept
     /// to revert (decided 9, CR 613.1b).

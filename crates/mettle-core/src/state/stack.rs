@@ -85,6 +85,13 @@ impl CastInfo {
         self.slots.push(slot);
     }
 
+    /// CR 707.10c: target number `index` becomes `target`, in the same slot.
+    pub(crate) fn change_target(&mut self, index: usize, target: Target) {
+        if let Some(t) = self.targets.get_mut(index) {
+            *t = target;
+        }
+    }
+
     /// The cost the spell is cast for (CR 601.2b).
     pub fn cost(&self) -> CastCost {
         self.cost

@@ -603,6 +603,8 @@ impl DecisionSnapshot {
                     })
                     .collect(),
             },
+            // Plan E4d Task 8 compares it; no suite before it asks one.
+            K::ChangeTarget { .. } => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
             id: d.id.0,

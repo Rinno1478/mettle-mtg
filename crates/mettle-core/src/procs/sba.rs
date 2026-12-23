@@ -3,8 +3,9 @@
 //! and the dying creatures from the state at that moment, and does
 //! everything at once (CR 704.3): what is attached wrongly is unattached
 //! (CR 704.5n, CR 704.5p), the empty-library draws are forgotten, the
-//! tokens off the battlefield cease to exist (CR 704.5d; the zone-change
-//! pipeline caches them, so no check scans every object), +1/+1 and -1/-1
+//! tokens off the battlefield and the copies of spells off the stack cease
+//! to exist (CR 704.5d, CR 704.5e; the zone-change pipeline caches them, so
+//! no check scans every object), +1/+1 and -1/-1
 //! counters cancel (CR 704.5q), the dying creatures move, the legend rule's
 //! losers move (leaving together, so a dies ability of one that went first
 //! still sees the rest go, CR 603.10a), the Auras attached illegally move
@@ -40,6 +41,9 @@ struct SbaChecks {
     /// CR 704.5d: tokens in a zone other than the battlefield, in arena
     /// order.
     tokens: Vec<ObjectId>,
+    /// CR 704.5e: the copies of spells in a zone other than the stack, in
+    /// arena order.
+    copies: Vec<ObjectId>,
     /// CR 704.5q: the permanents with both kinds of counters.
     pairs: Vec<(ObjectId, u32)>,
     /// CR 704.5m: the Auras that go to their owners' graveyards, in
@@ -55,6 +59,7 @@ impl SbaChecks {
         !self.losers.is_empty()
             || !self.dying.is_empty()
             || !self.tokens.is_empty()
+            || !self.copies.is_empty()
             || !self.pairs.is_empty()
             || !self.auras.is_empty()
             || !self.unattach.is_empty()
@@ -93,6 +98,7 @@ impl Game {
             losers,
             dying,
             tokens,
+            copies,
             pairs,
             auras,
             unattach,
@@ -103,6 +109,7 @@ impl Game {
         }
         // The cache holds only what this check performs (K9).
         self.runtime_mut().caches_mut().take_tokens_left();
+        self.runtime_mut().caches_mut().take_copies_left();
         // CR 704.5j: the rest of each group go to their owners' graveyards,
         // not destroyed.
         let legend_out: Vec<ObjectId> = t
@@ -119,6 +126,11 @@ impl Game {
         // CR 704.5d, as the old engine (K9): a token in a zone other than
         // the battlefield ceases to exist, with no event.
         for &id in &tokens {
+            self.remove_object(id);
+        }
+        // CR 704.5e, CR 707.10a: so does a copy of a spell in a zone other
+        // than the stack (found the same way), with no event.
+        for &id in &copies {
             self.remove_object(id);
         }
         // CR 704.5q: +1/+1 first.
@@ -188,6 +200,7 @@ impl Game {
             losers,
             dying,
             tokens: self.tokens_off_battlefield(),
+            copies: self.copies_off_stack(),
             pairs: self.counter_pairs(),
             auras,
             unattach,
@@ -195,7 +208,7 @@ impl Game {
     }
 
     /// CR 514.3a: whether a check would perform anything: a player to lose,
-    /// a creature to die, a token to cease to exist, counters to cancel, an
+    /// a creature to die, a token or a copy of a spell to cease to exist, counters to cancel, an
     /// attachment to put right or a legend-rule group to put right. The same judge `sba` performs from.
     pub(crate) fn sba_would_act(&self) -> bool {
         self.sba_checks().any() || !self.legend_groups().is_empty()
@@ -255,6 +268,16 @@ impl Game {
         // Live objects have slots of their own, so id order is arena order.
         tokens.sort_unstable();
         tokens
+    }
+
+    /// CR 704.5e: the copies of spells moved off the stack, in arena order:
+    /// those the cache holds, less those that left the game with their
+    /// owner (CR 800.4a), as `tokens_off_battlefield`.
+    fn copies_off_stack(&self) -> Vec<ObjectId> {
+        let mut copies = self.runtime().caches().copies_left().to_vec();
+        copies.retain(|id| self.state().object(*id).is_some());
+        copies.sort_unstable();
+        copies
     }
 
     /// Whether the permanent `id` dies to CR 704.5f or CR 704.5g: only a

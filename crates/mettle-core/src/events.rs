@@ -143,6 +143,12 @@ pub enum Event {
         object: ObjectId,
         card: DefId,
     },
+    /// CR 707.10: `object` is a copy of the spell `of`, put on the stack
+    /// above it. It was not cast (no `SpellCast`).
+    CopyCreated {
+        object: ObjectId,
+        of: ObjectId,
+    },
     /// CR 701.3a: the Aura or Equipment `object` was attached to `to`; not
     /// logged when it was attached to it already (CR 701.3b).
     Attached {

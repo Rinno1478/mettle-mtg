@@ -54,6 +54,9 @@ pub(crate) const RESPOND_SHORTCUT: CrRef = CrRef::from_parts(732, Some(2), Some(
 /// CR 616.1: the affected player chooses which replacement effect applies.
 pub(crate) const CHOOSE_REPLACEMENT: CrRef = CrRef::from_parts(616, Some(1), None);
 
+/// CR 115.7d: choosing new targets for a copy of a spell.
+pub(crate) const CHANGE_TARGET: CrRef = CrRef::from_parts(115, Some(7), Some('d'));
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +89,7 @@ mod tests {
             (PROPOSE_SHORTCUT, "732.2a"),
             (RESPOND_SHORTCUT, "732.2b"),
             (CHOOSE_REPLACEMENT, "616.1"),
+            (CHANGE_TARGET, "115.7d"),
         ] {
             assert_eq!(text.parse::<CrRef>().ok(), Some(c));
             assert_eq!(c.to_string(), text);

@@ -10,6 +10,7 @@ mod cast;
 mod cleanup;
 mod combat;
 mod continuous;
+mod copy;
 mod costs;
 mod creatures;
 mod damage;

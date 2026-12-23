@@ -20,6 +20,11 @@ pub(crate) struct Caches {
     /// 111.8), so each one still here is a token off the battlefield; one
     /// that left the game with its owner (CR 800.4a) is gone and skipped.
     tokens_left: Vec<ObjectId>,
+    /// CR 704.5e, plan E4d (decided 12): the copies of spells moved off the
+    /// stack since the last check of state-based actions, as they left (the
+    /// new objects), in the shape of `tokens_left`. A copy that is on the
+    /// battlefield is no copy of a spell any more (CR 707.10a).
+    copies_left: Vec<ObjectId>,
     /// Decided 5, design 5.6: what the layers made of the battlefield, filled
     /// by `Game::chars` and emptied by `Game::state_mut`, so it is always
     /// what a fresh computation gives (invariant (16)). A `OnceLock`, so a
@@ -31,6 +36,22 @@ impl Caches {
     /// A token has left the battlefield: `id` is the object it is now.
     pub(crate) fn token_left(&mut self, id: ObjectId) {
         self.tokens_left.push(id);
+    }
+
+    /// A copy of a spell is in a zone other than the stack and the
+    /// battlefield: `id` is the object it is now.
+    pub(crate) fn copy_left(&mut self, id: ObjectId) {
+        self.copies_left.push(id);
+    }
+
+    /// The copies that left since the last check, which empties the cache.
+    pub(crate) fn take_copies_left(&mut self) -> Vec<ObjectId> {
+        std::mem::take(&mut self.copies_left)
+    }
+
+    /// The copies that left since the last check (invariant (11b)).
+    pub(crate) fn copies_left(&self) -> &[ObjectId] {
+        &self.copies_left
     }
 
     /// The tokens that left since the last check, which empties the cache.

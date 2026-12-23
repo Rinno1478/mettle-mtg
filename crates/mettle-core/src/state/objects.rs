@@ -153,7 +153,6 @@ impl GameObject {
     }
 
     /// CR 707.10: it is a copy of a spell.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 6"))]
     pub(crate) fn is_spell_copy(&self) -> bool {
         self.spell_copy
     }
@@ -200,7 +199,6 @@ impl GameObject {
         self.attached_to = host;
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 6"))]
     pub(crate) fn set_spell_copy(&mut self, copy: bool) {
         self.spell_copy = copy;
     }

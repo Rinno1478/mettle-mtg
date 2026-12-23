@@ -432,6 +432,14 @@ impl GameState {
         }
     }
 
+    /// CR 707.10: marks an object as a copy of a spell. Only the zone-change
+    /// pipeline does, as it makes or moves one.
+    pub(crate) fn set_spell_copy(&mut self, _: Pipeline, id: ObjectId) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.set_spell_copy(true);
+        }
+    }
+
     /// Sets the turn an object came under its controller's control (CR 302.6).
     #[cfg(test)]
     pub(crate) fn set_control_since(&mut self, id: ObjectId, turn: u32) {
