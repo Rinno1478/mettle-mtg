@@ -94,6 +94,14 @@ impl Game {
                     "{id} has counters outside the battlefield, in {zone:?}"
                 ));
             }
+            // (4c) Only a permanent on the battlefield is attached to
+            // another object (CR 303.4, CR 301.5, decided 10): a move takes
+            // an object off what it was attached to (CR 400.7).
+            if o.attached_to().is_some() && *zone != ZoneId::Battlefield {
+                return Err(format!(
+                    "{id} is attached to something outside the battlefield, in {zone:?}"
+                ));
+            }
             // (7a) A token is no card of its owner's deck (CR 111.1).
             let token = self.is_token_card(o.card());
             if token && *zone != ZoneId::Battlefield {
@@ -989,6 +997,23 @@ mod tests {
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(
             e.contains("is controlled by P2, who has left the game"),
+            "{e}"
+        );
+    }
+
+    #[test] // CR 400.7, decided 10: only what is on the battlefield is attached
+    fn an_attachment_is_on_the_battlefield() {
+        use crate::testing::{def_e4d, e4d, main_phase_in};
+        let mut g = main_phase_in(e4d(), 2, vec![MURDER; 20]);
+        let host = put(&mut g, def_e4d("Test Bear"), P1, ZoneId::Battlefield);
+        let sword = put(&mut g, def_e4d("Test Sword"), P1, ZoneId::Battlefield);
+        g.attach(sword, host);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        let card = put(&mut g, def_e4d("Test Sword"), P1, ZoneId::Hand(P1));
+        g.state_mut().set_attached(card, Some(host));
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(
+            e.contains("is attached to something outside the battlefield"),
             "{e}"
         );
     }

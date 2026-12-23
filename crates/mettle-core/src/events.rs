@@ -143,6 +143,12 @@ pub enum Event {
         object: ObjectId,
         card: DefId,
     },
+    /// CR 701.3a: the Aura or Equipment `object` was attached to `to`; not
+    /// logged when it was attached to it already (CR 701.3b).
+    Attached {
+        object: ObjectId,
+        to: ObjectId,
+    },
     /// CR 701.8a: `object` was destroyed, by an effect or by lethal damage
     /// (CR 704.5g).
     Destroyed {

@@ -416,7 +416,6 @@ impl GameState {
     /// CR 701.3b, CR 701.3c, CR 613.7e: an Aura or Equipment attached to
     /// another object gets a new timestamp; attaching it to the object it is
     /// attached to does nothing. `None` unattaches it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 5"))]
     pub(crate) fn set_attached(&mut self, id: ObjectId, host: Option<ObjectId>) {
         let Some(o) = self.objects.get(id) else {
             return;

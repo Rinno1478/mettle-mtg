@@ -79,6 +79,8 @@ pub(crate) struct MoveRequest {
     pub(crate) x: u32,
     /// CR 406.3: exiled face down, so that nobody knows what it is.
     pub(crate) face_down: bool,
+    /// CR 303.4f: the object an Aura enters the battlefield attached to.
+    pub(crate) host: Option<ObjectId>,
 }
 
 impl MoveRequest {
@@ -92,6 +94,7 @@ impl MoveRequest {
             cause: MoveCause::Rule,
             x: 0,
             face_down: false,
+            host: None,
         }
     }
 
@@ -106,6 +109,14 @@ impl MoveRequest {
     /// CR 107.3m: a permanent spell enters with the X it was cast with.
     pub(crate) fn x(self, x: u32) -> MoveRequest {
         MoveRequest { x, ..self }
+    }
+
+    /// CR 303.4f: an Aura enters attached to `host`.
+    pub(crate) fn host(self, host: ObjectId) -> MoveRequest {
+        MoveRequest {
+            host: Some(host),
+            ..self
+        }
     }
 
     pub(crate) fn place(self, place: Place) -> MoveRequest {
@@ -305,6 +316,7 @@ impl Game {
             cause,
             x,
             face_down,
+            host,
         } = req;
         // CR 406.3: only a card put into exile can be face down.
         let face_down = face_down && to == ZoneId::Exile;
@@ -317,6 +329,20 @@ impl Game {
         // CR 111.8: a token that has left the battlefield stays where it is
         // until it ceases to exist (CR 704.5d).
         if token && self.state().zone_of(id) != Some(ZoneId::Battlefield) {
+            return MoveOutcome::Refused;
+        }
+        // CR 303.4f, CR 303.4g (plan E4d, decided 10): an Aura enters
+        // attached to what its spell targeted. One put onto the battlefield
+        // with no host chosen is refused; plan E4e gives it the choice of one.
+        if to == ZoneId::Battlefield
+            && host.is_none()
+            && self
+                .pool()
+                .get(card)
+                .faces()
+                .get(usize::from(old.face().face))
+                .is_some_and(|f| f.enchant().is_some())
+        {
             return MoveOutcome::Refused;
         }
         let new_controller = match to {
@@ -393,6 +419,11 @@ impl Game {
         match left {
             Some(left) => self.log_left(moved, left),
             None => self.log(moved),
+        }
+        // CR 303.4f, CR 701.3a: the Aura is attached after it enters, so what
+        // triggers on its entering was judged before (N11).
+        if let (ZoneId::Battlefield, Some(host)) = (to, host) {
+            self.attach(new, host);
         }
         MoveOutcome::Moved(new)
     }

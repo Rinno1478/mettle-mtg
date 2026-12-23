@@ -1,17 +1,18 @@
 //! State-based actions (CR 704), in the old engine's order (G7, K9). A check
 //! asks the legend rule's choices first (CR 704.5j), then finds the losers
 //! and the dying creatures from the state at that moment, and does
-//! everything at once (CR 704.3): the empty-library draws are forgotten, the
+//! everything at once (CR 704.3): what is attached wrongly is unattached
+//! (CR 704.5n, CR 704.5p), the empty-library draws are forgotten, the
 //! tokens off the battlefield cease to exist (CR 704.5d; the zone-change
 //! pipeline caches them, so no check scans every object), +1/+1 and -1/-1
 //! counters cancel (CR 704.5q), the dying creatures move, the legend rule's
 //! losers move (leaving together, so a dies ability of one that went first
-//! still sees the rest go, CR 603.10a), the deathtouch marks wear off, then
-//! the losers lose
-//! (CR 704.5a, CR 704.5b). A creature with toughness 0 or less goes to its
-//! owner's graveyard (CR 704.5f); one with lethal damage (CR 704.5g) or
-//! damage from a deathtouch source (CR 704.5h) is destroyed, unless it is
-//! indestructible (CR 702.12b).
+//! still sees the rest go, CR 603.10a), the Auras attached illegally move
+//! too (CR 704.5m; `attach.rs`), the deathtouch marks wear off, then the
+//! losers lose (CR 704.5a, CR 704.5b). A creature with toughness 0 or less
+//! goes to its owner's graveyard (CR 704.5f); one with lethal damage (CR
+//! 704.5g) or damage from a deathtouch source (CR 704.5h) is destroyed,
+//! unless it is indestructible (CR 702.12b).
 
 use std::collections::BTreeMap;
 
@@ -41,6 +42,11 @@ struct SbaChecks {
     tokens: Vec<ObjectId>,
     /// CR 704.5q: the permanents with both kinds of counters.
     pairs: Vec<(ObjectId, u32)>,
+    /// CR 704.5m: the Auras that go to their owners' graveyards, in
+    /// battlefield order.
+    auras: Vec<ObjectId>,
+    /// CR 704.5n, CR 704.5p: the objects that become unattached.
+    unattach: Vec<ObjectId>,
 }
 
 impl SbaChecks {
@@ -50,6 +56,8 @@ impl SbaChecks {
             || !self.dying.is_empty()
             || !self.tokens.is_empty()
             || !self.pairs.is_empty()
+            || !self.auras.is_empty()
+            || !self.unattach.is_empty()
     }
 }
 
@@ -86,7 +94,13 @@ impl Game {
             dying,
             tokens,
             pairs,
+            auras,
+            unattach,
         } = checks;
+        // CR 704.5n, CR 704.5p: first, what becomes unattached (no event).
+        for &id in &unattach {
+            self.state_mut().set_attached(id, None);
+        }
         // The cache holds only what this check performs (K9).
         self.runtime_mut().caches_mut().take_tokens_left();
         // CR 704.5j: the rest of each group go to their owners' graveyards,
@@ -117,6 +131,7 @@ impl Game {
             .iter()
             .map(|&(id, _)| id)
             .chain(legend_out.iter().copied())
+            .chain(auras.iter().copied())
             .collect();
         self.begin_leaving(&leaving);
         for &(id, death) in &dying {
@@ -126,6 +141,10 @@ impl Game {
             }
         }
         for &id in &legend_out {
+            self.put_in_graveyard(id);
+        }
+        // CR 704.5m: the Auras last, after the legend rule (N13).
+        for &id in &auras {
             self.put_in_graveyard(id);
         }
         // CR 704.5h looks at the damage since the last check.
@@ -164,17 +183,20 @@ impl Game {
             .iter()
             .filter_map(|&id| self.death(id).map(|d| (id, d)))
             .collect();
+        let (auras, unattach) = self.attachment_sbas();
         SbaChecks {
             losers,
             dying,
             tokens: self.tokens_off_battlefield(),
             pairs: self.counter_pairs(),
+            auras,
+            unattach,
         }
     }
 
     /// CR 514.3a: whether a check would perform anything: a player to lose,
-    /// a creature to die, a token to cease to exist, counters to cancel or
-    /// a legend-rule group to put right. The same judge `sba` performs from.
+    /// a creature to die, a token to cease to exist, counters to cancel, an
+    /// attachment to put right or a legend-rule group to put right. The same judge `sba` performs from.
     pub(crate) fn sba_would_act(&self) -> bool {
         self.sba_checks().any() || !self.legend_groups().is_empty()
     }

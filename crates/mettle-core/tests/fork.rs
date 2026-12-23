@@ -3,11 +3,13 @@
 mod common;
 
 use common::*;
+use mettle_cards::defs::parse_synthetic;
 use mettle_cards::ir::{self, Ability};
 use mettle_core::{
-    CardInput, DecisionKind, DefId, Game, GameLimits, GameObject, ManaPool, OptionalKind,
-    PlayerState, Step, ZoneId,
+    CardInput, DecisionKind, DefId, Event, FaceInput, Game, GameLimits, GameObject, Layout,
+    ManaPool, OptionalKind, PlayerState, Step, ZoneId,
 };
+use mettle_types::{Colors, ManaCost};
 
 #[test]
 fn fork_copies_the_state_but_not_the_events() {
@@ -327,6 +329,94 @@ fn maybe() -> CardInput {
     spell_card("Test Maybe", "{U}", "Instant", None, vec![spell])
 }
 
+#[test]
+fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
+    // P1 (Test Forest x8, Test Bear, Test Sword, Test Growth) has all 11
+    // cards by turn 9's main phase and plays its fifth land. It casts the
+    // Bear (CR 601.2), casts the Sword, equips the Bear (CR 702.6a: the
+    // Sword is attached, CR 701.3a) and casts Growth on it ("Target gets
+    // +3/+3 until end of turn", CR 611.2a). With Growth resolved, the
+    // Sword's attachment (CR 303.4, 301.5) and the saved continuous effect
+    // (CR 611, 613.7b) are hashed.
+    let cards = parse_synthetic(
+        include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
+        "synthetic-ir-cards.yaml",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let input = |name: &str| {
+        let c = cards
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("no {name}"));
+        let cost: Option<ManaCost> = c.cost.as_deref().map(|s| s.parse().unwrap_or_default());
+        CardInput {
+            oracle_id: None,
+            layout: Layout::Normal,
+            faces: vec![FaceInput {
+                name: c.name.clone(),
+                colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
+                mana_cost: cost,
+                type_line: c.types.parse().unwrap_or_default(),
+                power: c.pt.map(|[p, _]| p),
+                toughness: c.pt.map(|[_, t]| t),
+                loyalty: None,
+                abilities: c.abilities.clone(),
+            }],
+        }
+    };
+    let bear = spell_card(
+        "Test Bear",
+        "{1}{G}",
+        "Creature — Bear",
+        Some((2, 2)),
+        vec![],
+    );
+    let pool = spells_with(vec![bear, input("Test Sword"), input("Test Growth")]);
+    let mut deck = vec![FOREST; 8];
+    deck.extend([DefId(9), DefId(10), DefId(11)]);
+    let mut s = setup(
+        vec![deck, vec![PLAINS; 11]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    s.rules.starting_hand_size = 7;
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    passive_playing_lands(&mut g, |g| {
+        g.state().turn().number() == 9
+            && g.state().turn().step() == Step::PrecombatMain
+            && g.pending()
+                .is_some_and(|d| d.player == P1 && d.kind.tag() == "Priority")
+    });
+    let p1_with_an_empty_stack =
+        |g: &Game| g.state().stack().is_empty() && g.pending().is_some_and(|d| d.player == P1);
+    choose_label(&mut g, "Play Test Forest");
+    choose_label(&mut g, "Cast Test Bear");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}")); // pay
+    passive_playing_lands(&mut g, p1_with_an_empty_stack);
+    choose_label(&mut g, "Cast Test Sword");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    passive_playing_lands(&mut g, p1_with_an_empty_stack);
+    choose_label(&mut g, "Activate Test Sword ability 3");
+    choose_label(&mut g, "Target Test Bear (P1)");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    passive_playing_lands(&mut g, p1_with_an_empty_stack);
+    choose_label(&mut g, "Cast Test Growth");
+    choose_label(&mut g, "Target Test Bear (P1)");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    passive_playing_lands(&mut g, p1_with_an_empty_stack);
+    // The Sword was attached to the Bear (CR 701.3a), and Growth resolved.
+    let attached = g
+        .events()
+        .iter()
+        .filter(|e| matches!(e, Event::Attached { .. }))
+        .count();
+    assert_eq!(attached, 1);
+    assert!(g.events().iter().any(
+        |e| matches!(e, Event::Resolved { card, .. } if g.pool().card_name(*card) == "Test Growth")
+    ));
+    assert_eq!(g.state_hash(), PINNED_WITH_EFFECTS);
+}
+
 // Plan E4a: version 5 hashes GameObject.control_since and TurnState.last_turn
 // (task 1) and GameObject.counters (task 2). Task 3 (tokens) adds nothing to
 // the hashed bytes: a token is an ordinary object of the state, so these
@@ -372,6 +462,9 @@ fn maybe() -> CardInput {
 // every value here changed, the first one's too, with the version. The
 // Diamond pin is new (Q55, Minor 7): the first over a non-empty
 // EffectCtx.applied (Test Diamond's own "instead" question).
+// Task 5 pins a game with an attachment and a saved effect (the Sword on the
+// Bear, Growth resolved): new in this plan, no earlier value.
+const PINNED_WITH_EFFECTS: u64 = 12_385_325_742_588_747_377;
 const PINNED_AT_DIAMOND: u64 = 13_325_094_866_946_319_032;
 const PINNED_AT_MAY: u64 = 6_794_468_171_329_267_055;
 const PINNED_WITH_ACTIONS: u64 = 7_586_130_446_371_646_220;

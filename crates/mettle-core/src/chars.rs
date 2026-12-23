@@ -4,9 +4,11 @@
 //! static abilities or saved continuous effects, it has what the layers made
 //! of them (CR 613.1; `layers.rs`, decided 4 and 5).
 
+use std::borrow::Cow;
+
 use mettle_types::{CardType, Colors, ManaSymbol};
 
-use crate::card::filter::Filter;
+use crate::card::filter::{Filter, TargetKind, TargetSpec};
 use crate::card::{
     AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef, ManaType,
     ReplacementDef, SpellDef, StaticDef, TriggeredDef, type_bit,
@@ -212,6 +214,30 @@ impl<'g> Chars<'g> {
 
     pub(crate) fn spell(&self) -> Option<&'g SpellDef> {
         self.def.spell.as_ref()
+    }
+
+    /// CR 702.5a, CR 303.4a: what an Aura of this definition can enchant.
+    pub(crate) fn enchant(&self) -> Option<&'g TargetKind> {
+        self.def.enchant()
+    }
+
+    /// CR 601.2c, CR 303.4a: the target slots of the spell: those of its
+    /// spell ability, or an Aura's one, what it enchants.
+    pub(crate) fn spell_targets(&self) -> Cow<'g, [TargetSpec]> {
+        match (self.def.spell.as_ref(), self.def.enchant()) {
+            (Some(s), _) => Cow::Borrowed(&s.targets),
+            (None, Some(kind)) => Cow::Owned(vec![TargetSpec {
+                kind: kind.clone(),
+                up_to: None,
+            }]),
+            (None, None) => Cow::Borrowed(&[]),
+        }
+    }
+
+    /// Whether it has the subtype `subtype` (an id of the pool's table, or
+    /// `None` for a subtype no card of the pool has).
+    pub(crate) fn has_subtype(&self, subtype: Option<u32>) -> bool {
+        subtype.is_some_and(|s| self.subtypes().contains(&s))
     }
 
     /// CR 110.4: artifact, battle, creature, enchantment, land or planeswalker.

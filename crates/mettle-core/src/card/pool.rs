@@ -54,6 +54,11 @@ pub(crate) struct Names {
     /// The ids of the land types (CR 205.3i) some card or token names, sorted
     /// (plan E4d); found by name once, as the pool is built.
     land_types: Vec<u32>,
+    /// The ids of the Aura and Equipment subtypes (CR 303.4, CR 301.5), if
+    /// some card or token names them; found by name once, as the pool is
+    /// built (plan E4d, decided 10).
+    aura: Option<u32>,
+    equipment: Option<u32>,
 }
 
 impl Names {
@@ -120,6 +125,10 @@ pub struct CardPool {
     /// The container of the tokens that are copies (CR 707.2), made only when
     /// a card of the pool makes one (plan E4d, decided 7).
     copy_token: Option<DefId>,
+    /// Whether a card of the pool is an Aura, one that enchants something
+    /// (CR 303.4a): without one and with nothing attached, the attachment
+    /// checks have nothing to look at.
+    has_auras: bool,
 }
 
 impl CardPool {
@@ -186,6 +195,11 @@ impl CardPool {
             .filter_map(|name| names.subtypes.index.get(*name).copied())
             .collect();
         names.land_types.sort_unstable();
+        names.aura = names.subtypes.index.get("Aura").copied();
+        names.equipment = names.subtypes.index.get("Equipment").copied();
+        let has_auras = defs
+            .iter()
+            .any(|d| d.faces().iter().any(|f| f.enchant().is_some()));
         Ok(CardPool {
             defs,
             names,
@@ -193,6 +207,7 @@ impl CardPool {
             intrinsic: ManaType::ALL
                 .map(|t| basic_land_mana(AbilitySlot::Engine(EngineAbility::BasicLandMana(t)), t)),
             copy_token,
+            has_auras,
         })
     }
 
@@ -213,6 +228,21 @@ impl CardPool {
     /// 17 land types.
     pub(crate) fn is_land_type(&self, subtype: u32) -> bool {
         self.names.land_types.binary_search(&subtype).is_ok()
+    }
+
+    /// CR 303.4: the id of the Aura subtype, if a card of the pool has it.
+    pub(crate) fn aura_type(&self) -> Option<u32> {
+        self.names.aura
+    }
+
+    /// CR 301.5: the id of the Equipment subtype, if a card of the pool has it.
+    pub(crate) fn equipment_type(&self) -> Option<u32> {
+        self.names.equipment
+    }
+
+    /// Whether a card of the pool enchants something (CR 303.4a).
+    pub(crate) fn has_auras(&self) -> bool {
+        self.has_auras
     }
 
     /// Test only: the id of the subtype `name`, if a card of the pool has it.

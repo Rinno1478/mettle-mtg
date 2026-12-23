@@ -376,7 +376,6 @@ impl FaceDef {
     }
 
     /// What an Aura of this face can enchant (CR 702.5a).
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 5"))]
     pub(crate) fn enchant(&self) -> Option<&TargetKind> {
         self.enchant.as_ref()
     }

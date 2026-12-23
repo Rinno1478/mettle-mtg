@@ -5,6 +5,7 @@
 //! `escapes` holds the card-specific procedures.
 
 mod activate;
+mod attach;
 mod cast;
 mod cleanup;
 mod combat;

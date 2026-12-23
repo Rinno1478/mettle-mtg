@@ -583,8 +583,21 @@ impl Game {
                     }
                 }
             }
+            // CR 701.3a, CR 702.6a: the source attaches to the chosen target,
+            // if the target is still legal as it resolves; nothing else
+            // happens (N12).
             Eff::Attach => {
-                // filled by plan E4d Task 5
+                let host = t
+                    .ctx
+                    .targets
+                    .iter()
+                    .find_map(|&(slot, target)| match target {
+                        Target::Object(h) if slot == 0 => Some(h),
+                        _ => None,
+                    });
+                if let Some(host) = host {
+                    self.attach(t.ctx.source, host);
+                }
             }
             Eff::CreateTokenCopy { .. } | Eff::CopySpell { .. } => {
                 // filled by plan E4d Task 6

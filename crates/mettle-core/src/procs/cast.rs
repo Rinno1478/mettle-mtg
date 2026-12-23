@@ -4,6 +4,8 @@
 //! a cast that can't be completed (KD-2, decided 12, CR 733.1). The order of
 //! the decisions and of their options is the old engine's (`cast.rs`).
 
+use std::borrow::Cow;
+
 use mettle_types::CardType;
 use smallvec::SmallVec;
 
@@ -29,8 +31,9 @@ use crate::state::{GameObject, StackItem, StackItemKind, Target, ZoneId};
 /// What the target and mode stages read of a spell ability, an activated
 /// ability or a triggered ability.
 struct Casting<'g> {
-    targets: &'g [TargetSpec],
-    effect: &'g Eff,
+    targets: Cow<'g, [TargetSpec]>,
+    /// None for an Aura spell, which has no spell ability (CR 303.4a).
+    effect: Option<&'g Eff>,
     mode_masks: &'g [u32],
 }
 
@@ -79,19 +82,20 @@ impl Game {
         // The card is in hand, so it isn't a spell that could target itself
         // (CR 115.5). Its definition is the source of its targets' checks.
         let source = c.def_id();
-        if let Some(spell) = c.spell() {
-            if let Eff::Modal { min, .. } = spell.effect {
+        let targets = c.spell_targets();
+        match c.spell().map(|s| &s.effect) {
+            Some(&Eff::Modal { min, .. }) => {
                 // H13, CR 700.2a: enough usable modes; the slots count only
                 // through the modes that use them (CR 601.2c).
-                if self
-                    .usable_modes(&spell.targets, &spell.mode_masks, p, None, source)
-                    .len()
-                    < usize::from(min)
-                {
+                let masks = c.spell().map_or(&[][..], |s| &s.mode_masks[..]);
+                if self.usable_modes(&targets, masks, p, None, source).len() < usize::from(min) {
                     refusals.push(Refusal::NotEnoughModes);
                 }
-            } else {
-                for (slot, spec) in spell.targets.iter().enumerate() {
+            }
+            // CR 303.4a: an Aura spell targets what it will enchant, so it
+            // can be cast only with something to enchant.
+            _ => {
+                for (slot, spec) in targets.iter().enumerate() {
                     if !self.slot_ok(spec, p, None, source) {
                         let slot = u8::try_from(slot).unwrap_or(u8::MAX);
                         refusals.push(Refusal::NoLegalTarget { slot });
@@ -158,7 +162,7 @@ impl Game {
             CastStage::Modes => {
                 let casting = self.casting(item);
                 let modal = casting.as_ref().and_then(|c| match c.effect {
-                    Eff::Modal { min, max, .. } => Some((*min, *max)),
+                    Some(Eff::Modal { min, max, .. }) => Some((*min, *max)),
                     _ => None,
                 });
                 let Some((min, max)) = modal else {
@@ -176,7 +180,7 @@ impl Game {
                 }
                 if chosen.len() < usize::from(max) {
                     let usable = casting.as_ref().map_or_else(Vec::new, |c| {
-                        self.usable_modes(c.targets, c.mode_masks, t.caster, Some(t.spell), source)
+                        self.usable_modes(&c.targets, c.mode_masks, t.caster, Some(t.spell), source)
                     });
                     modes.extend(usable.into_iter().filter(|m| !chosen.contains(m)).map(Some));
                 }
@@ -801,18 +805,29 @@ impl Game {
     fn casting(&self, item: &StackItem) -> Option<Casting<'_>> {
         match item.kind() {
             StackItemKind::Spell => {
-                let s = self.chars(item.object())?.spell()?;
-                Some(Casting {
-                    targets: &s.targets,
-                    effect: &s.effect,
-                    mode_masks: &s.mode_masks,
-                })
+                let c = self.chars(item.object())?;
+                let targets = c.spell_targets();
+                match c.spell() {
+                    Some(s) => Some(Casting {
+                        targets,
+                        effect: Some(&s.effect),
+                        mode_masks: &s.mode_masks,
+                    }),
+                    // CR 303.4a: an Aura spell's only target is what it
+                    // will enchant.
+                    None if c.enchant().is_some() => Some(Casting {
+                        targets,
+                        effect: None,
+                        mode_masks: &[],
+                    }),
+                    None => None,
+                }
             }
             StackItemKind::Ability { ability } => {
                 let a = self.activated_def(ability)?;
                 Some(Casting {
-                    targets: &a.targets,
-                    effect: &a.effect,
+                    targets: Cow::Borrowed(&a.targets),
+                    effect: Some(&a.effect),
                     mode_masks: &a.mode_masks,
                 })
             }
@@ -821,8 +836,8 @@ impl Game {
             StackItemKind::Triggered { ability } => {
                 let a = self.triggered_def(ability)?;
                 Some(Casting {
-                    targets: &a.targets,
-                    effect: &a.effect,
+                    targets: Cow::Borrowed(&a.targets),
+                    effect: Some(&a.effect),
                     mode_masks: &[],
                 })
             }
