@@ -552,7 +552,12 @@ mod tests {
         let [m, s] = [MOUNTAIN, SWAMP].map(|c| put(&mut g, c, P1, ZoneId::Battlefield));
         let tap = |id: ObjectId| {
             let c = g.chars(id).unwrap_or_else(|| panic!("no chars"));
-            c.ability(c.mana_abilities()[0].slot)
+            c.ability(
+                c.mana_abilities()
+                    .next()
+                    .map(|m| m.slot)
+                    .unwrap_or_else(|| panic!("no mana ability")),
+            )
         };
         let (tap_m, tap_s) = (tap(m), tap(s));
         // No more targets; a card off the battlefield has no controller shown.

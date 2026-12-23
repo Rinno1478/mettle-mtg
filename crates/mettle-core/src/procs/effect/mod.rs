@@ -23,7 +23,7 @@ use smallvec::{SmallVec, smallvec};
 pub(crate) use pick::{AfterPick, Pick};
 
 use crate::card::effect::{Eff, Path};
-use crate::card::{AbilityRef, CardPool, ManaBag};
+use crate::card::{AbilityRef, AbilitySlot, CardPool, EngineAbility, ManaBag};
 use crate::cost::{CostReq, CostShape};
 use crate::cr;
 use crate::decision::{DecisionKind, OptionalKind, PendingDecision};
@@ -252,6 +252,13 @@ fn child(path: &Path, i: u8) -> Path {
 
 /// The effect node at `path` of `ability`'s effect, if there is one.
 fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p Eff> {
+    // CR 305.6: the mana ability a basic land type gave a land is the pool's,
+    // whatever the land's own definition (decided 7).
+    if let AbilitySlot::Engine(EngineAbility::BasicLandMana(t)) = ability.slot {
+        return path
+            .iter()
+            .try_fold(&pool.intrinsic(t).effect, |e, &i| e.child(i));
+    }
     let face = pool
         .get(ability.card)
         .faces()

@@ -148,7 +148,6 @@ impl GameObject {
     }
 
     /// CR 303.4, CR 301.5: the object it is attached to.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 5"))]
     pub(crate) fn attached_to(&self) -> Option<ObjectId> {
         self.attached_to
     }

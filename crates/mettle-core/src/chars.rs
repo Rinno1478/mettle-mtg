@@ -1,19 +1,22 @@
 //! The one place rule code reads an object's characteristics from (design
-//! 5.4). In E2 an object has the printed characteristics of the face its
-//! `FaceState` names (CR 712.8); E4 replaces the body with the layers
-//! (CR 613.1) and keeps the methods.
+//! 5.4). An object has the printed characteristics of the face its
+//! `FaceState` names (CR 712.8); on the battlefield, once a game has layer
+//! static abilities or saved continuous effects, it has what the layers made
+//! of them (CR 613.1; `layers.rs`, decided 4 and 5).
 
-use mettle_types::{CardType, Color, Colors, ManaSymbol};
+use mettle_types::{CardType, Colors, ManaSymbol};
 
 use crate::card::filter::Filter;
 use crate::card::{
-    AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef,
-    ReplacementDef, SpellDef, StaticDef, TriggeredDef,
+    AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef, ManaType,
+    ReplacementDef, SpellDef, StaticDef, TriggeredDef, type_bit,
 };
 use crate::cost::ManaShape;
 use crate::counters::CounterKind;
 use crate::game::Game;
 use crate::ids::{DefId, NameId, ObjectId, PlayerId};
+use crate::layers::{Characteristics, LayerState};
+use crate::state::ZoneId;
 
 /// An object's characteristics as rule code reads them (CR 109.3).
 #[derive(Debug, Clone, Copy)]
@@ -22,24 +25,63 @@ pub(crate) struct Chars<'g> {
     face: u8,
     def: &'g FaceDef,
     pool: &'g CardPool,
-    /// CR 613.4c: the +1/+1 counters less the -1/-1 counters on it.
+    /// CR 613.4c: the +1/+1 counters less the -1/-1 counters on it, clamped
+    /// to the `i32` range.
     counter_pt: i32,
+    /// What the layers made of it (decided 4); `None` reads the face's
+    /// printed values, as every object does in a game the layers can't
+    /// change.
+    layered: Option<&'g Characteristics>,
 }
 
 impl Game {
     /// The one place rule code reads characteristics from (design 5.4).
     pub(crate) fn chars(&self, id: ObjectId) -> Option<Chars<'_>> {
         let o = self.state().object(id)?;
-        let face = o.face().face;
-        let def = self.pool().get(o.card()).faces().get(usize::from(face))?;
+        // Decided 5: the fast path reads the printed values and leaves the
+        // layer cache empty.
+        let layered = if self.layers_live() && self.state().zone_of(id) == Some(ZoneId::Battlefield)
+        {
+            self.layer_state().get(id)
+        } else {
+            None
+        };
+        let (card, face) = layered.map_or((o.card(), o.face().face), |l| (l.card, l.face));
+        let def = self.pool().get(card).faces().get(usize::from(face))?;
         let net = i64::from(o.counter(CounterKind::PLUS_ONE))
             - i64::from(o.counter(CounterKind::MINUS_ONE));
         Some(Chars {
-            card: o.card(),
+            card,
             face,
             def,
             pool: self.pool(),
-            counter_pt: i32::try_from(net).unwrap_or(0),
+            // Not 0 on an overflow: the count of counters is what is huge.
+            counter_pt: i32::try_from(net).unwrap_or(if net > 0 { i32::MAX } else { i32::MIN }),
+            layered,
+        })
+    }
+
+    /// The layers' result for the battlefield, cached until the state
+    /// changes (decided 5).
+    pub(crate) fn layer_state(&self) -> &LayerState {
+        self.runtime()
+            .caches()
+            .layer_state(|| self.compute_layers())
+    }
+
+    /// CR 707.2: the definition `id` has after layer 1, the one its name and
+    /// copiable values are those of (decided 18); the card it is, off the
+    /// battlefield.
+    pub fn copiable_def(&self, id: ObjectId) -> Option<DefId> {
+        self.chars(id).map(|c| c.def_id())
+    }
+
+    /// The mana abilities `id` has as the layers leave them, in the order
+    /// `Chars::mana_abilities` gives (N1): the position of an ability in this
+    /// list is the one `Action::ActivateMana` and a payment plan name.
+    pub fn mana_abilities_of(&self, id: ObjectId) -> Vec<AbilityRef> {
+        self.chars(id).map_or_else(Vec::new, |c| {
+            c.mana_abilities().map(|m| c.ability(m.slot)).collect()
         })
     }
 }
@@ -60,6 +102,7 @@ impl<'g> Chars<'g> {
             def: pool.get(card).front(),
             pool,
             counter_pt: 0,
+            layered: None,
         }
     }
 
@@ -68,22 +111,14 @@ impl<'g> Chars<'g> {
     /// for an object controlled by `controller` and a filter read from `you`.
     /// Types, supertypes and subtypes match any one listed, "not" fields none.
     pub(crate) fn fits(&self, f: &Filter, controller: PlayerId, you: PlayerId) -> bool {
-        let (types, supertypes) = (self.types(), self.supertypes());
-        if (f.types != 0 && types & f.types == 0) || types & f.not_types != 0 {
-            return false;
-        }
-        if (f.supertypes != 0 && supertypes & f.supertypes == 0)
-            || supertypes & f.not_supertypes != 0
-        {
-            return false;
-        }
-        if !f.subtypes.is_empty() && !f.subtypes.iter().any(|s| self.has_subtype(*s)) {
-            return false;
-        }
-        if f.color.is_some_and(|wanted| !self.has_any_color(wanted)) {
-            return false;
-        }
-        f.controller.is_none_or(|r| r.holds(you, controller))
+        f.fits_chars(
+            self.types(),
+            self.supertypes(),
+            self.subtypes(),
+            self.colors(),
+            controller,
+            you,
+        )
     }
 
     pub(crate) fn name(&self) -> &'g str {
@@ -101,29 +136,33 @@ impl<'g> Chars<'g> {
     }
 
     pub(crate) fn has_type(&self, t: CardType) -> bool {
-        self.def.has_type(t)
+        self.types() & type_bit(t) != 0
     }
 
     /// The card types; bit i is `CardType::ALL[i]`.
     pub(crate) fn types(&self) -> u16 {
-        self.def.types
+        self.layered.map_or(self.def.types, |l| l.types)
     }
 
     /// The supertypes; bit i is `Supertype::ALL[i]`.
     pub(crate) fn supertypes(&self) -> u8 {
-        self.def.supertypes
+        self.layered.map_or(self.def.supertypes, |l| l.supertypes)
     }
 
-    /// Whether it is any of these colors (CR 105.2).
-    pub(crate) fn has_any_color(&self, wanted: Colors) -> bool {
-        Color::ALL
-            .into_iter()
-            .any(|c| wanted.contains(c) && self.def.colors.contains(c))
+    /// Its colors (CR 105.2).
+    pub(crate) fn colors(&self) -> Colors {
+        self.layered.map_or(self.def.colors, |l| l.colors)
     }
 
-    /// Whether it has the subtype with this id of the pool's subtype table.
-    pub(crate) fn has_subtype(&self, subtype: u32) -> bool {
-        self.def.subtypes.binary_search(&subtype).is_ok()
+    /// The subtypes, ids of the pool's subtype table, sorted.
+    pub(crate) fn subtypes(&self) -> &'g [u32] {
+        self.layered
+            .map_or(&self.def.subtypes[..], |l| &l.subtypes[..])
+    }
+
+    /// Whether it still has the abilities its definition prints (CR 613.1f).
+    fn has_abilities(&self) -> bool {
+        self.layered.is_none_or(|l| l.abilities)
     }
 
     /// The mana cost's symbols, if the face has a cost (CR 202.1a).
@@ -145,26 +184,30 @@ impl<'g> Chars<'g> {
         })
     }
 
-    /// The printed power and the counters' change (CR 613.4c; layers come in
-    /// E4d); none if it has no printed power.
+    /// The power through layer 7c and the counters' change (CR 613.4c); none
+    /// if it has no power.
     pub(crate) fn power(&self) -> Option<i32> {
-        self.def.power.map(|p| p.saturating_add(self.counter_pt))
+        let base = self.layered.map_or(self.def.power, |l| l.power);
+        base.map(|p| p.saturating_add(self.counter_pt))
     }
 
-    /// The printed toughness and the counters' change (CR 613.4c).
+    /// The toughness through layer 7c and the counters' change (CR 613.4c).
     pub(crate) fn toughness(&self) -> Option<i32> {
-        self.def
-            .toughness
-            .map(|t| t.saturating_add(self.counter_pt))
+        let base = self.layered.map_or(self.def.toughness, |l| l.toughness);
+        base.map(|t| t.saturating_add(self.counter_pt))
     }
 
     pub(crate) fn keywords(&self) -> Keywords {
-        self.def.keywords
+        self.layered.map_or(self.def.keywords, |l| l.keywords)
     }
 
     /// CR 702.16a: the qualities it has protection from.
     pub(crate) fn protection(&self) -> &'g [Filter] {
-        &self.def.protection
+        if self.has_abilities() {
+            &self.def.protection
+        } else {
+            &[]
+        }
     }
 
     pub(crate) fn spell(&self) -> Option<&'g SpellDef> {
@@ -185,8 +228,20 @@ impl<'g> Chars<'g> {
         .any(|t| self.has_type(t))
     }
 
-    pub(crate) fn mana_abilities(&self) -> &'g [ManaAbilityDef] {
-        self.def.mana_abilities()
+    /// The mana abilities (CR 605.1a): the printed ones in printed order (if
+    /// it still has its abilities), then the ones basic land types gave it
+    /// in the order they were added (CR 305.6; N1).
+    pub(crate) fn mana_abilities(self) -> impl Iterator<Item = &'g ManaAbilityDef> + 'g {
+        let printed: &'g [ManaAbilityDef] = if self.has_abilities() {
+            self.def.mana_abilities()
+        } else {
+            &[]
+        };
+        let pool = self.pool;
+        let given: &'g [ManaType] = self.layered.map_or(&[], |l| &l.intrinsic[..]);
+        printed
+            .iter()
+            .chain(given.iter().map(move |t| pool.intrinsic(*t)))
     }
 
     /// The reference of one of this face's abilities.
@@ -200,24 +255,40 @@ impl<'g> Chars<'g> {
 
     /// The activated abilities that use the stack, in printed order (J10).
     pub(crate) fn activated(&self) -> &'g [ActivatedDef] {
-        &self.def.activated
+        if self.has_abilities() {
+            &self.def.activated
+        } else {
+            &[]
+        }
     }
 
     /// The triggered abilities (CR 603.1): the printed ones in printed order,
     /// then the ones keywords make (L1).
     pub(crate) fn triggered(&self) -> &'g [TriggeredDef] {
-        &self.def.triggered
+        if self.has_abilities() {
+            &self.def.triggered
+        } else {
+            &[]
+        }
     }
 
     /// The static abilities that change the rules (CR 604.1), in printed
     /// order.
     pub(crate) fn statics(&self) -> &'g [StaticDef] {
-        self.def.statics()
+        if self.has_abilities() {
+            self.def.statics()
+        } else {
+            &[]
+        }
     }
 
     /// The replacement effects (CR 614.1), in printed order.
     pub(crate) fn replacements(&self) -> &'g [ReplacementDef] {
-        self.def.replacements()
+        if self.has_abilities() {
+            self.def.replacements()
+        } else {
+            &[]
+        }
     }
 
     /// The activated ability `r` names (one that uses the stack), if the
@@ -234,7 +305,7 @@ impl<'g> Chars<'g> {
         if r.card != self.card || r.face != self.face {
             return None;
         }
-        self.mana_abilities().iter().find(|m| m.slot == r.slot)
+        self.mana_abilities().find(|m| m.slot == r.slot)
     }
 }
 
@@ -248,7 +319,9 @@ mod tests {
     use crate::ids::PlayerId;
     use crate::procs::MoveRequest;
     use crate::state::ZoneId;
-    use crate::testing::{BOLT, FOREST, WALL, WASTES, lands, setup, spells};
+    use crate::testing::{
+        BOLT, FOREST, MURDER, WALL, WASTES, def_e4d, e4d, lands, main_phase_in, put, setup, spells,
+    };
 
     const P1: PlayerId = PlayerId(0);
 
@@ -319,5 +392,61 @@ mod tests {
                 &TargetKind::Any
             )
         );
+    }
+
+    #[test] // decided 5, design 5.6: the cache never outlives a change of state
+    fn the_cache_follows_an_anthem_leaving() {
+        let mut g = main_phase_in(e4d(), 2, vec![MURDER; 20]);
+        let anthem = put(&mut g, def_e4d("Test Anthem"), P1, ZoneId::Battlefield);
+        let bear = put(&mut g, def_e4d("Test Bear"), P1, ZoneId::Battlefield);
+        let read = |g: &Game| g.chars(bear).map(|c| (c.power(), c.toughness()));
+        assert_eq!(read(&g), Some((Some(3), Some(3))));
+        assert!(g.runtime().caches().cached_layers().is_some());
+        g.move_object(MoveRequest::new(anthem, ZoneId::Graveyard(P1)))
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        assert!(g.runtime().caches().cached_layers().is_none());
+        assert_eq!(read(&g), Some((Some(2), Some(2))));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // decided 5: nothing to apply, nothing computed
+    fn the_fast_path_reads_printed_values() {
+        use crate::testing::{def_e4c, e4c};
+        let mut g = main_phase_in(e4c(), 2, vec![MURDER; 20]);
+        let bear = put(&mut g, def_e4c("Test Bear"), P1, ZoneId::Battlefield);
+        assert!(!g.layers_live());
+        let c = g.chars(bear).unwrap_or_else(|| panic!("no chars"));
+        assert_eq!((c.power(), c.toughness()), (Some(2), Some(2)));
+        assert!(g.runtime().caches().cached_layers().is_none());
+        // A game whose cards have a layer static ability takes the other path.
+        let mut g = main_phase_in(e4d(), 2, vec![MURDER; 20]);
+        put(&mut g, def_e4d("Test Anthem"), P1, ZoneId::Battlefield);
+        let bear = put(&mut g, def_e4d("Test Bear"), P1, ZoneId::Battlefield);
+        assert!(g.layers_live());
+        let _ = g.chars(bear);
+        assert!(g.runtime().caches().cached_layers().is_some());
+    }
+
+    #[test] // N1: a land's mana abilities in the order the layers leave them
+    fn mana_abilities_of_names_the_layered_abilities() {
+        let g = Game::setup(
+            lands(),
+            &setup(vec![vec![FOREST; 4], vec![WASTES; 4]], None),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let forest = *g
+            .state()
+            .zone(ZoneId::Library(P1))
+            .last()
+            .unwrap_or_else(|| panic!("empty"));
+        let c = g.chars(forest).unwrap_or_else(|| panic!("no chars"));
+        assert_eq!(
+            g.mana_abilities_of(forest),
+            c.mana_abilities()
+                .map(|m| c.ability(m.slot))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(g.copiable_def(forest), Some(FOREST));
     }
 }

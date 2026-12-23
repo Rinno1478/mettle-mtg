@@ -27,7 +27,7 @@ use crate::rng::GameRng;
 
 pub use combat::{Attacker, Combat};
 pub(crate) use commander::Commanders;
-pub(crate) use continuous::{Continuous, ContinuousEffect, Duration, LayerEffect};
+pub(crate) use continuous::{Continuous, ContinuousEffect, CopyValues, Duration, LayerEffect};
 pub(crate) use objects::Objects;
 pub use objects::{FaceState, GameObject, Knowledge};
 pub(crate) use players::Players;
@@ -356,7 +356,6 @@ impl GameState {
     }
 
     /// The saved continuous effects (decided 6).
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 3"))]
     pub(crate) fn continuous(&self) -> &Continuous {
         &self.continuous
     }

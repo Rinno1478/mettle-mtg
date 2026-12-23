@@ -14,6 +14,7 @@ pub mod hash;
 pub mod ids;
 mod invariants;
 mod label;
+pub(crate) mod layers;
 pub mod options;
 pub(crate) mod procs;
 pub mod rng;

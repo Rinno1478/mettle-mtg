@@ -198,7 +198,6 @@ impl CardPool {
 
     /// CR 305.6: the mana ability a basic land type gives its land (plan
     /// E4d); `{T}: Add {t}`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 3"))]
     pub(crate) fn intrinsic(&self, t: ManaType) -> &ManaAbilityDef {
         &self.intrinsic[t.index()]
     }
@@ -212,7 +211,6 @@ impl CardPool {
 
     /// CR 205.3i: whether `subtype` (an id of the pool's table) is one of the
     /// 17 land types.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 3"))]
     pub(crate) fn is_land_type(&self, subtype: u32) -> bool {
         self.names.land_types.binary_search(&subtype).is_ok()
     }

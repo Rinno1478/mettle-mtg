@@ -3,7 +3,7 @@
 //! stack (CR 605.3b), and the cost's mana is paid by a nested `PayMana`
 //! (CR 601.2h). Only the {T}-only ones are payment sources (decided 7).
 
-use crate::card::{AbilityRef, ManaAbilityDef, ManaBag};
+use crate::card::{AbilityRef, AbilitySlot, EngineAbility, ManaAbilityDef, ManaBag};
 use crate::engine::Task;
 use crate::game::Game;
 use crate::ids::ObjectId;
@@ -74,6 +74,10 @@ impl Game {
     /// The mana ability `ability` names, from the pool: it is there whether
     /// or not its source still is (a sacrificed Petal's, CR 113.7a).
     pub(crate) fn mana_ability_def(&self, ability: AbilityRef) -> Option<&ManaAbilityDef> {
+        // CR 305.6: one a basic land type gave a land is the pool's.
+        if let AbilitySlot::Engine(EngineAbility::BasicLandMana(t)) = ability.slot {
+            return Some(self.pool().intrinsic(t));
+        }
         self.pool()
             .get(ability.card)
             .faces()
@@ -109,7 +113,12 @@ mod tests {
         let c = g.chars(source).unwrap_or_else(|| panic!("no such object"));
         Action::ActivateMana {
             source,
-            ability: c.ability(c.mana_abilities()[0].slot),
+            ability: c.ability(
+                c.mana_abilities()
+                    .next()
+                    .map(|m| m.slot)
+                    .unwrap_or_else(|| panic!("no mana ability")),
+            ),
         }
     }
 
@@ -143,7 +152,14 @@ mod tests {
         let m = put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
         let ability = g
             .chars(m)
-            .map(|c| c.ability(c.mana_abilities()[0].slot))
+            .map(|c| {
+                c.ability(
+                    c.mana_abilities()
+                        .next()
+                        .map(|m| m.slot)
+                        .unwrap_or_else(|| panic!("no mana ability")),
+                )
+            })
             .unwrap_or_else(|| panic!("no chars"));
         let (state, events) = (g.state().clone(), g.events().len());
         g.activate_mana(m, ability, Some([0, 0, 0, 0, 1, 0]));

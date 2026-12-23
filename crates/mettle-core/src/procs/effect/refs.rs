@@ -10,7 +10,7 @@ use crate::card::filter::{Filter, FilterZone};
 use crate::chars::Chars;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
-use crate::state::{PlayerState, Target, ZoneId};
+use crate::state::{GameObject, PlayerState, Target, ZoneId};
 
 impl Game {
     /// A number (CR 107.1). It can be below 0; [`Game::amount`] clamps.
@@ -257,8 +257,7 @@ impl Game {
                 None => return false,
             },
         };
-        let source = ctx.map(|ctx| ctx.source);
-        if (f.this && source != Some(id)) || (f.other && source == Some(id)) {
+        if !self.relation_fits(f, id, ctx.map(|ctx| ctx.source)) {
             return false;
         }
         // The characteristics and the controller (CR 109.5).
@@ -283,6 +282,25 @@ impl Game {
                 .and_then(|ctx| ctx.names.iter().find(|(s, _)| *s == store))
                 .and_then(|&(_, name)| name);
             if chosen != Some(card) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The part of the one filter judge that is about the source (decided 4,
+    /// 10): "this", "other" and "attached" (CR 301.5a, CR 303.4b). With no
+    /// source, "this" and "attached" match nothing and "other" excludes
+    /// nothing. Layer filters call it too.
+    pub(crate) fn relation_fits(&self, f: &Filter, id: ObjectId, source: Option<ObjectId>) -> bool {
+        if (f.this && source != Some(id)) || (f.other && source == Some(id)) {
+            return false;
+        }
+        if f.attached {
+            let host = source
+                .and_then(|s| self.state().object(s))
+                .and_then(GameObject::attached_to);
+            if host != Some(id) {
                 return false;
             }
         }

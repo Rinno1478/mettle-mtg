@@ -265,6 +265,17 @@ impl Game {
             ));
         }
 
+        // (16) The layer cache, if filled, is what a fresh computation gives
+        // (decided 5, design 5.6): every change of the state empties it.
+        if let Some(cached) = self.runtime().caches().cached_layers() {
+            let fresh = self.compute_layers();
+            if *cached != fresh {
+                return Err(format!(
+                    "the layer cache holds {cached:?}, but the layers give {fresh:?}"
+                ));
+            }
+        }
+
         // (9) The game is over or waiting for a player who is in it.
         match (state.result(), self.pending()) {
             (None, None) => return Err("the game is not over and asks nothing".to_owned()),
@@ -932,5 +943,22 @@ mod tests {
             e.contains("look-back group") && e.contains("while a decision waits"),
             "{e}"
         );
+    }
+
+    #[test] // decided 5, design 5.6
+    fn a_stale_layer_cache_is_caught() {
+        use crate::layers::LayerState;
+        use crate::testing::{MURDER, def_e4d, e4d, main_phase_in};
+        let mut g = main_phase_in(e4d(), 2, vec![MURDER; 20]);
+        put(&mut g, def_e4d("Test Anthem"), P1, ZoneId::Battlefield);
+        let bear = put(&mut g, def_e4d("Test Bear"), P1, ZoneId::Battlefield);
+        assert_eq!(g.chars(bear).and_then(|c| c.power()), Some(3));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // A result that is not what the state gives breaks (16).
+        g.runtime_mut()
+            .caches_mut()
+            .set_layers(LayerState::default());
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("layer cache"), "{e}");
     }
 }

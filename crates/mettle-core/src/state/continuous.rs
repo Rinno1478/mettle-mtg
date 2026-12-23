@@ -77,14 +77,12 @@ impl Continuous {
     }
 
     /// The saved effects, in the order they were made.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 3"))]
     pub(crate) fn effects(&self) -> &[ContinuousEffect] {
         &self.effects
     }
 
     /// Whether any effect but a change of control is saved (decided 5): the
     /// layers have something to apply.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 3"))]
     pub(crate) fn has_layer_effects(&self) -> bool {
         self.effects
             .iter()

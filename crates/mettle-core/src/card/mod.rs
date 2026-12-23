@@ -259,7 +259,6 @@ pub(crate) enum BasePt {
 
 /// The layers the engine applies, in order (CR 613.1d to CR 613.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 3"))]
 pub(crate) enum Layer {
     /// Layer 4.
     Type,
@@ -273,7 +272,6 @@ pub(crate) enum Layer {
 
 impl LayerChange {
     /// The layer the change applies in.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 3"))]
     pub(crate) fn layer(self) -> Layer {
         match self {
             LayerChange::LandType { .. } | LayerChange::AddTypes(_) => Layer::Type,
@@ -373,7 +371,6 @@ impl FaceDef {
 
     /// The static abilities that change characteristics (CR 613), in printed
     /// order.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4d Task 3"))]
     pub(crate) fn layers(&self) -> &[LayerStaticDef] {
         &self.layers
     }
