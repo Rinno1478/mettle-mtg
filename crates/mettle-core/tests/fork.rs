@@ -348,7 +348,10 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
             .iter()
             .find(|c| c.name == name)
             .unwrap_or_else(|| panic!("no {name}"));
-        let cost: Option<ManaCost> = c.cost.as_deref().map(|s| s.parse().unwrap_or_default());
+        let cost: Option<ManaCost> = c.cost.as_deref().map(|s| {
+            s.parse()
+                .unwrap_or_else(|e| panic!("{name}: cost {s:?}: {e:?}"))
+        });
         CardInput {
             oracle_id: None,
             layout: Layout::Normal,
@@ -356,7 +359,10 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
                 name: c.name.clone(),
                 colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
                 mana_cost: cost,
-                type_line: c.types.parse().unwrap_or_default(),
+                type_line: c
+                    .types
+                    .parse()
+                    .unwrap_or_else(|e| panic!("{name}: types {:?}: {e:?}", c.types)),
                 power: c.pt.map(|[p, _]| p),
                 toughness: c.pt.map(|[_, t]| t),
                 loyalty: None,

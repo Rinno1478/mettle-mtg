@@ -201,7 +201,7 @@ mod tests {
         );
         let sac_land = cards
             .by_name("Test Sacrifice Land")
-            .expect("the test's own land");
+            .unwrap_or_else(|| panic!("the test's own land"));
         let mut g = main_phase_in(cards, 2, vec![PLAINS; 20]);
         let bonder = put(&mut g, def_e4b("Test Bonder"), P1, ZoneId::Battlefield);
         let land = put(&mut g, sac_land, P1, ZoneId::Battlefield);

@@ -48,7 +48,7 @@ pub struct GameObject {
     /// (decided 10); `None` if it is attached to nothing.
     attached_to: Option<ObjectId>,
     /// CR 707.10: it is a copy of a spell, not a card; it ceases to exist
-    /// when it leaves the stack (CR 111.7).
+    /// when it is in a zone other than the stack (CR 704.5e, CR 707.10a).
     spell_copy: bool,
 }
 

@@ -5,15 +5,15 @@
 //! (CR 704.5n, CR 704.5p), the empty-library draws are forgotten, the
 //! tokens off the battlefield and the copies of spells off the stack cease
 //! to exist (CR 704.5d, CR 704.5e; the zone-change pipeline caches them, so
-//! no check scans every object), +1/+1 and -1/-1
-//! counters cancel (CR 704.5q), the dying creatures move, the legend rule's
-//! losers move (leaving together, so a dies ability of one that went first
-//! still sees the rest go, CR 603.10a), the Auras attached illegally move
-//! too (CR 704.5m; `attach.rs`), the deathtouch marks wear off, then the
-//! losers lose (CR 704.5a, CR 704.5b). A creature with toughness 0 or less
-//! goes to its owner's graveyard (CR 704.5f); one with lethal damage (CR
-//! 704.5g) or damage from a deathtouch source (CR 704.5h) is destroyed,
-//! unless it is indestructible (CR 702.12b).
+//! no check scans every object), +1/+1 and -1/-1 counters cancel (CR
+//! 704.5q), the dying creatures move, the legend rule's losers move
+//! (leaving together, so a dies ability of one that went first still sees
+//! the rest go, CR 603.10a), the Auras attached illegally move too (CR
+//! 704.5m; `attach.rs`), the deathtouch marks wear off, then the losers
+//! lose (CR 704.5a, CR 704.5b). A creature with toughness 0 or less goes to
+//! its owner's graveyard (CR 704.5f); one with lethal damage (CR 704.5g) or
+//! damage from a deathtouch source (CR 704.5h) is destroyed, unless it is
+//! indestructible (CR 702.12b).
 
 use std::collections::BTreeMap;
 
@@ -208,8 +208,9 @@ impl Game {
     }
 
     /// CR 514.3a: whether a check would perform anything: a player to lose,
-    /// a creature to die, a token or a copy of a spell to cease to exist, counters to cancel, an
-    /// attachment to put right or a legend-rule group to put right. The same judge `sba` performs from.
+    /// a creature to die, a token or a copy of a spell to cease to exist,
+    /// counters to cancel, an attachment to put right or a legend-rule group
+    /// to put right. The same judge `sba` performs from.
     pub(crate) fn sba_would_act(&self) -> bool {
         self.sba_checks().any() || !self.legend_groups().is_empty()
     }

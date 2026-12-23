@@ -80,6 +80,10 @@ impl Game {
     /// old engine's `change_targets_step`, N15). Not asked if no other target
     /// is legal, nor once the copy has no target `index`. The answer pushes
     /// the frame of the next target, so asking again asks this one again.
+    ///
+    /// CR 115.7d's "must not make an unchanged target illegal" is not checked
+    /// (old-engine N15); it matters only for multi-target spells with
+    /// distinctness rules.
     pub(crate) fn change_target_step(
         &mut self,
         t: &mut EffectTask,

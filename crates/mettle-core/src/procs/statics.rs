@@ -297,7 +297,9 @@ mod tests {
     - static: { effect: { doesnt_untap: { types: [land], controller: opponent } } }
 "#,
         );
-        let freezer = cards.by_name("Test Freezer").expect("the test's own card");
+        let freezer = cards
+            .by_name("Test Freezer")
+            .unwrap_or_else(|| panic!("the test's own card"));
         let mut g = main_phase_in(cards, 2, vec![MURDER; 20]);
         put(&mut g, freezer, P1, ZoneId::Battlefield);
         let mine = put(&mut g, PLAINS, P1, ZoneId::Battlefield);

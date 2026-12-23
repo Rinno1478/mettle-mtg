@@ -1010,7 +1010,9 @@ mod tests {
         // 134), then the Copy token.
         assert_eq!(pool.len(), 136);
         assert_eq!(pool.card_name(DefId(134)), "Zombie Army Token");
-        let copy = pool.copy_token().expect("a card makes token copies");
+        let copy = pool
+            .copy_token()
+            .unwrap_or_else(|| panic!("a card makes token copies"));
         assert_eq!(copy, DefId(135));
         assert_eq!(pool.by_name("Copy token"), Some(copy));
         let def = pool.get(copy);

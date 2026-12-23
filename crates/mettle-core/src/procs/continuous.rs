@@ -96,6 +96,7 @@ mod tests {
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
     const P3: PlayerId = PlayerId(2);
+    const P4: PlayerId = PlayerId(3);
     const BF: ZoneId = ZoneId::Battlefield;
 
     fn game(players: usize) -> Game {
@@ -290,6 +291,28 @@ mod tests {
         pass_until(&mut g, |g| g.state().turn().number() == 2);
         assert_eq!(controller(&g, stolen), Some(P2));
         assert_eq!(g.state().continuous().effects().len(), 1);
+    }
+
+    #[test] // CR 613.1b: a permanent steal between two ending ones keeps the base
+    fn a_permanent_steal_between_two_ending_ones_keeps_the_first_controller() {
+        let mut g = game(4);
+        let stolen = bear(&mut g, P1);
+        g.gain_control(stolen, P2, Duration::EndOfTurn);
+        g.gain_control(stolen, P3, Duration::Permanent);
+        g.gain_control(stolen, P4, Duration::EndOfTurn);
+        assert_eq!(controller(&g, stolen), Some(P4));
+        pass_until(&mut g, |g| g.state().turn().number() == 2);
+        // The middle one decides, and what it saved is the owner, not P2.
+        assert_eq!(controller(&g, stolen), Some(P3));
+        let saved: Vec<_> = g
+            .state()
+            .continuous()
+            .effects()
+            .iter()
+            .map(|e| e.effect)
+            .collect();
+        assert_eq!(saved, [LayerEffect::Control { to: P3, from: P1 }]);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// P1's 1/1 Zombie Army token (a 0/0 with a +1/+1 counter, so the

@@ -36,6 +36,8 @@ impl Game {
         if !may || self.state().object(id).and_then(GameObject::attached_to) == Some(host) {
             return;
         }
+        // A non-Equipment (an Aura) attaches here whatever the host is; its
+        // legality is left to the state-based actions (CR 704.5m).
         self.state_mut().set_attached(id, Some(host));
         self.log(Event::Attached {
             object: id,
@@ -85,8 +87,11 @@ impl Game {
         let Some(controller) = self.state().object(id).map(GameObject::controller) else {
             return false;
         };
-        // CR 303.4d: an Aura that is also a creature can't enchant.
-        if c.has_type(CardType::Creature) || self.state().zone_of(host) != Some(ZoneId::Battlefield)
+        // CR 303.4d: an Aura that is also a creature can't enchant, and an
+        // Aura can't enchant itself.
+        if c.has_type(CardType::Creature)
+            || host == id
+            || self.state().zone_of(host) != Some(ZoneId::Battlefield)
         {
             return false;
         }
@@ -310,6 +315,20 @@ mod tests {
         g.ask_again();
         assert_eq!(attached_to(&g, other), None);
         assert_eq!(g.state().zone_of(other), Some(BF));
+    }
+
+    #[test] // CR 303.4d: an Aura can't enchant itself
+    fn an_aura_attached_to_itself_goes_to_the_graveyard() {
+        let mut g = game();
+        let card = def_e4d("Test Blessing");
+        g.runtime_mut().add_card(card, P1);
+        let id = g.create_object(card, P1, BF, Place::Top);
+        g.attach(id, id);
+        g.ask_again();
+        assert_eq!(
+            crate::testing::zone_names(&g, ZoneId::Graveyard(P1)),
+            ["Test Blessing"]
+        );
     }
 
     #[test] // CR 702.6a, CR 701.3c: equip at sorcery speed, and again

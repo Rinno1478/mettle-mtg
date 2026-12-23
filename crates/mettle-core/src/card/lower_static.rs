@@ -106,6 +106,14 @@ fn layer_def(
             .collect::<Result<Vec<_>, _>>()?,
         one => vec![layer_part(ability, one, names)?],
     };
+    // Ruling R-k: the layers fix one affected set per static ability and
+    // reuse it (plan N3), so parts that affect different sets can't be run.
+    if parts.windows(2).any(|w| w[0].affected != w[1].affected) {
+        return refuse(
+            ability,
+            "a layer static ability whose parts affect different objects",
+        );
+    }
     Ok(LayerStaticDef {
         slot: slot(ability),
         parts,
@@ -832,7 +840,9 @@ mod tests {
     fn the_twelve_e4d_cards_lower() {
         // CR 305.7, CR 613.1d: Blood Moon's land type, in layer 4.
         let moon = alone_pool("Test Moon");
-        let mountain = moon.subtype_id("Mountain").expect("Mountain is interned");
+        let mountain = moon
+            .subtype_id("Mountain")
+            .unwrap_or_else(|| panic!("Mountain is interned"));
         assert_eq!(
             layer_def(&moon),
             LayerStaticDef {
@@ -853,7 +863,9 @@ mod tests {
         );
         // CR 305.6: Test Crypt adds a Swamp and its mana ability.
         let crypt = alone_pool("Test Crypt");
-        let swamp = crypt.subtype_id("Swamp").expect("Swamp is interned");
+        let swamp = crypt
+            .subtype_id("Swamp")
+            .unwrap_or_else(|| panic!("Swamp is interned"));
         assert_eq!(
             layer_def(&crypt).parts,
             [LayerPart {
@@ -889,7 +901,9 @@ mod tests {
         );
         // CR 613.1d, CR 613.4b: Opalescence's "other", not-Aura filter.
         let opal = alone_pool("Test Opal");
-        let aura = opal.subtype_id("Aura").expect("Aura is interned");
+        let aura = opal
+            .subtype_id("Aura")
+            .unwrap_or_else(|| panic!("Aura is interned"));
         let enchantments = Filter {
             types: type_bit(CardType::Enchantment),
             not_subtypes: [aura].into_iter().collect(),
@@ -1163,6 +1177,17 @@ mod tests {
                 "ability 0: a layer static ability with a land type that isn't one (plan E4)",
             ),
             (
+                "a multi whose parts affect different sets",
+                layer(ir::StaticEffect::Multi(vec![
+                    pump(ObjectFilter::default()),
+                    pump(ObjectFilter {
+                        types: vec!["creature".into()],
+                        ..ObjectFilter::default()
+                    }),
+                ])),
+                "ability 0: a layer static ability whose parts affect different objects (plan E4)",
+            ),
+            (
                 "a multi with a rule inside",
                 layer(ir::StaticEffect::Multi(vec![
                     pump(ObjectFilter::default()),
@@ -1277,6 +1302,20 @@ mod tests {
         ] {
             assert_eq!(refusal(input), reason, "{what}");
         }
+    }
+
+    #[test] // ruling R-k: a multi layer static ability with equal filters still lowers
+    fn a_multi_with_equal_filters_lowers() {
+        let pump = |power| ir::StaticEffect::Pump {
+            affected: ObjectFilter::default(),
+            power,
+            toughness: 0,
+        };
+        let input = only(
+            "Enchantment",
+            static_with(ir::StaticEffect::Multi(vec![pump(1), pump(2)]), None),
+        );
+        CardPool::from_inputs(&[input]).unwrap_or_else(|e| panic!("it was refused: {}", e.reason));
     }
 
     #[test] // decided 7: the keyword a pump or a copy gives must be one the engine marks

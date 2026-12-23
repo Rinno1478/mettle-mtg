@@ -23,7 +23,9 @@ pub(crate) struct Caches {
     /// CR 704.5e, plan E4d (decided 12): the copies of spells moved off the
     /// stack since the last check of state-based actions, as they left (the
     /// new objects), in the shape of `tokens_left`. A copy that is on the
-    /// battlefield is no copy of a spell any more (CR 707.10a).
+    /// battlefield is no copy of a spell any more (CR 707.10a). A copy of a
+    /// permanent spell is not yet made a token as it resolves (CR 707.10a,
+    /// CR 111.13): no E4d card copies a permanent spell.
     copies_left: Vec<ObjectId>,
     /// Decided 5, design 5.6: what the layers made of the battlefield, filled
     /// by `Game::chars` and emptied by `Game::state_mut`, so it is always

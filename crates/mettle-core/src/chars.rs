@@ -130,7 +130,10 @@ impl<'g> Chars<'g> {
     /// battlefield: the face of the definition it last had after layer 1
     /// (`k.copiable`), with the types, supertypes, colors, power and
     /// toughness it last had, and no abilities if it had lost them.
-    /// Subtypes are those the definition prints.
+    /// Subtypes are those the definition prints, and so are the keywords: the
+    /// looked-back set falls back to the printed one (layer-6 grants are not
+    /// remembered). The power and toughness already include the counters it
+    /// had. `Known.copiable` has no face index, so face 0 is assumed.
     pub(crate) fn looked_back(pool: &'g CardPool, k: &Known) -> Chars<'g> {
         let creature = k.types & type_bit(CardType::Creature) != 0;
         Chars {

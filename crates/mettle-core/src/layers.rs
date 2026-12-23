@@ -747,6 +747,37 @@ mod tests {
         assert_eq!(pt_of(&g, bear), (4, 5));
     }
 
+    #[test] // CR 613.7, CR 613.1f: in layer 6 the later of a grant and a loss wins
+    fn a_grant_and_a_loss_of_abilities_apply_in_timestamp_order() {
+        let flying = |g: &Game, id| {
+            g.chars(id)
+                .unwrap_or_else(|| panic!("no chars"))
+                .keywords()
+                .has(Keywords::FLYING)
+        };
+        let grant = |g: &mut Game, id| {
+            g.state_mut().add_effect(
+                one(id),
+                LayerEffect::GrantKeywords(Keywords::FLYING),
+                Duration::EndOfTurn,
+            );
+        };
+        // The Humbler first: the grant is later, so the creature flies.
+        let mut g = game();
+        on_bf(&mut g, "Test Humbler", P1);
+        let bear = on_bf(&mut g, "Test Bear", P2);
+        assert!(!flying(&g, bear));
+        grant(&mut g, bear);
+        assert!(flying(&g, bear));
+        // The grant first: the Humbler is later, so the creature has none.
+        let mut g = game();
+        let bear = on_bf(&mut g, "Test Bear", P2);
+        grant(&mut g, bear);
+        assert!(flying(&g, bear));
+        on_bf(&mut g, "Test Humbler", P1);
+        assert!(!flying(&g, bear));
+    }
+
     #[test] // CR 613.4c: counters come after layer 7c
     fn counters_add_after_layer_7c() {
         let mut g = game();

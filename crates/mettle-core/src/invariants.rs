@@ -154,8 +154,9 @@ impl Game {
             }
         }
 
-        // (7) a player in the game owns all their deck (the objects that are no
-        // tokens or copies of spells), (8) one who left owns nothing, tokens included (CR 800.4a).
+        // (7) a player in the game owns all their deck (the objects that are
+        // no tokens or copies of spells), (8) one who left owns nothing,
+        // tokens included (CR 800.4a).
         for p in state.seats() {
             let count = owned[usize::from(p.0)];
             if matches!(

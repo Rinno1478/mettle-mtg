@@ -101,8 +101,9 @@ pub(super) fn static_filter(
 
 /// Compiles the filter of a part of a layer static ability (plan E4d,
 /// decided 7) of ability `ability`: the old engine's layers look at "this",
-/// "other", the controller, types, supertypes, "attached", subtypes, colors
-/// and the mana value, and not at the owner, the zone or a name (N3).
+/// "other", the controller, types, supertypes, "attached", subtypes and
+/// colors, and not at the owner, the zone, a name or a mana value range
+/// (N3; the last of them is refused by the filter lowering).
 pub(super) fn layer_filter(
     ability: usize,
     f: &ObjectFilter,
@@ -1071,7 +1072,9 @@ impl<'a> Lowering<'a> {
                 controller: Some(_),
                 ..
             } => return self.refuse("a spell copy under another player", Plan::E4),
-            // CR 707.10, CR 707.10c
+            // CR 707.10, CR 707.10c. A copy of a permanent spell is not yet
+            // made a token as it resolves (CR 707.10a, CR 111.13); no E4d card
+            // copies a permanent spell.
             Effect::CopySpell {
                 what,
                 new_targets,
