@@ -862,7 +862,9 @@ fn removed_after_leaving(events: &[String]) -> bool {
 /// the next decision's options read the tapped token (a token copy of a
 /// creature with a tap ability, E4d: a Priority decision, or another of
 /// [`READS_TAPPED`]), the same in tag, asker and rule on both sides, the
-/// states differing only as above.
+/// states differing only as above, and the old engine's options mettle-core's
+/// with extras (the token can't be tapped for mana there): the same labels in
+/// the same order apart from the extras.
 pub const KD_11: KnownDifference = KnownDifference {
     id: "KD-11",
     cr: "111.2, 614.1d",
@@ -876,7 +878,7 @@ fn kd_11(d: &Divergence) -> bool {
     else {
         return false;
     };
-    if !summary_or_tapped_decision(d) || old.battlefield.len() != new.battlefield.len() {
+    if !summary_or_tapped_decision(d, false) || old.battlefield.len() != new.battlefield.len() {
         return false;
     }
     // Only the tapped states differ.
@@ -940,11 +942,15 @@ fn first_entered_since(before: &PublicSummary, now: &PublicSummary) -> usize {
 /// kicked mark with the object, not the stack item (kiln `effects.rs`,
 /// `copy_spell`), so it is not kicked (plan E4d, N15). Recognised only as
 /// that: a state divergence right after a kicked copy resolved in
-/// mettle-core ([`Divergence::new_kicked_copy_resolved`], read from its log
+/// mettle-core ([`Divergence::new_kicked_copies_resolved`], read from its log
 /// and its stack), whose only differences are damage: a player has less
 /// life in mettle-core, a permanent has more damage marked, or a creature
 /// that damage destroyed is in its graveyard and no longer on its
-/// battlefield, its owner's graveyard having it last.
+/// battlefield, its owner's graveyard having it last. The damage that
+/// differs is pinned to the kicker: at most [`KICKER_DAMAGE`] for each kicked
+/// copy that resolved in the span ([`Divergence::new_kicked_copies_resolved`]),
+/// life lost and damage marked counted as they are and each creature that
+/// died as that much.
 pub const KD_12: KnownDifference = KnownDifference {
     id: "KD-12",
     cr: "707.2, 707.10, 702.33d",
@@ -957,7 +963,7 @@ fn kd_12(d: &Divergence) -> bool {
         return false;
     };
     if d.kind != DivergenceKind::Summary
-        || !d.new_kicked_copy_resolved
+        || d.new_kicked_copies_resolved == 0
         || (old.turn, old.active, &old.step, &old.stack, &old.exile)
             != (new.turn, new.active, &new.step, &new.stack, &new.exile)
         || old.players.len() != new.players.len()
@@ -965,6 +971,9 @@ fn kd_12(d: &Divergence) -> bool {
         return false;
     }
     let mut differs = false;
+    // The damage that differs, in all: the life lost, the damage marked, and
+    // 2 for each creature that died of it (what it took is not shown).
+    let mut extra: u64 = 0;
     // Only the life of the players differs, and mettle-core's is the lower.
     for (o, n) in old.players.iter().zip(&new.players) {
         let mut same = n.clone();
@@ -977,6 +986,7 @@ fn kd_12(d: &Divergence) -> bool {
             return false;
         }
         differs |= n.life != o.life;
+        extra += u64::try_from(o.life - n.life).unwrap_or(0);
     }
     // Each permanent is the same with more damage marked, or a creature that
     // is not in mettle-core's battlefield (it died of the damage).
@@ -986,6 +996,7 @@ fn kd_12(d: &Divergence) -> bool {
         match now.peek() {
             Some(n) if with_more_damage(o, n) => {
                 differs |= n.damage != o.damage;
+                extra += u64::from(n.damage.saturating_sub(o.damage));
                 now.next();
             }
             _ if o.power.is_some() && o.toughness.is_some() => dead.push(o),
@@ -996,6 +1007,7 @@ fn kd_12(d: &Divergence) -> bool {
         return false;
     }
     differs |= !dead.is_empty();
+    extra += KICKER_DAMAGE * dead.len() as u64;
     // The creatures that died are last in their owners' graveyards, by name
     // (a token leaves none).
     for (p, (o, n)) in old.players.iter().zip(&new.players).enumerate() {
@@ -1014,8 +1026,14 @@ fn kd_12(d: &Divergence) -> bool {
             return false;
         }
     }
-    differs
+    // The kicker adds KICKER_DAMAGE to each copy that resolved, and no more.
+    differs && extra <= KICKER_DAMAGE * u64::from(d.new_kicked_copies_resolved)
 }
+
+/// The damage a kicked Test Kicker Bolt deals beyond an unkicked one's
+/// (4 and 2 in `synthetic-ir-cards.yaml`), the difference per kicked copy
+/// that resolved in mettle-core and not in the old engine.
+pub const KICKER_DAMAGE: u64 = 2;
 
 /// Whether `n` is `o` with at least as much damage marked.
 fn with_more_damage(o: &PermanentSummary, n: &PermanentSummary) -> bool {
@@ -1197,7 +1215,9 @@ fn kd_13_damage(d: &Divergence) -> bool {
 ///   own dies trigger (one), or a Mourner's trigger for each creature that
 ///   left with it or after it (the Mourner itself had none under the
 ///   Humbler); the source may have left earlier in the resolution of the
-///   spell that is on the stack before ([`trigger_source_left`]);
+///   spell that is on the stack before (the old engine's events show a
+///   trigger of that name whose source left the battlefield,
+///   [`Divergence::old_trigger_leavers`]);
 /// - mettle-core has the trigger, a Test Opal was on the battlefield and a
 ///   permanent that prints no power is gone (it died a creature).
 ///
@@ -1267,30 +1287,6 @@ fn stack_extras(more: &[StackSummary], fewer: &[StackSummary]) -> Option<(String
     out.iter()
         .all(|s| s.triggered && s.name == first.name)
         .then(|| (first.name.clone(), out.len()))
-}
-
-/// Whether the old engine's events show a trigger whose source left the
-/// battlefield at the same time: a `Triggered` event of an object and a
-/// `ZoneChange` from the battlefield of that same object. A creature a
-/// resolving spell made leave earlier in the resolution (a sacrifice
-/// decided at an earlier decision of it, or one that needed no decision) is
-/// not in the state at the last input, so `left_since` cannot see it.
-fn trigger_source_left(events: &[String]) -> bool {
-    const SOURCE: &str = "Triggered { source: ";
-    events.iter().any(|e| {
-        let Some(rest) = e.strip_prefix(SOURCE) else {
-            return false;
-        };
-        let Some(end) = rest.find(" }") else {
-            return false;
-        };
-        let object = &rest[..end + 2];
-        events.iter().any(|z| {
-            z.starts_with("ZoneChange {")
-                && z.contains("from: Battlefield")
-                && z.contains(&format!("old: {object}"))
-        })
-    })
 }
 
 /// The permanents of `before` not in `now`, by name, owner and token-ness.
@@ -1371,8 +1367,20 @@ fn kd_14(d: &Divergence) -> bool {
                 }
                 (ot, nt)
             }
-            (Some(ot), None) => (ot, Vec::new()),
-            (None, Some(nt)) => (Vec::new(), nt),
+            // One engine orders; the other has nothing to order and goes on
+            // to the same player's priority.
+            (Some(ot), None) => {
+                if n.tag != "Priority" || (n.player, n.decider) != (o.player, o.decider) {
+                    return false;
+                }
+                (ot, Vec::new())
+            }
+            (None, Some(nt)) => {
+                if o.tag != "Priority" || (o.player, o.decider) != (n.player, n.decider) {
+                    return false;
+                }
+                (Vec::new(), nt)
+            }
             (None, None) => return false,
         };
         let more_of = |more: &[(String, u16)], fewer: &[(String, u16)]| {
@@ -1404,7 +1412,11 @@ fn kd_14(d: &Divergence) -> bool {
             .count();
         (count == 1
             && DIES_THIS.contains(&name.as_str())
-            && (own > 0 || d.last_input.is_some() && trigger_source_left(&d.old_events)))
+            // The Martyr's trigger is tied to the Martyr: it left with its
+            // trigger in the old engine's events, or earlier in the
+            // resolution of the spell before ([`Divergence::old_trigger_leavers`]).
+            && (own > 0
+                || d.last_input.is_some() && d.old_trigger_leavers.contains(&name)))
             || (DIES_OTHER_CREATURE.contains(&name.as_str()) && own > 0 && count <= own * creatures)
     } else {
         // mettle-core's trigger is a dies trigger on other creatures, and
@@ -1433,7 +1445,10 @@ fn kd_14(d: &Divergence) -> bool {
 /// only in the tapped state of Test Taplands, each tapped in the old engine
 /// and untapped in mettle-core, that entered since the state at the last
 /// input ([`first_entered_since`]), with a Test Moon on mettle-core's
-/// battlefield. The decision's tag, player, decider and rule are the same.
+/// battlefield. The decision's tag, player, decider and rule are the same,
+/// and mettle-core's options are the old engine's with extras (the Tapland
+/// can be tapped for mana there): the same labels in the same order apart
+/// from the extras.
 pub const KD_15: KnownDifference = KnownDifference {
     id: "KD-15",
     cr: "614.12, 305.7",
@@ -1448,8 +1463,11 @@ const READS_TAPPED: &[&str] = &["Priority", "PayMana", "ChooseSymbolPay", "Choos
 /// Whether `d` is a state divergence, or a decision one of a kind that reads
 /// whether permanents are tapped ([`READS_TAPPED`]) and the same in tag, asker
 /// and rule on both sides: the decision shows first when the next decision's
-/// options depend on a tapped state.
-fn summary_or_tapped_decision(d: &Divergence) -> bool {
+/// options depend on a tapped state. The options differ only in the direction
+/// the tapped state explains: the engine where the permanent is untapped
+/// (`core_untapped`: mettle-core, or else the old engine) offers the other's
+/// labels, in the same order, and extras ([`extends`]).
+fn summary_or_tapped_decision(d: &Divergence, core_untapped: bool) -> bool {
     match d.kind {
         DivergenceKind::Summary => true,
         DivergenceKind::Decision => {
@@ -1458,9 +1476,21 @@ fn summary_or_tapped_decision(d: &Divergence) -> bool {
             };
             (&o.tag, o.player, o.decider, &o.cr) == (&n.tag, n.player, n.decider, &n.cr)
                 && READS_TAPPED.contains(&o.tag.as_str())
+                && if core_untapped {
+                    extends(&o.labels, &n.labels)
+                } else {
+                    extends(&n.labels, &o.labels)
+                }
         }
         _ => false,
     }
+}
+
+/// Whether `more` is `base` with extra labels: `base` is a subsequence of
+/// `more`, so the same options come in the same order.
+fn extends(base: &[String], more: &[String]) -> bool {
+    let mut rest = more.iter();
+    base.iter().all(|b| rest.any(|m| m == b))
 }
 
 fn kd_15(d: &Divergence) -> bool {
@@ -1469,7 +1499,7 @@ fn kd_15(d: &Divergence) -> bool {
     else {
         return false;
     };
-    if !summary_or_tapped_decision(d) {
+    if !summary_or_tapped_decision(d, true) {
         return false;
     }
     if old.battlefield.len() != new.battlefield.len()

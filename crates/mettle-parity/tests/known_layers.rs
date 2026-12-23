@@ -166,7 +166,7 @@ fn kd_12_a_kicked_copy_is_explained() {
     };
     // The copy dealt 2 damage in the old engine and 4 in mettle-core.
     assert_eq!((old.players[1].life, new.players[1].life), (18, 16));
-    assert!(d.new_kicked_copy_resolved);
+    assert_eq!(d.new_kicked_copies_resolved, 1);
 }
 
 /// KD-12's shape: P1's Test Echo Mage copied its kicked Test Kicker Bolt at
@@ -190,7 +190,7 @@ fn kicked_copy_resolved() -> Divergence {
     let mut new = old.clone();
     new.players[1].life = 16;
     let mut d = divergence(DivergenceKind::Summary, old, new);
-    d.new_kicked_copy_resolved = true;
+    d.new_kicked_copies_resolved = 1;
     d.last_input = Some(Input::Choose(0));
     d.previous = Some(priority(40, 0));
     d.previous_summary = d.old_summary.clone();
@@ -243,7 +243,7 @@ fn kd_12_not_for_an_unkicked_copy() {
     // The same difference, with no kicked copy resolved since the last
     // decision both engines agreed on.
     refused_from(kicked_copy_resolved(), |d| {
-        d.new_kicked_copy_resolved = false;
+        d.new_kicked_copies_resolved = 0;
     });
     // An unkicked copy (the pilot does not pay the kicker): both engines'
     // copies deal 2 damage and the game goes on alike (a game with no
@@ -274,6 +274,24 @@ fn kd_12_not_with_other_differences() {
     });
     refused_from(kicked_copy_resolved(), |d| {
         new_now(d, |s| s.players[1].life = 19);
+    });
+    // More damage than the kicker adds: 4 more than the old engine's for one
+    // copy (a kicked Bolt deals 4 where an unkicked one deals 2, and the old
+    // engine's copy dealt 2 too), but allowed for two copies.
+    refused_from(kicked_copy_resolved(), |d| {
+        new_now(d, |s| s.players[1].life = 14);
+    });
+    let mut two = kicked_copy_resolved();
+    two.new_kicked_copies_resolved = 2;
+    new_now(&mut two, |s| s.players[1].life = 14);
+    assert_eq!(explain(&two), Some("KD-12"));
+    refused_from(two, |d| new_now(d, |s| s.players[1].life = 13));
+    // A creature's damage on top of the player's, for one copy: two targets.
+    refused_from(kicked_copy_resolved(), |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.battlefield[1].damage = 0;
+        }
+        new_now(d, |s| s.battlefield[1].damage = 2);
     });
     // The life is equal: nothing differs.
     refused_from(kicked_copy_resolved(), |d| {
@@ -1198,6 +1216,7 @@ fn humbled_martyr_died_earlier() -> Divergence {
     if let Some(b) = &mut d.previous_summary {
         b.battlefield.remove(1);
     }
+    d.old_trigger_leavers = vec!["Test Martyr".to_owned()];
     d.old_events = vec![
         "Sacrificed { object: ObjectId { index: 160, generation: 2 } }".to_owned(),
         "Triggered { source: ObjectId { index: 160, generation: 2 }, def: DefId(96), ability: 0, controller: PlayerId(0) }".to_owned(),
@@ -1209,15 +1228,14 @@ fn humbled_martyr_died_earlier() -> Divergence {
 #[test] // CR 603.10a
 fn kd_14_a_martyr_that_died_earlier_in_the_resolution() {
     assert_eq!(explain(&humbled_martyr_died_earlier()), Some("KD-14"));
-    // Without the events that show the trigger's source leave, or with a
-    // leaving of another object, or one that did not leave the battlefield.
-    refused_from(humbled_martyr_died_earlier(), |d| d.old_events.clear());
+    // Without the events that show a trigger's source leave.
     refused_from(humbled_martyr_died_earlier(), |d| {
-        d.old_events[2] =
-            d.old_events[2].replace("old: ObjectId { index: 160", "old: ObjectId { index: 161");
+        d.old_trigger_leavers.clear();
     });
+    // The trigger that left with its source is another object's, not the
+    // Martyr's (the events alone cannot say so).
     refused_from(humbled_martyr_died_earlier(), |d| {
-        d.old_events[2] = d.old_events[2].replace("from: Battlefield", "from: Hand(PlayerId(0))");
+        d.old_trigger_leavers = vec!["Test Mourner".to_owned()];
     });
     // Without a Humbler.
     refused_from(humbled_martyr_died_earlier(), |d| {
@@ -1445,6 +1463,18 @@ fn kd_14_a_humbled_mourner_that_died_with_others() {
     refused_from(humbled_mourner_orders(), |d| {
         new_now(d, |s| s.players[0].life = 3);
     });
+    // The other engine asks another kind of decision, or another player,
+    // not the priority it goes on to with nothing to order.
+    refused_from(humbled_mourner_orders(), |d| {
+        if let Some(n) = &mut d.new_decision {
+            n.tag = "PayMana".to_owned();
+        }
+    });
+    refused_from(humbled_mourner_orders(), |d| {
+        if let Some(n) = &mut d.new_decision {
+            n.player = 1;
+        }
+    });
 }
 
 /// KD-14 as a decision divergence of two Priority decisions whose stacks
@@ -1473,8 +1503,7 @@ fn kd_14_a_priority_decision_with_the_triggers_on_a_stack() {
 /// KD-11's decision form: the creature token that entered untapped in the old
 /// engine is tapped in mettle-core, and the decision after is P1's priority
 /// whose actions differ (the token can be tapped for mana).
-#[test] // CR 111.2, CR 614.1d
-fn kd_11_a_decision_that_reads_the_tapped_token() {
+fn kd_11_decision_base() -> Divergence {
     let mut before = common::summary(5, 0, [true, true, false]);
     before.step = "PrecombatMain".to_owned();
     before.battlefield = vec![permanent("Test Frost Orb", 1)];
@@ -1490,6 +1519,12 @@ fn kd_11_a_decision_that_reads_the_tapped_token() {
     d.previous_summary = Some(before);
     d.old_decision = Some(priority(61, 0));
     d.new_decision = Some(priority(61, 0));
+    d
+}
+
+#[test] // CR 111.2, CR 614.1d
+fn kd_11_a_decision_that_reads_the_tapped_token() {
+    let d = kd_11_decision_base();
     assert_eq!(explain(&d), Some("KD-11"));
     refused_from(d.clone(), |d| {
         for x in [&mut d.old_decision, &mut d.new_decision]
@@ -1504,6 +1539,57 @@ fn kd_11_a_decision_that_reads_the_tapped_token() {
             n.player = 1;
         }
     });
+}
+
+/// The options of a decision form of KD-15 and KD-11 differ only in the
+/// direction the tapped state explains: with KD-15 (tapped in the old
+/// engine) mettle-core offers the old engine's options and extras; with
+/// KD-11 (tapped in mettle-core) the old engine does.
+fn with_labels(mut d: Divergence, old: &[&str], new: &[&str]) -> Divergence {
+    let labels = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    if let Some(o) = &mut d.old_decision {
+        o.labels = labels(old);
+    }
+    if let Some(n) = &mut d.new_decision {
+        n.labels = labels(new);
+    }
+    d
+}
+
+#[test] // CR 614.12, CR 305.7
+fn kd_15_decision_options_differ_only_by_extras_in_mettle_core() {
+    let d = |old: &[&str], new: &[&str]| with_labels(moon_tapland_decision(), old, new);
+    // The same, or mettle-core's with extras (the Tapland can be tapped).
+    assert_eq!(explain(&d(&["Pass"], &["Pass"])), Some("KD-15"));
+    assert_eq!(
+        explain(&d(
+            &["Pass", "Cast A"],
+            &["Pass", "Tap", "Cast A", "Cast B"]
+        )),
+        Some("KD-15")
+    );
+    // The old engine offers one that mettle-core does not.
+    assert_eq!(explain(&d(&["Pass", "Cast A"], &["Pass"])), None);
+    // Another option in place of one, or the same in another order.
+    assert_eq!(explain(&d(&["Pass", "Cast A"], &["Pass", "Cast B"])), None);
+    assert_eq!(
+        explain(&d(&["Pass", "Cast A"], &["Cast A", "Pass", "Tap"])),
+        None
+    );
+}
+
+#[test] // CR 111.2, CR 614.1d
+fn kd_11_decision_options_differ_only_by_extras_in_the_old_engine() {
+    let d = |old: &[&str], new: &[&str]| with_labels(kd_11_decision_base(), old, new);
+    assert_eq!(explain(&d(&["Pass"], &["Pass"])), Some("KD-11"));
+    assert_eq!(
+        explain(&d(&["Pass", "Tap", "Cast A"], &["Pass", "Cast A"])),
+        Some("KD-11")
+    );
+    // mettle-core offers one that the old engine does not.
+    assert_eq!(explain(&d(&["Pass"], &["Pass", "Tap"])), None);
+    // Another option in place of one.
+    assert_eq!(explain(&d(&["Pass", "Cast A"], &["Pass", "Cast B"])), None);
 }
 
 /// KD-16 for an Opal that enters under another Opal.

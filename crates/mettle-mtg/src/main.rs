@@ -239,7 +239,7 @@ struct ParityArgs {
     /// `e2-smoke`, `e3` (3,460 games with the 44 E3a cards), `e3-smoke`,
     /// `e3b` (3,460 games with the 59 E3b cards), `e3b-smoke`, `e4a` (3,460
     /// games with the 89 E4a cards), `e4a-smoke`, `e4b` (3,460 games with the
-    /// 107 E4b cards), `e4b-smoke`, `e4c` (3,460 games with the 119 E4c cards)
+    /// 107 E4b cards), `e4b-smoke`, `e4c` (3,460 games with the 119 E4c cards),
     /// `e4c-smoke`, `e4d` (3,460 games with the 131 E4d cards) or `e4d-smoke`.
     #[arg(long, default_value = "e1")]
     suite: String,

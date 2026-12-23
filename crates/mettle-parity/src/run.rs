@@ -229,12 +229,19 @@ pub struct Divergence {
     /// `None` when there was none, or for any other input. KD-6 reads it
     /// (plan E4b, decided 20).
     pub new_next_defender: Option<u8>,
-    /// Whether a spell copy that mettle-core made with the kicker paid (CR
+    /// How many spell copies that mettle-core made with the kicker paid (CR
     /// 707.10, 702.33d) resolved since the last decision both engines
     /// agreed on, read from its log and the stack then ([`kicked_copies`]).
-    /// False when there is no mettle-core game. KD-12 reads it (plan E4d,
+    /// Zero when there is no mettle-core game. KD-12 reads it (plan E4d,
     /// decided 15).
-    pub new_kicked_copy_resolved: bool,
+    pub new_kicked_copies_resolved: u32,
+    /// The names of the cards (old DefIds read through the card sets) of
+    /// the `Triggered` events among the old engine's last events whose
+    /// source also left the battlefield in them (a `ZoneChange` of that
+    /// object from there): what a trigger of an object that is gone is
+    /// tied to. Sorted, once each; empty when there is no old game. KD-14
+    /// reads it (plan E4d, final review).
+    pub old_trigger_leavers: Vec<String>,
 }
 
 /// One game's outcome. `seed`, `decks` and `inputs` replay it.
@@ -404,19 +411,47 @@ pub fn run_game_with_decks(
         d.previous = played.previous;
         d.previous_summary = played.previous_summary;
         d.new_next_defender = played.next_defender;
-        d.new_kicked_copy_resolved = new.is_some_and(|g| {
-            g.events()
+        d.new_kicked_copies_resolved = new.map_or(0, |g| {
+            let resolved = g
+                .events()
                 .get(played.logged..)
                 .unwrap_or_default()
                 .iter()
-                .any(|e| {
+                .filter(|e| {
                     matches!(e, mettle_core::Event::Resolved { object, .. }
                         if played.kicked_copies.contains(object))
                 })
+                .count();
+            u32::try_from(resolved).unwrap_or(u32::MAX)
         });
+        d.old_trigger_leavers = old.map(|g| trigger_leavers(g, cards)).unwrap_or_default();
         d.explained = explain(d);
     }
     report
+}
+
+/// [`Divergence::old_trigger_leavers`] of the old game `g`.
+fn trigger_leavers(g: &kiln_engine::Game, cards: &CardSets) -> Vec<String> {
+    use kiln_engine::{Event, ZoneId};
+    let events = g.events();
+    let events = &events[events.len().saturating_sub(LAST_EVENTS)..];
+    let mut names: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Triggered { source, def, .. }
+                if events.iter().any(|z| {
+                    matches!(z, Event::ZoneChange { from: ZoneId::Battlefield, old, .. }
+                        if old == source)
+                }) =>
+            {
+                Some(cards.old.get(*def).name.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 /// Adds what mettle-core's log shows of replacement effects from event
@@ -967,7 +1002,8 @@ fn diverge(
         new_unpaired_first_strikers: new_unpaired,
         new_declared_attackers: new_declared,
         new_next_defender: None,
-        new_kicked_copy_resolved: false,
+        new_kicked_copies_resolved: 0,
+        old_trigger_leavers: Vec::new(),
     }
 }
 

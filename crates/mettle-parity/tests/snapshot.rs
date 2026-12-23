@@ -9,7 +9,7 @@ use mettle_parity::decks::{e4a_deck, land_deck};
 use mettle_parity::run::{DeckKind, GameSpec, Input, Owner, panic_texts, run_game};
 use mettle_parity::snapshot::{
     ActionSnapshot, DecisionDetail, DecisionSnapshot, EndSnapshot, FACE_DOWN, ObjRef,
-    PublicSummary, TargetRef,
+    PublicSummary, TargetRef, new_option_for_old,
 };
 
 /// A two-player game in both engines with these decks (new DefIds), seed `seed`.
@@ -75,8 +75,10 @@ fn snapshot(old: &kiln_engine::Game, new: &mettle_core::Game) -> DecisionSnapsho
 }
 
 fn apply(old: &mut kiln_engine::Game, new: &mut mettle_core::Game, option: u32) {
+    let new_option = new_option_for_old(old, option);
     old.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
-    new.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
+    new.apply_option(new_option)
+        .unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// The first option whose label starts with `prefix`.

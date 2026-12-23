@@ -259,12 +259,21 @@ fn kd_11_is_only_a_new_creature_token_tapped_in_mettle_core() {
     // the state then is unknown.
     refused(|d| {
         d.kind = DivergenceKind::Decision;
-        for x in [&mut d.old_decision, &mut d.new_decision]
-            .into_iter()
-            .flatten()
-        {
-            x.tag = "DeclareBlocker".to_owned();
-        }
+        let mut ask = priority(70, 0);
+        ask.tag = "DeclareBlocker".to_owned();
+        d.old_decision = Some(ask.clone());
+        d.new_decision = Some(ask);
+    });
+    // A decision of a kind that reads it, with other options than the
+    // tapped state explains (mettle-core's offers one the old engine's lacks).
+    refused(|d| {
+        d.kind = DivergenceKind::Decision;
+        let mut old = priority(70, 0);
+        old.labels = vec!["Pass".to_owned()];
+        let mut new = old.clone();
+        new.labels.push("Tap".to_owned());
+        d.old_decision = Some(old);
+        d.new_decision = Some(new);
     });
     refused(|d| d.kind = DivergenceKind::Ending);
     refused(|d| d.previous_summary = None);

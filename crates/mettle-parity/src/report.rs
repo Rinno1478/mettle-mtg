@@ -383,7 +383,8 @@ mod tests {
                     new_unpaired_first_strikers: 0,
                     new_declared_attackers: false,
                     new_next_defender: None,
-                    new_kicked_copy_resolved: false,
+                    new_kicked_copies_resolved: 0,
+                    old_trigger_leavers: Vec::new(),
                 }),
             },
         };
