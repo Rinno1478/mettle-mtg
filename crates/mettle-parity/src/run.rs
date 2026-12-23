@@ -17,8 +17,8 @@ use serde_json::Value;
 
 use crate::cards::CardSets;
 use crate::decks::{
-    e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, land_deck, policy_seed,
-    spell_deck,
+    e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck, land_deck,
+    policy_seed, spell_deck,
 };
 use crate::known::explain;
 use crate::snapshot::{DecisionSnapshot, EndSnapshot, PublicSummary};
@@ -63,6 +63,9 @@ pub enum DeckKind {
     /// The ten E4c lands and the 109 other E4c cards ([`e4c_deck`]); needs
     /// [`crate::cards::card_sets_e4c`].
     E4c { land_permille: u64 },
+    /// The eleven E4d lands and the 120 other E4d cards ([`e4d_deck`]); needs
+    /// [`crate::cards::card_sets_e4d`].
+    E4d { land_permille: u64 },
 }
 
 /// Who decides for the seats on the old engine's view.
@@ -226,6 +229,12 @@ pub struct Divergence {
     /// `None` when there was none, or for any other input. KD-6 reads it
     /// (plan E4b, decided 20).
     pub new_next_defender: Option<u8>,
+    /// Whether a spell copy that mettle-core made with the kicker paid (CR
+    /// 707.10, 702.33d) resolved since the last decision both engines
+    /// agreed on, read from its log and the stack then ([`kicked_copies`]).
+    /// False when there is no mettle-core game. KD-12 reads it (plan E4d,
+    /// decided 15).
+    pub new_kicked_copy_resolved: bool,
 }
 
 /// One game's outcome. `seed`, `decks` and `inputs` replay it.
@@ -308,6 +317,9 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             DeckKind::E4c { land_permille } => {
                 e4c_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
+            DeckKind::E4d { land_permille } => {
+                e4d_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
         })
         .collect();
     run_game_with_decks(cards, spec, &decks, script)
@@ -382,6 +394,16 @@ pub fn run_game_with_decks(
         d.previous = played.previous;
         d.previous_summary = played.previous_summary;
         d.new_next_defender = played.next_defender;
+        d.new_kicked_copy_resolved = new.is_some_and(|g| {
+            g.events()
+                .get(played.logged..)
+                .unwrap_or_default()
+                .iter()
+                .any(|e| {
+                    matches!(e, mettle_core::Event::Resolved { object, .. }
+                        if played.kicked_copies.contains(object))
+                })
+        });
         d.explained = explain(d);
     }
     report
@@ -419,6 +441,36 @@ fn count_replacements(new: &mettle_core::Game, from: usize, report: &mut GameRep
     events.len()
 }
 
+/// The spell copies on mettle-core's stack now that are kicked (CR 702.33d):
+/// those in `earlier` still there, and those its log shows made from event
+/// `from` on (`CopyCreated`, CR 707.10), as the stack shows them now.
+fn kicked_copies(
+    new: &mettle_core::Game,
+    from: usize,
+    earlier: &[mettle_core::ObjectId],
+) -> Vec<mettle_core::ObjectId> {
+    let made = new
+        .events()
+        .get(from..)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| match e {
+            mettle_core::Event::CopyCreated { object, .. } => Some(*object),
+            _ => None,
+        });
+    earlier
+        .iter()
+        .copied()
+        .chain(made)
+        .filter(|id| {
+            new.state()
+                .stack()
+                .iter()
+                .any(|item| item.object() == *id && item.cast().kicked())
+        })
+        .collect()
+}
+
 /// What [`lockstep`] leaves for [`run_game`], even when it panics.
 #[derive(Default)]
 struct Played {
@@ -431,6 +483,11 @@ struct Played {
     /// For a concession, mettle-core's next defender to ask after the one
     /// who conceded, read just before it ([`Divergence::new_next_defender`]).
     next_defender: Option<u8>,
+    /// The spell copies mettle-core made with the kicker paid that are still
+    /// on its stack at the last decision both engines agreed on.
+    kicked_copies: Vec<mettle_core::ObjectId>,
+    /// The length of mettle-core's log at that decision.
+    logged: usize,
 }
 
 /// The loop of [`run_game`]; leaves the games and the last input's decision
@@ -586,9 +643,13 @@ fn lockstep(
         let triggered = summary.stack.iter().filter(|s| s.triggered).count();
         report.triggers_stacked += triggered.saturating_sub(triggered_items) as u64;
         triggered_items = triggered;
+        played.kicked_copies = calling(owner, MettleCore, || {
+            kicked_copies(new, logged, &played.kicked_copies)
+        });
         logged = calling(owner, MettleCore, || {
             count_replacements(new, logged, report)
         });
+        played.logged = logged;
         // The decision cap: both engines' decisions and states matched up to
         // here, and the game stops without a divergence.
         if report.decisions >= spec.max_decisions {
@@ -885,6 +946,7 @@ fn diverge(
         new_unpaired_first_strikers: new_unpaired,
         new_declared_attackers: new_declared,
         new_next_defender: None,
+        new_kicked_copy_resolved: false,
     }
 }
 

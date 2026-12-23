@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use mettle_parity::cards::{CardSets, card_sets, card_sets_e4a, card_sets_e4c};
+use mettle_parity::cards::{CardSets, card_sets, card_sets_e4a, card_sets_e4c, card_sets_e4d};
 use mettle_parity::decks::{e4a_deck, land_deck};
 use mettle_parity::run::{DeckKind, GameSpec, Input, Owner, panic_texts, run_game};
 use mettle_parity::snapshot::{
@@ -573,4 +573,363 @@ fn face_down_exile_is_masked_in_both_summaries() {
     assert_eq!(exiled.len(), 1);
     let face = s.object(exiled[0]).map(|o| o.face().face_down);
     assert_eq!(face, Some(true));
+}
+
+/// Plays both engines in lockstep, `pick` choosing the option (0 if it gives
+/// none), until `until` holds at a decision; every decision and every state
+/// on the way is the same in both. Returns that decision and state.
+fn play_until(
+    old: &mut kiln_engine::Game,
+    new: &mut mettle_core::Game,
+    mut pick: impl FnMut(&DecisionSnapshot, &PublicSummary) -> Option<u32>,
+    until: impl Fn(&DecisionSnapshot, &PublicSummary) -> bool,
+) -> (DecisionSnapshot, PublicSummary) {
+    for _ in 0..20_000 {
+        let d = snapshot(old, new);
+        let s = PublicSummary::of_new(new);
+        assert_eq!(PublicSummary::of_old(old), s, "the states at {d:?}");
+        if until(&d, &s) {
+            return (d, s);
+        }
+        let choice = pick(&d, &s);
+        apply(old, new, choice.unwrap_or(0));
+    }
+    panic!("the scene did not come up in 20,000 decisions");
+}
+
+/// How many permanents named `name` `player` controls in `s`.
+fn controlled(s: &PublicSummary, player: u8, name: &str) -> usize {
+    s.battlefield
+        .iter()
+        .filter(|p| p.name == name && p.controller == player)
+        .count()
+}
+
+/// P1 (seat 0) casts a Test Bolt at P2 and, with the Bolt on the stack, a
+/// Test Echo Mage (flash) whose entering trigger copies it (CR 707.10) and
+/// asks to change the copy's target (CR 115.7d): both engines ask the same
+/// `ChangeTarget` (plan E4d, decided 12): option 0 keeps the target, and
+/// the others are every other legal target, the Echo Mage's player first.
+#[test] // CR 115.7d, CR 707.10c
+fn change_target_snapshots_match() {
+    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [
+        cycle_deck(
+            &cards,
+            &[
+                "Test Mountain",
+                "Test Mountain",
+                "Test Bolt",
+                "Test Mountain",
+                "Test Mountain",
+                "Test Echo Mage",
+            ],
+        ),
+        cycle_deck(&cards, &["Test Mountain"]),
+    ];
+    let (mut old, mut new) = games_with(&cards, &decks, 7);
+    let (d, s) = play_until(
+        &mut old,
+        &mut new,
+        |d, s| {
+            let free = |name: &str| {
+                s.battlefield
+                    .iter()
+                    .filter(|p| p.controller == 0 && p.name == name && !p.tapped)
+                    .count()
+            };
+            match &d.detail {
+                DecisionDetail::Priority { .. } if d.player == 0 && s.stack.len() == 1 => {
+                    option(d, "Cast Test Echo Mage")
+                }
+                DecisionDetail::Priority { .. } if own_main(d, s) => {
+                    option(d, "Play ").or_else(|| {
+                        (free("Test Mountain") >= 4)
+                            .then(|| option(d, "Cast Test Bolt"))
+                            .flatten()
+                    })
+                }
+                DecisionDetail::ChooseTarget { spell, .. } if spell.name == "Test Bolt" => {
+                    option(d, "Target P2")
+                }
+                DecisionDetail::ChooseTarget { spell, .. } if spell.name == "Test Echo Mage" => {
+                    option(d, "Target Test Bolt")
+                }
+                _ => None,
+            }
+        },
+        |d, _| d.tag == "ChangeTarget",
+    );
+    // The copy is on top of the Bolt and of the Echo Mage's trigger, which
+    // is resolving, aimed at P2 as the Bolt is.
+    let names: Vec<&str> = s.stack.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["Test Bolt", "Test Echo Mage", "Test Bolt"], "{s:?}");
+    assert_eq!((d.player, d.cr.as_str()), (0, "115.7d"));
+    let DecisionDetail::ChangeTarget {
+        spell,
+        index,
+        current,
+        options,
+    } = &d.detail
+    else {
+        panic!("{d:?}")
+    };
+    assert_eq!(
+        (
+            spell.name.as_str(),
+            spell.zone.as_str(),
+            spell.index,
+            *index
+        ),
+        ("Test Bolt", "Stack", 1, 0)
+    );
+    assert_eq!(*current, TargetRef::Player(1));
+    assert!(options.contains(&TargetRef::Player(0)), "{options:?}");
+    assert!(!options.contains(&TargetRef::Player(1)), "{options:?}");
+    assert_eq!(d.labels.len(), options.len() + 1);
+    assert_eq!(d.labels[0], "Keep target P2");
+    // Choosing the first other target goes on alike in both engines.
+    apply(&mut old, &mut new, 1);
+    let next = snapshot(&old, &new);
+    assert_eq!(PublicSummary::of_old(&old), PublicSummary::of_new(&new));
+    assert_ne!(next.tag, "ChangeTarget");
+}
+
+/// P1 casts a Test Bear and then a Test Reflection at it: the token copy
+/// is named, and has the power and toughness, of what it copies (CR 707.2),
+/// in both summaries; it is a token (CR 111.1) though a Test Bear is not.
+#[test] // CR 707.2, CR 111.1
+fn a_token_copy_is_named_as_what_it_copies() {
+    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [
+        cycle_deck(
+            &cards,
+            &[
+                "Test Forest",
+                "Test Mountain",
+                "Test Mountain",
+                "Test Bear",
+                "Test Mountain",
+                "Test Reflection",
+            ],
+        ),
+        cycle_deck(&cards, &["Test Mountain"]),
+    ];
+    let (mut old, mut new) = games_with(&cards, &decks, 7);
+    let (_, s) = play_until(
+        &mut old,
+        &mut new,
+        |d, s| match &d.detail {
+            DecisionDetail::Priority { .. } if own_main(d, s) && d.player == 0 => {
+                option(d, "Play ").or_else(|| {
+                    if controlled(s, 0, "Test Bear") == 0 {
+                        option(d, "Cast Test Bear")
+                    } else {
+                        option(d, "Cast Test Reflection")
+                    }
+                })
+            }
+            DecisionDetail::ChooseTarget { spell, .. } if spell.name == "Test Reflection" => {
+                option(d, "Target Test Bear")
+            }
+            _ => None,
+        },
+        |_, s| controlled(s, 0, "Test Bear") == 2,
+    );
+    let bears: Vec<(bool, Option<i32>, Option<i32>)> = s
+        .battlefield
+        .iter()
+        .filter(|p| p.name == "Test Bear")
+        .map(|p| (p.token, p.power, p.toughness))
+        .collect();
+    assert_eq!(
+        bears,
+        [(false, Some(2), Some(2)), (true, Some(2), Some(2))],
+        "{s:?}"
+    );
+}
+
+/// A Test Opal makes a Test Anthem, an enchantment, a creature with the
+/// power and toughness of its mana value, 3/3 (CR 613.1d, 613.4b). The old
+/// engine's view shows no power or toughness for it, as no definition it
+/// has prints them, and so does mettle-core's summary (plan E4d, decided
+/// 18), though it has them.
+#[test] // CR 613.4b
+fn an_animated_enchantment_shows_no_power() {
+    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [
+        cycle_deck(
+            &cards,
+            &[
+                "Test Plains",
+                "Test Plains",
+                "Test Anthem",
+                "Test Plains",
+                "Test Plains",
+                "Test Opal",
+            ],
+        ),
+        cycle_deck(&cards, &["Test Mountain"]),
+    ];
+    let (mut old, mut new) = games_with(&cards, &decks, 7);
+    let (_, s) = play_until(
+        &mut old,
+        &mut new,
+        |d, s| match &d.detail {
+            DecisionDetail::Priority { .. } if own_main(d, s) && d.player == 0 => {
+                option(d, "Play ").or_else(|| {
+                    if controlled(s, 0, "Test Anthem") == 0 {
+                        option(d, "Cast Test Anthem")
+                    } else {
+                        option(d, "Cast Test Opal")
+                    }
+                })
+            }
+            _ => None,
+        },
+        |_, s| controlled(s, 0, "Test Opal") == 1 && controlled(s, 0, "Test Anthem") == 1,
+    );
+    let anthem = s
+        .battlefield
+        .iter()
+        .find(|p| p.name == "Test Anthem")
+        .unwrap_or_else(|| panic!("no Anthem"));
+    assert_eq!((anthem.power, anthem.toughness), (None, None));
+    // mettle-core's Anthem is a creature all the same: 3/3 from its mana
+    // value, and 4/4 with its own +1/+1 (it is a creature its controller has).
+    let id = new
+        .state()
+        .zone(mettle_core::ZoneId::Battlefield)
+        .iter()
+        .copied()
+        .find(|id| new.copiable_def(*id).map(|d| new.pool().card_name(d)) == Some("Test Anthem"))
+        .unwrap_or_else(|| panic!("no Anthem in mettle-core"));
+    let seen = new
+        .view(mettle_core::PlayerId(0))
+        .object(id)
+        .unwrap_or_else(|| panic!("no view of the Anthem"));
+    assert_eq!((seen.power, seen.toughness), (Some(4), Some(4)));
+}
+
+/// Test Moon makes every nonbasic land a Mountain that loses its other
+/// abilities (CR 305.7, 613.1d, 613.1f), Test Crypt included, which then has
+/// the one mana ability, number 0, in both engines' `ActivateMana`
+/// (plan E4d, decided 18).
+#[test] // CR 305.7
+fn a_moon_land_offers_its_one_mana_ability_alike() {
+    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [
+        cycle_deck(
+            &cards,
+            &[
+                "Test Crypt",
+                "Test Mountain",
+                "Test Mountain",
+                "Test Moon",
+                "Test Mountain",
+            ],
+        ),
+        cycle_deck(&cards, &["Test Mountain"]),
+    ];
+    let (mut old, mut new) = games_with(&cards, &decks, 7);
+    let (d, s) = play_until(
+        &mut old,
+        &mut new,
+        |d, s| match &d.detail {
+            DecisionDetail::Priority { .. } if own_main(d, s) && d.player == 0 => {
+                option(d, "Play Test Crypt")
+                    .or_else(|| option(d, "Play "))
+                    .or_else(|| option(d, "Cast Test Moon"))
+            }
+            _ => None,
+        },
+        |d, s| {
+            controlled(s, 0, "Test Moon") == 1
+                && controlled(s, 0, "Test Crypt") == 1
+                && matches!(&d.detail, DecisionDetail::Priority { actions }
+                    if actions.iter().any(|a| matches!(a,
+                        ActionSnapshot::ActivateMana { source, .. } if source.name == "Test Crypt")))
+        },
+    );
+    let DecisionDetail::Priority { actions } = &d.detail else {
+        panic!("{d:?}")
+    };
+    let crypt: Vec<&ActionSnapshot> = actions
+        .iter()
+        .filter(|a| matches!(a, ActionSnapshot::ActivateMana { source, .. } if source.name == "Test Crypt"))
+        .collect();
+    assert_eq!(crypt.len(), 1, "{actions:?} at {s:?}");
+    assert!(
+        matches!(crypt[0], ActionSnapshot::ActivateMana { ability: 0, .. }),
+        "{crypt:?}"
+    );
+}
+
+/// P1 casts a Test Thief and a Test Reflection at it: its token copy has
+/// the Thief's replacement effect, so when P2 draws with Test Insight, both
+/// apply and P2 chooses which (CR 616.1, 614.11). Both engines ask the
+/// same `ChooseReplacement`: each Thief by name, which is the token's
+/// copiable definition's, and place (plan E4d, decided 16, 18).
+#[test] // CR 616.1, CR 707.2
+fn choose_replacement_with_a_token_copy_of_the_thief() {
+    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [
+        cycle_deck(
+            &cards,
+            &[
+                "Test Island",
+                "Test Swamp",
+                "Test Mountain",
+                "Test Mountain",
+                "Test Thief",
+                "Test Reflection",
+            ],
+        ),
+        cycle_deck(&cards, &["Test Island", "Test Insight"]),
+    ];
+    let (mut old, mut new) = games_with(&cards, &decks, 7);
+    let (d, s) = play_until(
+        &mut old,
+        &mut new,
+        |d, s| match &d.detail {
+            DecisionDetail::Priority { .. } if own_main(d, s) => {
+                option(d, "Play ").or_else(|| match d.player {
+                    0 if controlled(s, 0, "Test Thief") == 0 => option(d, "Cast Test Thief"),
+                    0 if controlled(s, 0, "Test Thief") == 1 => option(d, "Cast Test Reflection"),
+                    _ if controlled(s, 0, "Test Thief") >= 2 => option(d, "Cast Test Insight"),
+                    _ => None,
+                })
+            }
+            DecisionDetail::ChooseTarget { spell, .. } if spell.name == "Test Reflection" => {
+                option(d, "Target Test Thief")
+            }
+            _ => None,
+        },
+        |d, _| d.tag == "ChooseReplacement",
+    );
+    let thieves: Vec<(ObjRef, u8)> = s
+        .battlefield
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.name == "Test Thief")
+        .map(|(index, p)| {
+            (
+                ObjRef {
+                    name: p.name.clone(),
+                    zone: "Battlefield".to_owned(),
+                    index,
+                },
+                1,
+            )
+        })
+        .collect();
+    assert_eq!(thieves.len(), 2, "{s:?}");
+    assert_eq!(
+        d.detail,
+        DecisionDetail::ChooseReplacement { options: thieves }
+    );
+    // Applying the token copy's replacement goes on alike.
+    apply(&mut old, &mut new, 1);
+    snapshot(&old, &new);
+    assert_eq!(PublicSummary::of_old(&old), PublicSummary::of_new(&new));
 }

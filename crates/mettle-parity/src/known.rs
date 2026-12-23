@@ -6,8 +6,8 @@
 
 use crate::run::{Divergence, DivergenceKind, Input, Owner};
 use crate::snapshot::{
-    ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, PublicSummary, StackSummary,
-    TargetRef,
+    ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, PermanentSummary, PublicSummary,
+    StackSummary, TargetRef,
 };
 
 /// One explained difference and how to recognise its divergence.
@@ -20,8 +20,9 @@ pub struct KnownDifference {
 }
 
 /// Every explained difference.
-pub const KNOWN: &[KnownDifference] =
-    &[KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10, KD_11];
+pub const KNOWN: &[KnownDifference] = &[
+    KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10, KD_11, KD_12, KD_13, KD_14,
+];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
 /// conceded before it, so nobody really takes that turn and every later turn
@@ -843,7 +844,11 @@ fn removed_after_leaving(events: &[String]) -> bool {
 /// it (kiln `create_tokens`, M6), so a creature token of an opponent of a
 /// Frost Orb's controller enters untapped there and tapped in mettle-core.
 /// Test Beast Gift (its target's controller creates a Beast) and Test
-/// Muster's amass (a Zombie Army, CR 701.47a) make such tokens.
+/// Muster's amass (a Zombie Army, CR 701.47a) make such tokens, and so does a
+/// Test Reflection: a token copy of a creature (CR 707.2) is a creature token
+/// (plan E4d, decided 15). Whether a token is a creature is read from the
+/// summaries, which show mettle-core's power and toughness after the layers
+/// (a token copy shows those of its copiable definition).
 ///
 /// Recognised only as that: a state divergence where the states differ only
 /// in the tapped state of permanents, and each permanent that differs is a
@@ -927,6 +932,385 @@ fn first_entered_since(before: &PublicSummary, now: &PublicSummary) -> usize {
                 .any(|q| q.name == p.name && q.owner == p.owner && q.token == p.token)
         })
         .unwrap_or(now.battlefield.len())
+}
+
+/// KD-12. A copy of a spell has every choice made for the original,
+/// including whether the kicker was paid (CR 707.2, CR 707.10, CR 702.33d).
+/// Test Echo Mage copies an instant or sorcery spell; a copy of a kicked
+/// Test Kicker Bolt deals 4 damage, not 2. The old engine's copy keeps the
+/// kicked mark with the object, not the stack item (kiln `effects.rs`,
+/// `copy_spell`), so it is not kicked (plan E4d, N15). Recognised only as
+/// that: a state divergence right after a kicked copy resolved in
+/// mettle-core ([`Divergence::new_kicked_copy_resolved`], read from its log
+/// and its stack), whose only differences are damage: a player has less
+/// life in mettle-core, a permanent has more damage marked, or a creature
+/// that damage destroyed is in its graveyard and no longer on its
+/// battlefield, its owner's graveyard having it last.
+pub const KD_12: KnownDifference = KnownDifference {
+    id: "KD-12",
+    cr: "707.2, 707.10, 702.33d",
+    summary: "old engine copies a spell without the kicker paid",
+    matches: kd_12,
+};
+
+fn kd_12(d: &Divergence) -> bool {
+    let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+        return false;
+    };
+    if d.kind != DivergenceKind::Summary
+        || !d.new_kicked_copy_resolved
+        || (old.turn, old.active, &old.step, &old.stack, &old.exile)
+            != (new.turn, new.active, &new.step, &new.stack, &new.exile)
+        || old.players.len() != new.players.len()
+    {
+        return false;
+    }
+    let mut differs = false;
+    // Only the life of the players differs, and mettle-core's is the lower.
+    for (o, n) in old.players.iter().zip(&new.players) {
+        let mut same = n.clone();
+        same.life = o.life;
+        same.graveyard.truncate(o.graveyard.len());
+        if same != *o
+            || n.life > o.life
+            || n.graveyard.get(..o.graveyard.len()) != Some(&o.graveyard)
+        {
+            return false;
+        }
+        differs |= n.life != o.life;
+    }
+    // Each permanent is the same with more damage marked, or a creature that
+    // is not in mettle-core's battlefield (it died of the damage).
+    let mut dead: Vec<&PermanentSummary> = Vec::new();
+    let mut now = new.battlefield.iter().peekable();
+    for o in &old.battlefield {
+        match now.peek() {
+            Some(n) if with_more_damage(o, n) => {
+                differs |= n.damage != o.damage;
+                now.next();
+            }
+            _ if o.power.is_some() && o.toughness.is_some() => dead.push(o),
+            _ => return false,
+        }
+    }
+    if now.next().is_some() {
+        return false;
+    }
+    differs |= !dead.is_empty();
+    // The creatures that died are last in their owners' graveyards, by name
+    // (a token leaves none).
+    for (p, (o, n)) in old.players.iter().zip(&new.players).enumerate() {
+        let mut gone: Vec<&str> = dead
+            .iter()
+            .filter(|c| usize::from(c.owner) == p && !c.token)
+            .map(|c| c.name.as_str())
+            .collect();
+        let mut added: Vec<&str> = n.graveyard[o.graveyard.len()..]
+            .iter()
+            .map(String::as_str)
+            .collect();
+        gone.sort_unstable();
+        added.sort_unstable();
+        if gone != added {
+            return false;
+        }
+    }
+    differs
+}
+
+/// Whether `n` is `o` with at least as much damage marked.
+fn with_more_damage(o: &PermanentSummary, n: &PermanentSummary) -> bool {
+    let mut same = n.clone();
+    same.damage = o.damage;
+    same == *o && n.damage >= o.damage
+}
+
+/// The creature cards of the E4d pool that are red, and so a token copy of
+/// one is (CR 707.2) though the Copy token, which the old engine's
+/// protection check reads, is colorless; a test checks the list against the
+/// pool.
+pub const RED_CREATURES: &[&str] = &[
+    "Test Ogre",
+    "Test Duelist",
+    "Test Raider",
+    "Test Pinger",
+    "Test Echo Mage",
+    "Test Usurper",
+];
+
+/// The cards with protection from red: Test Paladin's only.
+pub const PROTECTED_FROM_RED: &[&str] = &["Test Paladin"];
+
+/// KD-13. A creature with protection from a color can't be blocked by
+/// creatures of that color, and damage that a source of that color would
+/// deal to it is prevented (CR 702.16e, CR 702.16f). A token copy has the
+/// copiable values of what it copies, its color too (CR 707.2). The old
+/// engine judges a blocker's and a damage source's color by the object's own
+/// definition (kiln `combat.rs` and `engine.rs`, N7), which for a token copy
+/// is the Copy token, colorless: a red creature's token copy can block a
+/// Test Paladin there and damages it there. Recognised only as that, in
+/// one of two shapes, with the token copy a red creature's ([`RED_CREATURES`])
+/// and the protected one a [`PROTECTED_FROM_RED`] card:
+///
+/// - a `DeclareBlocker` of the old engine for that token copy, whose
+///   attackers (the ones that mettle-core offers, in order, and more) are
+///   protected from red beyond those, in a state both engines show alike:
+///   mettle-core asks the token copy nothing if no attacker is left to
+///   offer, and asks the same decision with fewer attackers otherwise;
+/// - a state divergence whose only differences are the damage marked on
+///   protected creatures that were in combat, more in the old engine, right
+///   after a red token copy was in combat (the state at the last input shows
+///   them attacking or blocking).
+pub const KD_13: KnownDifference = KnownDifference {
+    id: "KD-13",
+    cr: "702.16e, 702.16f, 707.2",
+    summary: "old engine judges a token copy's color by the colorless Copy token",
+    matches: kd_13,
+};
+
+fn kd_13(d: &Divergence) -> bool {
+    match d.kind {
+        DivergenceKind::Decision => kd_13_block(d),
+        DivergenceKind::Summary => kd_13_damage(d),
+        _ => false,
+    }
+}
+
+/// Whether `p` is a red creature's token copy.
+fn red_token_copy(p: &PermanentSummary) -> bool {
+    p.token && RED_CREATURES.contains(&p.name.as_str())
+}
+
+fn kd_13_block(d: &Divergence) -> bool {
+    let (Some(old), Some(new), Some(o), Some(n)) = (
+        &d.old_summary,
+        &d.new_summary,
+        &d.old_decision,
+        &d.new_decision,
+    ) else {
+        return false;
+    };
+    let DecisionDetail::DeclareBlocker {
+        creature,
+        attackers: oa,
+    } = &o.detail
+    else {
+        return false;
+    };
+    if old != new
+        || creature.zone != "Battlefield"
+        || !new
+            .battlefield
+            .get(creature.index)
+            .is_some_and(red_token_copy)
+    {
+        return false;
+    }
+    // What mettle-core offers the token copy: the same decision, or nothing
+    // (it asks the next decision instead, of another creature or a priority).
+    let (kept, asked): (&[Option<ObjRef>], bool) = match &n.detail {
+        DecisionDetail::DeclareBlocker {
+            creature: c,
+            attackers,
+        } if c == creature => {
+            if (&o.tag, o.player, o.decider, &o.cr) != (&n.tag, n.player, n.decider, &n.cr) {
+                return false;
+            }
+            (attackers, true)
+        }
+        DecisionDetail::DeclareBlocker { .. } | DecisionDetail::Priority { .. } => (&[], false),
+        _ => return false,
+    };
+    // `kept` is `oa` less attackers that are all protected from red.
+    let protected = |a: &ObjRef| {
+        a.zone == "Battlefield"
+            && new
+                .battlefield
+                .get(a.index)
+                .is_some_and(|p| PROTECTED_FROM_RED.contains(&p.name.as_str()))
+    };
+    let mut kept = kept.iter().peekable();
+    let mut extra = 0;
+    for a in oa {
+        if kept.peek() == Some(&a) {
+            kept.next();
+        } else if a.is_none() && !asked {
+            // No decision, so no "doesn't block" option either.
+        } else if a.as_ref().is_some_and(protected) {
+            extra += 1;
+        } else {
+            return false;
+        }
+    }
+    extra >= 1 && kept.next().is_none()
+}
+
+fn kd_13_damage(d: &Divergence) -> bool {
+    let (Some(before), Some(old), Some(new)) =
+        (&d.previous_summary, &d.old_summary, &d.new_summary)
+    else {
+        return false;
+    };
+    if old.battlefield.len() != new.battlefield.len()
+        || !before
+            .battlefield
+            .iter()
+            .any(|p| red_token_copy(p) && (p.attacking.is_some() || p.blocking.is_some()))
+    {
+        return false;
+    }
+    // Only the damage on protected creatures in combat differs, more in the
+    // old engine.
+    let mut same = new.clone();
+    let mut differs = false;
+    for (s, o) in same.battlefield.iter_mut().zip(&old.battlefield) {
+        if s.damage != o.damage {
+            let in_combat = before
+                .battlefield
+                .iter()
+                .any(|p| p.name == o.name && (p.attacking.is_some() || p.blocking.is_some()));
+            if !(PROTECTED_FROM_RED.contains(&o.name.as_str()) && in_combat && o.damage > s.damage)
+            {
+                return false;
+            }
+            s.damage = o.damage;
+            differs = true;
+        }
+    }
+    differs && same == *old
+}
+
+/// KD-14. A leaves-the-battlefield ability looks back in time: it triggers
+/// on what the object was just before, with the characteristics and
+/// abilities it had then (CR 603.10a). Test Humbler makes creatures lose
+/// their abilities, so a Test Martyr that dies under it has no dies trigger;
+/// Test Opal makes an enchantment a creature, so a Test Mourner triggers on
+/// its death. The old engine looks back at the object's printed abilities
+/// and printed type line (N7): its Martyr triggers, and its Mourner does
+/// not. Recognised only as that: the difference is one triggered ability on
+/// one engine's stack ([`stack_less`]) or one more option in an
+/// `OrderTriggers`, with nothing else different; and the state at the last
+/// input shows what made it:
+///
+/// - the old engine has the trigger, a Test Humbler was on the battlefield
+///   and the trigger's source, a creature of that name, is gone;
+/// - mettle-core has the trigger, a Test Opal was on the battlefield and a
+///   permanent that prints no power is gone (it died a creature).
+///
+/// This reads the cards on the battlefield, not what mettle-core last knew
+/// of the dead object (its `Known`), which is not kept once nothing
+/// triggered on it.
+pub const KD_14: KnownDifference = KnownDifference {
+    id: "KD-14",
+    cr: "603.10a",
+    summary: "old engine looks back at the printed abilities and types of a permanent that left",
+    matches: kd_14,
+};
+
+/// Whether `more` is `fewer` and one triggered item more, in order.
+fn stack_less(more: &[StackSummary], fewer: &[StackSummary]) -> Option<usize> {
+    if more.len() != fewer.len() + 1 {
+        return None;
+    }
+    (0..more.len()).find(|&i| {
+        more[i].triggered
+            && more
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, s)| s)
+                .eq(fewer.iter())
+    })
+}
+
+/// The permanents of `before` not in `now`, by name, owner and token-ness.
+fn left_since<'a>(before: &'a PublicSummary, now: &PublicSummary) -> Vec<&'a PermanentSummary> {
+    let mut remaining: Vec<&PermanentSummary> = now.battlefield.iter().collect();
+    before
+        .battlefield
+        .iter()
+        .filter(|p| {
+            match remaining
+                .iter()
+                .position(|q| (&q.name, q.owner, q.token) == (&p.name, p.owner, p.token))
+            {
+                Some(i) => {
+                    remaining.remove(i);
+                    false
+                }
+                None => true,
+            }
+        })
+        .collect()
+}
+
+fn kd_14(d: &Divergence) -> bool {
+    let (Some(before), Some(old), Some(new)) =
+        (&d.previous_summary, &d.old_summary, &d.new_summary)
+    else {
+        return false;
+    };
+    // Who has the extra trigger, and its name.
+    let (old_has, name) = match d.kind {
+        DivergenceKind::Summary => {
+            let extra = |more: &PublicSummary, fewer: &PublicSummary| {
+                let i = stack_less(&more.stack, &fewer.stack)?;
+                let mut same = more.clone();
+                let item = same.stack.remove(i);
+                (same == *fewer).then_some(item.name)
+            };
+            match (extra(old, new), extra(new, old)) {
+                (Some(n), None) => (true, n),
+                (None, Some(n)) => (false, n),
+                _ => return false,
+            }
+        }
+        DivergenceKind::Decision => {
+            let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+                return false;
+            };
+            if old != new
+                || (&o.tag, o.player, o.decider, &o.cr) != (&n.tag, n.player, n.decider, &n.cr)
+            {
+                return false;
+            }
+            let (
+                DecisionDetail::OrderTriggers { triggers: ot },
+                DecisionDetail::OrderTriggers { triggers: nt },
+            ) = (&o.detail, &n.detail)
+            else {
+                return false;
+            };
+            let one_more = |more: &[(String, u16)], fewer: &[(String, u16)]| {
+                (more.len() == fewer.len() + 1)
+                    .then(|| {
+                        (0..more.len()).find(|&i| {
+                            more.iter()
+                                .enumerate()
+                                .filter(|(j, _)| *j != i)
+                                .map(|(_, t)| t)
+                                .eq(fewer.iter())
+                        })
+                    })
+                    .flatten()
+                    .map(|i| more[i].0.clone())
+            };
+            match (one_more(ot, nt), one_more(nt, ot)) {
+                (Some(n), None) => (true, n),
+                (None, Some(n)) => (false, n),
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    let gone = left_since(before, new);
+    if old_has {
+        before.battlefield.iter().any(|p| p.name == "Test Humbler")
+            && gone.iter().any(|p| p.name == name && p.power.is_some())
+    } else {
+        before.battlefield.iter().any(|p| p.name == "Test Opal")
+            && gone.iter().any(|p| p.power.is_none())
+    }
 }
 
 /// The id of the first known difference that explains `d`.

@@ -162,6 +162,15 @@ pub enum DecisionDetail {
     ChooseReplacement {
         options: Vec<(ObjRef, u8)>,
     },
+    /// Whether to change target `index` of the copy of a spell, `spell`,
+    /// from `current` (option 0 keeps it) to one of `options` (CR 115.7d,
+    /// 707.10c; plan E4d, decided 12).
+    ChangeTarget {
+        spell: ObjRef,
+        index: u8,
+        current: TargetRef,
+        options: Vec<TargetRef>,
+    },
     /// An old-engine kind mettle-core does not have (the tag says which).
     Other,
 }
@@ -405,6 +414,17 @@ impl DecisionSnapshot {
                     .map(|&(source, _, ability)| (old_ref(g, source), ability.saturating_add(1)))
                     .collect(),
             },
+            K::ChangeTarget {
+                spell,
+                index,
+                current,
+                options,
+            } => DecisionDetail::ChangeTarget {
+                spell: old_ref(g, *spell),
+                index: *index,
+                current: old_target(g, *current),
+                options: options.iter().map(|t| old_target(g, *t)).collect(),
+            },
             _ => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
@@ -603,8 +623,17 @@ impl DecisionSnapshot {
                     })
                     .collect(),
             },
-            // Plan E4d Task 8 compares it; no suite before it asks one.
-            K::ChangeTarget { .. } => DecisionDetail::Other,
+            K::ChangeTarget {
+                spell,
+                index,
+                current,
+                options,
+            } => DecisionDetail::ChangeTarget {
+                spell: new_ref(g, *spell),
+                index: *index,
+                current: new_target(g, *current),
+                options: options.iter().map(|t| new_target(g, *t)).collect(),
+            },
         };
         Some(DecisionSnapshot {
             id: d.id.0,
@@ -623,11 +652,12 @@ fn old_name(g: &kiln_engine::Game, id: mettle_types::ObjectId) -> String {
     g.object_name(id).unwrap_or("?").to_owned()
 }
 
-/// An object's card name in mettle-core; `?` if it is gone.
+/// An object's name in mettle-core: its copiable definition's, which is what
+/// a copy copies (CR 707.2; plan E4d, decided 18), as the old engine's name
+/// is; `?` if it is gone.
 fn new_name(g: &mettle_core::Game, id: mettle_core::ObjectId) -> String {
-    g.state()
-        .object(id)
-        .map_or("?", |o| g.pool().card_name(o.card()))
+    g.copiable_def(id)
+        .map_or("?", |def| g.pool().card_name(def))
         .to_owned()
 }
 
@@ -945,7 +975,10 @@ impl PublicSummary {
                             .iter()
                             .map(|(k, n)| (old_counter_name(*k), *n)),
                     ),
-                    token: seen.token,
+                    // A token copy is a token though what it copies is a card
+                    // (CR 707.2, 111.1): the object's own definition says, as
+                    // in mettle-core, not the view's copied one.
+                    token: g.object_def(id).map_or(seen.token, |def| def.token),
                     attacking: seen.attacking.map(|p| p.0),
                     blocking: seen.blocking.map(|a| old_ref(g, a)),
                 })
@@ -1026,14 +1059,20 @@ impl PublicSummary {
             .iter()
             .filter_map(|id| {
                 let seen = view.object(*id)?;
+                // The old engine's view shows a power and toughness only for
+                // a definition that prints them (decided 18): an enchantment
+                // an effect made a creature shows none.
+                let prints_pt = g
+                    .copiable_def(*id)
+                    .is_some_and(|def| g.pool().get(def).front().power().is_some());
                 Some(PermanentSummary {
-                    name: g.pool().card_name(seen.card).to_owned(),
+                    name: new_name(g, *id),
                     owner: seen.owner.0,
                     controller: seen.controller.0,
                     tapped: seen.tapped,
                     damage: seen.damage,
-                    power: seen.power,
-                    toughness: seen.toughness,
+                    power: seen.power.filter(|_| prints_pt),
+                    toughness: seen.toughness.filter(|_| prints_pt),
                     counters: sorted_counters(
                         seen.counters.iter().map(|(k, n)| (k.name().to_owned(), *n)),
                     ),
@@ -1215,20 +1254,19 @@ impl EndSnapshot {
     }
 }
 
-/// The old engine names a mana ability by its position among the face's mana
-/// abilities; the new core names it by reference (Q50). `u8::MAX` if the
-/// reference is not to the definition and face `source` has now (Q55), so
-/// it matches no old index.
+/// The old engine names a mana ability by its position among the mana
+/// abilities the object has after the layers (N1); the new core names it by
+/// reference (Q50), whose position in `Game::mana_abilities_of` is that
+/// (plan E4d, decided 18). `u8::MAX` if the reference is not to one of them
+/// (Q55), so it matches no old index.
 fn new_ability_index(
     g: &mettle_core::Game,
     source: mettle_core::ObjectId,
     r: mettle_core::AbilityRef,
 ) -> u8 {
-    g.state()
-        .object(source)
-        .filter(|o| o.card() == r.card && o.face().face == r.face)
-        .and_then(|o| g.pool().get(o.card()).faces().get(usize::from(r.face)))
-        .and_then(|f| f.mana_abilities().iter().position(|m| m.slot == r.slot))
+    g.mana_abilities_of(source)
+        .iter()
+        .position(|m| *m == r)
         .map_or(u8::MAX, |i| u8::try_from(i).unwrap_or(u8::MAX))
 }
 

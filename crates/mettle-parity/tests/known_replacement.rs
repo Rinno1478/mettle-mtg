@@ -6,7 +6,7 @@
 mod common;
 
 use common::{creature, divergence, e3_spec, labelled, permanent, piloted, priority, script_of};
-use mettle_parity::cards::{CardSets, card_sets_e4c};
+use mettle_parity::cards::{CardSets, card_sets_e4c, card_sets_e4d};
 use mettle_parity::known::explain;
 use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, run_game_with_decks,
@@ -356,4 +356,90 @@ fn kd_11_not_with_other_differences() {
     refused(|d| new(d, &|s| s.battlefield[3].controller = 0));
     refused(|d| new(d, &|s| s.stack.push(common::spell("Test Bolt", 1))));
     refused(|d| new(d, &|s| s.battlefield.push(token("Beast Token", 1, 3, 3))));
+}
+
+/// P1 (seat 0) casts Test Frost Orb over Mountains. P2 (seat 1) casts a Test
+/// Bear, which enters tapped (CR 614.1d), and a Test Reflection at it: the
+/// token copy it makes, a creature token (CR 707.2), enters tapped under
+/// P1's Frost Orb in mettle-core, and untapped in the old engine, which
+/// applies no replacement effect to a token (plan E4d, decided 15).
+fn copy_game() -> (Vec<(DecisionSnapshot, PublicSummary, Input)>, GameReport) {
+    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [
+        deck(
+            &cards,
+            &["Test Mountain", "Test Mountain", "Test Frost Orb"],
+        ),
+        deck(
+            &cards,
+            &[
+                "Test Forest",
+                "Test Mountain",
+                "Test Mountain",
+                "Test Bear",
+                "Test Mountain",
+                "Test Reflection",
+            ],
+        ),
+    ];
+    let spec = GameSpec {
+        deck: DeckKind::E4d { land_permille: 400 },
+        ..e4c_spec(5)
+    };
+    let trace = piloted(&cards, &spec, &decks, |d, s| {
+        let own_main = s.active == d.player && s.step.ends_with("Main") && s.stack.is_empty();
+        let bears = s
+            .battlefield
+            .iter()
+            .filter(|p| p.name == "Test Bear" && p.controller == 1)
+            .count();
+        let choice = match &d.detail {
+            DecisionDetail::Priority { .. } if own_main => {
+                labelled(d, "Play ").or_else(|| match d.player {
+                    0 if !controls(s, 0, "Test Frost Orb") => labelled(d, "Cast Test Frost Orb"),
+                    1 if bears == 0 => labelled(d, "Cast Test Bear"),
+                    1 if bears == 1 => labelled(d, "Cast Test Reflection"),
+                    _ => None,
+                })
+            }
+            DecisionDetail::ChooseTarget { spell, .. } if spell.name == "Test Reflection" => {
+                labelled(d, "Target Test Bear")
+            }
+            _ => None,
+        };
+        Input::Choose(choice.unwrap_or(0))
+    });
+    let r = run_game_with_decks(&cards, &spec, &decks, &script_of(&trace));
+    (trace, r)
+}
+
+#[test] // CR 111.2, CR 614.1d, CR 707.2: KD-11 for a token copy, a test that reproduces it
+fn kd_11_a_tapped_token_copy_under_frost_orb_is_explained() {
+    let (trace, r) = copy_game();
+    let d = r.divergence.unwrap_or_else(|| panic!("no divergence"));
+    assert_eq!(
+        (d.kind, d.explained),
+        (DivergenceKind::Summary, Some("KD-11")),
+        "{d:?}"
+    );
+    let (Some(old), Some(new), Some(before)) =
+        (&d.old_summary, &d.new_summary, &d.previous_summary)
+    else {
+        panic!("{d:?}")
+    };
+    // Right after the Reflection resolved: P2's token copy of its Bear is
+    // tapped in mettle-core only (the Bear itself, a card, entered tapped in
+    // both), and the Frost Orb was P1's.
+    let copies = |s: &PublicSummary| -> Vec<(u8, bool)> {
+        s.battlefield
+            .iter()
+            .filter(|p| p.name == "Test Bear" && p.token)
+            .map(|p| (p.controller, p.tapped))
+            .collect()
+    };
+    assert_eq!(copies(old), [(1, false)], "{old:?}");
+    assert_eq!(copies(new), [(1, true)], "{new:?}");
+    assert!(copies(before).is_empty(), "{before:?}");
+    assert!(controls(new, 0, "Test Frost Orb"), "{new:?}");
+    assert!(trace.len() > 10);
 }

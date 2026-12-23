@@ -1,0 +1,953 @@
+//! The known differences of continuous effects and layers (plan E4d):
+//! KD-12 (a kicked spell's copy), KD-13 (protection against a token copy)
+//! and KD-14 (a look back at what an object last was), each recognised as
+//! exactly its shape and nothing else and reproduced by an E4d game against
+//! the old engine (spec §5.9). The game's inputs come from a pilot played on
+//! the old engine alone ([`piloted`]), with chosen decks.
+
+mod common;
+
+use common::{
+    creature, divergence, e3_spec, labelled, obj, permanent, piloted, priority, script_of,
+};
+use mettle_parity::cards::{CardSets, card_sets_e4d};
+use mettle_parity::known::explain;
+use mettle_parity::run::{
+    DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, run_game_with_decks,
+};
+use mettle_parity::snapshot::{
+    DecisionDetail, DecisionSnapshot, PermanentSummary, PublicSummary, StackSummary, TargetRef,
+};
+
+/// A 2-player game of 40-card E4d decks (40 turns), whose decks the test
+/// chooses and whose inputs come from a script, a [`piloted`] game's.
+fn e4d_spec(seed: u64) -> GameSpec {
+    GameSpec {
+        players: 2,
+        deck: DeckKind::E4d { land_permille: 400 },
+        ..e3_spec(seed)
+    }
+}
+
+/// A 40-card deck cycling through `cycle` (names of the E4d pool).
+fn deck(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
+    let ids: Vec<u32> = cycle
+        .iter()
+        .map(|n| {
+            cards
+                .new
+                .by_name(n)
+                .map_or_else(|| panic!("no {n:?} in the E4d pool"), |d| d.0)
+        })
+        .collect();
+    (0..40).map(|i| ids[i % ids.len()]).collect()
+}
+
+/// Plays `pilot`'s game on the old engine alone, then in lockstep with its
+/// inputs as the script.
+fn lockstep(
+    cards: &CardSets,
+    decks: &[Vec<u32>],
+    seed: u64,
+    pilot: impl FnMut(&DecisionSnapshot, &PublicSummary) -> Input,
+) -> (Vec<(DecisionSnapshot, PublicSummary, Input)>, GameReport) {
+    let spec = e4d_spec(seed);
+    let trace = piloted(cards, &spec, decks, pilot);
+    let r = run_game_with_decks(cards, &spec, decks, &script_of(&trace));
+    (trace, r)
+}
+
+/// How many untapped permanents named `name` `player` controls in `s`.
+fn untapped(s: &PublicSummary, player: u8, name: &str) -> usize {
+    s.battlefield
+        .iter()
+        .filter(|p| p.controller == player && p.name == name && !p.tapped)
+        .count()
+}
+
+/// How many permanents named `name` `player` controls in `s`.
+fn controlled(s: &PublicSummary, player: u8, name: &str) -> usize {
+    s.battlefield
+        .iter()
+        .filter(|p| p.controller == player && p.name == name)
+        .count()
+}
+
+fn own_main(d: &DecisionSnapshot, s: &PublicSummary) -> bool {
+    d.tag == "Priority" && s.active == d.player && s.step.ends_with("Main") && s.stack.is_empty()
+}
+
+/// P1 (seat 0) casts a Test Kicker Bolt (with the kicker paid if `kick`) at P2, and
+/// with it on the stack a Test Echo Mage, whose entering trigger copies the
+/// Bolt (CR 707.10): mettle-core's copy is kicked too, and deals 4 damage
+/// (CR 707.2); the old engine's is not, and deals 2.
+fn bolt_game(seed: u64, kick: bool) -> (Vec<(DecisionSnapshot, PublicSummary, Input)>, GameReport) {
+    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [
+        deck(
+            &cards,
+            &[
+                "Test Mountain",
+                "Test Mountain",
+                "Test Kicker Bolt",
+                "Test Mountain",
+                "Test Mountain",
+                "Test Mountain",
+                "Test Echo Mage",
+            ],
+        ),
+        deck(&cards, &["Test Mountain"]),
+    ];
+    lockstep(&cards, &decks, seed, |d, s| {
+        let choice = match &d.detail {
+            DecisionDetail::Priority { .. }
+                if d.player == 0
+                    && s.stack.len() == 1
+                    && controlled(s, 0, "Test Echo Mage") == 0 =>
+            {
+                labelled(d, "Cast Test Echo Mage")
+            }
+            DecisionDetail::Priority { .. } if own_main(d, s) && d.player == 0 => {
+                labelled(d, "Play ").or_else(|| {
+                    (untapped(s, 0, "Test Mountain") >= if kick { 6 } else { 4 })
+                        .then(|| labelled(d, "Cast Test Kicker Bolt"))
+                        .flatten()
+                })
+            }
+            DecisionDetail::Optional { .. } if kick && d.labels.iter().any(|l| l == "Kick") => {
+                labelled(d, "Kick")
+            }
+            DecisionDetail::ChooseTarget { spell, .. } if spell.name == "Test Kicker Bolt" => {
+                labelled(d, "Target P2")
+            }
+            DecisionDetail::ChooseTarget { spell, .. } if spell.name == "Test Echo Mage" => {
+                labelled(d, "Target Test Kicker Bolt")
+            }
+            _ => None,
+        };
+        Input::Choose(choice.unwrap_or(0))
+    })
+}
+
+/// [`bolt_game`] with the kicker paid.
+fn kicked_game(seed: u64) -> (Vec<(DecisionSnapshot, PublicSummary, Input)>, GameReport) {
+    bolt_game(seed, true)
+}
+
+/// [`bolt_game`] with the kicker not paid.
+fn unkicked_game(seed: u64) -> (Vec<(DecisionSnapshot, PublicSummary, Input)>, GameReport) {
+    bolt_game(seed, false)
+}
+
+/// The divergence of `r`, with the kind and explanation asserted.
+fn first_divergence(r: GameReport, kind: DivergenceKind, id: &str) -> Divergence {
+    let d = r.divergence.unwrap_or_else(|| panic!("no divergence"));
+    assert_eq!((d.kind, d.explained), (kind, Some(id)), "{d:?}");
+    d
+}
+
+#[test] // CR 707.2, CR 707.10, CR 702.33d, spec §5.9: a test that reproduces it
+fn kd_12_a_kicked_copy_is_explained() {
+    let (trace, r) = kicked_game(7);
+    // The game went as steered: the Echo Mage's copy of the kicked Bolt is
+    // what the last decision before the divergence shows on the stack.
+    let at = trace
+        .iter()
+        .find(|(d, _, _)| d.tag == "ChangeTarget")
+        .map(|(_, s, _)| s)
+        .unwrap_or_else(|| panic!("no copy was made"));
+    assert_eq!(at.stack.len(), 3, "{at:?}");
+    let d = first_divergence(r, DivergenceKind::Summary, "KD-12");
+    let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+        panic!("{d:?}")
+    };
+    // The copy dealt 2 damage in the old engine and 4 in mettle-core.
+    assert_eq!((old.players[1].life, new.players[1].life), (18, 16));
+    assert!(d.new_kicked_copy_resolved);
+}
+
+/// KD-12's shape: P1's Test Echo Mage copied its kicked Test Kicker Bolt at
+/// P2, and the copy resolved: 2 damage in the old engine, 4 in mettle-core.
+fn kicked_copy_resolved() -> Divergence {
+    let mut old = common::summary(7, 0, [true, true, false]);
+    old.step = "PrecombatMain".to_owned();
+    old.battlefield = vec![
+        creature("Test Echo Mage", 0, 2, 2),
+        creature("Test Bear", 1, 2, 2),
+    ];
+    old.stack = vec![StackSummary {
+        name: "Test Kicker Bolt".into(),
+        controller: 0,
+        targets: vec![TargetRef::Player(1)],
+        ability: None,
+        triggered: false,
+        modes: Vec::new(),
+    }];
+    old.players[1].life = 18;
+    let mut new = old.clone();
+    new.players[1].life = 16;
+    let mut d = divergence(DivergenceKind::Summary, old, new);
+    d.new_kicked_copy_resolved = true;
+    d.last_input = Some(Input::Choose(0));
+    d.previous = Some(priority(40, 0));
+    d.previous_summary = d.old_summary.clone();
+    d
+}
+
+/// `d` changed by `change`, which no known difference may explain.
+fn refused_from(mut d: Divergence, change: impl Fn(&mut Divergence)) {
+    change(&mut d);
+    assert_eq!(explain(&d), None, "{d:?}");
+}
+
+/// Changes mettle-core's state now.
+fn new_now(d: &mut Divergence, f: impl Fn(&mut PublicSummary)) {
+    if let Some(s) = &mut d.new_summary {
+        f(s);
+    }
+}
+
+#[test] // CR 707.10, CR 702.33d
+fn kd_12_is_only_damage_from_a_kicked_copy() {
+    assert_eq!(explain(&kicked_copy_resolved()), Some("KD-12"));
+    // A permanent's damage, with the same life: the copy hit a creature.
+    let mut hit = kicked_copy_resolved();
+    for s in [&mut hit.old_summary, &mut hit.new_summary]
+        .into_iter()
+        .flatten()
+    {
+        s.players[1].life = 20;
+    }
+    if let Some(s) = &mut hit.old_summary {
+        s.battlefield[1].damage = 2;
+    }
+    if let Some(s) = &mut hit.new_summary {
+        s.battlefield[1].damage = 4;
+    }
+    assert_eq!(explain(&hit), Some("KD-12"), "{hit:?}");
+    // A creature that 4 damage destroyed: it is last in its owner's
+    // graveyard in mettle-core and on its battlefield in the old engine.
+    let mut dead = hit;
+    new_now(&mut dead, |s| {
+        s.battlefield.remove(1);
+        s.players[1].graveyard.push("Test Bear".into());
+    });
+    assert_eq!(explain(&dead), Some("KD-12"), "{dead:?}");
+}
+
+#[test] // CR 707.10, CR 702.33d
+fn kd_12_not_for_an_unkicked_copy() {
+    // The same difference, with no kicked copy resolved since the last
+    // decision both engines agreed on.
+    refused_from(kicked_copy_resolved(), |d| {
+        d.new_kicked_copy_resolved = false;
+    });
+    // An unkicked copy (the pilot does not pay the kicker): both engines'
+    // copies deal 2 damage and the game goes on alike (a game with no
+    // divergence at all).
+    let (trace, r) = unkicked_game(7);
+    assert!(
+        trace.iter().any(|(d, _, _)| d.tag == "ChangeTarget"),
+        "no copy was made"
+    );
+    assert_eq!(r.divergence, None);
+}
+
+#[test] // CR 707.10
+fn kd_12_not_with_other_differences() {
+    // Something besides damage differs: a hand, the stack, a player's mana,
+    // a permanent's name or tapped state, or mettle-core has more life.
+    refused_from(kicked_copy_resolved(), |d| {
+        new_now(d, |s| s.players[0].hand.push("Test Bolt".into()));
+    });
+    refused_from(kicked_copy_resolved(), |d| {
+        new_now(d, |s| s.stack.clear());
+    });
+    refused_from(kicked_copy_resolved(), |d| {
+        new_now(d, |s| s.players[0].mana_pool[3] = 1);
+    });
+    refused_from(kicked_copy_resolved(), |d| {
+        new_now(d, |s| s.battlefield[1].tapped = true);
+    });
+    refused_from(kicked_copy_resolved(), |d| {
+        new_now(d, |s| s.players[1].life = 19);
+    });
+    // The life is equal: nothing differs.
+    refused_from(kicked_copy_resolved(), |d| {
+        new_now(d, |s| s.players[1].life = 18);
+    });
+    // Not a state divergence.
+    refused_from(kicked_copy_resolved(), |d| {
+        d.kind = DivergenceKind::Decision;
+    });
+}
+
+/// Whether the object at `index` on the battlefield of `s` is a token.
+fn token_at(s: &PublicSummary, index: usize) -> bool {
+    s.battlefield.get(index).is_some_and(|p| p.token)
+}
+
+/// P1 (seat 0) casts a Test Pinger (a red 1/1 creature) and a Test
+/// Reflection at it: the token copy is red (CR 707.2). P2 casts a Test
+/// Paladin (protection from red, CR 702.16). With `blocked`, P2's Paladin
+/// attacks and P1's creatures are asked whether they block it: the token
+/// copy can't (CR 702.16e), and in the old engine, where the token copy is
+/// colorless (N7), it can. Without it, P1's token copy attacks and P2's
+/// Paladin blocks it: the Paladin takes no damage from it in mettle-core
+/// (CR 702.16e) and takes 1 in the old engine.
+fn paladin_game(
+    seed: u64,
+    paladin_attacks: bool,
+) -> (Vec<(DecisionSnapshot, PublicSummary, Input)>, GameReport) {
+    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [
+        deck(
+            &cards,
+            &[
+                "Test Mountain",
+                "Test Mountain",
+                "Test Pinger",
+                "Test Mountain",
+                "Test Mountain",
+                "Test Reflection",
+            ],
+        ),
+        deck(
+            &cards,
+            &["Test Plains", "Test Plains", "Test Paladin", "Test Plains"],
+        ),
+    ];
+    lockstep(&cards, &decks, seed, |d, s| {
+        let choice = match &d.detail {
+            DecisionDetail::Priority { .. } if own_main(d, s) => {
+                labelled(d, "Play ").or_else(|| match d.player {
+                    0 if controlled(s, 0, "Test Pinger") == 0 => labelled(d, "Cast Test Pinger"),
+                    0 if controlled(s, 0, "Test Pinger") == 1 => {
+                        labelled(d, "Cast Test Reflection")
+                    }
+                    1 if controlled(s, 1, "Test Paladin") == 0 => labelled(d, "Cast Test Paladin"),
+                    _ => None,
+                })
+            }
+            DecisionDetail::ChooseTarget { spell, .. } if spell.name == "Test Reflection" => {
+                labelled(d, "Target Test Pinger")
+            }
+            // Only the token copy of the Pinger attacks, and only Paladins.
+            DecisionDetail::DeclareAttacker { creature, targets }
+                if (d.player == 0 && !paladin_attacks && token_at(s, creature.index))
+                    || (d.player == 1 && paladin_attacks) =>
+            {
+                targets
+                    .iter()
+                    .position(Option::is_some)
+                    .and_then(|i| u32::try_from(i).ok())
+            }
+            // Paladin blocks the token copy of the Pinger; nobody else blocks.
+            DecisionDetail::DeclareBlocker {
+                creature,
+                attackers,
+            } if !paladin_attacks && creature.name == "Test Paladin" => attackers
+                .iter()
+                .position(|a| a.as_ref().is_some_and(|a| token_at(s, a.index)))
+                .and_then(|i| u32::try_from(i).ok()),
+            _ => None,
+        };
+        Input::Choose(choice.unwrap_or(0))
+    })
+}
+
+#[test] // CR 702.16e, CR 707.2, spec §5.9: a test that reproduces it
+fn kd_13_a_red_token_copy_blocking_the_paladin_is_explained() {
+    let (_, r) = paladin_game(7, true);
+    let d = first_divergence(r, DivergenceKind::Decision, "KD-13");
+    let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+        panic!("{d:?}")
+    };
+    // The old engine asks whether the token copy of the Pinger blocks the
+    // Paladin; mettle-core, where it can't, asks the next decision, P2's
+    // priority.
+    let DecisionDetail::DeclareBlocker {
+        creature,
+        attackers,
+    } = &o.detail
+    else {
+        panic!("{o:?}")
+    };
+    let old = d.old_summary.as_ref().unwrap_or_else(|| panic!("{d:?}"));
+    assert_eq!(creature.name, "Test Pinger");
+    assert!(token_at(old, creature.index));
+    assert_eq!(attackers.len(), 2, "{attackers:?}");
+    assert_eq!(n.tag, "Priority");
+}
+
+#[test] // CR 702.16e, CR 702.16f, CR 707.2, spec §5.9: a test that reproduces it
+fn kd_13_damage_from_a_red_token_copy_is_explained() {
+    let (_, r) = paladin_game(7, false);
+    let d = first_divergence(r, DivergenceKind::Summary, "KD-13");
+    let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+        panic!("{d:?}")
+    };
+    let damage = |s: &PublicSummary| {
+        s.battlefield
+            .iter()
+            .find(|p| p.name == "Test Paladin")
+            .map(|p| p.damage)
+    };
+    assert_eq!((damage(old), damage(new)), (Some(1), Some(0)));
+}
+
+/// KD-13's block shape: P1's token copy of a Test Pinger is asked to block
+/// P2's attacking Test Paladin, which only the old engine offers.
+fn token_copy_may_block_the_paladin() -> Divergence {
+    let mut s = common::summary(9, 1, [true, true, false]);
+    s.step = "DeclareAttackers".to_owned();
+    let pinger = PermanentSummary {
+        token: true,
+        ..creature("Test Pinger", 0, 1, 1)
+    };
+    let paladin = PermanentSummary {
+        attacking: Some(0),
+        ..creature("Test Paladin", 1, 2, 2)
+    };
+    s.battlefield = vec![creature("Test Pinger", 0, 1, 1), pinger, paladin];
+    let blocker = obj("Test Pinger", "Battlefield", 1);
+    let paladin = obj("Test Paladin", "Battlefield", 2);
+    let ask = |attackers| {
+        common::decision(
+            60,
+            "DeclareBlocker",
+            0,
+            DecisionDetail::DeclareBlocker {
+                creature: blocker.clone(),
+                attackers,
+            },
+        )
+    };
+    let mut d = divergence(DivergenceKind::Decision, s.clone(), s);
+    d.old_decision = Some(ask(vec![None, Some(paladin)]));
+    d.new_decision = Some(ask(vec![None]));
+    d
+}
+
+#[test] // CR 702.16e, CR 707.2
+fn kd_13_is_only_a_red_token_copy_and_a_protected_attacker() {
+    assert_eq!(explain(&token_copy_may_block_the_paladin()), Some("KD-13"));
+    // mettle-core, with no attacker to offer, asks no decision of the token
+    // copy: its next decision is another's (a Priority here).
+    let mut nothing = token_copy_may_block_the_paladin();
+    nothing.new_decision = Some(priority(60, 1));
+    assert_eq!(explain(&nothing), Some("KD-13"), "{nothing:?}");
+    // That next decision is no other kind (a mulligan, say).
+    refused_from(nothing, |d| {
+        d.new_decision = Some(common::decision(
+            60,
+            "Mulligan",
+            1,
+            DecisionDetail::Mulligan { mulligans_taken: 0 },
+        ));
+    });
+}
+
+#[test] // CR 702.16e, CR 707.2
+fn kd_13_not_for_a_nontoken_blocker() {
+    let shape = token_copy_may_block_the_paladin;
+    // The blocker is the red creature card, not its token copy.
+    refused_from(shape(), |d| {
+        for s in [&mut d.old_summary, &mut d.new_summary]
+            .into_iter()
+            .flatten()
+        {
+            s.battlefield[1].token = false;
+        }
+    });
+    // A token copy of a creature that is not red.
+    refused_from(shape(), |d| {
+        for s in [&mut d.old_summary, &mut d.new_summary]
+            .into_iter()
+            .flatten()
+        {
+            s.battlefield[1].name = "Test Bear".into();
+        }
+    });
+    // The Copy token's own name (a token that copies nothing).
+    refused_from(shape(), |d| {
+        for s in [&mut d.old_summary, &mut d.new_summary]
+            .into_iter()
+            .flatten()
+        {
+            s.battlefield[1].name = "Copy token".into();
+        }
+    });
+}
+
+#[test] // CR 702.16e
+fn kd_13_not_without_protection() {
+    let shape = token_copy_may_block_the_paladin;
+    // The attacker only the old engine offers has no protection from red.
+    refused_from(shape(), |d| {
+        for s in [&mut d.old_summary, &mut d.new_summary]
+            .into_iter()
+            .flatten()
+        {
+            s.battlefield[2].name = "Test Bear".into();
+        }
+    });
+    // The new engine offers an attacker the old one does not.
+    refused_from(shape(), |d| {
+        std::mem::swap(&mut d.old_decision, &mut d.new_decision);
+    });
+    // Both offer the same.
+    refused_from(shape(), |d| d.new_decision = d.old_decision.clone());
+    // The states differ.
+    refused_from(shape(), |d| new_now(d, |s| s.battlefield[0].tapped = true));
+}
+
+/// KD-13's damage shape: P1's token copy of a Test Pinger attacked P2 and
+/// P2's Test Paladin blocked it; the Paladin has 1 damage in the old engine.
+fn paladin_took_damage() -> Divergence {
+    let mut before = common::summary(9, 0, [true, true, false]);
+    before.step = "DeclareBlockers".to_owned();
+    let pinger = PermanentSummary {
+        token: true,
+        attacking: Some(1),
+        ..creature("Test Pinger", 0, 1, 1)
+    };
+    let paladin = PermanentSummary {
+        blocking: Some(obj("Test Pinger", "Battlefield", 0)),
+        ..creature("Test Paladin", 1, 2, 2)
+    };
+    before.battlefield = vec![pinger, paladin];
+    let mut new = before.clone();
+    new.step = "CombatDamage".to_owned();
+    new.battlefield.remove(0);
+    new.battlefield[0].blocking = None;
+    let mut old = new.clone();
+    old.battlefield[0].damage = 1;
+    let mut d = divergence(DivergenceKind::Summary, old, new);
+    d.last_input = Some(Input::Choose(0));
+    d.previous = Some(priority(70, 0));
+    d.previous_summary = Some(before);
+    d
+}
+
+#[test] // CR 702.16e, CR 702.16f, CR 707.2
+fn kd_13_damage_is_only_the_protected_creatures_in_combat() {
+    // The Paladin is still blocking in both states, as combat goes on.
+    let shape = || {
+        let mut d = paladin_took_damage();
+        for s in [&mut d.old_summary, &mut d.new_summary]
+            .into_iter()
+            .flatten()
+        {
+            s.battlefield[0].blocking = Some(obj("Test Pinger", "Battlefield", 0));
+            s.battlefield.insert(
+                0,
+                PermanentSummary {
+                    token: true,
+                    attacking: Some(1),
+                    ..creature("Test Pinger", 0, 1, 1)
+                },
+            );
+        }
+        d
+    };
+    assert_eq!(explain(&shape()), Some("KD-13"));
+    // Not with no red token copy in combat then, or no combat.
+    refused_from(shape(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield[0].attacking = None;
+        }
+    });
+    refused_from(shape(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield[0].token = false;
+        }
+    });
+    // Not for a creature that is no protected one, or less damage in the old
+    // engine, or other differences.
+    refused_from(shape(), |d| {
+        for s in [&mut d.old_summary, &mut d.new_summary]
+            .into_iter()
+            .flatten()
+        {
+            s.battlefield[1].name = "Test Bear".into();
+        }
+    });
+    refused_from(shape(), |d| {
+        std::mem::swap(&mut d.old_summary, &mut d.new_summary);
+    });
+    refused_from(shape(), |d| new_now(d, |s| s.players[0].life = 19));
+    refused_from(shape(), |d| new_now(d, |s| s.battlefield[0].damage = 1));
+    refused_from(shape(), |d| d.kind = DivergenceKind::Decision);
+}
+
+/// The red creature cards of the E4d pool are the ones KD-13 names, and
+/// Test Paladin has the pool's only protection from red.
+#[test] // CR 702.16e, CR 707.2
+fn kd_13_names_match_the_pool() {
+    use mettle_cards::ir::{Ability, Keyword};
+    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let mut red: Vec<&str> = Vec::new();
+    let mut protected: Vec<&str> = Vec::new();
+    for id in &cards.old_ids {
+        let def = cards.old.get(*id);
+        if def.is(mettle_types::CardType::Creature) && def.colors.contains(mettle_types::Color::Red)
+        {
+            red.push(def.name.as_str());
+        }
+        if def
+            .abilities
+            .iter()
+            .any(|a| matches!(a, Ability::Keyword(Keyword::Protection(_))))
+        {
+            protected.push(def.name.as_str());
+        }
+    }
+    red.sort_unstable();
+    let mut listed = mettle_parity::known::RED_CREATURES.to_vec();
+    listed.sort_unstable();
+    assert_eq!(red, listed);
+    assert_eq!(protected, mettle_parity::known::PROTECTED_FROM_RED);
+}
+
+/// P1 (seat 0) casts each of `casts` it does not control yet, in its own
+/// main phases, over Plains and Swamps; once it controls all of them, P2
+/// (seat 1) casts `removal` at its `victim` in a step of P1's turn that is
+/// no main phase (so that the priority P1 gets after it dies offers what it
+/// offered before, whatever is on the stack).
+fn removal_game(
+    seed: u64,
+    p1: &[&str],
+    casts: &[&str],
+    p2: &[&str],
+    removal: &str,
+    victim: &str,
+) -> (Vec<(DecisionSnapshot, PublicSummary, Input)>, GameReport) {
+    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [deck(&cards, p1), deck(&cards, p2)];
+    lockstep(&cards, &decks, seed, |d, s| {
+        let choice = match &d.detail {
+            DecisionDetail::Priority { .. } if own_main(d, s) => {
+                labelled(d, "Play ").or_else(|| {
+                    casts
+                        .iter()
+                        .find(|c| controlled(s, 0, c) == 0)
+                        .filter(|_| d.player == 0)
+                        .and_then(|c| labelled(d, &format!("Cast {c}")))
+                })
+            }
+            DecisionDetail::Priority { .. }
+                if d.player == 1
+                    && s.active == 0
+                    && !s.step.ends_with("Main")
+                    && s.stack.is_empty()
+                    && casts.iter().all(|c| controlled(s, 0, c) > 0) =>
+            {
+                labelled(d, &format!("Cast {removal}"))
+            }
+            DecisionDetail::ChooseTarget { spell, .. } if spell.name == removal => {
+                labelled(d, &format!("Target {victim}"))
+            }
+            _ => None,
+        };
+        Input::Choose(choice.unwrap_or(0))
+    })
+}
+
+/// P2's Test Bolt kills P1's Test Martyr, a creature that loses its
+/// abilities under P1's Test Humbler: no dies trigger in mettle-core, and
+/// the old engine's Martyr draws a card.
+fn humbler_game() -> (Vec<(DecisionSnapshot, PublicSummary, Input)>, GameReport) {
+    removal_game(
+        7,
+        &[
+            "Test Plains",
+            "Test Swamp",
+            "Test Plains",
+            "Test Martyr",
+            "Test Plains",
+            "Test Humbler",
+        ],
+        &["Test Martyr", "Test Humbler"],
+        &["Test Mountain", "Test Bolt"],
+        "Test Bolt",
+        "Test Martyr",
+    )
+}
+
+/// P2's Test Murder destroys P1's Test Anthem, an enchantment that is a
+/// creature under P1's Test Opal, and P1's Test Mourner triggers on a
+/// creature dying: in mettle-core only (the old engine sees an enchantment).
+fn opal_game() -> (Vec<(DecisionSnapshot, PublicSummary, Input)>, GameReport) {
+    removal_game(
+        7,
+        &[
+            "Test Plains",
+            "Test Swamp",
+            "Test Plains",
+            "Test Anthem",
+            "Test Plains",
+            "Test Opal",
+            "Test Mourner",
+        ],
+        &["Test Anthem", "Test Opal", "Test Mourner"],
+        &["Test Swamp", "Test Murder"],
+        "Test Murder",
+        "Test Anthem",
+    )
+}
+
+#[test] // CR 603.10a, spec §5.9: a test that reproduces it
+fn kd_14_a_humbled_martyr_is_explained() {
+    let (trace, r) = humbler_game();
+    let d = first_divergence(r, DivergenceKind::Summary, "KD-14");
+    let (Some(old), Some(new), Some(before)) =
+        (&d.old_summary, &d.new_summary, &d.previous_summary)
+    else {
+        panic!("{d:?}")
+    };
+    // The old engine's Martyr trigger is on its stack, with no trigger in
+    // mettle-core's, the Martyr being gone from both battlefields.
+    assert_eq!(
+        old.stack
+            .iter()
+            .map(|i| (i.name.as_str(), i.triggered))
+            .collect::<Vec<_>>(),
+        [("Test Martyr", true)]
+    );
+    assert!(new.stack.is_empty(), "{new:?}");
+    assert!(
+        controlled(before, 0, "Test Humbler") == 1 && controlled(before, 0, "Test Martyr") == 1
+    );
+    assert_eq!(controlled(new, 0, "Test Martyr"), 0);
+    assert!(trace.len() > 10);
+}
+
+#[test] // CR 603.10a, spec §5.9: a test that reproduces it
+fn kd_14_an_animated_enchantment_dying_is_explained() {
+    let (_, r) = opal_game();
+    let d = first_divergence(r, DivergenceKind::Summary, "KD-14");
+    let (Some(old), Some(new), Some(before)) =
+        (&d.old_summary, &d.new_summary, &d.previous_summary)
+    else {
+        panic!("{d:?}")
+    };
+    // mettle-core's Mourner trigger is on its stack, none on the old engine's;
+    // the Anthem, which showed no power in the state before, is gone.
+    assert!(old.stack.is_empty(), "{old:?}");
+    assert_eq!(
+        new.stack
+            .iter()
+            .map(|i| (i.name.as_str(), i.triggered))
+            .collect::<Vec<_>>(),
+        [("Test Mourner", true)]
+    );
+    let anthem = before.battlefield.iter().find(|p| p.name == "Test Anthem");
+    assert_eq!(anthem.map(|p| p.power), Some(None));
+    assert_eq!(controlled(new, 0, "Test Anthem"), 0);
+}
+
+fn trigger(name: &str, controller: u8) -> StackSummary {
+    StackSummary {
+        name: name.into(),
+        controller,
+        targets: Vec::new(),
+        ability: Some(0),
+        triggered: true,
+        modes: Vec::new(),
+    }
+}
+
+/// KD-14's Humbler shape: P2's Bolt killed P1's Test Martyr under P1's Test
+/// Humbler (the state before shows both); only the old engine has the
+/// Martyr's dies trigger on its stack.
+fn humbled_martyr_died() -> Divergence {
+    let mut before = common::summary(7, 0, [true, true, false]);
+    before.step = "BeginCombat".to_owned();
+    before.battlefield = vec![
+        permanent("Test Humbler", 0),
+        creature("Test Martyr", 0, 1, 1),
+        permanent("Test Mountain", 1),
+    ];
+    before.stack = vec![common::spell("Test Bolt", 1)];
+    let mut new = before.clone();
+    new.stack.clear();
+    new.battlefield.remove(1);
+    new.players[0].graveyard.push("Test Martyr".into());
+    new.players[1].graveyard.push("Test Bolt".into());
+    let mut old = new.clone();
+    old.stack = vec![trigger("Test Martyr", 0)];
+    let mut d = divergence(DivergenceKind::Summary, old, new);
+    d.last_input = Some(Input::Choose(0));
+    d.previous = Some(priority(80, 0));
+    d.previous_summary = Some(before);
+    d
+}
+
+/// KD-14's Opal shape: P2's Murder destroyed P1's Test Anthem, a creature
+/// under P1's Test Opal (the state before shows it with no power); only
+/// mettle-core has the Test Mourner's trigger on its stack.
+fn animated_enchantment_died() -> Divergence {
+    let mut before = common::summary(7, 0, [true, true, false]);
+    before.step = "BeginCombat".to_owned();
+    before.battlefield = vec![
+        permanent("Test Opal", 0),
+        permanent("Test Anthem", 0),
+        creature("Test Mourner", 0, 2, 2),
+    ];
+    before.stack = vec![common::spell("Test Murder", 1)];
+    let mut old = before.clone();
+    old.stack.clear();
+    old.battlefield.remove(1);
+    old.players[0].graveyard.push("Test Anthem".into());
+    old.players[1].graveyard.push("Test Murder".into());
+    let mut new = old.clone();
+    new.stack = vec![trigger("Test Mourner", 0)];
+    let mut d = divergence(DivergenceKind::Summary, old, new);
+    d.last_input = Some(Input::Choose(0));
+    d.previous = Some(priority(80, 0));
+    d.previous_summary = Some(before);
+    d
+}
+
+/// The `OrderTriggers` form: the old engine puts one more trigger in the
+/// order to choose (the Martyr's), the states alike.
+fn humbled_martyr_orders() -> Divergence {
+    let mut d = humbled_martyr_died();
+    let state = d.new_summary.clone();
+    d.old_summary = state;
+    d.kind = DivergenceKind::Decision;
+    let order = |triggers: &[(&str, u16)]| {
+        common::decision(
+            90,
+            "OrderTriggers",
+            0,
+            DecisionDetail::OrderTriggers {
+                triggers: triggers
+                    .iter()
+                    .map(|(n, i)| ((*n).to_owned(), *i))
+                    .collect(),
+            },
+        )
+    };
+    d.old_decision = Some(order(&[("Test Mourner", 1), ("Test Martyr", 1)]));
+    d.new_decision = Some(order(&[("Test Mourner", 1)]));
+    d
+}
+
+#[test] // CR 603.10a
+fn kd_14_is_only_one_death_trigger_of_a_humbler_or_an_opal() {
+    assert_eq!(explain(&humbled_martyr_died()), Some("KD-14"));
+    assert_eq!(explain(&animated_enchantment_died()), Some("KD-14"));
+    // The same difference as one more trigger in an order to choose.
+    assert_eq!(explain(&humbled_martyr_orders()), Some("KD-14"));
+    // The trigger can be under another one.
+    let mut under = humbled_martyr_died();
+    for s in [&mut under.old_summary, &mut under.new_summary]
+        .into_iter()
+        .flatten()
+    {
+        s.stack.push(trigger("Test Watcher", 1));
+    }
+    if let Some(s) = &mut under.old_summary {
+        s.stack.swap(0, 1);
+    }
+    assert_eq!(explain(&under), Some("KD-14"), "{under:?}");
+}
+
+#[test] // CR 603.10a
+fn kd_14_not_without_humbler_or_opal() {
+    // No Humbler in the state before, or no Martyr that left it.
+    refused_from(humbled_martyr_died(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield.remove(0);
+        }
+    });
+    refused_from(humbled_martyr_died(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield[1].name = "Test Bear".into();
+        }
+    });
+    refused_from(humbled_martyr_orders(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield.remove(0);
+        }
+    });
+    // An Opal where the Humbler was: it is the old engine that triggers.
+    refused_from(humbled_martyr_died(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield[0].name = "Test Opal".into();
+        }
+    });
+    // No Opal, or the permanent that left prints a power (a creature card).
+    refused_from(animated_enchantment_died(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield.remove(0);
+        }
+    });
+    refused_from(animated_enchantment_died(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield[1] = creature("Test Bear", 0, 2, 2);
+        }
+    });
+    // A Humbler where the Opal was: it is mettle-core that triggers.
+    refused_from(animated_enchantment_died(), |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield[0].name = "Test Humbler".into();
+        }
+    });
+    // The state before is unknown.
+    refused_from(humbled_martyr_died(), |d| d.previous_summary = None);
+}
+
+#[test] // CR 603.10a
+fn kd_14_not_with_other_differences() {
+    let both = |d: &mut Divergence, f: &dyn Fn(&mut PublicSummary)| {
+        if let Some(s) = &mut d.new_summary {
+            f(s);
+        }
+    };
+    // Besides the trigger: a life, a hand, a graveyard, a tapped permanent.
+    refused_from(humbled_martyr_died(), |d| {
+        both(d, &|s| s.players[1].life = 17);
+    });
+    refused_from(humbled_martyr_died(), |d| {
+        both(d, &|s| s.players[0].hand.push("Test Forest".into()));
+    });
+    refused_from(humbled_martyr_died(), |d| {
+        both(d, &|s| s.players[0].graveyard.clear());
+    });
+    refused_from(humbled_martyr_died(), |d| {
+        both(d, &|s| s.battlefield[0].tapped = true);
+    });
+    // Two more triggers on the old stack, or one that is no trigger (a spell).
+    refused_from(humbled_martyr_died(), |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.stack.push(trigger("Test Martyr", 0));
+        }
+    });
+    refused_from(humbled_martyr_died(), |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.stack[0] = common::spell("Test Martyr", 0);
+        }
+    });
+    // Both engines have a trigger the other lacks.
+    refused_from(humbled_martyr_died(), |d| {
+        both(d, &|s| s.stack.push(trigger("Test Mourner", 0)));
+    });
+    // The orders differ in more than one trigger, or in their decider.
+    refused_from(humbled_martyr_orders(), |d| {
+        if let Some(n) = &mut d.new_decision {
+            n.detail = DecisionDetail::OrderTriggers {
+                triggers: vec![("Test Watcher".to_owned(), 1)],
+            };
+        }
+    });
+    refused_from(humbled_martyr_orders(), |d| {
+        if let Some(n) = &mut d.new_decision {
+            n.player = 1;
+        }
+    });
+    // Not a decision or state divergence.
+    refused_from(humbled_martyr_died(), |d| d.kind = DivergenceKind::Ending);
+}
