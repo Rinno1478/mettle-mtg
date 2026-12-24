@@ -180,10 +180,11 @@ impl Game {
             // CR 702.24a, decided 15: "if this permanent is on the
             // battlefield"; one that left and came back is a new object (CR
             // 400.7), so it is not.
+            // CR 702.26b: not there while phased out.
             Cond::OnBattlefield(r) => self
                 .object_refs(ctx, r)
                 .first()
-                .is_some_and(|id| self.state().zone_of(*id) == Some(ZoneId::Battlefield)),
+                .is_some_and(|id| self.on_battlefield(*id)),
         }
     }
 

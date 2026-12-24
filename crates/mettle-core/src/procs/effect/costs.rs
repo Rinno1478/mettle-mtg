@@ -763,6 +763,23 @@ mod tests {
         assert_eq!(pending_tag(&g), Some(("Priority", P1)));
     }
 
+    #[test] // CR 702.24a, CR 603.4, CR 702.26b
+    fn a_phased_out_hoarder_is_not_asked_for() {
+        let (mut g, hoarder) = hoarder_game(1);
+        pass_to(&mut g, |g| !g.state().stack().is_empty());
+        g.phase_out_all(&[hoarder]);
+        g.ask_again();
+        let tags = pass_to(&mut g, |g| g.state().stack().is_empty());
+        assert!(
+            tags.iter().all(|t| !matches!(*t, "Optional" | "PayMana")),
+            "{tags:?}"
+        );
+        // It is not on the battlefield: no age counter, and it stays.
+        assert_eq!(age(&g, hoarder), 0);
+        assert_eq!(g.state().zone_of(hoarder), Some(ZoneId::Battlefield));
+        assert!(!g.events().contains(&Event::Sacrificed { object: hoarder }));
+    }
+
     #[test] // CR 702.24a, CR 603.4, CR 400.7, decided 15, L14 (9b)
     fn a_hoarder_that_left_does_nothing() {
         let (mut g, hoarder) = hoarder_game(1);
