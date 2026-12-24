@@ -61,13 +61,24 @@ impl Game {
             return;
         }
         let is_out = |id| out.iter().any(|p| p.id == id);
-        let mut coming: SmallVec<[ObjectId; 4]> = out
+        let coming: SmallVec<[ObjectId; 4]> = out
             .iter()
             .filter(|p| p.controller == active && !p.host.is_some_and(is_out))
             .map(|p| p.id)
             .collect();
-        // CR 702.26g: then what each of those takes with it, to the end of
-        // every chain.
+        self.phase_in_chains(coming);
+    }
+
+    /// CR 702.26g: the phased-out `id` phases in, and with it what phased out
+    /// indirectly with it.
+    pub(crate) fn phase_in_with_attachments(&mut self, id: ObjectId) {
+        self.phase_in_chains(SmallVec::from_slice(&[id]));
+    }
+
+    /// CR 702.26g: `coming` and what each of those takes with it, to the end
+    /// of every chain, phase in one at a time in phase-out order.
+    fn phase_in_chains(&mut self, mut coming: SmallVec<[ObjectId; 4]>) {
+        let out = self.state().phased_out();
         let mut next = 0;
         while let Some(&host) = coming.get(next) {
             coming.extend(out.iter().filter(|p| p.host == Some(host)).map(|p| p.id));
@@ -85,7 +96,7 @@ impl Game {
 
     /// CR 702.26c: `id` phases in. It did not enter the battlefield, so
     /// nothing triggers and it is not new to its controller (CR 702.26d).
-    pub(crate) fn phase_in(&mut self, id: ObjectId) {
+    fn phase_in(&mut self, id: ObjectId) {
         self.state_mut().phase_in(id);
         self.log(Event::PhasedIn { object: id });
     }
@@ -116,12 +127,13 @@ mod tests {
     use crate::state::{Duration, GameObject, Place, Step, ZoneId};
     use crate::testing::{
         BOLT, MOUNTAIN, MURDER, cast, choose, def_e4e, e4e, main_phase_in, pass_until,
-        pass_until_resolved, put,
+        pass_until_resolved, put, zone_names,
     };
     use mettle_types::CardType;
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
     const BF: ZoneId = ZoneId::Battlefield;
 
     fn game(players: usize) -> Game {
@@ -211,6 +223,20 @@ mod tests {
                 Event::PhasedOut { object: aura }
             ]
         );
+        check(&g);
+    }
+
+    #[test] // CR 702.26h: named before its host, the Aura is still indirect
+    fn an_aura_phasing_out_with_its_host_is_indirect_in_either_order() {
+        let mut g = game(2);
+        let host = bear(&mut g, P1);
+        let aura = blessing_on(&mut g, P1, host);
+        phase_out(&mut g, &[aura, host]);
+        assert_eq!(phased(&g), [(aura, Some(host)), (host, None)]);
+        check(&g);
+        untap_step_of(&mut g, 3);
+        assert!(listed(&g, host) && listed(&g, aura));
+        assert_eq!(attached_to(&g, aura), Some(host));
         check(&g);
     }
 
@@ -354,8 +380,12 @@ mod tests {
         phase_out(&mut g, &[host]);
         assert!(g.concede(P2));
         assert_eq!(phased(&g), [(aura, Some(host))]);
+        // Not on another player's untap step (turn 2 is P3's).
+        untap_step_of(&mut g, 2);
+        assert_eq!(phased(&g), [(aura, Some(host))]);
+        let before = g.events().len();
         untap_step_of(&mut g, 3);
-        untap_step_of(&mut g, 4);
+        assert!(g.events()[before..].contains(&Event::PhasedIn { object: aura }));
         assert!(phased(&g).is_empty());
         assert_eq!(g.state().zone_of(aura), None);
         check(&g);
@@ -409,6 +439,42 @@ mod tests {
             Event::ZoneChange { old, to: ZoneId::Exile, .. } if *old == held
         )));
         assert!(!events.iter().any(|e| matches!(e, Event::Triggered { .. })));
+        check(&g);
+    }
+
+    #[test] // CR 702.26g, CR 800.4a, CR 704.5m
+    fn a_leavers_permanent_phases_in_with_what_went_with_it() {
+        let mut g = game(3);
+        // P1's card under P2's control with no effect that would end.
+        let card = put(&mut g, def_e4e("Test Bear"), P1, ZoneId::Hand(P1));
+        let held = g
+            .move_object(MoveRequest::new(card, BF).controller(P2))
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        let on_held = blessing_on(&mut g, P3, held);
+        phase_out(&mut g, &[held]);
+        assert_eq!(phased(&g), [(held, None), (on_held, Some(held))]);
+        let before = g.events().len();
+        assert!(g.concede(P2));
+        let events = &g.events()[before..];
+        let at = |wanted: Event| {
+            events
+                .iter()
+                .position(|e| *e == wanted)
+                .unwrap_or_else(|| panic!("no {wanted:?} in {events:?}"))
+        };
+        let exiled = events
+            .iter()
+            .position(
+                |e| matches!(e, Event::ZoneChange { old, to: ZoneId::Exile, .. } if *old == held),
+            )
+            .unwrap_or_else(|| panic!("not exiled"));
+        assert!(at(Event::PhasedIn { object: held }) < at(Event::PhasedIn { object: on_held }));
+        assert!(at(Event::PhasedIn { object: on_held }) < exiled);
+        assert!(phased(&g).is_empty());
+        // CR 704.5m: an Aura attached to nothing goes to its owner's graveyard.
+        assert!(zone_names(&g, ZoneId::Graveyard(P3)).contains(&"Test Blessing".to_owned()));
+        assert_eq!(g.state().zone_of(on_held), None);
         check(&g);
     }
 

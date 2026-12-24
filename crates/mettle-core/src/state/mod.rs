@@ -34,10 +34,6 @@ pub(crate) use objects::Objects;
 pub use objects::{FaceState, GameObject, Knowledge};
 pub(crate) use players::Players;
 pub use players::{Elimination, LossReason, ManaPool, PlayerState, PlayerStatus};
-#[cfg_attr(
-    not(test),
-    expect(unused_imports, reason = "read from plan E4e Task 4")
-)]
 pub(crate) use players::{PlayerRule, RuleEnd};
 pub use procedure::{AbortReason, DrawReason, GameResult};
 pub(crate) use procedure::{LoopTracker, Procedure};

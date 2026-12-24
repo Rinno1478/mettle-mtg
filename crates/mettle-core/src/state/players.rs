@@ -161,7 +161,6 @@ impl PlayerState {
     }
 
     /// CR 611.2a: an effect gives the player `rule` until `end`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 4"))]
     pub(crate) fn add_rule(&mut self, rule: PlayerRule, end: RuleEnd) {
         if let Err(i) = self.rules.binary_search(&(rule, end)) {
             self.rules.insert(i, (rule, end));
@@ -169,19 +168,16 @@ impl PlayerState {
     }
 
     /// Whether an effect gives the player `rule` now.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 4"))]
     pub(crate) fn has_rule(&self, rule: PlayerRule) -> bool {
         self.rules.iter().any(|&(r, _)| r == rule)
     }
 
     /// CR 611.2a, CR 514.2: the rules whose end `ending` picks end.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 4"))]
     pub(crate) fn end_rules(&mut self, ending: impl Fn(RuleEnd) -> bool) {
         self.rules.retain(|&mut (_, end)| !ending(end));
     }
 
     /// CR 800.4a: the effects on a player who left the game go.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 4"))]
     pub(crate) fn clear_rules(&mut self) {
         self.rules.clear();
     }

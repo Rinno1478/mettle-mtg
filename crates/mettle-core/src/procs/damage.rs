@@ -10,12 +10,14 @@ use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
 use crate::procs::creatures::Quality;
-use crate::state::{GameObject, Target, ZoneId};
+use crate::state::{GameObject, PlayerRule, Target, ZoneId};
 
 impl Game {
     /// K10: `source` deals `amount` damage to `target`; `combat` marks combat
     /// damage (CR 510.2). A player in the game loses that much life (CR
-    /// 120.3a). A permanent with protection from the source has the damage
+    /// 120.3a), unless they have protection from everything, which prevents
+    /// the damage before anything else is done with it (CR 702.16e, CR
+    /// 702.16j). A permanent with protection from the source has the damage
     /// prevented (CR 702.16e, one judge with targeting, decided 19). A
     /// creature on the battlefield has it marked on it (CR 120.3e), and a
     /// source with deathtouch marks it too (CR 702.2b). Nothing happens for 0
@@ -41,6 +43,14 @@ impl Game {
         match target {
             Target::Player(p) => {
                 if !self.in_game(p) {
+                    return;
+                }
+                if self.player_rule(p, PlayerRule::ProtectionFromEverything) {
+                    self.log(Event::DamagePrevented {
+                        source,
+                        target,
+                        amount,
+                    });
                     return;
                 }
                 self.log(Event::Damage {
@@ -91,19 +101,20 @@ impl Game {
         }
     }
 
-    /// CR 119.3: `p` loses `amount` life (nothing for 0).
+    /// CR 119.3: `p` loses `amount` life (nothing for 0, or while their
+    /// life total can't change, CR 119.8).
     pub(crate) fn lose_life(&mut self, p: PlayerId, amount: u32) {
-        if amount == 0 {
+        if amount == 0 || self.player_rule(p, PlayerRule::LifeCantChange) {
             return;
         }
         self.state_mut().player_mut(p).add_life(-i64::from(amount));
         self.log(Event::LifeLost { player: p, amount });
     }
 
-    /// CR 119.3: `p` gains `amount` life (nothing for 0, or for a player who
-    /// left the game).
+    /// CR 119.3: `p` gains `amount` life (nothing for 0, for a player who
+    /// left the game, or while their life total can't change, CR 119.7).
     pub(crate) fn gain_life(&mut self, p: PlayerId, amount: u32) {
-        if amount == 0 || !self.in_game(p) {
+        if amount == 0 || !self.in_game(p) || self.player_rule(p, PlayerRule::LifeCantChange) {
             return;
         }
         self.state_mut().player_mut(p).add_life(i64::from(amount));
@@ -132,14 +143,15 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    use crate::card::filter::{Rel, TargetKind, TargetSpec};
     use crate::counters::CounterKind;
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId};
-    use crate::state::{GameObject, Target, ZoneId};
+    use crate::state::{GameObject, PlayerRule, PlayerState, RuleEnd, Target, ZoneId};
     use crate::testing::{
-        MOUNTAIN, PLAINS, SWAMP, cast, def_a, e4a, main_phase_in, pass_until_resolved, put,
-        zone_names,
+        BOLT, MOUNTAIN, MURDER, PLAINS, SWAMP, cast, choose, def_a, def_e4e, e4a, e4e,
+        main_phase_in, pass_until_resolved, put, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -326,5 +338,99 @@ mod tests {
                 combat: true
             })
         );
+    }
+
+    fn life(g: &Game, p: PlayerId) -> i64 {
+        g.state().player(p).map_or(0, PlayerState::life)
+    }
+
+    /// P1's main phase with a Vampire of P2 and P1 under `rule`.
+    fn ruled(rule: PlayerRule) -> (Game, ObjectId) {
+        let mut g = main_phase_in(e4e(), 2, vec![MURDER; 20]);
+        let vampire = put(&mut g, def_e4e("Test Vampire"), P2, ZoneId::Battlefield);
+        g.state_mut()
+            .player_mut(P1)
+            .add_rule(rule, RuleEnd::EndOfTurn);
+        (g, vampire)
+    }
+
+    #[test] // CR 119.7, CR 119.8, CR 120.3a
+    fn life_cannot_change_but_damage_is_dealt() {
+        let (mut g, vampire) = ruled(PlayerRule::LifeCantChange);
+        let (l1, l2) = (life(&g, P1), life(&g, P2));
+        let from = g.events().len();
+        g.deal_damage(vampire, Target::Player(P1), 3, false);
+        // CR 702.15b: the damage was dealt, so lifelink still gains.
+        assert_eq!(
+            g.events()[from..],
+            [
+                Event::Damage {
+                    source: vampire,
+                    target: Target::Player(P1),
+                    amount: 3,
+                    combat: false
+                },
+                Event::LifeGained {
+                    player: P2,
+                    amount: 3
+                },
+            ]
+        );
+        let from = g.events().len();
+        g.lose_life(P1, 2);
+        g.gain_life(P1, 2);
+        assert_eq!(g.events().len(), from);
+        assert_eq!((life(&g, P1), life(&g, P2)), (l1, l2 + 3));
+    }
+
+    #[test] // CR 702.16b, CR 702.16e, CR 702.16j
+    fn protection_from_everything_prevents_damage_and_targeting() {
+        let (mut g, vampire) = ruled(PlayerRule::ProtectionFromEverything);
+        for kind in [TargetKind::Any, TargetKind::Player(Rel::Opponent)] {
+            let spec = TargetSpec { kind, up_to: None };
+            let targets = g.legal_targets(&spec, P2, None, BOLT);
+            assert!(!targets.contains(&Target::Player(P1)), "{targets:?}");
+        }
+        let any = TargetSpec {
+            kind: TargetKind::Any,
+            up_to: None,
+        };
+        assert!(
+            g.legal_targets(&any, P1, None, BOLT)
+                .contains(&Target::Player(P2))
+        );
+        let (l1, l2) = (life(&g, P1), life(&g, P2));
+        let from = g.events().len();
+        g.deal_damage(vampire, Target::Player(P1), 3, true);
+        assert_eq!(
+            g.events()[from..],
+            [Event::DamagePrevented {
+                source: vampire,
+                target: Target::Player(P1),
+                amount: 3
+            }]
+        );
+        assert_eq!((life(&g, P1), life(&g, P2)), (l1, l2));
+    }
+
+    #[test] // CR 608.2b, CR 702.16b
+    fn a_bolt_aimed_before_the_shelter_does_not_resolve() {
+        let mut g = main_phase_in(e4e(), 2, vec![MURDER; 20]);
+        put(&mut g, PLAINS, P1, ZoneId::Battlefield);
+        put(&mut g, def_e4e("Test Shelter"), P1, ZoneId::Hand(P1));
+        put(&mut g, MOUNTAIN, P2, ZoneId::Battlefield);
+        put(&mut g, BOLT, P2, ZoneId::Hand(P2));
+        let before = life(&g, P1);
+        choose(&mut g, "Pass");
+        cast(&mut g, "Test Bolt", &["Target P1"]);
+        choose(&mut g, "Pass");
+        cast(&mut g, "Test Shelter", &[]);
+        pass_until_resolved(&mut g);
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::DidNotResolve { card, .. } if *card == BOLT))
+        );
+        assert_eq!(life(&g, P1), before);
     }
 }

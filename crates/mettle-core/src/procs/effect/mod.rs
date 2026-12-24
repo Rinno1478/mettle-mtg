@@ -32,7 +32,7 @@ use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::escapes::{self, EscapeFrame};
 use crate::procs::replace::Applied;
-use crate::state::{Duration, Target, TriggerInfo, ZoneId};
+use crate::state::{Duration, RuleEnd, Target, TriggerInfo, ZoneId};
 
 /// A resumable effect: its context and its frames, the last on top.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -654,8 +654,21 @@ impl Game {
                 }
             }
             Eff::PhaseOut(what) => self.phase_out_effect(&t.ctx, what),
-            // plan E4e Task 4
-            Eff::PlayerRule { .. } => {}
+            // CR 611.2a: no event and no decision.
+            Eff::PlayerRule {
+                who,
+                rule,
+                until_end_of_turn,
+            } => {
+                if let Some(p) = self.player_ref(&t.ctx, who) {
+                    let end = if *until_end_of_turn {
+                        RuleEnd::EndOfTurn
+                    } else {
+                        RuleEnd::NextTurnOf(t.ctx.controller)
+                    };
+                    self.state_mut().player_mut(p).add_rule(*rule, end);
+                }
+            }
             // plan E4e Task 5
             Eff::CopyCard { .. } | Eff::Cast(_) => {}
             // plan E4e Task 7

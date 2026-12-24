@@ -329,6 +329,67 @@ fn maybe() -> CardInput {
     spell_card("Test Maybe", "{U}", "Instant", None, vec![spell])
 }
 
+/// The card `name` of the synthetic IR cards, as a pool input.
+fn synthetic(name: &str) -> CardInput {
+    let cards = parse_synthetic(
+        include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
+        "synthetic-ir-cards.yaml",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let c = cards
+        .iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no {name}"));
+    let cost: Option<ManaCost> = c.cost.as_deref().map(|s| {
+        s.parse()
+            .unwrap_or_else(|e| panic!("{name}: cost {s:?}: {e:?}"))
+    });
+    CardInput {
+        oracle_id: None,
+        layout: Layout::Normal,
+        faces: vec![FaceInput {
+            name: c.name.clone(),
+            colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
+            mana_cost: cost,
+            type_line: c
+                .types
+                .parse()
+                .unwrap_or_else(|e| panic!("{name}: types {:?}: {e:?}", c.types)),
+            power: c.pt.map(|[p, _]| p),
+            toughness: c.pt.map(|[_, t]| t),
+            loyalty: None,
+            abilities: c.abilities.clone(),
+        }],
+    }
+}
+
+#[test]
+fn state_hash_after_a_shelter_resolved_is_pinned() {
+    // P1 opens with exactly Test Plains and Test Shelter, plays the land in
+    // turn 1's main phase (CR 305.1) and casts Shelter (CR 601.2). As it
+    // resolves P1 gets two rules until their next turn (CR 611.2a), the
+    // Plains phases out (CR 702.26) and the spell is exiled: the rules and
+    // the phased-out permanent are hashed.
+    let pool = spells_with(vec![synthetic("Test Shelter")]);
+    let mut s = setup(
+        vec![vec![PLAINS, DefId(9)], vec![PLAINS; 4]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    s.rules.starting_hand_size = 2;
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    until(&mut g, priority_in(Step::PrecombatMain, 1));
+    choose_label(&mut g, "Play Test Plains");
+    choose_label(&mut g, "Cast Test Shelter");
+    choose_label(&mut g, "Pay with Test Plains");
+    choose_label(&mut g, "Pass");
+    choose_label(&mut g, "Pass");
+    assert!(g.state().stack().is_empty());
+    assert!(g.state().zone(ZoneId::Battlefield).is_empty());
+    assert_eq!(g.state().zone(ZoneId::Exile).len(), 1);
+    assert_eq!(g.state_hash(), PINNED_AFTER_SHELTER);
+}
+
 #[test]
 fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
     // P1 (Test Forest x8, Test Bear, Test Sword, Test Growth) has all 11
@@ -338,38 +399,6 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
     // +3/+3 until end of turn", CR 611.2a). With Growth resolved, the
     // Sword's attachment (CR 303.4, 301.5) and the saved continuous effect
     // (CR 611, 613.7b) are hashed.
-    let cards = parse_synthetic(
-        include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
-        "synthetic-ir-cards.yaml",
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    let input = |name: &str| {
-        let c = cards
-            .iter()
-            .find(|c| c.name == name)
-            .unwrap_or_else(|| panic!("no {name}"));
-        let cost: Option<ManaCost> = c.cost.as_deref().map(|s| {
-            s.parse()
-                .unwrap_or_else(|e| panic!("{name}: cost {s:?}: {e:?}"))
-        });
-        CardInput {
-            oracle_id: None,
-            layout: Layout::Normal,
-            faces: vec![FaceInput {
-                name: c.name.clone(),
-                colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
-                mana_cost: cost,
-                type_line: c
-                    .types
-                    .parse()
-                    .unwrap_or_else(|e| panic!("{name}: types {:?}: {e:?}", c.types)),
-                power: c.pt.map(|[p, _]| p),
-                toughness: c.pt.map(|[_, t]| t),
-                loyalty: None,
-                abilities: c.abilities.clone(),
-            }],
-        }
-    };
     let bear = spell_card(
         "Test Bear",
         "{1}{G}",
@@ -377,7 +406,11 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
         Some((2, 2)),
         vec![],
     );
-    let pool = spells_with(vec![bear, input("Test Sword"), input("Test Growth")]);
+    let pool = spells_with(vec![
+        bear,
+        synthetic("Test Sword"),
+        synthetic("Test Growth"),
+    ]);
     let mut deck = vec![FOREST; 8];
     deck.extend([DefId(9), DefId(10), DefId(11)]);
     let mut s = setup(
@@ -477,6 +510,7 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
 // in StackItem and the pending triggers) and renames GameObject.spell_copy to
 // `copy` (CR 707.12). Every state hashes the new parts and the version, so
 // every value here changed, the first one's too.
+const PINNED_AFTER_SHELTER: u64 = 10_915_840_913_357_764_834;
 const PINNED_WITH_EFFECTS: u64 = 5_080_958_376_329_497_418;
 const PINNED_AT_DIAMOND: u64 = 17_560_825_182_540_254_571;
 const PINNED_AT_MAY: u64 = 46_146_363_322_295_326;

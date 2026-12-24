@@ -75,7 +75,7 @@ impl Game {
     /// anything end, whatever their duration: those objects go back to the
     /// control the effects left (CR 613.1b). Their abilities cease to exist.
     /// Anything they still control is exiled. They hold no mana and no
-    /// priority.
+    /// priority, and the rules effects gave them go.
     pub(crate) fn remove_from_game(&mut self, p: PlayerId) {
         self.remove_objects_owned_by(p);
         self.end_control_of(p);
@@ -101,11 +101,13 @@ impl Game {
             // A phased-out one phases in first, as in the old engine; CR
             // 702.26n would have it wait (Q55).
             if !self.on_battlefield(id) && self.state().zone_of(id) == Some(ZoneId::Battlefield) {
-                self.phase_in(id);
+                self.phase_in_with_attachments(id);
             }
             self.move_object(MoveRequest::new(id, ZoneId::Exile));
         }
-        self.state_mut().player_mut(p).empty_pool();
+        let player = self.state_mut().player_mut(p);
+        player.empty_pool();
+        player.clear_rules();
         self.state_mut().turn_mut().reset_passes();
         if self.state().turn().priority() == Some(p) {
             let next = self.next_in_game(p);

@@ -10,7 +10,7 @@ use crate::card::type_bit;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::creatures::Quality;
-use crate::state::{StackItem, Target, ZoneId};
+use crate::state::{PlayerRule, StackItem, Target, ZoneId};
 
 /// Whether a mode with target mask `mask` (`SpellDef::mode_masks`) uses
 /// target slot `slot`.
@@ -103,7 +103,8 @@ impl Game {
     }
 
     /// The one judge of a target, used when choosing and when resolving
-    /// (CR 608.2b). A player must be in the game and stand in the slot's
+    /// (CR 608.2b). A player must be in the game, without protection from
+    /// everything (CR 702.16b, CR 702.16j), and stand in the slot's
     /// relation to `you`, the spell's controller (CR 109.5); an object must
     /// be the same object (CR 400.7), on the battlefield and not phased out
     /// (CR 702.26b; a spell: on the stack, H14), and match the slot's filter
@@ -120,8 +121,10 @@ impl Game {
         source: DefId,
     ) -> bool {
         match (&spec.kind, target) {
-            (TargetKind::Any, Target::Player(p)) => self.in_game(p),
-            (TargetKind::Player(rel), Target::Player(p)) => self.in_game(p) && rel.holds(you, p),
+            (TargetKind::Any, Target::Player(p)) => self.player_targetable(p),
+            (TargetKind::Player(rel), Target::Player(p)) => {
+                self.player_targetable(p) && rel.holds(you, p)
+            }
             // CR 115.4: a creature, planeswalker or battle.
             (TargetKind::Any, Target::Object(id)) => {
                 self.permanent_with_type(
@@ -144,6 +147,11 @@ impl Game {
             | (TargetKind::Player(_), Target::Object(_))
             | (TargetKind::Object(_), Target::Player(_)) => false,
         }
+    }
+
+    /// Whether player `p` may be a target at all.
+    fn player_targetable(&self, p: PlayerId) -> bool {
+        self.in_game(p) && !self.player_rule(p, PlayerRule::ProtectionFromEverything)
     }
 
     /// CR 702.18a, CR 702.16b, CR 702.11b (K6): whether a spell or ability

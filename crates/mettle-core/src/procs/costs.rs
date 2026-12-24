@@ -11,7 +11,7 @@ use crate::cost::{CostPart, CostReq, CostShape, SymbolPay, payable, requirement,
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::effect::EffectCtx;
-use crate::state::{CastCost, GameObject, PlayerState, ZoneId};
+use crate::state::{CastCost, GameObject, ZoneId};
 
 impl Game {
     /// The context a cost's numbers and filters are read in: `payer`
@@ -163,11 +163,9 @@ impl Game {
         let untapped = |id: &ObjectId| self.state().object(*id).is_some_and(|o| !o.tapped());
         parts.iter().all(|part| match part {
             // CR 119.4: life can be paid only if the life total is at least
-            // the amount; CR 119.4b: paying 0 life always can be.
-            CostPart::PayLife(q) => {
-                let n = self.quantity(ctx, q);
-                n <= 0 || self.life_of(payer) >= n
-            }
+            // the amount; CR 119.4b: paying 0 life always can be. CR 119.8:
+            // not while the life total can't change.
+            CostPart::PayLife(q) => self.can_pay_life(payer, self.quantity(ctx, q)),
             // Q54 (i): the old `can_pay` checks only tapped or untapped.
             // CR 302.6, CR 702.10c: and a creature that is summoning sick
             // can't pay {T} or {Q}; what taps another creature (`TapUntapped`)
@@ -289,7 +287,6 @@ impl Game {
         let pool = self.pool_of(payer);
         let except = shape.taps_source().then_some(source);
         let sources = self.mana_sources_except(payer, except);
-        let life = self.life_of(payer);
         // Try every completion of the open symbols (a spell has only a few).
         let mut choice: SmallVec<[usize; 2]> = SmallVec::from_elem(0, open.len());
         loop {
@@ -297,7 +294,7 @@ impl Game {
             all.extend(choice.iter().zip(&open).map(|(i, o)| o[*i]));
             let (req, paid_life) = requirement(&shape.mana, x, &all);
             let total_life = fixed_life + i64::from(paid_life);
-            if (total_life == 0 || life >= total_life) && payable(&req, &pool, &sources) {
+            if self.can_pay_life(payer, total_life) && payable(&req, &pool, &sources) {
                 return true;
             }
             let mut i = 0;
@@ -333,11 +330,6 @@ impl Game {
             x += 1;
         }
         x
-    }
-
-    /// `p`'s life total; 0 for a seat that isn't there.
-    fn life_of(&self, p: PlayerId) -> i64 {
-        self.state().player(p).map_or(0, PlayerState::life)
     }
 }
 
