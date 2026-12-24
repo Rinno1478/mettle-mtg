@@ -26,6 +26,7 @@ use super::{
 use crate::cost::{CostPart as Part, CostShape, ManaSym, symbol_options};
 use crate::counters::CounterKind;
 use crate::procs::escapes;
+use crate::state::PlayerRule;
 
 /// Compiles spell ability `ability` (its index on the face), or says why it
 /// can't yet.
@@ -207,7 +208,10 @@ pub(super) fn replacement_effect(
     e: &Effect,
     names: &mut Names,
 ) -> Result<Eff, String> {
-    let mut lowering = Lowering::new(ability, names);
+    let mut lowering = Lowering {
+        replacement: true,
+        ..Lowering::new(ability, names)
+    };
     if matches!(e, Effect::Modal { .. }) {
         return lowering.refuse("a modal replacement effect", Plan::E4);
     }
@@ -236,6 +240,9 @@ struct Lowering<'a> {
     /// A triggered ability's: it may refer to the event that triggered it
     /// (CR 603.2), and it has no X (L5).
     trigger: bool,
+    /// A replacement effect's "instead": the replaced event isn't kept for
+    /// it (Minor 5).
+    replacement: bool,
 }
 
 impl<'a> Lowering<'a> {
@@ -245,6 +252,7 @@ impl<'a> Lowering<'a> {
             names,
             stores: Vec::new(),
             trigger: false,
+            replacement: false,
         }
     }
 
@@ -456,19 +464,21 @@ impl<'a> Lowering<'a> {
                 return Ok(TriggerWhen::Dies(self.this_alone(f)?));
             }
             Trigger::Cast {
-                first_each_turn: true,
-                ..
-            } => "trigger on the first spell each turn",
-            Trigger::Cast {
                 second_each_turn: true,
                 ..
             } => "trigger on the second spell each turn",
             // CR 702.40a: storm works on the stack.
             Trigger::Cast { spell, .. } if spell.this => "trigger on casting this spell",
-            Trigger::Cast { by, spell, .. } => {
+            Trigger::Cast {
+                by,
+                spell,
+                first_each_turn,
+                second_each_turn: false,
+            } => {
                 return Ok(TriggerWhen::Cast {
                     by: rel(*by),
                     spell: self.source_filter(spell)?,
+                    first_each_turn: *first_each_turn,
                 });
             }
             Trigger::Draws {
@@ -768,16 +778,52 @@ impl<'a> Lowering<'a> {
                 return self.refuse("destroying chosen objects", Plan::E4);
             }
             Effect::Destroy(s) => Eff::Destroy(self.set(s)?),
-            // CR 406.3: face down or not; a remembered exile is plan E4d's.
+            // CR 406.3: face down or not; CR 607.2a: maybe remembered.
             Effect::Exile {
                 what,
                 face_down,
-                remember: None,
+                remember,
             } => Eff::Exile {
                 what: self.set(what)?,
                 face_down: *face_down,
+                remember: remember.as_deref().map(|n| self.remember(n)).transpose()?,
             },
-            Effect::Exile { .. } => return self.refuse("remembering exiled cards", Plan::E4),
+            // CR 702.26
+            Effect::PhaseOut {
+                what: ObjectSet::ChosenFrom { .. },
+            } => return self.refuse("phasing out chosen objects", Plan::E4),
+            Effect::PhaseOut { what } => Eff::PhaseOut(self.set(what)?),
+            // CR 611.2a
+            Effect::PlayerRule {
+                who,
+                rule,
+                until_end_of_turn,
+            } => {
+                let Some(rule) = player_rule(rule) else {
+                    return self.refuse(&format!("player rule {}", words(rule)), Plan::E4);
+                };
+                Eff::PlayerRule {
+                    who: self.player(who)?,
+                    rule,
+                    until_end_of_turn: *until_end_of_turn,
+                }
+            }
+            // CR 707.12
+            Effect::CopyCard { what, remember } => Eff::CopyCard {
+                what: self.set(what)?,
+                remember: self.remember(remember)?,
+            },
+            // CR 608.2g, CR 118.9
+            Effect::Cast {
+                what,
+                without_paying: true,
+            } => Eff::Cast(self.set(what)?),
+            Effect::Cast { .. } => {
+                return self.refuse(
+                    "casting a spell during resolution and paying for it",
+                    Plan::E4,
+                );
+            }
             Effect::Untap(s) => Eff::Untap(self.set(s)?),
             // CR 508.4: it enters tapped and attacking (plan E4b).
             Effect::CreateToken {
@@ -1228,6 +1274,13 @@ impl<'a> Lowering<'a> {
     /// triggered the ability saw (CR 603.2), so only a triggered ability has
     /// it. Elsewhere the IR is wrong, as the old `support.rs` says.
     fn triggering(&self) -> Lowered<()> {
+        // Minor 5: in a replacement effect it names the replaced event.
+        if self.replacement && !self.trigger {
+            return self.refuse(
+                "a reference to the replaced event in a replacement effect",
+                Plan::E4,
+            );
+        }
         if !self.trigger {
             return self.invalid("a reference to a trigger event outside a triggered ability");
         }
@@ -1256,7 +1309,16 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn player(&self, p: &PlayerRef) -> Lowered<PlayerSel> {
+    /// The number of the remembered name `name`, one table for the pool
+    /// (CR 607.2a).
+    fn remember(&mut self, name: &str) -> Lowered<u8> {
+        match self.names.remember(name) {
+            Some(n) => Ok(n),
+            None => self.invalid("more than 256 remembered names"),
+        }
+    }
+
+    fn player(&mut self, p: &PlayerRef) -> Lowered<PlayerSel> {
         Ok(match p {
             PlayerRef::You => PlayerSel::You,
             PlayerRef::Each => PlayerSel::Each,
@@ -1270,11 +1332,12 @@ impl<'a> Lowering<'a> {
         })
     }
 
-    fn obj(&self, r: &ObjectRef) -> Lowered<ObjRef> {
+    fn obj(&mut self, r: &ObjectRef) -> Lowered<ObjRef> {
         match r {
             ObjectRef::This => Ok(ObjRef::This),
             ObjectRef::Target(n) => Ok(ObjRef::Target(self.slot_ref(*n)?)),
             ObjectRef::Triggering => self.triggering().map(|()| ObjRef::Triggering),
+            ObjectRef::Remembered(name) => self.remember(name).map(ObjRef::Remembered),
             other => self.refuse(&format!("object {}", words(other)), Plan::E4),
         }
     }
@@ -1305,7 +1368,14 @@ impl<'a> Lowering<'a> {
             } => {
                 // The zone chosen from becomes the filter's.
                 let zone = self.filter_zone(*zone)?;
-                let mut filter = self.filter(filter)?;
+                // CR 202.3: a mana value limit on what is chosen; only
+                // `Game::matches` judges one, so it lowers only here.
+                let max_mana_value = filter.max_mana_value;
+                let mut filter = self.filter(&ObjectFilter {
+                    max_mana_value: None,
+                    ..filter.clone()
+                })?;
+                filter.max_mana_value = max_mana_value;
                 if filter.zone.is_some() && filter.zone != zone {
                     return self.invalid("a choice from one zone with a filter of another");
                 }
@@ -1449,6 +1519,7 @@ impl<'a> Lowering<'a> {
             named: named.as_deref().map(|n| self.store(n)).transpose()?,
             this: *this,
             other: *other,
+            max_mana_value: None,
         })
     }
 
@@ -1581,6 +1652,16 @@ fn colors_of(letters: &str) -> Colors {
         .chars()
         .filter_map(Color::from_letter)
         .fold(Colors::COLORLESS, |all, c| all.union(Colors::single(c)))
+}
+
+/// The player rule of the kinds the E4e cards use (decided 3); the others
+/// are plan E4's.
+pub(super) fn player_rule(k: &ir::PlayerRuleKind) -> Option<PlayerRule> {
+    match k {
+        ir::PlayerRuleKind::LifeCantChange => Some(PlayerRule::LifeCantChange),
+        ir::PlayerRuleKind::ProtectionFromEverything => Some(PlayerRule::ProtectionFromEverything),
+        _ => None,
+    }
 }
 
 pub(super) fn rel(r: PlayerRel) -> Rel {

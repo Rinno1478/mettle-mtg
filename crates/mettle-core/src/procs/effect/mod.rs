@@ -464,7 +464,12 @@ impl Game {
             }
             Eff::DealDamage { to, amount } => self.damage_effect(&t.ctx, to, amount),
             Eff::Destroy(set) => self.destroy_set(&mut t.ctx, set),
-            Eff::Exile { what, face_down } => self.exile(t, what, *face_down),
+            // What it remembers: plan E4e Task 5.
+            Eff::Exile {
+                what,
+                face_down,
+                remember: _,
+            } => self.exile(t, what, *face_down),
             Eff::Move { what, to } => self.move_set(t, what, *to),
             Eff::Counter(set) => self.counter(&mut t.ctx, set),
             Eff::Untap(set) => self.untap_set(&t.ctx, set),
@@ -648,6 +653,14 @@ impl Game {
                     }
                 }
             }
+            // plan E4e Task 3
+            Eff::PhaseOut(_) => {}
+            // plan E4e Task 4
+            Eff::PlayerRule { .. } => {}
+            // plan E4e Task 5
+            Eff::CopyCard { .. } | Eff::Cast(_) => {}
+            // plan E4e Task 7
+            Eff::EnterAsCopy { .. } => {}
         }
         Flow::Continue
     }

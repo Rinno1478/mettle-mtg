@@ -111,6 +111,8 @@ impl Game {
                 .and_then(|t| t.object)
                 .into_iter()
                 .collect(),
+            // plan E4e Task 5
+            ObjRef::Remembered(_) => SmallVec::new(),
         }
     }
 
@@ -272,6 +274,11 @@ impl Game {
             return false;
         }
         if f.owner.is_some_and(|r| !r.holds(you, owner)) {
+            return false;
+        }
+        // CR 202.3e: what a filter with a limit looks at is not on the
+        // stack, so X is 0.
+        if f.max_mana_value.is_some_and(|max| c.mana_value(0) > max) {
             return false;
         }
         if let Some(z) = f.zone {

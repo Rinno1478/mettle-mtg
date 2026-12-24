@@ -262,7 +262,8 @@ impl Game {
                     ..
                 },
             ) => self.matches(f, *old, you, Some(ctx)),
-            (TriggerWhen::Cast { by, spell }, Event::SpellCast { player, object, .. }) => {
+            // `first_each_turn`: plan E4e Task 8.
+            (TriggerWhen::Cast { by, spell, .. }, Event::SpellCast { player, object, .. }) => {
                 by.holds(you, *player) && self.matches(spell, *object, you, Some(ctx))
             }
             (

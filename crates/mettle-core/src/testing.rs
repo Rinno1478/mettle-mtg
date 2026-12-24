@@ -935,6 +935,50 @@ pub(crate) fn def_e4d(name: &str) -> DefId {
         .unwrap_or_else(|| panic!("no {name:?} in the E4d pool"))
 }
 
+/// Decided 2 (plan E4e): the 5 synthetic IR cards of the E4e pool (DefId 131
+/// to 135), in the order of `tests/fixtures/synthetic-ir-cards.yaml`. The
+/// token definitions follow the inputs, DefId 136 on.
+const E4E_SYNTHETIC: [&str; 5] = [
+    "Test Sentinel",
+    "Test Scepter",
+    "Test Mimic",
+    "Test Overseer",
+    "Test Shelter",
+];
+
+/// The inputs of the E4e pool (decided 2): the E4d pool, then the E4e cards.
+fn e4e_inputs() -> Vec<CardInput> {
+    let mut inputs = e4d_inputs();
+    inputs.extend(E4E_SYNTHETIC.iter().map(|name| synthetic(name)));
+    inputs
+}
+
+/// The E4e pool (decided 2): used by plan E4e's tests and its parity gate
+/// only; built once.
+pub(crate) fn e4e() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e4e_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// [`e4e`]'s cards, then the cards of the synthetic YAML `extra` (DefId 136
+/// on): a test's own made-up cards. Built each time, not cached.
+pub(crate) fn e4e_with(extra: &str) -> Arc<CardPool> {
+    let mut inputs = e4e_inputs();
+    let cards = parse_synthetic(extra, "a test's cards").unwrap_or_else(|e| panic!("{e}"));
+    inputs.extend(cards.iter().map(synthetic_input));
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// The DefId of `name` in [`e4e`]; panics if absent.
+pub(crate) fn def_e4e(name: &str) -> DefId {
+    e4e()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E4e pool"))
+}
+
 /// Makes `id` not summoning sick (CR 302.6): it came under its controller's
 /// control on turn 0. A player who has had no turn yet has last turn 0, so a
 /// creature of theirs stays sick whatever it is given (K5): start from a turn

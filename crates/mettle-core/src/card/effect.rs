@@ -5,11 +5,12 @@
 use smallvec::SmallVec;
 
 use super::filter::{Filter, FilterZone, Rel};
-use super::{Keywords, ManaBag, Names, TriggerKinds, TriggerWhen};
+use super::{AbilitySlot, Keywords, ManaBag, Names, TriggerKinds, TriggerWhen};
 use crate::cost::CostShape;
 use crate::counters::CounterKind;
 use crate::ids::DefId;
 use crate::procs::escapes::EscapeId;
+use crate::state::PlayerRule;
 
 /// A node of an effect tree: the child numbers from the root.
 pub(crate) type Path = SmallVec<[u8; 6]>;
@@ -61,10 +62,12 @@ pub(crate) enum Eff {
         amount: Qty,
     },
     Destroy(ObjSet),
-    /// CR 406.3: exile the objects, face down if `face_down` (CR 406.3a).
+    /// CR 406.3: exile the objects, face down if `face_down` (CR 406.3a);
+    /// remember the new objects under name `remember` (CR 406.6, CR 607.2a).
     Exile {
         what: ObjSet,
         face_down: bool,
+        remember: Option<u8>,
     },
     Untap(ObjSet),
     Counter(ObjSet),
@@ -223,6 +226,39 @@ pub(crate) enum Eff {
     },
     /// CR 701.3a: attach the source to target 0 (equip, CR 702.6a).
     Attach,
+    /// CR 611.2a: `who` gets `rule` until the controller's next turn, or
+    /// until end of turn.
+    PlayerRule {
+        who: PlayerSel,
+        rule: PlayerRule,
+        until_end_of_turn: bool,
+    },
+    /// CR 702.26: the objects of the set phase out.
+    PhaseOut(ObjSet),
+    /// CR 707.12: a copy of each card of the set, remembered under name
+    /// `remember`.
+    CopyCard {
+        what: ObjSet,
+        remember: u8,
+    },
+    /// CR 608.2g, CR 118.9: the controller casts the object as this resolves,
+    /// without paying its mana cost.
+    Cast(ObjSet),
+    /// CR 707.5, CR 614.1c: the source enters as a copy of an object matching
+    /// `of`, with the exceptions of `except`.
+    EnterAsCopy {
+        of: Filter,
+        except: CopyExcept,
+    },
+}
+
+/// What a copy has besides what it copies (CR 707.9).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CopyExcept {
+    /// Subtypes added (CR 707.9b).
+    pub(crate) subtypes: SmallVec<[u32; 1]>,
+    /// Abilities granted (CR 707.9a): slots of the face's `granted`.
+    pub(crate) granted: SmallVec<[AbilitySlot; 1]>,
 }
 
 /// What an amount of mana is of (J4): the three specs the old engine counts.
@@ -288,6 +324,8 @@ pub(crate) enum ObjRef {
     /// "That card", "that spell": the object of the event that triggered
     /// the ability (CR 603.2); only in a triggered ability.
     Triggering,
+    /// The objects remembered under name n (CR 607.2a).
+    Remembered(u8),
 }
 
 /// The objects an effect acts on.
@@ -459,9 +497,15 @@ impl Eff {
             Eff::Unless { payer, .. } => payer.target_mask(),
             Eff::Pay { who, .. } => who.target_mask(),
             Eff::DealDamage { to, amount } => to.target_mask() | amount.target_mask(),
-            Eff::Destroy(s) | Eff::Exile { what: s, .. } | Eff::Untap(s) | Eff::Counter(s) => {
-                s.target_mask()
-            }
+            Eff::Destroy(s)
+            | Eff::Exile { what: s, .. }
+            | Eff::Untap(s)
+            | Eff::Counter(s)
+            | Eff::PhaseOut(s)
+            | Eff::CopyCard { what: s, .. }
+            | Eff::Cast(s) => s.target_mask(),
+            Eff::PlayerRule { who, .. } => who.target_mask(),
+            Eff::EnterAsCopy { .. } => 0,
             Eff::PutCounters { what, amount, .. } | Eff::RemoveCounters { what, amount, .. } => {
                 what.target_mask() | amount.target_mask()
             }
@@ -562,7 +606,7 @@ impl PlayerSel {
 impl ObjRef {
     fn target_mask(&self) -> u32 {
         match self {
-            ObjRef::This | ObjRef::Triggering => 0,
+            ObjRef::This | ObjRef::Triggering | ObjRef::Remembered(_) => 0,
             ObjRef::Target(n) => slot(*n),
         }
     }

@@ -15,7 +15,7 @@ use super::lower_effect::{
     activated_def, enchant_kind, equip_def, lower_cost, mana_ability_def, protection_filter,
     spell_def, triggered_def,
 };
-use super::lower_static::{StaticLowered, replacement_def, static_def};
+use super::lower_static::{ReplacementLowered, StaticLowered, replacement_def, static_def};
 use super::{
     AbilitySlot, CardDef, CardInput, EngineAbility, FaceDef, Keywords, Layout, ManaAbilityDef,
     ManaBag, ManaType, Names, Unsupported, supertype_bit, type_bit,
@@ -131,6 +131,30 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     let mut layers = Vec::new();
     let mut replacements = Vec::new();
     let mut spell = None;
+    let mut search_exile = None;
+    let mut granted = Vec::new();
+    // L1: where the abilities keywords make start: after the printed
+    // abilities and the mana abilities a land's basic land types give it
+    // (CR 305.6).
+    let mut next = face.abilities.len();
+    if is_land {
+        next += face.type_line.basic_land_types().count();
+    }
+    // The abilities copy effects grant follow those (the old engine's hidden
+    // abilities, `card.rs` 437-442).
+    let granted_base = next
+        + face
+            .abilities
+            .iter()
+            .filter(|a| {
+                matches!(
+                    a,
+                    Ability::Keyword(
+                        Keyword::CumulativeUpkeep(_) | Keyword::Equip(_) | Keyword::Ward(_)
+                    )
+                )
+            })
+            .count();
     for (i, ability) in face.abilities.iter().enumerate() {
         let refuse =
             |what: &str, plan: Plan| Err(unsupported(format!("ability {i}: {what} (plan {plan})")));
@@ -174,7 +198,20 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
                 StaticLowered::Layer(l) => layers.push(l),
             },
             Ability::Replacement(r) => {
-                replacements.push(replacement_def(i, r, is_land, names).map_err(unsupported)?);
+                // The old engine numbers every exception ability, a token
+                // copy's keywords too (`card.rs` 1025-1045).
+                let first = granted_base + exception_abilities(&face.abilities[..i]);
+                match replacement_def(i, r, is_land, &face.abilities, first, &mut granted, names)
+                    .map_err(unsupported)?
+                {
+                    ReplacementLowered::Replacement(r) => replacements.push(*r),
+                    // Decided 7: one name for what the face's searches find.
+                    ReplacementLowered::SearchExile(name) => {
+                        if search_exile.replace(name).is_some() {
+                            return refuse("replacing what a search finds twice", Plan::E4);
+                        }
+                    }
+                }
             }
             Ability::Escape(e) => {
                 return refuse(&format!("escape {:?} as an ability", e.function), Plan::E4);
@@ -184,14 +221,9 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
         }
     }
     // L1: the triggered abilities keywords make are numbered as the old
-    // engine numbers them (`card.rs` 386-436): after the printed abilities
-    // and the mana abilities a land's basic land types give it (CR 305.6)
-    // come storm's, cumulative upkeep's, equip's and ward's, each kind in
-    // printed order (storm is plan E4's).
-    let mut next = face.abilities.len();
-    if is_land {
-        next += face.type_line.basic_land_types().count();
-    }
+    // engine numbers them (`card.rs` 386-436): from `next` come storm's,
+    // cumulative upkeep's, equip's and ward's, each kind in printed order
+    // (storm is plan E4's).
     let keyword_slot = |i: usize, next: usize| {
         u16::try_from(next)
             .map(AbilitySlot::Keyword)
@@ -285,7 +317,8 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
         .chain(activated.iter().map(|a| &a.effect))
         .chain(mana_abilities.iter().map(|m| &m.effect))
         .chain(triggered.iter().map(|t| &t.effect))
-        .chain(replacements.iter().filter_map(|r| r.kind.effect()));
+        .chain(replacements.iter().filter_map(|r| r.kind.effect()))
+        .chain(granted.iter().map(|t| &t.effect));
     for effect in effects {
         effect.tokens_created(names, &mut creates);
     }
@@ -316,8 +349,31 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             replacements,
             layers,
             enchant,
+            search_exile,
+            granted,
         }],
     })
+}
+
+/// The number of abilities the copy effects of `abilities` grant (CR 707.9a),
+/// as the old engine collects them (`card.rs` 1025-1045).
+fn exception_abilities(abilities: &[Ability]) -> usize {
+    let mut n = 0;
+    for a in abilities {
+        let root = match a {
+            Ability::Spell(s) => &s.effect,
+            Ability::Activated(x) => &x.effect,
+            Ability::Triggered(t) => &t.effect,
+            Ability::Replacement(r) => &r.instead,
+            _ => continue,
+        };
+        root.walk(&mut |e| {
+            if let Effect::EnterAsCopy { except, .. } | Effect::CreateTokenCopy { except, .. } = e {
+                n += except.abilities.len();
+            }
+        });
+    }
+    n
 }
 
 /// CR 702.21a, L10: ward's triggered ability, as the old engine makes it
@@ -523,20 +579,24 @@ mod tests {
     use mettle_types::{CardType, Color, Colors, Supertype};
     use smallvec::SmallVec;
 
+    use crate::ZoneId;
     use crate::card::effect::{Cond, Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
     use crate::card::filter::{Filter, Rel, TargetKind, TargetSpec};
     use crate::card::lower_effect::lower_cost;
     use crate::card::{
-        AbilitySlot, CardInput, CardPool, Keywords, Names, SpellDef, StepName, TriggerWhen,
-        TriggeredDef, supertype_bit, type_bit,
+        AbilityRef, AbilitySlot, CardInput, CardPool, Keywords, Names, Replacement, RuleStatic,
+        SpellDef, StaticKinds, StepName, TriggerKinds, TriggerWhen, TriggeredDef, supertype_bit,
+        type_bit,
     };
     use crate::cost::{CostPart as Part, CostShape, ManaShape, ManaSym, requirement};
-    use crate::ids::DefId;
+    use crate::ids::{DefId, PlayerId};
     use crate::procs::escapes::{DOOMSDAY, TAINTED_PACT};
+    use crate::state::PlayerRule;
     use crate::testing::{
-        BLAST, BOLT, INSIGHT, MOUNTAIN, MURDER, RENEWAL, STUDY, WALL, card, damage_any, def, def_a,
-        def_b, def_e4b, def_e4d, e3, e3b, e4a, e4b, e4d, extra, extra_def, gain_life, keyword,
-        land, spells, synthetic, synthetic_cards, synthetic_input, tap_for,
+        BLAST, BOLT, INSIGHT, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, WALL, card, damage_any,
+        def, def_a, def_b, def_e4b, def_e4d, def_e4e, e3, e3b, e4a, e4b, e4d, e4e, e4e_with, extra,
+        extra_def, gain_life, keyword, land, main_phase_in, put, spells, synthetic,
+        synthetic_cards, synthetic_input, tap_for,
     };
 
     fn spell_of(name: &str) -> SpellDef {
@@ -622,6 +682,228 @@ mod tests {
         };
         assert_eq!(req(BLAST).total(), 3);
         assert_eq!(req(RENEWAL).colored, [1, 0, 0, 0, 0]);
+    }
+
+    /// The front face of `name` in the E4e pool.
+    fn e4e_face(name: &str) -> crate::card::FaceDef {
+        e4e().get(def_e4e(name)).front().clone()
+    }
+
+    /// The number of the remembered name `name` in the E4e pool.
+    fn remembered(name: &str) -> u8 {
+        e4e()
+            .remember_name(name)
+            .unwrap_or_else(|| panic!("nothing remembers {name:?}"))
+    }
+
+    #[test] // plan E4e decided 2
+    fn the_e4e_cards_lower() {
+        // 136 inputs, then the five tokens.
+        assert_eq!(e4e().len(), 141);
+        for (i, name) in [
+            "Test Sentinel",
+            "Test Scepter",
+            "Test Mimic",
+            "Test Overseer",
+            "Test Shelter",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(def_e4e(name), DefId(131 + i as u32), "{name}");
+        }
+
+        // CR 603.2: the first spell each turn.
+        let sentinel = e4e_face("Test Sentinel");
+        assert!(matches!(
+            sentinel.triggered.as_slice(),
+            [TriggeredDef {
+                when: TriggerWhen::Cast {
+                    by: Rel::Opponent,
+                    first_each_turn: true,
+                    ..
+                },
+                ..
+            }]
+        ));
+
+        // CR 607.2a, CR 707.12, CR 608.2g
+        let (i, c) = (remembered("imprinted"), remembered("copy"));
+        let scepter = e4e_face("Test Scepter");
+        let Some(Eff::May(exile)) = scepter.triggered.first().map(|t| &t.effect) else {
+            panic!("{:?}", scepter.triggered);
+        };
+        assert!(
+            matches!(&**exile, Eff::Exile { remember: Some(n), face_down: false, .. } if *n == i),
+            "{exile:?}"
+        );
+        let Some(Eff::May(activated)) = scepter.activated.first().map(|a| &a.effect) else {
+            panic!("{:?}", scepter.activated);
+        };
+        let Eff::Seq(steps) = &**activated else {
+            panic!("{activated:?}");
+        };
+        assert_eq!(
+            steps.as_ref(),
+            [
+                Eff::CopyCard {
+                    what: ObjSet::One(ObjRef::Remembered(i)),
+                    remember: c
+                },
+                Eff::May(Box::new(Eff::Cast(ObjSet::One(ObjRef::Remembered(c))))),
+            ]
+        );
+
+        // CR 707.5, CR 707.9
+        let mimic = e4e_face("Test Mimic");
+        let [r] = mimic.replacements() else {
+            panic!("{:?}", mimic.replacements());
+        };
+        let Replacement::EnterInstead(Eff::EnterAsCopy { of, except }) = &r.kind else {
+            panic!("{r:?}");
+        };
+        assert_eq!(*of, creature_filter());
+        let illusion = e4e()
+            .subtype_id("Illusion")
+            .unwrap_or_else(|| panic!("no Illusion"));
+        assert_eq!(except.subtypes.as_slice(), [illusion]);
+        // The old engine's hidden index: after the one printed ability.
+        assert_eq!(except.granted.as_slice(), [AbilitySlot::Granted(1)]);
+        assert_eq!(AbilitySlot::Granted(1).number(), 2);
+        let [granted] = mimic.granted() else {
+            panic!("{:?}", mimic.granted());
+        };
+        assert_eq!(granted.slot, AbilitySlot::Granted(1));
+        assert!(matches!(granted.when, TriggerWhen::BecomesTarget { .. }));
+        assert!(mimic.triggered.is_empty());
+        let at = |slot| AbilityRef {
+            card: def_e4e("Test Mimic"),
+            face: 0,
+            slot,
+        };
+        assert_eq!(
+            e4e().triggered_ability(at(AbilitySlot::Granted(1))),
+            Some(granted)
+        );
+        assert_eq!(e4e().triggered_ability(at(AbilitySlot::Printed(0))), None);
+        // A game with the card detects its granted trigger (decided 5).
+        assert!(
+            e4e()
+                .get(def_e4e("Test Mimic"))
+                .trigger_kinds()
+                .has(TriggerKinds::BECOMES_TARGET)
+        );
+
+        // CR 723.2, CR 607.2a, CR 702.8a
+        let overseer = e4e_face("Test Overseer");
+        let rules: Vec<_> = overseer.statics().iter().map(|s| s.rule.clone()).collect();
+        assert_eq!(
+            rules,
+            [
+                RuleStatic::ControlSearches,
+                RuleStatic::PlayExiled { any_color: true }
+            ]
+        );
+        assert!(overseer.replacements().is_empty());
+        assert_eq!(overseer.search_exile(), Some(remembered("found")));
+        assert!(overseer.keywords.has(Keywords::FLASH));
+
+        // CR 611.2a, CR 702.26
+        let shelter = e4e_face("Test Shelter");
+        let Some(Eff::Seq(steps)) = shelter.spell.map(|s| s.effect) else {
+            panic!("Test Shelter is a sequence");
+        };
+        let rule = |rule| Eff::PlayerRule {
+            who: PlayerSel::You,
+            rule,
+            until_end_of_turn: false,
+        };
+        assert_eq!(
+            steps.as_ref(),
+            [
+                rule(PlayerRule::LifeCantChange),
+                rule(PlayerRule::ProtectionFromEverything),
+                Eff::PhaseOut(ObjSet::All(Filter {
+                    controller: Some(Rel::You),
+                    ..Filter::default()
+                })),
+                Eff::Exile {
+                    what: ObjSet::One(ObjRef::This),
+                    face_down: false,
+                    remember: None
+                },
+            ]
+        );
+    }
+
+    #[test] // CR 202.3: a mana value limit on what is chosen, judged by `matches`
+    fn a_chosen_from_set_takes_a_mana_value_limit() {
+        let face = e4e_face("Test Scepter");
+        let Some(Eff::May(exile)) = face.triggered.first().map(|t| &t.effect) else {
+            panic!("{:?}", face.triggered);
+        };
+        let Eff::Exile {
+            what: ObjSet::ChosenFrom { filter, .. },
+            ..
+        } = &**exile
+        else {
+            panic!("{exile:?}");
+        };
+        assert_eq!(filter.max_mana_value, Some(2));
+        let mut g = main_phase_in(e4e(), 2, vec![PLAINS; 10]);
+        let p = PlayerId(0);
+        let scepter = put(&mut g, def_e4e("Test Scepter"), p, ZoneId::Hand(p));
+        let fits = |max| {
+            let f = Filter {
+                max_mana_value: Some(max),
+                ..Filter::default()
+            };
+            g.matches(&f, scepter, p, None)
+        };
+        // Its cost is {2}.
+        assert!(fits(2) && !fits(1));
+    }
+
+    #[test] // decided 5: one table of names, numbered as they first appear
+    fn remember_names_are_shared_by_a_cards_abilities() {
+        let (i, c) = (remembered("imprinted"), remembered("copy"));
+        assert_eq!((i, c, remembered("found")), (0, 1, 2));
+        assert_eq!(e4e().remember_name("nothing"), None);
+        let scepter = e4e_face("Test Scepter");
+        let Some(Eff::May(exile)) = scepter.triggered.first().map(|t| &t.effect) else {
+            panic!("{:?}", scepter.triggered);
+        };
+        assert!(matches!(&**exile, Eff::Exile { remember: Some(n), .. } if *n == i));
+        let Some(Eff::May(activated)) = scepter.activated.first().map(|a| &a.effect) else {
+            panic!("{:?}", scepter.activated);
+        };
+        assert!(matches!(
+            activated.child(0),
+            Some(Eff::CopyCard {
+                what: ObjSet::One(ObjRef::Remembered(n)),
+                remember
+            }) if *n == i && *remember == c
+        ));
+    }
+
+    #[test] // decided 3, decided 7
+    fn static_kinds_of_the_e4e_cards() {
+        assert_eq!(
+            e4e().get(def_e4e("Test Overseer")).static_kinds(),
+            StaticKinds::SEARCH_CONTROL.with(StaticKinds::PLAY_EXILED)
+        );
+        let pool = e4e_with(
+            "- name: Test Ward Stone\n  cost: \"{1}\"\n  types: Artifact\n  abilities:\n    - static: { effect: { player_rule: { who: you, rule: protection_from_everything } } }\n",
+        );
+        let stone = pool.get(DefId(136));
+        assert_eq!(stone.static_kinds(), StaticKinds::PLAYER_RULES);
+        assert_eq!(
+            stone.front().statics()[0].rule,
+            RuleStatic::Player {
+                who: Rel::You,
+                rule: PlayerRule::ProtectionFromEverything
+            }
+        );
     }
 
     #[test] // decided 2
@@ -794,11 +1076,6 @@ mod tests {
         assert!(
             storm.ends_with("(plan E4)") && storm.contains("count"),
             "{storm}"
-        );
-        // A card that waits for another plan's feature still names it.
-        assert_eq!(
-            reason(synthetic("Test Sentinel")),
-            "ability 0: trigger on the first spell each turn (plan E4)"
         );
     }
 
@@ -1745,7 +2022,8 @@ mod tests {
             watcher.when,
             TriggerWhen::Cast {
                 by: Rel::Opponent,
-                spell: Filter::default()
+                spell: Filter::default(),
+                first_each_turn: false
             }
         );
         assert!(matches!(watcher.effect, Eff::May(_)));
@@ -2107,11 +2385,7 @@ mod tests {
                 "trigger on casting this spell",
             ),
             (
-                cast(creature.clone(), true, false),
-                "trigger on the first spell each turn",
-            ),
-            (
-                cast(creature, false, true),
+                cast(creature, true, true),
                 "trigger on the second spell each turn",
             ),
             (
@@ -2157,12 +2431,6 @@ mod tests {
                 "ability 0: X in a triggered ability (plan E4)"
             );
         }
-        // Decided 2: Test Sentinel waits for its source's last known
-        // information and for counting each turn's first spell.
-        assert_eq!(
-            reason(synthetic("Test Sentinel")),
-            "ability 0: trigger on the first spell each turn (plan E4)"
-        );
     }
 
     #[test] // decided 10, L14 (19): the old engine passes no source for a target

@@ -5,19 +5,21 @@
 //! `Ability::Replacement` here.
 
 use mettle_cards::ir::{
-    BasePt as IrBasePt, Condition, Effect, ObjectFilter, ReplaceEvent, ReplacementAbility, RuleMod,
-    StaticAbility, StaticEffect,
+    Ability, BasePt as IrBasePt, Condition, CopyExcept as IrCopyExcept, Effect, ObjectFilter,
+    ObjectRef, ObjectSet, PlayerRel, ReplaceEvent, ReplacementAbility, RuleMod, StaticAbility,
+    StaticEffect,
 };
 use mettle_types::types::BASIC_LAND_TYPES;
 
+use super::effect::{CopyExcept, Eff};
 use super::lower::{Plan, words};
 use super::lower_effect::{
-    card_type_bits, layer_filter, rel, replacement_cond, replacement_effect, replacement_qty,
-    static_filter,
+    card_type_bits, layer_filter, player_rule, rel, replacement_cond, replacement_effect,
+    replacement_qty, static_filter, triggered_def,
 };
 use super::{
     AbilitySlot, BasePt, EnterFilter, LAND_TYPES, LayerChange, LayerPart, LayerStaticDef, ManaType,
-    Names, Replacement, ReplacementDef, RuleStatic, StaticDef,
+    Names, Replacement, ReplacementDef, RuleStatic, StaticDef, TriggeredDef,
 };
 use crate::counters::CounterKind;
 
@@ -206,8 +208,31 @@ fn rule_def(ability: usize, s: &StaticAbility, names: &mut Names) -> Result<Stat
         StaticEffect::Rule(RuleMod::CreaturesEnteringDontTrigger) => {
             (RuleStatic::CreaturesEnteringDontTrigger, false)
         }
+        // CR 723.2
+        StaticEffect::Rule(RuleMod::ControlOpponentsWhileSearching) => {
+            (RuleStatic::ControlSearches, false)
+        }
+        // CR 607.2a, CR 609.4b
+        StaticEffect::Rule(RuleMod::MayPlayExiledWithThis { any_color_mana }) => (
+            RuleStatic::PlayExiled {
+                any_color: *any_color_mana,
+            },
+            false,
+        ),
         StaticEffect::Rule(other) => {
             return refuse(ability, &format!("static ability {}", words(other)));
+        }
+        StaticEffect::PlayerRule { who, rule } => {
+            let Some(rule) = player_rule(rule) else {
+                return refuse(ability, &format!("player rule {}", words(rule)));
+            };
+            (
+                RuleStatic::Player {
+                    who: rel(*who),
+                    rule,
+                },
+                false,
+            )
         }
         // CR 614.10: only the draw step is skipped, as in the old engine.
         StaticEffect::SkipStep {
@@ -254,14 +279,28 @@ fn rule_def(ability: usize, s: &StaticAbility, names: &mut Names) -> Result<Stat
     })
 }
 
+/// A replacement ability, compiled: a replacement effect, or what the face
+/// does with the cards a search finds (plan E4e, decided 7).
+#[derive(Debug)]
+pub(super) enum ReplacementLowered {
+    Replacement(Box<ReplacementDef>),
+    /// The name the found cards are exiled and linked under.
+    SearchExile(u8),
+}
+
 /// Compiles replacement effect `ability` (its index on the face) of a land
-/// or not, or says why it can't yet (CR 614.1, decided 4).
+/// or not, whose abilities are `face`, or says why it can't yet (CR 614.1,
+/// decided 4). The abilities a copy effect grants go to `granted`, numbered
+/// from `first_granted`.
 pub(super) fn replacement_def(
     ability: usize,
     r: &ReplacementAbility,
     is_land: bool,
+    face: &[Ability],
+    first_granted: usize,
+    granted: &mut Vec<TriggeredDef>,
     names: &mut Names,
-) -> Result<ReplacementDef, String> {
+) -> Result<ReplacementLowered, String> {
     let ReplacementAbility {
         event,
         instead,
@@ -281,20 +320,101 @@ pub(super) fn replacement_def(
                 .transpose()?,
             instead: replacement_effect(ability, instead, names)?,
         },
-        ReplaceEvent::WouldEnter(f) => {
-            enter_replacement(ability, f, instead, condition.as_ref(), is_land, names)?
-        }
+        ReplaceEvent::WouldEnter(f) => match instead {
+            // CR 707.5, CR 614.1c, on the entering object alone.
+            Effect::EnterAsCopy { of, except } if f.this && !is_land && condition.is_none() => {
+                enter_filter(ability, f, names)?;
+                Replacement::EnterInstead(Eff::EnterAsCopy {
+                    of: static_filter(ability, of, names)?,
+                    except: copy_except(ability, except, first_granted, granted, names)?,
+                })
+            }
+            _ => enter_replacement(ability, f, instead, condition.as_ref(), is_land, names)?,
+        },
         ReplaceEvent::WouldGoToGraveyard(_) => {
             return refuse(ability, "replacing a move to a graveyard");
         }
-        ReplaceEvent::WouldFindWhileSearching(_) => {
-            return refuse(ability, "replacing what a search finds");
+        ReplaceEvent::WouldFindWhileSearching(who) => {
+            return search_exile(ability, *who, instead, condition.as_ref(), face, names)
+                .map(ReplacementLowered::SearchExile);
         }
     };
-    Ok(ReplacementDef {
+    Ok(ReplacementLowered::Replacement(Box::new(ReplacementDef {
         slot: slot(ability),
         kind,
-    })
+    })))
+}
+
+/// "If an opponent would find a card while searching, exile it" beside "you
+/// control your opponents while they're searching" (CR 723.2, CR 607.2a):
+/// only that shape lowers, to the name the found cards are linked under
+/// (decided 7).
+fn search_exile(
+    ability: usize,
+    who: PlayerRel,
+    instead: &Effect,
+    condition: Option<&Condition>,
+    face: &[Ability],
+    names: &mut Names,
+) -> Result<u8, String> {
+    let controls = face.iter().any(|a| {
+        matches!(
+            a,
+            Ability::Static(StaticAbility {
+                effect: StaticEffect::Rule(RuleMod::ControlOpponentsWhileSearching),
+                condition: None,
+            })
+        )
+    });
+    match instead {
+        Effect::Exile {
+            what: ObjectSet::One(ObjectRef::Triggering),
+            face_down: false,
+            remember: Some(name),
+        } if controls && who == PlayerRel::Opponent && condition.is_none() => names
+            .remember(name)
+            .ok_or_else(|| format!("ability {ability}: more than 256 remembered names")),
+        _ => refuse(ability, "replacing what a search finds"),
+    }
+}
+
+/// The exceptions of an entering copy (CR 707.9): subtypes and triggered
+/// abilities, the latter compiled into `granted`, the first one numbered
+/// `first` (the old engine's hidden index).
+fn copy_except(
+    ability: usize,
+    except: &IrCopyExcept,
+    first: usize,
+    granted: &mut Vec<TriggeredDef>,
+    names: &mut Names,
+) -> Result<CopyExcept, String> {
+    const OTHER: &str = "entering as a copy with other exceptions";
+    let IrCopyExcept {
+        types,
+        subtypes,
+        abilities,
+        not_legendary,
+        counters,
+    } = except;
+    if !types.is_empty() || *not_legendary || !counters.is_empty() {
+        return refuse(ability, OTHER);
+    }
+    let mut out = CopyExcept {
+        subtypes: subtypes.iter().map(|s| names.subtype(s)).collect(),
+        granted: Default::default(),
+    };
+    for (j, a) in abilities.iter().enumerate() {
+        let Ability::Triggered(t) = a else {
+            return refuse(ability, OTHER);
+        };
+        let mut t = triggered_def(ability, t, names)?;
+        let index = u16::try_from(first + j)
+            .map_err(|_| format!("ability {ability}: too many abilities"))?;
+        t.slot = AbilitySlot::Granted(index);
+        out.granted.push(t.slot);
+        granted.push(t);
+    }
+    Ok(out)
 }
 
 /// "If [objects] would enter" (CR 614.1c, CR 614.12): it enters tapped, or
@@ -310,8 +430,6 @@ fn enter_replacement(
     let filter = enter_filter(ability, f, names)?;
     let this = filter == EnterFilter::This;
     match instead {
-        // CR 707.9, CR 614.1c
-        Effect::EnterAsCopy { .. } => refuse(ability, "entering as a copy"),
         // CR 614.1d: the checkland's condition is plan E4's.
         Effect::EntersTapped if condition.is_some() => {
             refuse(ability, "a conditional \"enters tapped\"")
@@ -553,6 +671,66 @@ mod tests {
         Ability::Static(ir::StaticAbility { effect, condition })
     }
 
+    fn exile_found() -> Effect {
+        Effect::Exile {
+            what: ir::ObjectSet::One(ir::ObjectRef::Triggering),
+            face_down: false,
+            remember: Some("found".into()),
+        }
+    }
+
+    /// A card that controls searches and replaces what `who`'s search finds.
+    fn searcher(who: ir::PlayerRel, instead: Effect, condition: Option<Condition>) -> CardInput {
+        card(
+            "Test Made Up",
+            "{1}",
+            "Enchantment",
+            None,
+            vec![
+                static_with(
+                    ir::StaticEffect::Rule(ir::RuleMod::ControlOpponentsWhileSearching),
+                    None,
+                ),
+                replacement(
+                    ReplaceEvent::WouldFindWhileSearching(who),
+                    instead,
+                    condition,
+                ),
+            ],
+        )
+    }
+
+    fn enter_as_copy(except: ir::CopyExcept) -> Effect {
+        Effect::EnterAsCopy {
+            of: ObjectFilter::default(),
+            except,
+        }
+    }
+
+    #[test] // Minor 5: a replacement effect doesn't see the replaced event yet
+    fn a_triggering_reference_in_an_instead_is_refused_for_plan_e4() {
+        let draws = || ReplaceEvent::WouldDraw {
+            by: ir::PlayerRel::Opponent,
+            except_first_in_draw_step: false,
+        };
+        for instead in [
+            Effect::Draw {
+                who: ir::PlayerRef::Triggering,
+                amount: ir::Quantity::Fixed(1),
+            },
+            Effect::Exile {
+                what: ir::ObjectSet::One(ir::ObjectRef::Triggering),
+                face_down: false,
+                remember: None,
+            },
+        ] {
+            assert_eq!(
+                refusal(only("Enchantment", replacement(draws(), instead, None))),
+                "ability 0: a reference to the replaced event in a replacement effect (plan E4)"
+            );
+        }
+    }
+
     #[test] // decided 4: what the E4c cards don't use is refused, naming plan E4
     fn refusals_name_the_missing_feature() {
         let this_enters = || ReplaceEvent::WouldEnter(ir_this());
@@ -617,31 +795,76 @@ mod tests {
                 "ability 0: replacing a move to a graveyard (plan E4)",
             ),
             (
-                "would find while searching",
+                "would find while searching, controlling no search",
                 only(
                     "Enchantment",
                     replacement(
                         ReplaceEvent::WouldFindWhileSearching(ir::PlayerRel::Opponent),
-                        draw(),
+                        exile_found(),
                         None,
                     ),
                 ),
                 "ability 0: replacing what a search finds (plan E4)",
             ),
             (
-                "enter as a copy",
+                "another \"instead\" for what a search finds",
+                searcher(ir::PlayerRel::Opponent, draw(), None),
+                "ability 1: replacing what a search finds (plan E4)",
+            ),
+            (
+                "what your own search finds",
+                searcher(ir::PlayerRel::You, exile_found(), None),
+                "ability 1: replacing what a search finds (plan E4)",
+            ),
+            (
+                "a conditional replacement of what a search finds",
+                searcher(ir::PlayerRel::Opponent, exile_found(), checked()),
+                "ability 1: replacing what a search finds (plan E4)",
+            ),
+            (
+                "a copy that is also an artifact",
                 only(
                     "Artifact",
                     replacement(
                         this_enters(),
-                        Effect::EnterAsCopy {
-                            of: ObjectFilter::default(),
-                            except: ir::CopyExcept::default(),
-                        },
+                        enter_as_copy(ir::CopyExcept {
+                            types: vec!["artifact".into()],
+                            ..ir::CopyExcept::default()
+                        }),
                         None,
                     ),
                 ),
-                "ability 0: entering as a copy (plan E4)",
+                "ability 0: entering as a copy with other exceptions (plan E4)",
+            ),
+            (
+                "a copy granted a keyword",
+                only(
+                    "Artifact",
+                    replacement(
+                        this_enters(),
+                        enter_as_copy(ir::CopyExcept {
+                            abilities: vec![Ability::Keyword(ir::Keyword::Haste)],
+                            ..ir::CopyExcept::default()
+                        }),
+                        None,
+                    ),
+                ),
+                "ability 0: entering as a copy with other exceptions (plan E4)",
+            ),
+            (
+                "a copy that isn't legendary",
+                only(
+                    "Artifact",
+                    replacement(
+                        this_enters(),
+                        enter_as_copy(ir::CopyExcept {
+                            not_legendary: true,
+                            ..ir::CopyExcept::default()
+                        }),
+                        None,
+                    ),
+                ),
+                "ability 0: entering as a copy with other exceptions (plan E4)",
             ),
             (
                 "a conditional instead",
@@ -685,7 +908,16 @@ mod tests {
                         None,
                     ),
                 ),
-                "ability 0: static ability player rule (plan E4)",
+                "ability 0: player rule cant lose (plan E4)",
+            ),
+            (
+                "a player rule as an effect",
+                effect_card(Effect::PlayerRule {
+                    who: ir::PlayerRef::You,
+                    rule: ir::PlayerRuleKind::CantLose,
+                    until_end_of_turn: false,
+                }),
+                "ability 0: player rule cant lose (plan E4)",
             ),
             (
                 "another rule",
@@ -735,23 +967,24 @@ mod tests {
                 "ability 0: \"as this enters, choose\" (plan E4)",
             ),
             (
-                "remembering what it exiles",
-                only(
-                    "Sorcery",
-                    Ability::Spell(ir::SpellAbility {
-                        targets: Vec::new(),
-                        effect: Effect::Exile {
-                            what: ir::ObjectSet::One(ir::ObjectRef::This),
-                            face_down: true,
-                            remember: Some("exiled".into()),
-                        },
-                        alternative_costs: Vec::new(),
-                        additional_costs: Vec::new(),
-                        per_extra_target: Vec::new(),
-                        cost_reduction: None,
-                    }),
-                ),
-                "ability 0: remembering exiled cards (plan E4)",
+                "phasing out chosen objects",
+                effect_card(Effect::PhaseOut {
+                    what: ir::ObjectSet::ChosenFrom {
+                        who: ir::PlayerRef::You,
+                        zone: ir::ZoneName::Battlefield,
+                        filter: ObjectFilter::default(),
+                        count: ir::Quantity::Fixed(1),
+                    },
+                }),
+                "ability 0: phasing out chosen objects (plan E4)",
+            ),
+            (
+                "casting and paying as it resolves",
+                effect_card(Effect::Cast {
+                    what: this_set(),
+                    without_paying: false,
+                }),
+                "ability 0: casting a spell during resolution and paying for it (plan E4)",
             ),
         ] {
             assert_eq!(refusal(input), reason, "{what}");

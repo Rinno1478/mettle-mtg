@@ -1316,9 +1316,9 @@ fn new_ability_index(
 /// index.
 fn new_activated_index(r: mettle_core::AbilityRef) -> u8 {
     match r.slot {
-        mettle_core::AbilitySlot::Printed(i) | mettle_core::AbilitySlot::Keyword(i) => {
-            u8::try_from(i).unwrap_or(u8::MAX)
-        }
+        mettle_core::AbilitySlot::Printed(i)
+        | mettle_core::AbilitySlot::Keyword(i)
+        | mettle_core::AbilitySlot::Granted(i) => u8::try_from(i).unwrap_or(u8::MAX),
         mettle_core::AbilitySlot::Engine(_) => u8::MAX,
     }
 }

@@ -63,6 +63,9 @@ pub(crate) struct Filter {
     /// creature", "equipped creature"; CR 303.4b, CR 301.5a); with no
     /// context, nothing matches.
     pub(crate) attached: bool,
+    /// "With mana value N or less" (CR 202.3). Lowering keeps it to
+    /// chosen-from sets: `Game::matches` judges it, `fits_chars` doesn't.
+    pub(crate) max_mana_value: Option<u32>,
 }
 
 impl Filter {
