@@ -253,9 +253,9 @@ pub struct Divergence {
     /// resolving (CR 608.2h, 113.7a). KD-18 reads it.
     pub new_departed_sentinel: Option<u8>,
     /// The places in mettle-core's battlefield of the permanents that phased
-    /// in since the last decision both engines agreed on and were phased out
-    /// at a cleanup step, which removed their damage (CR 514.2). KD-19 reads
-    /// it.
+    /// in since the last decision both engines agreed on, had been dealt
+    /// damage in the turn they phased out, and were phased out at a cleanup
+    /// step, which removed it (CR 514.2). KD-19 reads it.
     pub new_cleanup_phased: Vec<usize>,
     /// Mettle-core's phased-out attachments whose host is phased out too and
     /// has another controller, as (name, owner, controller): they phase in
@@ -522,34 +522,44 @@ fn departed_sentinel(new: &mettle_core::Game) -> Option<u8> {
         return None;
     };
     (new.pool().card_name(ability.card) == SENTINEL
-        && !s
-            .zone(mettle_core::ZoneId::Battlefield)
-            .contains(&top.object()))
+        && s.zone_of(top.object()) != Some(mettle_core::ZoneId::Battlefield))
     .then(|| top.controller().0)
 }
 
 /// [`Divergence::new_cleanup_phased`] of the game `new`, whose log had
 /// `from` events at the last decision both engines agreed on.
 fn cleanup_phased(new: &mettle_core::Game, from: usize) -> Vec<usize> {
-    use mettle_core::Event;
+    use mettle_core::{Event, Step, Target};
     let events = new.events();
     let battlefield = new.state().zone(mettle_core::ZoneId::Battlefield);
-    let cleanup =
-        |e: &Event| matches!(e, Event::StepBegan { step } if format!("{step:?}") == "Cleanup");
     let mut places: Vec<usize> = events
         .iter()
+        .enumerate()
         .skip(from)
-        .filter_map(|e| {
+        .filter_map(|(at, e)| {
             let Event::PhasedIn { object } = e else {
                 return None;
             };
-            let out = events
+            let out = events[..at]
                 .iter()
                 .rposition(|e| matches!(e, Event::PhasedOut { object: o } if o == object))?;
-            events[out..]
+            let cleanup = events[out..at].iter().any(|e| {
+                matches!(
+                    e,
+                    Event::StepBegan {
+                        step: Step::Cleanup
+                    }
+                )
+            });
+            // Dealt damage in the turn it phased out (CR 120.3e).
+            let damaged = events[..out]
                 .iter()
-                .any(cleanup)
-                .then(|| battlefield.iter().position(|id| id == object))?
+                .rev()
+                .take_while(|e| !matches!(e, Event::TurnBegan { .. }))
+                .any(
+                    |e| matches!(e, Event::Damage { target: Target::Object(o), .. } if o == object),
+                );
+            (cleanup && damaged).then(|| battlefield.iter().position(|id| id == object))?
         })
         .collect();
     places.sort_unstable();

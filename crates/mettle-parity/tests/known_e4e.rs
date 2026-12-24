@@ -160,6 +160,38 @@ fn kd_18_a_departed_sentinel_is_explained() {
             o.player = 0;
         }
     });
+    // Not without the draw and the finished ability: the states alike.
+    refused_from(&d, |d| d.new_summary.clone_from(&d.old_summary));
+    // Nor with either one alone.
+    refused_from(&d, |d| {
+        let stack = d.old_summary.as_ref().map(|s| s.stack.clone());
+        new_now(d, |s| s.stack = stack.clone().unwrap_or_default());
+    });
+    refused_from(&d, |d| {
+        let players = d.old_summary.as_ref().map(|s| s.players.clone());
+        new_now(d, |s| s.players = players.clone().unwrap_or_default());
+    });
+    // Nothing could be paid, so nothing is tapped or spent.
+    refused_from(&d, |d| {
+        // A Mountain of P2's tapped in mettle-core and not in the old engine.
+        if let Some(s) = &mut d.old_summary
+            && let Some(p) = s.battlefield.iter_mut().find(|p| p.controller == 1)
+        {
+            assert!(p.tapped);
+            p.tapped = false;
+        }
+    });
+    refused_from(&d, |d| new_now(d, |s| s.players[1].mana_pool[3] = 1));
+}
+
+/// Taps the first untapped permanent `player` controls.
+fn tap_one(s: &mut PublicSummary, player: u8) {
+    let p = s
+        .battlefield
+        .iter_mut()
+        .find(|p| p.controller == player && !p.tapped)
+        .unwrap_or_else(|| panic!("nothing untapped"));
+    p.tapped = true;
 }
 
 /// The other shape: P2 can pay the last known power and does.
@@ -173,6 +205,16 @@ fn kd_18_paying_a_departed_sentinels_power_is_explained() {
     // Not after "Don't pay".
     refused_from(&d, |d| d.last_input = Some(Input::Choose(0)));
     refused_from(&d, |d| new_now(d, |s| s.players[0].hand.clear()));
+    // Had mettle-core paid without asking, both would ask a priority, the
+    // payer's mana tapped in mettle-core only.
+    let mut paid = d.clone();
+    paid.old_decision = Some(priority(90, 1));
+    paid.new_decision = Some(priority(90, 1));
+    paid.new_summary.clone_from(&paid.old_summary);
+    // With nothing tapped or spent, nothing shows that it paid.
+    assert_eq!(explain(&paid), None, "{paid:#?}");
+    new_now(&mut paid, |s| tap_one(s, 1));
+    assert_eq!(explain(&paid), Some("KD-18"), "{paid:#?}");
 }
 
 #[test] // CR 608.2h
@@ -256,6 +298,15 @@ fn kd_19_damage_on_a_phased_out_creature_is_explained() {
             .collect()
     };
     assert_eq!((damage(old), damage(new)), (vec![1], vec![0]));
+    // Only the damaged Bear counts: the Pinger phased in too, undamaged, so
+    // its loss is not this.
+    assert_eq!(d.new_cleanup_phased.len(), 1, "{d:#?}");
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.battlefield.retain(|p| p.name != "Test Pinger");
+            s.players[0].graveyard.push("Test Pinger".into());
+        }
+    });
     // The creature the damage killed is that shape too: in the old engine's
     // graveyard and only on mettle-core's battlefield.
     let mut dead = d.clone();
@@ -280,12 +331,19 @@ fn kd_19_not_without_phasing() {
 }
 
 /// P2 (seat 1) casts Test Blessing on the Test Bear of P1 (with `opponents`)
-/// or on its own, and P1 casts Test Shelter. The old engine phases P2's Blessing
+/// or on its own, and P1 casts Test Shelter; with `own`, P1 has first put a
+/// Test Blessing of its own on its Bear, which phases out with it too. The old engine phases P2's Blessing
 /// in at P2's untap step; mettle-core keeps it with its host (CR 702.26g).
-fn blessed_bear_game(opponents: bool) -> GameReport {
+fn blessed_bear_game(opponents: bool, own: bool) -> GameReport {
     lockstep(
         [
-            &["Test Forest", "Test Plains", "Test Bear", "Test Shelter"],
+            &[
+                "Test Forest",
+                "Test Plains",
+                "Test Bear",
+                "Test Shelter",
+                "Test Blessing",
+            ],
             &["Test Plains", "Test Forest", "Test Bear", "Test Blessing"],
         ],
         move |d, s| {
@@ -300,7 +358,12 @@ fn blessed_bear_game(opponents: bool) -> GameReport {
                                     .flatten()
                             })
                             .or_else(|| {
-                                blessed(1)
+                                (own && controlled(s, 0, "Test Bear") > 0 && !blessed(0))
+                                    .then(|| labelled(d, "Cast Test Blessing"))
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                                (blessed(1) && (!own || blessed(0)))
                                     .then(|| labelled(d, "Cast Test Shelter"))
                                     .flatten()
                             })
@@ -323,7 +386,11 @@ fn blessed_bear_game(opponents: bool) -> GameReport {
                 DecisionDetail::ChooseTarget { spell, targets, .. }
                     if spell.name == "Test Blessing" =>
                 {
-                    let host = u8::from(!opponents);
+                    let host = if d.player == 0 {
+                        0
+                    } else {
+                        u8::from(!opponents)
+                    };
                     targets
                         .iter()
                         .position(|t| {
@@ -340,7 +407,11 @@ fn blessed_bear_game(opponents: bool) -> GameReport {
 
 #[test] // CR 702.26g, spec §5.9: a test that reproduces it
 fn kd_20_an_opponents_aura_phasing_in_early_is_explained() {
-    let d = first_divergence(blessed_bear_game(true), DivergenceKind::Summary, "KD-20");
+    let d = first_divergence(
+        blessed_bear_game(true, false),
+        DivergenceKind::Summary,
+        "KD-20",
+    );
     let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
         panic!("{d:?}")
     };
@@ -371,13 +442,25 @@ fn kd_20_an_opponents_aura_phasing_in_early_is_explained() {
 
 #[test] // CR 702.26g
 fn kd_20_not_with_one_controller() {
-    // The same difference with the Aura's host controlled by its controller:
-    // mettle-core holds nothing back.
-    let d = first_divergence(blessed_bear_game(true), DivergenceKind::Summary, "KD-20");
+    // P1's own Blessing phased out with its Bear too: mettle-core holds it,
+    // but it is no attachment of another controller, so the old engine having
+    // it back would not be this.
+    let d = first_divergence(
+        blessed_bear_game(true, true),
+        DivergenceKind::Summary,
+        "KD-20",
+    );
+    assert_eq!(d.new_held_attachments, [("Test Blessing".to_owned(), 1, 1)]);
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.battlefield.push(permanent("Test Blessing", 0));
+        }
+    });
+    // Without what mettle-core holds, nothing explains the Aura.
     refused_from(&d, |d| d.new_held_attachments.clear());
     // P2 enchants its own Bear, and P1's Shelter phases neither out: no
     // divergence.
-    assert_eq!(blessed_bear_game(false).divergence, None);
+    assert_eq!(blessed_bear_game(false, false).divergence, None);
 }
 
 /// P1 (seat 0) casts Test Shelter (with `shelter`) holding a Test Probe

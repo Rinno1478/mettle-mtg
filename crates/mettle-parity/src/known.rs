@@ -1691,10 +1691,14 @@ pub const SHELTER: &str = "Test Shelter";
 /// - or, after "Pay" to that `PayUnless`, mettle-core asks its `PayMana`, or
 ///   has paid it without asking, where the old engine has paid nothing.
 ///
-/// The states differ at most in the payer's tapped permanents and mana pool
-/// (more tapped, in mettle-core), the one card the Sentinel's controller
-/// drew (mettle-core only, and only when nothing was asked), and the
-/// Sentinel's trigger on top of one engine's stack and not the other's.
+/// The states differ only as that shape says:
+/// - not asked: the Sentinel's controller has drawn a card in mettle-core
+///   (unless that library is empty), and the trigger has left its stack and
+///   is still on the old one; nothing is tapped or spent;
+/// - `PayMana` asked: the trigger is still on mettle-core's stack and has
+///   left the old one; nothing is paid yet;
+/// - paid without asking: the payer has more permanents tapped or another
+///   mana pool in mettle-core.
 pub const KD_18: KnownDifference = KnownDifference {
     id: "KD-18",
     cr: "608.2h, 113.7a",
@@ -1721,9 +1725,9 @@ fn kd_18(d: &Divergence) -> bool {
     let chose_pay = asks_to_pay(previous)
         && matches!(d.last_input, Some(Input::Choose(i))
             if previous.labels.get(i as usize).is_some_and(|l| l == "Pay"));
-    // Who pays, and whether mettle-core drew instead of asking.
-    let (payer, drew) = if asks_to_pay(o) && n.tag == "Priority" {
-        (o.player, true)
+    // Who pays, and what mettle-core did instead.
+    let (payer, did) = if asks_to_pay(o) && n.tag == "Priority" {
+        (o.player, Resolution::Drew)
     } else if chose_pay {
         let paying = matches!(&n.detail, DecisionDetail::PayMana { spell, .. }
             if spell.zone == "gone" && n.player == previous.player);
@@ -1732,60 +1736,90 @@ fn kd_18(d: &Divergence) -> bool {
         if !went_on {
             return false;
         }
-        (previous.player, false)
+        let did = if paying {
+            Resolution::Asks
+        } else {
+            Resolution::Paid
+        };
+        (previous.player, did)
     } else {
         return false;
     };
     matches!(d.kind, DivergenceKind::Decision | DivergenceKind::Summary)
-        && sentinel_resolution_differs(old, new, controller, payer, drew)
+        && sentinel_resolution_differs(old, new, controller, payer, did)
 }
 
-/// Whether `new` is `old` apart from what KD-18 allows.
+/// What mettle-core did with a departed Sentinel's trigger where the old
+/// engine did otherwise (KD-18).
+#[derive(Clone, Copy, PartialEq)]
+enum Resolution {
+    /// The payer couldn't pay: its controller drew.
+    Drew,
+    /// After "Pay", it asks the `PayMana`.
+    Asks,
+    /// After "Pay", it has paid without asking.
+    Paid,
+}
+
+/// Whether `new` is `old` apart from what KD-18 allows for `did`.
 fn sentinel_resolution_differs(
     old: &PublicSummary,
     new: &PublicSummary,
     controller: u8,
     payer: u8,
-    drew: bool,
+    did: Resolution,
 ) -> bool {
     let mut same = new.clone();
-    let trigger = |s: &StackSummary| s.triggered && s.name == SENTINEL;
+    // Whether `more` is `less` with the Sentinel's trigger on top.
+    let on_top = |more: &[StackSummary], less: &[StackSummary]| {
+        more.split_last()
+            .is_some_and(|(t, rest)| t.triggered && t.name == SENTINEL && rest == less)
+    };
     // The ability is finished in one engine and not yet in the other.
-    if same.stack != old.stack {
-        let finished_new = old.stack.split_last().filter(|(t, _)| trigger(t));
-        let finished_old = new.stack.split_last().filter(|(t, _)| trigger(t));
-        if !finished_new.is_some_and(|(_, rest)| rest == new.stack)
-            && !finished_old.is_some_and(|(_, rest)| rest == old.stack)
-        {
-            return false;
-        }
-        same.stack.clone_from(&old.stack);
-    }
-    if same.battlefield.len() != old.battlefield.len() {
+    let stacks = match did {
+        Resolution::Drew => on_top(&old.stack, &new.stack),
+        Resolution::Asks => on_top(&new.stack, &old.stack),
+        Resolution::Paid => new.stack == old.stack,
+    };
+    if !stacks || same.battlefield.len() != old.battlefield.len() {
         return false;
     }
-    for (n, o) in same.battlefield.iter_mut().zip(&old.battlefield) {
-        if n.controller == payer && n.tapped && !o.tapped {
-            n.tapped = false;
+    same.stack.clone_from(&old.stack);
+    let mut paid = false;
+    if did == Resolution::Paid {
+        for (n, o) in same.battlefield.iter_mut().zip(&old.battlefield) {
+            if n.controller == payer && n.tapped && !o.tapped {
+                n.tapped = false;
+                paid = true;
+            }
         }
-    }
-    for (p, (n, o)) in same.players.iter_mut().zip(&old.players).enumerate() {
-        if p == usize::from(payer) {
+        if let (Some(n), Some(o)) = (
+            same.players.get_mut(usize::from(payer)),
+            old.players.get(usize::from(payer)),
+        ) {
+            paid |= n.mana_pool != o.mana_pool;
             n.mana_pool = o.mana_pool;
         }
-        if drew && p == usize::from(controller) && n.hand != o.hand {
-            // The top card of the library (its last) is now in the hand.
-            let mut drawn = o.clone();
-            let Some(card) = drawn.library.pop() else {
-                return false;
-            };
-            drawn.hand.push(card);
-            if (&n.hand, &n.library) != (&drawn.hand, &drawn.library) {
-                return false;
-            }
-            n.hand.clone_from(&o.hand);
-            n.library.clone_from(&o.library);
+        if !paid {
+            return false;
         }
+    }
+    if did == Resolution::Drew {
+        let c = usize::from(controller);
+        let (Some(n), Some(o)) = (same.players.get_mut(c), old.players.get(c)) else {
+            return false;
+        };
+        // The top card of the library (its last) is now in the hand; an
+        // empty library gives none (CR 121.4).
+        let mut drawn = o.clone();
+        if let Some(card) = drawn.library.pop() {
+            drawn.hand.push(card);
+        }
+        if (&n.hand, &n.library) != (&drawn.hand, &drawn.library) {
+            return false;
+        }
+        n.hand.clone_from(&o.hand);
+        n.library.clone_from(&o.library);
     }
     same == *old
 }
@@ -1796,8 +1830,8 @@ fn sentinel_resolution_differs(
 /// out at cleanup phases in with its damage (plan E4e, decided 12).
 ///
 /// Recognised only as that: a state divergence whose only differences are
-/// permanents that phased in since the last agreed decision having been
-/// phased out at a cleanup step ([`Divergence::new_cleanup_phased`]), each
+/// permanents that were damaged, phased out at a cleanup step and have phased
+/// in since the last agreed decision ([`Divergence::new_cleanup_phased`]), each
 /// with no damage in mettle-core and either more in the old engine or gone
 /// from its battlefield, the damage having destroyed it (in its owner's
 /// graveyard there, a token in none).
