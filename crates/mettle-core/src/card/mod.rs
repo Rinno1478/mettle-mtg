@@ -467,6 +467,8 @@ pub(crate) fn supertype_bit(t: Supertype) -> u8 {
 pub(crate) struct Keywords(u32);
 
 impl Keywords {
+    /// No keyword.
+    pub(crate) const NONE: Keywords = Keywords(0);
     /// CR 702.3
     pub(crate) const DEFENDER: Keywords = Keywords(1);
     /// CR 702.61a

@@ -181,6 +181,7 @@ impl Game {
     /// topmost item of the source for this ability.
     pub(crate) fn finish_ability(&mut self, source: ObjectId, ability: AbilityRef) {
         self.state_mut().remove_ability_item(source, ability);
+        self.prune_links();
     }
 
     /// CR 608.2n: the last part of an instant or sorcery's resolution: it

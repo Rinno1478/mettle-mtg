@@ -154,12 +154,14 @@ fn created_knowledge(zone: ZoneId, seats: usize) -> Knowledge {
 }
 
 /// Who knows what a moved object is and where it is (CR 400.2, CR 401.2);
-/// `face_down` if it goes to exile face down (CR 406.3).
+/// `was_face_down` if it was face down in exile, `face_down` if it goes to
+/// exile face down (CR 406.3).
 fn moved_knowledge(
     old: Knowledge,
     from: ZoneId,
     to: ZoneId,
     seats: usize,
+    was_face_down: bool,
     face_down: bool,
 ) -> Knowledge {
     // CR 406.3: a card exiled face down is known to nobody; where it is, is
@@ -171,8 +173,10 @@ fn moved_knowledge(
         };
     }
     // Public zones show their contents to everybody: playing a land
-    // (CR 305.1), discarding (CR 701.9a), and so on.
-    if from.is_public() || to.is_public() {
+    // (CR 305.1), discarding (CR 701.9a), and so on. A card face down in
+    // exile showed nothing (CR 406.3), so into a hidden zone it goes as
+    // from one.
+    if (from.is_public() && !was_face_down) || to.is_public() {
         return Knowledge {
             identity: PlayerSet::all(seats),
             position: if matches!(to, ZoneId::Library(_)) {
@@ -217,7 +221,8 @@ impl Game {
             .unwrap_or_else(|| panic!("an object created on the stack needs its stack item"))
     }
 
-    /// The one way an object is made but a token or a move: in `zone` under
+    /// The one way an object is made but a token or a move (a copy of a spell
+    /// or card is made here too, CR 707.10, CR 707.12): in `zone` under
     /// `controller`'s control. On the stack it is made with its item `cast`,
     /// pushed in the same step (Q55, CR 405.1); anywhere else `cast` must be
     /// `None`. A stack object with no item, or an item for another zone, is
@@ -285,8 +290,20 @@ impl Game {
             Place::Top,
             Some(cast),
         )?;
-        self.state_mut().set_copy(Pipeline(()), id);
+        self.mark_copy(id);
         Some(id)
+    }
+
+    /// Marks `id`, newly made or moved, as a copy of a spell or card (CR
+    /// 707.10, CR 707.12). Off the stack and the battlefield it ceases to
+    /// exist at the next check of state-based actions (CR 704.5e), found as
+    /// a token is.
+    pub(crate) fn mark_copy(&mut self, id: ObjectId) {
+        self.state_mut().set_copy(Pipeline(()), id);
+        let zone = self.state().zone_of(id);
+        if !matches!(zone, Some(ZoneId::Stack | ZoneId::Battlefield)) {
+            self.runtime_mut().caches_mut().copy_left(id);
+        }
     }
 
     /// K8: `n` tokens of `def` for `p` (CR 111.2); none for a player who left
@@ -420,6 +437,7 @@ impl Game {
             return MoveOutcome::Gone;
         };
         let (card, owner, old_knowledge) = (old.card(), old.owner(), old.knowledge());
+        let was_face_down = old.face().face_down;
         let copy = old.is_copy();
         // CR 702.26b: a phased-out permanent can't be affected by anything
         // that doesn't name phased-out permanents.
@@ -481,7 +499,7 @@ impl Game {
         let Some((_, from)) = self.state_mut().detach(Pipeline(()), id) else {
             return MoveOutcome::Gone;
         };
-        let knowledge = moved_knowledge(old_knowledge, from, to, seats, face_down);
+        let knowledge = moved_knowledge(old_knowledge, from, to, seats, was_face_down, face_down);
         let new = self.state_mut().attach(
             Pipeline(()),
             card,
@@ -499,14 +517,9 @@ impl Game {
             let item = StackItem::new(new, new_controller, CastInfo::new(from, face));
             self.state_mut().push_stack_item(Pipeline(()), item);
         }
-        // A copy stays one as it moves, and off the stack and the
-        // battlefield it ceases to exist at the next check of state-based
-        // actions (CR 704.5e), found as a token is (below).
+        // A copy stays one as it moves (CR 707.10, CR 707.12).
         if copy {
-            self.state_mut().set_copy(Pipeline(()), new);
-            if !matches!(to, ZoneId::Stack | ZoneId::Battlefield) {
-                self.runtime_mut().caches_mut().copy_left(new);
-            }
+            self.mark_copy(new);
         }
         // K9: the next check of state-based actions finds it here and it
         // ceases to exist (CR 704.5d), without a scan of every object.
@@ -965,6 +978,30 @@ mod tests {
             g.move_object(MoveRequest::new(bolt, ZoneId::Hand(P1))),
             MoveOutcome::Gone
         );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 406.3: leaving exile face down tells nobody what the card is
+    fn a_face_down_card_moving_to_a_hand_stays_hidden() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let top = *g
+            .state()
+            .zone(ZoneId::Library(P1))
+            .last()
+            .unwrap_or_else(|| panic!("empty"));
+        let exiled = g
+            .move_object(MoveRequest::new(top, ZoneId::Exile).face_down())
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        let identity = |g: &Game, id| g.state().object(id).map(|o| o.knowledge().identity);
+        assert_eq!(identity(&g, exiled), Some(PlayerSet::empty()));
+        let held = g
+            .move_object(MoveRequest::new(exiled, ZoneId::Hand(P1)))
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        // Only the owner, who holds it and may look at their hand (CR 402.3).
+        assert_eq!(identity(&g, held), Some(PlayerSet::empty().with(P1)));
+        g.ask_again();
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

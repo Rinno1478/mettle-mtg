@@ -1318,6 +1318,15 @@ mod tests {
         ir::ObjectSet::One(ir::ObjectRef::This)
     }
 
+    fn chosen_creature() -> ir::ObjectSet {
+        ir::ObjectSet::ChosenFrom {
+            who: ir::PlayerRef::You,
+            zone: ir::ZoneName::Battlefield,
+            filter: ObjectFilter::default(),
+            count: ir::Quantity::Fixed(1),
+        }
+    }
+
     fn copy_of(except: ir::CopyExcept, remember: Option<String>) -> Effect {
         Effect::CreateTokenCopy {
             of: this_set(),
@@ -1522,6 +1531,22 @@ mod tests {
                     controller: Some(ir::PlayerRef::You),
                 }),
                 "ability 0: a spell copy under another player (plan E4)",
+            ),
+            (
+                "a copy of chosen cards",
+                effect_card(Effect::CopyCard {
+                    what: chosen_creature(),
+                    remember: "copy".into(),
+                }),
+                "ability 0: copying chosen cards (plan E4)",
+            ),
+            (
+                "casting a chosen card",
+                effect_card(Effect::Cast {
+                    what: chosen_creature(),
+                    without_paying: true,
+                }),
+                "ability 0: casting a chosen card (plan E4)",
             ),
             (
                 "exchange control",

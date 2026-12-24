@@ -166,7 +166,7 @@ impl Game {
         }
 
         // (7) a player in the game owns all their deck (the objects that are
-        // no tokens or copies of spells), (8) one who left owns nothing,
+        // no tokens or copies), (8) one who left owns nothing,
         // tokens included (CR 800.4a).
         for p in state.seats() {
             let count = owned[usize::from(p.0)];
@@ -233,8 +233,9 @@ impl Game {
             ));
         }
 
-        // (11b) The copies of spells off the stack are the cache's objects
-        // that still exist (CR 704.5e), as the tokens are (11).
+        // (11b) The copies (of spells and cards) off the stack and the
+        // battlefield are the cache's objects that still exist (CR 704.5e),
+        // as the tokens are (11).
         let mut cached: Vec<ObjectId> = self
             .runtime()
             .caches()
@@ -246,7 +247,7 @@ impl Game {
         cached.sort_unstable();
         if cached != copies_off {
             return Err(format!(
-                "the copies of spells off the stack are {copies_off:?}, but the cache holds {cached:?}"
+                "the copies off the stack and the battlefield are {copies_off:?}, but the cache holds {cached:?}"
             ));
         }
 

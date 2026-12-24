@@ -29,14 +29,17 @@ impl Links {
 
     /// The objects remembered; `None` if nothing was ever remembered under
     /// this name.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 5"))]
     pub(crate) fn get(&self, source: ObjectId, name: u8) -> Option<&[ObjectId]> {
         let i = self.find(source, name).ok()?;
         Some(&self.links[i].objects)
     }
 
+    /// The source of each link, in order (one with two names comes twice).
+    pub(crate) fn sources(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        self.links.iter().map(|l| l.source)
+    }
+
     /// Replaces what is remembered, even with nothing.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 5"))]
     pub(crate) fn set(&mut self, source: ObjectId, name: u8, objects: SmallVec<[ObjectId; 2]>) {
         let link = Link {
             source,
@@ -50,7 +53,7 @@ impl Links {
     }
 
     /// Adds to what is remembered.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 5"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "used from plan E4e Task 6"))]
     pub(crate) fn extend(&mut self, source: ObjectId, name: u8, objects: &[ObjectId]) {
         match self.find(source, name) {
             Ok(i) => self.links[i].objects.extend_from_slice(objects),
@@ -66,7 +69,7 @@ impl Links {
     }
 
     /// Whether `source` remembers `card`, under any name.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 5"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "used from plan E4e Task 6"))]
     pub(crate) fn holds(&self, source: ObjectId, card: ObjectId) -> bool {
         self.links
             .iter()
@@ -74,12 +77,10 @@ impl Links {
     }
 
     /// Keeps the links `keep` picks.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 5"))]
     pub(crate) fn retain(&mut self, keep: impl FnMut(&Link) -> bool) {
         self.links.retain(keep);
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 5"))]
     pub(crate) fn is_empty(&self) -> bool {
         self.links.is_empty()
     }

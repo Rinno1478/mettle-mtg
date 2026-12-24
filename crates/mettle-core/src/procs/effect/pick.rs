@@ -43,9 +43,11 @@ pub(crate) enum AfterPick {
     ScryBottom,
     Discard,
     Sacrifice,
-    /// Exiling (CR 701.13a), face down if `face_down` (CR 406.3a).
+    /// Exiling (CR 701.13a), face down if `face_down` (CR 406.3a), what is
+    /// exiled remembered under `remember` (CR 607.2a).
     Exile {
         face_down: bool,
+        remember: Option<u8>,
     },
     /// Tapping (CR 701.26a), as a cost is paid.
     Tap,
@@ -207,7 +209,10 @@ impl Game {
             AfterPick::ScryBottom => self.scry_rest_on_top(t, who, p.candidates),
             AfterPick::Discard => self.discard_all(&mut t.ctx, who, &p.picked),
             AfterPick::Sacrifice => self.sacrifice_all(&mut t.ctx, &p.picked),
-            AfterPick::Exile { face_down } => self.exile_all(&mut t.ctx, &p.picked, face_down),
+            AfterPick::Exile {
+                face_down,
+                remember,
+            } => self.exile_all(&mut t.ctx, &p.picked, face_down, remember),
             AfterPick::Tap => self.tap_all(&p.picked),
             AfterPick::Amass { count, subtype } => {
                 for &id in &p.picked {

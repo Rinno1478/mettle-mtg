@@ -9,9 +9,26 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::effect::{EffectTask, Flow, Frame};
-use crate::state::{CopyValues, GameObject, LayerEffect, Target};
+use crate::state::{CopyValues, GameObject, LayerEffect, Place, Target, ZoneId};
 
 impl Game {
+    /// CR 707.12: a copy of `of` in its zone, owned and controlled by
+    /// `controller`; None if `of` is gone or on the stack. It is marked as a
+    /// copy, which ceases to exist anywhere but the stack and the
+    /// battlefield (CR 704.5e).
+    pub(crate) fn copy_card(&mut self, of: ObjectId, controller: PlayerId) -> Option<ObjectId> {
+        let card = self.state().object(of)?.card();
+        let zone = self.state().zone_of(of)?;
+        // A stack object comes only with its item (`create_spell_copy`).
+        if zone == ZoneId::Stack {
+            return None;
+        }
+        let copy = self.create_object_with(card, controller, controller, zone, Place::Top, None)?;
+        self.mark_copy(copy);
+        self.log(Event::CopyCreated { object: copy, of });
+        Some(copy)
+    }
+
     /// CR 707.2, CR 707.9b: the copiable values of `id`: what its newest copy
     /// effect gave it, else its own definition. Not its counters, its
     /// modifications by other effects, the keywords they gave, its control,
@@ -153,8 +170,8 @@ mod tests {
     use crate::ids::{ObjectId, PlayerId};
     use crate::procs::MoveRequest;
     use crate::state::{
-        CastInfo, CopyValues, Duration, GameObject, LayerEffect, Place, StackItem, StackItemKind,
-        Target, ZoneId,
+        CastCost, CastInfo, CopyValues, Duration, GameObject, LayerEffect, Place, StackItem,
+        StackItemKind, Target, ZoneId,
     };
     use crate::testing::{
         BOLT, MOUNTAIN, MURDER, cast, choose, def_e4d, e4d, e4d_with, main_phase_in, pass_until,
@@ -576,7 +593,7 @@ mod tests {
             .unwrap_or_else(|| panic!("no move"));
         g.runtime_mut().caches_mut().take_copies_left();
         let e = g.check_invariants().err().unwrap_or_default();
-        assert!(e.contains("copies of spells"), "{e}");
+        assert!(e.contains("the copies off the stack"), "{e}");
     }
 
     #[test] // Q55: no object is created on the stack without its item
@@ -597,5 +614,142 @@ mod tests {
         );
         assert_eq!(made, None);
         assert!(g.state().stack().is_empty());
+    }
+
+    /// P1's Test Scepter has imprinted a Test Bolt, and its activated ability
+    /// is resolving: the outer "may" is asked.
+    fn scepter_resolving(extra: &str) -> (Game, ObjectId) {
+        let pool = if extra.is_empty() {
+            crate::testing::e4e()
+        } else {
+            crate::testing::e4e_with(extra)
+        };
+        let scepter_card = pool
+            .by_name("Test Scepter")
+            .unwrap_or_else(|| panic!("no Test Scepter"));
+        let mut g = main_phase_in(pool, 2, vec![MURDER; 20]);
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        put(&mut g, scepter_card, P1, ZoneId::Hand(P1));
+        mountains(&mut g, 4);
+        cast(&mut g, "Test Scepter", &[]);
+        pass_until_resolved(&mut g);
+        choose(&mut g, "Yes");
+        let bolt = g.state().zone(ZoneId::Exile)[0];
+        if !extra.is_empty() {
+            let rule = card(&g, "Test Hush");
+            put(&mut g, rule, P2, BF);
+        }
+        let label = g
+            .option_labels()
+            .into_iter()
+            .find(|l| l.starts_with("Activate Test Scepter"))
+            .unwrap_or_else(|| panic!("no activation in {:?}", g.option_labels()));
+        choose(&mut g, &label);
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        assert_eq!(g.option_labels(), ["No", "Yes"]);
+        (g, bolt)
+    }
+
+    fn may(g: &mut Game, label: &str) {
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        choose(g, label);
+    }
+
+    /// The copy the outer "may" made of `of`.
+    fn copy_made(g: &Game, of: ObjectId) -> ObjectId {
+        g.events()
+            .iter()
+            .find_map(|e| match e {
+                Event::CopyCreated { object, of: o } if *o == of => Some(*object),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no copy: {:?}", g.events()))
+    }
+
+    #[test] // CR 707.12, CR 608.2g, CR 118.9
+    fn the_scepter_casts_a_copy_without_paying() {
+        let (mut g, bolt) = scepter_resolving("");
+        may(&mut g, "Yes");
+        let copy = copy_made(&g, bolt);
+        let o = g.state().object(copy).unwrap_or_else(|| panic!("no copy"));
+        assert_eq!((o.owner(), o.controller(), o.is_copy()), (P1, P1, true));
+        assert_eq!(g.state().zone_of(copy), Some(ZoneId::Exile));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        let priority = g.state().turn().priority();
+        may(&mut g, "Yes");
+        let d = g.pending().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (d.kind.tag(), d.cr.to_string()),
+            ("ChooseTarget", "601.2c".to_owned())
+        );
+        // CR 608.2g: casting during resolution gives nobody priority.
+        assert_eq!(g.state().turn().priority(), priority);
+        let from = g.events().len();
+        may(&mut g, "Target P2");
+        let events = &g.events()[from..];
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::SpellCast { player: P1, .. })),
+            "{events:?}"
+        );
+        // The ability has finished; the copy is the only item, paid nothing.
+        let items = g.state().stack();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].is_spell());
+        assert_eq!(items[0].cast().cost(), CastCost::WithoutPaying);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        let before = life(&g, P2);
+        pass_until_resolved(&mut g);
+        assert_eq!(life(&g, P2), before - 3);
+        // The copy ceased to exist in the graveyard (CR 704.5e); the
+        // imprinted card stays in exile.
+        assert!(g.state().zone(ZoneId::Graveyard(P1)).is_empty());
+        assert_eq!(g.state().zone(ZoneId::Exile), [bolt]);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 704.5e: a copy of a card left in exile ceases to exist
+    fn an_uncast_copy_ceases_to_exist() {
+        let (mut g, bolt) = scepter_resolving("");
+        may(&mut g, "Yes");
+        let copy = copy_made(&g, bolt);
+        let from = g.events().len();
+        may(&mut g, "No");
+        assert!(g.state().object(copy).is_none());
+        assert_eq!(g.state().zone(ZoneId::Exile), [bolt]);
+        assert!(
+            !g.events()[from..]
+                .iter()
+                .any(|e| matches!(e, Event::ZoneChange { .. } | Event::SpellCast { .. }))
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    const HUSH: &str = "
+- name: Test Hush
+  cost: \"{W}\"
+  types: Enchantment
+  abilities:
+    - static: { effect: { cant_cast: { who: opponent, spells: { types: [instant] } } } }
+";
+
+    #[test] // CR 101.2, CR 601.3: the inner "may" is asked, and nothing is cast
+    fn a_cast_blocked_by_a_rule_does_nothing() {
+        let (mut g, bolt) = scepter_resolving(HUSH);
+        may(&mut g, "Yes");
+        let copy = copy_made(&g, bolt);
+        let from = g.events().len();
+        may(&mut g, "Yes");
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        assert!(g.state().stack().is_empty());
+        assert!(g.state().object(copy).is_none());
+        assert!(
+            !g.events()[from..]
+                .iter()
+                .any(|e| matches!(e, Event::SpellCast { .. }))
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

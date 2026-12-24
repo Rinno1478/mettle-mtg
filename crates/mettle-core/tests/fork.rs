@@ -391,6 +391,38 @@ fn state_hash_after_a_shelter_resolved_is_pinned() {
 }
 
 #[test]
+fn state_hash_after_a_scepter_imprinted_is_pinned() {
+    // P1 (Mountain x5, Test Scepter, Test Bolt; a six-card hand) has every
+    // card by their second turn: a Mountain on turn 1, another on turn 3,
+    // then Test Scepter (CR 601.2). Its enters ability exiles the Bolt
+    // (CR 607.2a): the link is hashed.
+    let pool = spells_with(vec![synthetic("Test Scepter")]);
+    let mut deck = vec![MOUNTAIN; 5];
+    deck.extend([DefId(9), BOLT]);
+    let mut s = setup(
+        vec![deck, vec![PLAINS; 12]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    s.rules.starting_hand_size = 6;
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    until(&mut g, priority_in(Step::PrecombatMain, 1));
+    choose_label(&mut g, "Play Test Mountain");
+    until(&mut g, priority_in(Step::PrecombatMain, 3));
+    choose_label(&mut g, "Play Test Mountain");
+    choose_label(&mut g, "Cast Test Scepter");
+    choose(&mut g, "Pay with ");
+    for _ in 0..4 {
+        choose_label(&mut g, "Pass");
+    }
+    choose_label(&mut g, "Yes");
+    assert!(g.state().stack().is_empty());
+    assert_eq!(g.state().zone(ZoneId::Battlefield).len(), 3);
+    assert_eq!(g.state().zone(ZoneId::Exile).len(), 1);
+    assert_eq!(g.state_hash(), PINNED_AFTER_IMPRINT);
+}
+
+#[test]
 fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
     // P1 (Test Forest x8, Test Bear, Test Sword, Test Growth) has all 11
     // cards by turn 9's main phase and plays its fifth land. It casts the
@@ -510,10 +542,17 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
 // in StackItem and the pending triggers) and renames GameObject.spell_copy to
 // `copy` (CR 707.12). Every state hashes the new parts and the version, so
 // every value here changed, the first one's too.
+// Task 4 adds PINNED_AFTER_SHELTER (the player rules and the phased-out
+// permanent of a resolved Test Shelter): new in this plan, no earlier value.
+// Task 5 adds PINNED_AFTER_IMPRINT (the link of a Test Scepter): new in this
+// plan, no earlier value. It also adds EffectCtx.remembered (CR 607.2a; empty
+// for every other effect), which every effect task and delayed trigger
+// hashes (the version stays 9).
+const PINNED_AFTER_IMPRINT: u64 = 11_219_967_036_633_145_605;
 const PINNED_AFTER_SHELTER: u64 = 10_915_840_913_357_764_834;
 const PINNED_WITH_EFFECTS: u64 = 5_080_958_376_329_497_418;
-const PINNED_AT_DIAMOND: u64 = 17_560_825_182_540_254_571;
-const PINNED_AT_MAY: u64 = 46_146_363_322_295_326;
+const PINNED_AT_DIAMOND: u64 = 8_469_607_364_420_602_731;
+const PINNED_AT_MAY: u64 = 17_114_143_864_612_004_958;
 const PINNED_WITH_ACTIONS: u64 = 2_630_845_403_791_328_132;
 const PINNED_WITH_STACK: u64 = 5_691_161_424_425_990_232;
 const PINNED_MID_PAYMENT: u64 = 14_587_678_171_786_602_548;

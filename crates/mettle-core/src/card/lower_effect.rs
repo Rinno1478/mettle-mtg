@@ -808,6 +808,15 @@ impl<'a> Lowering<'a> {
                     until_end_of_turn: *until_end_of_turn,
                 }
             }
+            // A chosen set is picked (H5), which neither effect asks for.
+            Effect::CopyCard {
+                what: ObjectSet::ChosenFrom { .. },
+                ..
+            } => return self.refuse("copying chosen cards", Plan::E4),
+            Effect::Cast {
+                what: ObjectSet::ChosenFrom { .. },
+                ..
+            } => return self.refuse("casting a chosen card", Plan::E4),
             // CR 707.12
             Effect::CopyCard { what, remember } => Eff::CopyCard {
                 what: self.set(what)?,

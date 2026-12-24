@@ -8,6 +8,7 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
+use crate::procs::cast::CastWhen;
 use crate::state::{GameObject, ZoneId};
 
 /// Why a player may not take an action now (design §5.4). An action is
@@ -105,7 +106,7 @@ impl Game {
                 if self.split_second_on_stack() {
                     refusals.push(Refusal::SplitSecond);
                 }
-                self.cast_refusals(p, card, face, &mut refusals);
+                self.cast_refusals(p, card, face, CastWhen::Priority, &mut refusals);
             }
             Action::Activate { source, ability } => {
                 self.activate_refusals(p, source, ability, &mut refusals);

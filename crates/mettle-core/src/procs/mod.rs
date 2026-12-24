@@ -17,6 +17,7 @@ mod damage;
 pub(crate) mod effect;
 mod ending;
 pub(crate) mod escapes;
+mod links;
 pub(crate) mod loops;
 mod mana;
 mod mulligan;

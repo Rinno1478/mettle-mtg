@@ -104,6 +104,9 @@ pub(crate) struct EffectCtx {
     pub(crate) names: SmallVec<[(u8, Option<DefId>); 1]>,
     /// What the effect knew of each object it moved, as it moved it (CR 608.2h).
     pub(crate) lki: SmallVec<[(ObjectId, Known); 2]>,
+    /// (remembered name, objects): what this resolution has remembered,
+    /// read before the source's link (CR 607.2a; plan E4e, decided 5).
+    pub(crate) remembered: SmallVec<[(u8, SmallVec<[ObjectId; 2]>); 1]>,
     /// The cards each seat discarded during this effect, by seat.
     pub(crate) discarded: SmallVec<[u32; 8]>,
     /// What a triggered ability saw as it triggered (CR 603.2, L6, L7):
@@ -130,6 +133,7 @@ impl EffectCtx {
             forced_mana: None,
             names: SmallVec::new(),
             lki: SmallVec::new(),
+            remembered: SmallVec::new(),
             discarded: SmallVec::new(),
             trigger: None,
             applied: SmallVec::new(),
@@ -464,12 +468,11 @@ impl Game {
             }
             Eff::DealDamage { to, amount } => self.damage_effect(&t.ctx, to, amount),
             Eff::Destroy(set) => self.destroy_set(&mut t.ctx, set),
-            // What it remembers: plan E4e Task 5.
             Eff::Exile {
                 what,
                 face_down,
-                remember: _,
-            } => self.exile(t, what, *face_down),
+                remember,
+            } => self.exile(t, what, *face_down, *remember),
             Eff::Move { what, to } => self.move_set(t, what, *to),
             Eff::Counter(set) => self.counter(&mut t.ctx, set),
             Eff::Untap(set) => self.untap_set(&t.ctx, set),
@@ -669,8 +672,8 @@ impl Game {
                     self.state_mut().player_mut(p).add_rule(*rule, end);
                 }
             }
-            // plan E4e Task 5
-            Eff::CopyCard { .. } | Eff::Cast(_) => {}
+            Eff::CopyCard { what, remember } => self.copy_cards(&mut t.ctx, what, *remember),
+            Eff::Cast(what) => return self.cast_effect(t, what),
             // plan E4e Task 7
             Eff::EnterAsCopy { .. } => {}
         }

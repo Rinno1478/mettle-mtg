@@ -128,7 +128,10 @@ impl Game {
                     Purpose::Exile,
                     candidates,
                     1,
-                    AfterPick::Exile { face_down: false },
+                    AfterPick::Exile {
+                        face_down: false,
+                        remember: None,
+                    },
                 );
                 t.frames.push(Frame::Pick(pick));
             }
@@ -145,7 +148,10 @@ impl Game {
                     Purpose::Exile,
                     candidates,
                     *count,
-                    AfterPick::Exile { face_down: false },
+                    AfterPick::Exile {
+                        face_down: false,
+                        remember: None,
+                    },
                 );
                 t.frames.push(Frame::Pick(pick));
             }

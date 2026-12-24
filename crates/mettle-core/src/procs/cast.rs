@@ -26,7 +26,17 @@ use crate::procs::effect::{EffectCtx, EffectTask};
 use crate::procs::priority::Refusal;
 use crate::procs::targets::uses_slot;
 use crate::procs::{MoveCause, MoveRequest};
-use crate::state::{GameObject, StackItem, StackItemKind, Target, ZoneId};
+use crate::state::{CastCost, GameObject, StackItem, StackItemKind, Target, ZoneId};
+
+/// When a card is being cast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CastWhen {
+    /// By a player with priority, from their hand (CR 117.1a).
+    Priority,
+    /// As an effect resolves, which says what to cast without paying its mana
+    /// cost: no timing or zone check (CR 608.2g).
+    Resolution,
+}
 
 /// What the target and mode stages read of a spell ability, an activated
 /// ability or a triggered ability.
@@ -38,16 +48,18 @@ struct Casting<'g> {
 }
 
 impl Game {
-    /// G2: why `p` may not cast `card` with face `face` up now.
+    /// G2: why `p` may not cast `card` with face `face` up now (`when`).
     pub(crate) fn cast_refusals(
         &self,
         p: PlayerId,
         card: ObjectId,
         face: u8,
+        when: CastWhen,
         refusals: &mut Vec<Refusal>,
     ) {
+        let priority = when == CastWhen::Priority;
         let c = match self.chars(card) {
-            Some(c) if self.state().zone_of(card) == Some(ZoneId::Hand(p)) => c,
+            Some(c) if !priority || self.state().zone_of(card) == Some(ZoneId::Hand(p)) => c,
             _ => {
                 refusals.push(Refusal::NotInHand);
                 return;
@@ -59,9 +71,10 @@ impl Game {
         }
         // CR 118.6: a card with no mana cost can be cast only for an
         // alternative cost (CR 118.9); the old engine's `cost_options` finds
-        // none, and so would this one.
+        // none, and so would this one. Without paying is an alternative cost
+        // too (CR 118.6a).
         let alternatives = c.spell().is_some_and(|s| !s.alternatives.is_empty());
-        if c.cost().is_none() && !alternatives {
+        if priority && c.cost().is_none() && !alternatives {
             refusals.push(Refusal::NoManaCost);
             return;
         }
@@ -70,7 +83,8 @@ impl Game {
         }
         // CR 117.1a, CR 702.8a: an instant, or a spell with flash (read from
         // its printed keywords, K6), any time the player has priority.
-        if !(c.has_type(CardType::Instant) || c.keywords().has(Keywords::FLASH))
+        if priority
+            && !(c.has_type(CardType::Instant) || c.keywords().has(Keywords::FLASH))
             && !self.sorcery_timing(p)
         {
             refusals.push(Refusal::SorceryTiming);
@@ -79,8 +93,9 @@ impl Game {
         if let Some(source) = self.cast_blocker(p, card) {
             refusals.push(Refusal::CantCast { source });
         }
-        // The card is in hand, so it isn't a spell that could target itself
-        // (CR 115.5). Its definition is the source of its targets' checks.
+        // The card is not on the stack yet, so it isn't a spell that could
+        // target itself (CR 115.5). Its definition is the source of its
+        // targets' checks.
         let source = c.def_id();
         let targets = c.spell_targets();
         match c.spell().map(|s| &s.effect) {
@@ -105,7 +120,15 @@ impl Game {
         }
         // The costly check last, and only if nothing else refused the cast:
         // some cost the player can choose has a total cost they can pay (J2).
-        if refusals.is_empty() && self.cost_options(p, card).is_empty() {
+        // Without paying, that is the one cost, with its additions (CR
+        // 118.9d).
+        let payable = || match when {
+            CastWhen::Priority => !self.cost_options(p, card).is_empty(),
+            CastWhen::Resolution => self
+                .spell_shape(card, CastCost::WithoutPaying, false)
+                .is_some_and(|shape| self.shape_payable(p, card, &shape, 0, &[])),
+        };
+        if refusals.is_empty() && !payable() {
             refusals.push(Refusal::CannotPay);
         }
     }
@@ -113,8 +136,33 @@ impl Game {
     /// G3: priority to the caster (CR 117.3c), the card to the stack (CR 601.2a), the procedure.
     pub(crate) fn begin_cast(&mut self, p: PlayerId, card: ObjectId, face: u8) {
         self.state_mut().turn_mut().set_priority(Some(p));
-        // CR 601.2a: the card becomes the topmost object on the stack, under
-        // its caster's control; the cast move makes its stack item.
+        let Some(spell) = self.cast_to_stack(p, card, face) else {
+            return;
+        };
+        self.push_cast(spell, p);
+    }
+
+    /// CR 608.2g, 118.9: starts casting `card` now without paying its mana
+    /// cost, priority untouched; false if it can't be cast.
+    pub(crate) fn begin_cast_during_resolution(&mut self, p: PlayerId, card: ObjectId) -> bool {
+        let mut refusals = Vec::new();
+        self.cast_refusals(p, card, 0, CastWhen::Resolution, &mut refusals);
+        if !refusals.is_empty() {
+            return false;
+        }
+        let Some(spell) = self.cast_to_stack(p, card, 0) else {
+            return false;
+        };
+        if let Some(item) = self.state_mut().stack_item_mut(spell) {
+            item.cast_mut().set_cost(CastCost::WithoutPaying);
+        }
+        self.push_cast(spell, p);
+        true
+    }
+
+    /// CR 601.2a: the card becomes the topmost object on the stack, under
+    /// its caster's control; the cast move makes its stack item.
+    fn cast_to_stack(&mut self, p: PlayerId, card: ObjectId, face: u8) -> Option<ObjectId> {
         let cast = MoveCause::Cast { caster: p, face };
         let moved = self.move_object(
             MoveRequest::new(card, ZoneId::Stack)
@@ -123,9 +171,11 @@ impl Game {
         );
         let moved = moved.moved();
         debug_assert!(moved.is_some(), "a castable card moves to the stack");
-        let Some(spell) = moved else {
-            return;
-        };
+        moved
+    }
+
+    /// The casting procedure of `spell`, from its first stage.
+    fn push_cast(&mut self, spell: ObjectId, p: PlayerId) {
         self.push_task(Task::Cast(CastTask {
             spell,
             caster: p,
@@ -211,6 +261,14 @@ impl Game {
             }
             // J2, CR 601.2b, CR 118.9: the cost the spell is cast for.
             CastStage::Cost => {
+                // CR 118.9: an effect that casts a spell without paying its
+                // mana cost fixed the cost already.
+                if item.cast().cost() == CastCost::WithoutPaying {
+                    return self.push_task(Task::Cast(CastTask {
+                        stage: CastStage::Kicker,
+                        ..t
+                    }));
+                }
                 let options = self.cost_options(t.caster, t.spell);
                 match options.as_slice() {
                     // Castability guaranteed a cost; a cast begun without
@@ -871,11 +929,12 @@ mod tests {
     use crate::game::Game;
     use crate::ids::{DefId, PlayerId};
     use crate::procs::MoveRequest;
+    use crate::procs::cast::CastWhen;
     use crate::procs::priority::Refusal;
     use crate::state::{CastCost, GameObject, PlayerState, Target, ZoneId};
     use crate::testing::{
         BLAST, BOLT, FOREST, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, SWAMP,
-        WALL, card, cast, choose, def, destroy_creature, draw, e3, extra, extra_def, land,
+        WALL, card, cast, choose, def, destroy_creature, draw, e3, e4e, extra, extra_def, land,
         main_phase, main_phase_in, pass_until, pass_until_resolved, put, spells_with, zone_names,
     };
 
@@ -1979,5 +2038,27 @@ mod tests {
         let labels = g.option_labels();
         assert!(labels.contains(&"Cast Test Flash Bear".to_owned()));
         assert!(!labels.contains(&"Cast Test Bear".to_owned()));
+    }
+
+    #[test] // CR 608.2g, CR 707.12, CR 305.9
+    fn casting_during_resolution_skips_timing_and_zone() {
+        let mut g = main_phase_in(e4e(), 2, vec![MURDER; 20]);
+        let study = put(&mut g, STUDY, P1, ZoneId::Exile);
+        let forest = put(&mut g, FOREST, P1, ZoneId::Exile);
+        pass_until(&mut g, |g| g.state().turn().number() == 2);
+        put(&mut g, BOLT, P2, ZoneId::Stack);
+        let study = g.copy_card(study, P1).unwrap_or_else(|| panic!("no copy"));
+        let forest = g.copy_card(forest, P1).unwrap_or_else(|| panic!("no copy"));
+        let why = |g: &Game, card, when| {
+            let mut refusals = Vec::new();
+            g.cast_refusals(P1, card, 0, when, &mut refusals);
+            refusals
+        };
+        assert_eq!(why(&g, study, CastWhen::Priority), [Refusal::NotInHand]);
+        assert_eq!(why(&g, study, CastWhen::Resolution), []);
+        assert!(!g.begin_cast_during_resolution(P1, forest));
+        assert_eq!(g.state().zone_of(forest), Some(ZoneId::Exile));
+        assert!(g.begin_cast_during_resolution(P1, study));
+        assert_eq!(zone_names(&g, ZoneId::Stack).len(), 2);
     }
 }

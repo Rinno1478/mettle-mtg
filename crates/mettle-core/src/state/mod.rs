@@ -461,12 +461,10 @@ impl GameState {
     }
 
     /// What abilities remember (CR 607.2a).
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 5"))]
     pub(crate) fn links(&self) -> &Links {
         &self.links
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 5"))]
     pub(crate) fn links_mut(&mut self) -> &mut Links {
         &mut self.links
     }

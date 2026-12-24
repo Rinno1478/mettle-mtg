@@ -111,8 +111,8 @@ impl Game {
                 .and_then(|t| t.object)
                 .into_iter()
                 .collect(),
-            // plan E4e Task 5
-            ObjRef::Remembered(_) => SmallVec::new(),
+            // CR 607.2a: all of them; a reference to one takes the first.
+            ObjRef::Remembered(name) => self.remembered(ctx, *name),
         }
     }
 
