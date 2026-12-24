@@ -962,6 +962,20 @@ mod tests {
         assert!(g.state().turn().casts().is_empty());
     }
 
+    #[test] // decided 9: a delayed trigger alone records nothing
+    fn cast_records_need_a_printed_triggered_ability() {
+        // Test Pact makes a delayed triggered ability and prints none.
+        let mut g = main_phase_in(e4b(), 2, vec![PLAINS; 20]);
+        put(&mut g, def_e4b("Test Pact"), P1, ZoneId::Hand(P1));
+        settle(&mut g);
+        assert_ne!(g.runtime().cards().trigger_kinds(), TriggerKinds::default());
+        choose(&mut g, "Cast Test Pact");
+        // Its {0} is still paid (CR 601.2h).
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(g.state().stack().len(), 1);
+        assert!(g.state().turn().casts().is_empty());
+    }
+
     #[test] // CR 707.10, CR 707.12
     fn a_copy_cast_is_recorded_and_a_spell_copy_is_not() {
         // The Scepter casts a copy of its imprinted Bolt: a cast.

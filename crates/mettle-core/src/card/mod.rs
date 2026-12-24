@@ -852,6 +852,8 @@ pub(crate) struct GameCards {
     /// The kinds of trigger of `defs` together, with those of the delayed
     /// triggers their effects make (decided 5, 12).
     trigger_kinds: TriggerKinds,
+    /// Whether this turn's spells are recorded ([`records_casts_of`]).
+    records_casts: bool,
     /// The kinds of static ability and replacement effect of `defs` together
     /// (decided 5).
     static_kinds: StaticKinds,
@@ -873,6 +875,17 @@ fn kinds_of(pool: &CardPool, defs: &BTreeSet<DefId>) -> TriggerKinds {
         .fold(TriggerKinds::default(), |k, d| {
             k.with(d.trigger_kinds()).with(d.delayed_trigger_kinds())
         })
+}
+
+/// Whether a definition of `defs` has a triggered ability of its own, the
+/// ones its keywords make and copy effects grant included, delayed ones not
+/// (decided 9). Only then are the turn's spells recorded: the old engine's
+/// `tracks_spells` (`card.rs`, `has_triggers`), whose loop key hashes them,
+/// as ours does; recording more could change when a shortcut is offered.
+fn records_casts_of(pool: &CardPool, defs: &BTreeSet<DefId>) -> bool {
+    defs.iter()
+        .filter_map(|d| pool.find(*d))
+        .any(|d| d.trigger_kinds() != TriggerKinds::default())
 }
 
 /// The names of the faces of `defs` with their places in string order,
@@ -911,6 +924,7 @@ impl GameCards {
         GameCards {
             name_ranks: rank_names(pool, &defs),
             trigger_kinds: kinds_of(pool, &defs),
+            records_casts: records_casts_of(pool, &defs),
             static_kinds: static_kinds_of(pool, &defs),
             defs,
             deck_sizes: decks.iter().map(Vec::len).collect(),
@@ -926,6 +940,11 @@ impl GameCards {
     /// another kind triggers nothing.
     pub(crate) fn trigger_kinds(&self) -> TriggerKinds {
         self.trigger_kinds
+    }
+
+    /// Whether the game keeps this turn's spells ([`records_casts_of`]).
+    pub(crate) fn records_casts(&self) -> bool {
+        self.records_casts
     }
 
     /// The kinds of static ability and replacement effect the game's cards
@@ -959,6 +978,7 @@ impl GameCards {
         self.defs.extend(tokens.iter().copied());
         self.name_ranks = rank_names(pool, &self.defs);
         self.trigger_kinds = kinds_of(pool, &self.defs);
+        self.records_casts = records_casts_of(pool, &self.defs);
         self.static_kinds = static_kinds_of(pool, &self.defs);
     }
 
@@ -972,6 +992,7 @@ impl GameCards {
         }
         self.name_ranks = rank_names(pool, &self.defs);
         self.trigger_kinds = kinds_of(pool, &self.defs);
+        self.records_casts = records_casts_of(pool, &self.defs);
         self.static_kinds = static_kinds_of(pool, &self.defs);
     }
 }

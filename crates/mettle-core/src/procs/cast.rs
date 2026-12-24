@@ -566,8 +566,9 @@ impl Game {
                     // Decided 9: this turn's spells, one cast during a
                     // resolution and a cast copy of a card included (CR
                     // 707.12); a copy of a spell isn't cast (CR 707.10).
-                    // Only a game whose cards can trigger keeps them.
-                    if self.runtime().cards().trigger_kinds() != TriggerKinds::default() {
+                    // Only a game whose cards have triggered abilities of
+                    // their own keeps them (`GameCards::records_casts`).
+                    if self.runtime().cards().records_casts() {
                         self.state_mut().turn_mut().record_cast(t.caster, card);
                     }
                     self.log(Event::SpellCast {
