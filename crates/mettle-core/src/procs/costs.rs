@@ -109,8 +109,16 @@ impl Game {
                 parts: SmallVec::new(),
             },
         };
-        // CR 609.4b: on the stack the item says so; before it is cast, the
-        // permission to play it does. What is added below is paid as printed.
+        if let Some(s) = def {
+            shape.append(&s.additional);
+            if kicked && let Some(k) = &s.kicker {
+                shape.append(k);
+            }
+        }
+        // CR 609.4b: the permission changes only how the cost is paid, so it
+        // covers the whole total cost, additions and kicker too (as the old
+        // engine does). On the stack the item says so; before it is cast, the
+        // permission to play it does.
         if self
             .state()
             .stack_item(spell)
@@ -118,12 +126,6 @@ impl Game {
             || self.exile_permission(spell).is_some_and(|(_, any)| any)
         {
             shape.mana = with_any_color(&shape.mana);
-        }
-        if let Some(s) = def {
-            shape.append(&s.additional);
-            if kicked && let Some(k) = &s.kicker {
-                shape.append(k);
-            }
         }
         Some(shape)
     }

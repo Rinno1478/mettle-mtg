@@ -319,8 +319,8 @@ mod tests {
     use crate::procs::MoveRequest;
     use crate::state::{GameObject, LossReason, PlayerState, PlayerStatus, Step, ZoneId};
     use crate::testing::{
-        ISLAND, MURDER, SWAMP, cast, choose, def_e4e, e4e, lands, main_phase_in, mixed, pass_until,
-        pass_until_resolved, put, setup, stack_library, zone_names,
+        ISLAND, MURDER, SWAMP, cast, choose, def_e4e, e4e, e4e_with, lands, main_phase_in, mixed,
+        pass_until, pass_until_resolved, put, setup, stack_library, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -454,6 +454,39 @@ mod tests {
         );
         assert_eq!(g.state().player(P1).map(PlayerState::lands_played), Some(1));
         assert!(!offers(&g, "Play Test Island"), "{:?}", g.option_labels());
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 609.4b, CR 702.33a
+    fn any_mana_pays_a_found_spells_kicker_too() {
+        let pool = e4e_with(
+            "- name: Test Green Kick\n  cost: \"{R}\"\n  types: Instant\n  abilities:\n    - keyword: { kicker: [{ mana: \"{G}\" }] }\n    - spell: { effect: { draw: { who: you, amount: 1 } } }\n",
+        );
+        let card = pool
+            .by_name("Test Green Kick")
+            .unwrap_or_else(|| panic!("no card"));
+        let mut g = main_phase_in(pool, 2, vec![MURDER; 20]);
+        let overseer = put(&mut g, def_e4e("Test Overseer"), P1, ZoneId::Battlefield);
+        let found = put(&mut g, card, P2, ZoneId::Exile);
+        let name = g
+            .chars(overseer)
+            .and_then(|c| c.search_exile())
+            .unwrap_or_else(|| panic!("no search_exile"));
+        g.state_mut().links_mut().extend(overseer, name, &[found]);
+        // Two {U} pay {R} and the kicker's {G}.
+        put(&mut g, ISLAND, P1, ZoneId::Battlefield);
+        put(&mut g, ISLAND, P1, ZoneId::Battlefield);
+        g.ask_again();
+        choose(&mut g, "Cast Test Green Kick");
+        choose(&mut g, "Kick");
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("PayMana"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        let spell = g.state().zone(ZoneId::Stack)[0];
+        assert!(
+            g.state()
+                .stack_item(spell)
+                .is_some_and(|i| i.cast().kicked() && i.cast().any_color())
+        );
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 

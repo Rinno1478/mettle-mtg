@@ -153,7 +153,8 @@ pub(crate) type ManaShape = SmallVec<[ManaSym; 4]>;
 
 /// CR 609.4b (P12): `shape` when mana of any color pays for it. Each colored,
 /// hybrid, two-generic hybrid and colorless hybrid symbol asks for one mana of
-/// any kind; `{C}`, Phyrexian symbols and the rest stay.
+/// any kind; `{C}`, Phyrexian symbols and the rest stay. The old engine leaves
+/// the two-generic hybrid `{2/X}` unconverted, against CR 107.4e and 609.4b.
 pub(crate) fn with_any_color(shape: &ManaShape) -> ManaShape {
     shape
         .iter()
