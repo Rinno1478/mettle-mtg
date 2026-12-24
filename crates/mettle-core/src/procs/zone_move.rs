@@ -536,6 +536,10 @@ impl Game {
         if copy {
             self.mark_copy(new);
         }
+        // CR 608.2h, CR 113.7a: its abilities keep what it last was.
+        if let Some(left) = left {
+            self.state_mut().remember_source(id, left);
+        }
         // K9: the next check of state-based actions finds it here and it
         // ceases to exist (CR 704.5d), without a scan of every object.
         if token && from == ZoneId::Battlefield && to != ZoneId::Battlefield {

@@ -268,9 +268,31 @@ impl Game {
                     ..
                 },
             ) => self.matches(f, *old, you, Some(ctx)),
-            // `first_each_turn`: plan E4e Task 8.
-            (TriggerWhen::Cast { by, spell, .. }, Event::SpellCast { player, object, .. }) => {
-                by.holds(you, *player) && self.matches(spell, *object, you, Some(ctx))
+            (
+                TriggerWhen::Cast {
+                    by,
+                    spell,
+                    first_each_turn,
+                },
+                Event::SpellCast { player, object, .. },
+            ) => {
+                by.holds(you, *player)
+                    && self.matches(spell, *object, you, Some(ctx))
+                    // CR 603.2, decided 9: "their first [spell] each turn" is
+                    // the only one of this turn's spells of that player that
+                    // matches by its printed characteristics.
+                    && (!*first_each_turn
+                        || self
+                            .state()
+                            .turn()
+                            .casts()
+                            .iter()
+                            .filter(|&&(p, card)| {
+                                p == *player
+                                    && Chars::printed(self.pool(), card).fits(spell, p, you)
+                            })
+                            .count()
+                            == 1)
             }
             (
                 TriggerWhen::Draws {
@@ -313,7 +335,7 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
-    use crate::card::{AbilitySlot, CardDef, Keywords, type_bit};
+    use crate::card::{AbilitySlot, CardDef, Keywords, TriggerKinds, type_bit};
     use crate::chars::Chars;
     use crate::events::Event;
     use crate::game::Game;
@@ -322,8 +344,9 @@ mod tests {
     use crate::procs::effect::Known;
     use crate::state::{LossReason, PendingTrigger, Step, TriggerInfo, ZoneId};
     use crate::testing::{
-        BOLT, INSIGHT, ISLAND, MOUNTAIN, PLAINS, RENEWAL, cast, def_e4b, def_e4d, e4a, e4b, e4d,
-        main_phase_in, mixed, pass_until_resolved, put, setup,
+        BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, cast, choose, def_e4b,
+        def_e4d, def_e4e, e4a, e4b, e4d, e4e, main_phase, main_phase_in, mixed, pass_until,
+        pass_until_resolved, put, setup,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -843,5 +866,152 @@ mod tests {
         // Mana value 3, and the Anthem pumps itself.
         assert_eq!(back.power(), Some(4));
         assert!(back.has_abilities());
+    }
+
+    /// Moves P1's Test Sentinel card `card` onto the battlefield.
+    fn arrive(g: &mut Game, card: ObjectId) -> Option<ObjectId> {
+        g.move_object(MoveRequest::new(card, ZoneId::Battlefield).controller(P1))
+            .moved()
+    }
+
+    /// An E4e game of two in P2's first main phase, with Mountains and
+    /// Plains for P2 and P1's Test Sentinel on the battlefield if `there`
+    /// (else still in hand: one of the game's cards, so casts are recorded).
+    fn sentinel_game(there: bool) -> (Game, Option<ObjectId>) {
+        let mut g = main_phase_in(e4e(), 2, vec![PLAINS; 20]);
+        let card = put(&mut g, def_e4e("Test Sentinel"), P1, ZoneId::Hand(P1));
+        let id = if there {
+            arrive(&mut g, card)
+        } else {
+            Some(card)
+        };
+        pass_checked(&mut g, priority_in(2, Step::PrecombatMain, P2));
+        for land in [MOUNTAIN, MOUNTAIN, PLAINS, PLAINS, PLAINS] {
+            put(&mut g, land, P2, ZoneId::Battlefield);
+        }
+        for _ in 0..2 {
+            put(&mut g, BOLT, P2, ZoneId::Hand(P2));
+        }
+        settle(&mut g);
+        (g, id)
+    }
+
+    /// Option 0 (pass, don't pay) until the stack is empty.
+    fn resolve_stack(g: &mut Game) {
+        pass_checked(g, |g| {
+            g.state().stack().is_empty() && g.pending().is_some_and(|d| d.kind.tag() == "Priority")
+        });
+    }
+
+    fn triggered_from(g: &Game, id: Option<ObjectId>) -> usize {
+        g.events()
+            .iter()
+            .filter(|e| matches!(e, Event::Triggered { source, .. } if Some(*source) == id))
+            .count()
+    }
+
+    #[test] // CR 603.2
+    fn the_sentinel_triggers_on_each_opponents_first_noncreature_spell() {
+        // The first one triggers, the second doesn't.
+        let (mut g, id) = sentinel_game(true);
+        cast(&mut g, "Test Bolt", &["Target P1"]);
+        assert_eq!(triggered_from(&g, id), 1);
+        resolve_stack(&mut g);
+        cast(&mut g, "Test Bolt", &["Target P1"]);
+        assert_eq!(triggered_from(&g, id), 1);
+        // A creature spell doesn't count: the Bolt after it is the first.
+        let (mut g, id) = sentinel_game(true);
+        put(&mut g, WALL, P2, ZoneId::Hand(P2));
+        settle(&mut g);
+        cast(&mut g, "Test Wall", &[]);
+        assert_eq!(triggered_from(&g, id), 0);
+        resolve_stack(&mut g);
+        cast(&mut g, "Test Bolt", &["Target P1"]);
+        assert_eq!(triggered_from(&g, id), 1);
+        // A spell cast before the Sentinel was there counts too.
+        let (mut g, card) = sentinel_game(false);
+        cast(&mut g, "Test Bolt", &["Target P1"]);
+        resolve_stack(&mut g);
+        let card = card.unwrap_or_else(|| panic!("no card"));
+        let id = arrive(&mut g, card);
+        settle(&mut g);
+        cast(&mut g, "Test Bolt", &["Target P1"]);
+        assert_eq!(triggered_from(&g, id), 0);
+        // Its controller's own spell doesn't trigger it.
+        let mut g = main_phase_in(e4e(), 2, vec![PLAINS; 20]);
+        let id = Some(put(
+            &mut g,
+            def_e4e("Test Sentinel"),
+            P1,
+            ZoneId::Battlefield,
+        ));
+        put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        settle(&mut g);
+        cast(&mut g, "Test Bolt", &["Target P2"]);
+        assert_eq!(triggered_from(&g, id), 0);
+    }
+
+    #[test] // decided 9: nothing is recorded in a game that can't trigger
+    fn cast_records_need_triggered_abilities() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        assert_eq!(g.runtime().cards().trigger_kinds(), TriggerKinds::default());
+        put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        cast(&mut g, "Test Bolt", &["Target P2"]);
+        assert!(g.state().turn().casts().is_empty());
+    }
+
+    #[test] // CR 707.10, CR 707.12
+    fn a_copy_cast_is_recorded_and_a_spell_copy_is_not() {
+        // The Scepter casts a copy of its imprinted Bolt: a cast.
+        let mut g = main_phase_in(e4e(), 2, vec![MURDER; 20]);
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        put(&mut g, def_e4e("Test Scepter"), P1, ZoneId::Hand(P1));
+        for _ in 0..4 {
+            put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        }
+        settle(&mut g);
+        cast(&mut g, "Test Scepter", &[]);
+        pass_until_resolved(&mut g);
+        choose(&mut g, "Yes");
+        let label = g
+            .option_labels()
+            .into_iter()
+            .find(|l| l.starts_with("Activate Test Scepter"))
+            .unwrap_or_else(|| panic!("{:?}", g.option_labels()));
+        choose(&mut g, &label);
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        pass_until_resolved(&mut g);
+        choose(&mut g, "Yes");
+        choose(&mut g, "Yes");
+        choose(&mut g, "Target P2");
+        assert_eq!(
+            g.state().turn().casts(),
+            [(P1, def_e4e("Test Scepter")), (P1, BOLT)]
+        );
+        // Echo Mage copies a Bolt: the copy isn't cast.
+        let mut g = main_phase_in(e4e(), 2, vec![MURDER; 20]);
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        put(&mut g, def_e4d("Test Echo Mage"), P1, ZoneId::Hand(P1));
+        for _ in 0..4 {
+            put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        }
+        settle(&mut g);
+        cast(&mut g, "Test Bolt", &["Target P2"]);
+        cast(&mut g, "Test Echo Mage", &[]);
+        pass_until(&mut g, |g| {
+            g.pending().is_some_and(|d| d.kind.tag() == "ChooseTarget")
+        });
+        choose(&mut g, "Target Test Bolt");
+        pass_until(&mut g, |g| {
+            g.pending().is_some_and(|d| d.kind.tag() == "ChangeTarget")
+        });
+        choose(&mut g, "Keep target P2");
+        assert_eq!(g.state().stack().len(), 2);
+        assert_eq!(
+            g.state().turn().casts(),
+            [(P1, BOLT), (P1, def_e4d("Test Echo Mage"))]
+        );
     }
 }

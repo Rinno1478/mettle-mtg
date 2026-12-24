@@ -548,7 +548,10 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
 // plan, no earlier value. It also adds EffectCtx.remembered (CR 607.2a; empty
 // for every other effect), which every effect task and delayed trigger
 // hashes (the version stays 9).
-const PINNED_AFTER_IMPRINT: u64 = 11_219_967_036_633_145_605;
+// Task 8 re-pins it: the turn's spells are now recorded in a game whose
+// cards can trigger, so the Scepter cast is in the hashed TurnState (same
+// layout, version 9).
+const PINNED_AFTER_IMPRINT: u64 = 5_433_924_609_602_553_409;
 const PINNED_AFTER_SHELTER: u64 = 10_915_840_913_357_764_834;
 const PINNED_WITH_EFFECTS: u64 = 5_080_958_376_329_497_418;
 const PINNED_AT_DIAMOND: u64 = 8_469_607_364_420_602_731;

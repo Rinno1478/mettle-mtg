@@ -158,6 +158,10 @@ impl Game {
         // CR 107.3a, CR 700.2a: what was announced as it was activated.
         ctx.x = item.cast().x();
         ctx.modes = item.cast().modes().iter().copied().collect();
+        // CR 608.2h, CR 113.7a: a source that left is read as it last was.
+        if let Some(&k) = item.source_lki() {
+            ctx.lki.push((source, k));
+        }
         // CR 603.4: the intervening "if" must still hold.
         let holds = item.trigger().is_none()
             || self
@@ -198,13 +202,20 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    use crate::card::{AbilityRef, AbilitySlot};
     use crate::engine::Task;
     use crate::events::Event;
+    use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId};
-    use crate::state::{CastInfo, GameObject, LossReason, PlayerState, StackItem, ZoneId};
+    use crate::procs::MoveRequest;
+    use crate::state::{
+        CastInfo, GameObject, LossReason, PendingTrigger, PlayerState, StackItem, Step,
+        TriggerInfo, ZoneId,
+    };
     use crate::testing::{
         BLAST, BOLT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, SWAMP, WALL, cast, choose,
-        main_phase, pass_until, pass_until_resolved, put, zone_names,
+        def_e4d, def_e4e, e4e, main_phase, main_phase_in, pass_until, pass_until_resolved, put,
+        zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -476,5 +487,138 @@ mod tests {
         );
         let lost = at(&|e| matches!(e, Event::PlayerLost { player: P2, .. }));
         assert!(died.is_some() && died < lost, "{:?}", g.events());
+    }
+
+    /// P2's first main phase with a Test Sentinel of P1's (with a Test
+    /// Blessing if `blessed`), P2's Bolt just cast at P1 with `mountains`
+    /// Mountains, so the Sentinel's trigger is on the stack.
+    fn sentinel_triggered(mountains: usize, blessed: bool) -> (Game, ObjectId) {
+        let mut g = main_phase_in(e4e(), 2, vec![PLAINS; 20]);
+        let sentinel = put(&mut g, def_e4e("Test Sentinel"), P1, ZoneId::Battlefield);
+        if blessed {
+            let card = put(&mut g, def_e4d("Test Blessing"), P1, ZoneId::Hand(P1));
+            let aura = MoveRequest::new(card, ZoneId::Battlefield)
+                .controller(P1)
+                .host(sentinel);
+            assert!(g.move_object(aura).moved().is_some());
+        }
+        pass_until(&mut g, |g| {
+            g.state().turn().number() == 2
+                && g.state().turn().step() == Step::PrecombatMain
+                && g.pending().is_some_and(|d| d.player == P2)
+        });
+        for _ in 0..mountains {
+            put(&mut g, MOUNTAIN, P2, ZoneId::Battlefield);
+        }
+        put(&mut g, BOLT, P2, ZoneId::Hand(P2));
+        g.ask_again();
+        cast(&mut g, "Test Bolt", &["Target P1"]);
+        assert_eq!(g.state().stack().len(), 2);
+        (g, sentinel)
+    }
+
+    fn hand(g: &Game, p: PlayerId) -> usize {
+        g.state().zone(ZoneId::Hand(p)).len()
+    }
+
+    /// Passes until the trigger has left the stack or asks its payer.
+    fn resolve_trigger(g: &mut Game) {
+        pass_until(g, |g| {
+            g.state().stack().len() < 2 || g.pending().is_some_and(|d| d.kind.tag() != "Priority")
+        });
+    }
+
+    fn untapped_mountains(g: &Game) -> usize {
+        g.state()
+            .zone(ZoneId::Battlefield)
+            .iter()
+            .filter_map(|&id| g.state().object(id))
+            .filter(|o| o.card() == MOUNTAIN && !o.tapped())
+            .count()
+    }
+
+    /// The trigger asks P2 to pay; `pay` pays `n` more Mountains, else P1
+    /// draws.
+    fn asked_to_pay(mut g: Game, pay: bool, n: usize) {
+        let d = g.pending().unwrap_or_else(|| panic!("over"));
+        assert_eq!(
+            (d.player, d.kind.tag(), d.cr.to_string()),
+            (P2, "Optional", "608.2d".to_owned())
+        );
+        assert_eq!(g.option_labels(), ["Don't pay", "Pay"]);
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let (cards, untapped) = (hand(&g, P1), untapped_mountains(&g));
+        choose(&mut g, if pay { "Pay" } else { "Don't pay" });
+        if pay {
+            assert_eq!(g.pending().map(|d| d.kind.tag()), Some("PayMana"));
+            pass_until(&mut g, |g| {
+                g.pending().is_some_and(|d| d.kind.tag() == "Priority")
+            });
+            assert_eq!(untapped - untapped_mountains(&g), n);
+        }
+        assert_eq!(hand(&g, P1), cards + usize::from(!pay));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 118.12, CR 608.2d
+    fn the_sentinel_charges_its_power() {
+        for pay in [true, false] {
+            let (mut g, _) = sentinel_triggered(3, false);
+            resolve_trigger(&mut g);
+            asked_to_pay(g, pay, 2);
+        }
+        // Only {1} left: not asked, P1 draws.
+        let (mut g, _) = sentinel_triggered(2, false);
+        let cards = hand(&g, P1);
+        resolve_trigger(&mut g);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        assert_eq!(hand(&g, P1), cards + 1);
+    }
+
+    #[test] // CR 608.2h, CR 113.7a: the 3/3 it last was
+    fn a_dead_sentinel_charges_its_last_known_power() {
+        let dead = |mountains| {
+            let (mut g, sentinel) = sentinel_triggered(mountains, true);
+            g.destroy(sentinel);
+            g.ask_again();
+            assert_eq!(g.state().zone_of(sentinel), None);
+            g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+            resolve_trigger(&mut g);
+            g
+        };
+        asked_to_pay(dead(4), true, 3);
+        // {2} left is not enough for 3.
+        let cards = hand(&sentinel_triggered(3, true).0, P1);
+        let g = dead(3);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        assert_eq!(untapped_mountains(&g), 2);
+        assert_eq!(hand(&g, P1), cards + 1);
+    }
+
+    #[test] // CR 608.2h: one that leaves while its ability still waits
+    fn a_waiting_trigger_takes_its_departed_sources_last_known_information() {
+        let mut g = main_phase_in(e4e(), 2, vec![PLAINS; 20]);
+        let sentinel = put(&mut g, def_e4e("Test Sentinel"), P1, ZoneId::Battlefield);
+        g.state_mut().push_pending_trigger(PendingTrigger {
+            source: sentinel,
+            ability: AbilityRef {
+                card: def_e4e("Test Sentinel"),
+                face: 0,
+                slot: AbilitySlot::Printed(0),
+            },
+            controller: P1,
+            info: TriggerInfo::default(),
+            delayed: None,
+            source_lki: None,
+        });
+        g.destroy(sentinel);
+        let waiting = g.state().pending_triggers()[0].source_lki.as_deref();
+        assert_eq!(waiting.map(|k| k.power), Some(2));
+        g.ask_again();
+        let item = g.state().stack_item(sentinel);
+        assert_eq!(
+            item.and_then(StackItem::source_lki).map(|k| k.power),
+            Some(2)
+        );
     }
 }

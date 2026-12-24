@@ -28,8 +28,13 @@ impl Game {
     /// G6: the source is the spell (CR 120.2).
     pub(super) fn damage_effect(&mut self, ctx: &EffectCtx, to: &Recipient, amount: &Qty) {
         let amount = self.amount(ctx, amount);
+        // CR 608.2h: a source that is gone is read as it last was.
+        let lki = match self.state().object(ctx.source) {
+            Some(_) => None,
+            None => self.known(ctx, ctx.source),
+        };
         for target in self.recipients(ctx, to) {
-            self.deal_damage(ctx.source, target, amount, false);
+            self.deal_damage(ctx.source, lki.as_ref(), target, amount, false);
         }
     }
 

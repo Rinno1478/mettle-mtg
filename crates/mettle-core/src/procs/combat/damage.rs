@@ -244,7 +244,7 @@ impl Game {
         // CR 510.2: all assigned combat damage is dealt simultaneously (K4:
         // in the order assigned, one after another).
         for (source, target, n) in std::mem::take(&mut t.assignments) {
-            self.deal_damage(source, target, n, true);
+            self.deal_damage(source, None, target, n, true);
         }
     }
 

@@ -563,6 +563,13 @@ impl Game {
                 // CR 601.2i: the spell becomes cast.
                 let card = self.state().object(t.spell).map(GameObject::card);
                 if let Some(card) = card {
+                    // Decided 9: this turn's spells, one cast during a
+                    // resolution and a cast copy of a card included (CR
+                    // 707.12); a copy of a spell isn't cast (CR 707.10).
+                    // Only a game whose cards can trigger keeps them.
+                    if self.runtime().cards().trigger_kinds() != TriggerKinds::default() {
+                        self.state_mut().turn_mut().record_cast(t.caster, card);
+                    }
                     self.log(Event::SpellCast {
                         player: t.caster,
                         object: t.spell,

@@ -294,12 +294,10 @@ impl StackItem {
     }
 
     /// What the ability's source last was on the battlefield (CR 608.2h).
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 8"))]
     pub(crate) fn source_lki(&self) -> Option<&Known> {
         self.source_lki.as_deref()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 8"))]
     pub(crate) fn set_source_lki(&mut self, k: Known) {
         self.source_lki = Some(Box::new(k));
     }
@@ -368,6 +366,16 @@ impl Stack {
 
     pub(crate) fn item_mut(&mut self, object: ObjectId) -> Option<&mut StackItem> {
         self.items.iter_mut().rfind(|i| i.object == object)
+    }
+
+    /// CR 608.2h: `source` left the battlefield, where it last was `k`; its
+    /// abilities on the stack that don't yet know this remember it.
+    pub(crate) fn remember_source(&mut self, source: ObjectId, k: Known) {
+        for item in &mut self.items {
+            if !item.is_spell() && item.object == source && item.source_lki.is_none() {
+                item.set_source_lki(k);
+            }
+        }
     }
 
     /// A new ability item goes on top (CR 602.2a, CR 405.2). A spell's item

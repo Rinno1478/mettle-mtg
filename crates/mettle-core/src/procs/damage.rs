@@ -10,6 +10,7 @@ use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
 use crate::procs::creatures::Quality;
+use crate::procs::effect::Known;
 use crate::state::{GameObject, PlayerRule, Target, ZoneId};
 
 impl Game {
@@ -25,11 +26,14 @@ impl Game {
     /// battlefield (damage to planeswalkers and battles, CR 120.3c and CR
     /// 120.3h, comes with them). Last, damage actually dealt by a source with
     /// lifelink makes its controller gain that much life (CR 702.15b). The
-    /// source's keywords and controller are read as the damage is dealt,
-    /// from the source as it is now, as the old engine does.
+    /// source's keywords, controller and protection qualities are read as the
+    /// damage is dealt, from the source as it is now, or, once it is gone,
+    /// from `lki`, what it last was (CR 113.7a, CR 608.2h); with neither it
+    /// is no source.
     pub(crate) fn deal_damage(
         &mut self,
         source: ObjectId,
+        lki: Option<&Known>,
         target: Target,
         amount: u32,
         combat: bool,
@@ -37,7 +41,15 @@ impl Game {
         if amount == 0 {
             return;
         }
-        let keywords = self.chars(source).map(|c| c.keywords());
+        // The source's controller and what protection judges it by.
+        let (keywords, judged) = match (self.state().object(source), lki) {
+            (Some(o), _) => (
+                self.chars(source).map(|c| c.keywords()),
+                Some((Quality::Object(source), o.controller())),
+            ),
+            (None, Some(k)) => (Some(k.keywords), Some((Quality::Known(*k), k.controller))),
+            (None, None) => (None, None),
+        };
         let has = |k: Keywords| keywords.is_some_and(|kw| kw.has(k));
         let (deathtouch, lifelink) = (has(Keywords::DEATHTOUCH), has(Keywords::LIFELINK));
         match target {
@@ -63,10 +75,9 @@ impl Game {
             }
             Target::Object(id) => {
                 // CR 702.16e: protection reads the source's characteristics
-                // after the layers and its controller; a source that is
-                // gone is read as no source.
-                if let Some(src) = self.state().object(source)
-                    && self.protected_from(id, Quality::Object(source), src.controller())
+                // after the layers and its controller.
+                if let Some((quality, controller)) = judged
+                    && self.protected_from(id, quality, controller)
                 {
                     self.log(Event::DamagePrevented {
                         source,
@@ -94,9 +105,7 @@ impl Game {
                 });
             }
         }
-        if lifelink
-            && let Some(controller) = self.state().object(source).map(GameObject::controller)
-        {
+        if lifelink && let Some((_, controller)) = judged {
             self.gain_life(controller, amount);
         }
     }
@@ -150,8 +159,8 @@ mod tests {
     use crate::ids::{ObjectId, PlayerId};
     use crate::state::{GameObject, PlayerRule, PlayerState, RuleEnd, Target, ZoneId};
     use crate::testing::{
-        BOLT, MOUNTAIN, MURDER, PLAINS, SWAMP, cast, choose, def_a, def_e4e, e4a, e4e,
-        main_phase_in, pass_until_resolved, put, zone_names,
+        BOLT, MOUNTAIN, MURDER, PLAINS, SWAMP, cast, choose, def_a, def_e4e, e4a, e4e, e4e_with,
+        main_phase_in, pass_until_resolved, put, ready, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -221,7 +230,7 @@ mod tests {
         let wurm = on_battlefield(&mut g, "Test Wurm", P2);
         let guardian = on_battlefield(&mut g, "Test Guardian", P2);
         for target in [wurm, guardian] {
-            g.deal_damage(assassin, Target::Object(target), 1, false);
+            g.deal_damage(assassin, None, Target::Object(target), 1, false);
             assert!(deathtouched(&g, target));
         }
         let from = g.events().len();
@@ -244,12 +253,12 @@ mod tests {
         let mut g = game();
         let bear = on_battlefield(&mut g, "Test Bear", P1);
         let wurm = on_battlefield(&mut g, "Test Wurm", P2);
-        g.deal_damage(bear, Target::Object(wurm), 2, false);
+        g.deal_damage(bear, None, Target::Object(wurm), 2, false);
         assert!(!deathtouched(&g, wurm));
         // Nor does 0 damage, or damage to a player, from a deathtouch source.
         let assassin = on_battlefield(&mut g, "Test Assassin", P1);
-        g.deal_damage(assassin, Target::Object(wurm), 0, false);
-        g.deal_damage(assassin, Target::Player(P2), 1, false);
+        g.deal_damage(assassin, None, Target::Object(wurm), 0, false);
+        g.deal_damage(assassin, None, Target::Player(P2), 1, false);
         assert!(!deathtouched(&g, wurm));
     }
 
@@ -264,7 +273,7 @@ mod tests {
         };
         let (l1, l2) = (life(&g, P1), life(&g, P2));
         let from = g.events().len();
-        g.deal_damage(vampire, Target::Player(P2), 2, false);
+        g.deal_damage(vampire, None, Target::Player(P2), 2, false);
         assert_eq!((life(&g, P1), life(&g, P2)), (l1 + 2, l2 - 2));
         assert_eq!(
             g.events()[from..],
@@ -299,8 +308,8 @@ mod tests {
         // A permanent that is gone takes nothing, nor does 0 damage.
         let gone = on_battlefield(&mut g, "Test Bear", P2);
         g.remove_object(gone);
-        g.deal_damage(vampire, Target::Object(gone), 2, false);
-        g.deal_damage(vampire, Target::Player(P2), 0, false);
+        g.deal_damage(vampire, None, Target::Object(gone), 2, false);
+        g.deal_damage(vampire, None, Target::Player(P2), 0, false);
         assert_eq!(g.events().len(), from);
         assert_eq!(
             g.state()
@@ -317,7 +326,7 @@ mod tests {
         let ogre = on_battlefield(&mut g, "Test Ogre", P2);
         let bear = on_battlefield(&mut g, "Test Bear", P2);
         let from = g.events().len();
-        g.deal_damage(ogre, Target::Object(paladin), 3, false);
+        g.deal_damage(ogre, None, Target::Object(paladin), 3, false);
         assert_eq!(
             g.events()[from..],
             [Event::DamagePrevented {
@@ -327,7 +336,7 @@ mod tests {
             }]
         );
         assert_eq!(g.state().object(paladin).map(GameObject::damage), Some(0));
-        g.deal_damage(bear, Target::Object(paladin), 1, true);
+        g.deal_damage(bear, None, Target::Object(paladin), 1, true);
         assert_eq!(g.state().object(paladin).map(GameObject::damage), Some(1));
         assert_eq!(
             g.events().last(),
@@ -359,7 +368,7 @@ mod tests {
         let (mut g, vampire) = ruled(PlayerRule::LifeCantChange);
         let (l1, l2) = (life(&g, P1), life(&g, P2));
         let from = g.events().len();
-        g.deal_damage(vampire, Target::Player(P1), 3, false);
+        g.deal_damage(vampire, None, Target::Player(P1), 3, false);
         // CR 702.15b: the damage was dealt, so lifelink still gains.
         assert_eq!(
             g.events()[from..],
@@ -401,7 +410,7 @@ mod tests {
         );
         let (l1, l2) = (life(&g, P1), life(&g, P2));
         let from = g.events().len();
-        g.deal_damage(vampire, Target::Player(P1), 3, true);
+        g.deal_damage(vampire, None, Target::Player(P1), 3, true);
         assert_eq!(
             g.events()[from..],
             [Event::DamagePrevented {
@@ -432,5 +441,68 @@ mod tests {
                 .any(|e| matches!(e, Event::DidNotResolve { card, .. } if *card == BOLT))
         );
         assert_eq!(life(&g, P1), before);
+    }
+
+    /// A red creature with deathtouch and lifelink that pings by sacrificing
+    /// itself.
+    const VIPER: &str = r#"
+- name: Test Viper
+  cost: "{R}"
+  types: Creature — Snake
+  pt: [1, 1]
+  abilities:
+    - keyword: deathtouch
+    - keyword: lifelink
+    - activated:
+        cost: [tap, { sacrifice: { one: this } }]
+        targets: [{ what: { object: { types: [creature] } } }]
+        effect: { deal_damage: { to: { target: 0 }, amount: 1 } }
+"#;
+
+    /// P1's ready Viper and P2's `other`, in P1's first main phase.
+    fn viper_game(other: &str) -> (Game, ObjectId, ObjectId) {
+        let pool = e4e_with(VIPER);
+        let def = |name: &str| pool.by_name(name).unwrap_or_else(|| panic!("no {name:?}"));
+        let (viper, other) = (def("Test Viper"), def(other));
+        let mut g = main_phase_in(pool, 2, vec![MURDER; 20]);
+        let viper = put(&mut g, viper, P1, ZoneId::Battlefield);
+        let other = put(&mut g, other, P2, ZoneId::Battlefield);
+        ready(&mut g, viper);
+        g.ask_again();
+        (g, viper, other)
+    }
+
+    #[test] // CR 608.2h, CR 702.2b, CR 702.15b
+    fn damage_from_a_departed_source_uses_its_last_known_information() {
+        let (mut g, viper, wurm) = viper_game("Test Wurm");
+        let life = |g: &Game| g.state().player(P1).map(PlayerState::life);
+        let before = life(&g).map(|l| l + 1);
+        let label = g
+            .option_labels()
+            .into_iter()
+            .find(|l| l.starts_with("Activate Test Viper"))
+            .unwrap_or_else(|| panic!("{:?}", g.option_labels()));
+        choose(&mut g, &label);
+        choose(&mut g, "Target Test Wurm (P2)");
+        pass_until_resolved(&mut g);
+        assert_eq!(g.state().zone_of(viper), None);
+        assert_eq!(g.state().zone_of(wurm), None);
+        assert_eq!(life(&g), before);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 702.16e, CR 608.2h
+    fn protection_judges_a_departed_source_by_its_last_known_information() {
+        let (mut g, viper, paladin) = viper_game("Test Paladin");
+        let lki = g.known_of(viper);
+        g.destroy(viper);
+        let from = g.events().len();
+        g.deal_damage(viper, lki.as_ref(), Target::Object(paladin), 1, false);
+        assert!(matches!(
+            g.events()[from..],
+            [Event::DamagePrevented { .. }]
+        ));
+        assert_eq!(g.state().object(paladin).map(GameObject::damage), Some(0));
+        assert!(!deathtouched(&g, paladin));
     }
 }

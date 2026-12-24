@@ -24,6 +24,7 @@ use crate::decision::PendingDecision;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::GameRules;
 use crate::procs::Pipeline;
+use crate::procs::effect::Known;
 use crate::rng::GameRng;
 
 pub use combat::{Attacker, Combat};
@@ -290,6 +291,13 @@ impl GameState {
         ability: AbilityRef,
     ) -> Option<StackItem> {
         self.stack.remove_ability(source, ability)
+    }
+
+    /// CR 113.7a, CR 608.2h: `source` left the battlefield, where it last was
+    /// `k`: its abilities on the stack and waiting remember that.
+    pub(crate) fn remember_source(&mut self, source: ObjectId, k: Known) {
+        self.stack.remember_source(source, k);
+        self.triggers.remember_source(source, k);
     }
 
     /// CR 800.4a: the abilities `player` controls cease to exist, on the

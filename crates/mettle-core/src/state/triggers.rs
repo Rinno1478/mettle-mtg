@@ -98,6 +98,16 @@ impl Triggers {
         (i < self.pending.len()).then(|| self.pending.remove(i))
     }
 
+    /// CR 608.2h: `source` left the battlefield, where it last was `k`; its
+    /// abilities waiting that don't yet know this remember it.
+    pub(crate) fn remember_source(&mut self, source: ObjectId, k: Known) {
+        for t in &mut self.pending {
+            if t.source == source && t.source_lki.is_none() {
+                t.source_lki = Some(Box::new(k));
+            }
+        }
+    }
+
     /// Decided 13: hashes what a loop's key takes: both lists, but the
     /// sources' last known information.
     pub(crate) fn hash_loop_key<H: Hasher>(&self, h: &mut H) {

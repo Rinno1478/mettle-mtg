@@ -127,7 +127,10 @@ impl Game {
         // L5, L14 (15): a delayed triggered ability has no target or mode
         // to choose; it goes on the stack as it is, with no event.
         if let Some(d) = w.delayed {
-            let item = StackItem::new_delayed(from, w.info, d);
+            let mut item = StackItem::new_delayed(from, w.info, d);
+            if let Some(k) = w.source_lki {
+                item.set_source_lki(*k);
+            }
             return self.state_mut().push_ability_item(item);
         }
         let Some(def) = self.triggered_def(w.ability) else {
@@ -144,7 +147,10 @@ impl Game {
                 ability: w.ability,
             });
         }
-        let item = StackItem::new_triggered(w.source, w.controller, w.ability, from, w.info);
+        let mut item = StackItem::new_triggered(w.source, w.controller, w.ability, from, w.info);
+        if let Some(k) = w.source_lki {
+            item.set_source_lki(*k);
+        }
         self.state_mut().push_ability_item(item);
         self.push_task(Task::Cast(CastTask {
             spell: w.source,

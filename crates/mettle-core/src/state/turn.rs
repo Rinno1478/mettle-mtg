@@ -144,13 +144,11 @@ impl TurnState {
     }
 
     /// CR 601.2i: `p` cast a spell whose card is `card`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 8"))]
     pub(crate) fn record_cast(&mut self, p: PlayerId, card: DefId) {
         self.casts.push((p, card));
     }
 
     /// The spells cast this turn, in the order cast.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 8"))]
     pub(crate) fn casts(&self) -> &[(PlayerId, DefId)] {
         &self.casts
     }
