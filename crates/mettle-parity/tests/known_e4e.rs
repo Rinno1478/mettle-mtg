@@ -710,6 +710,7 @@ fn kd_22_an_opponents_aura_phasing_in_with_its_host_is_explained() {
     let r = sheltered_in_their_turn_game(true);
     let d = r.divergence.unwrap_or_else(|| panic!("no divergence"));
     assert_eq!(d.explained, Some("KD-22"), "{d:#?}");
+    assert_eq!(d.kind, DivergenceKind::Decision, "{d:#?}");
     let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
         panic!("{d:?}")
     };
@@ -736,6 +737,38 @@ fn kd_22_an_opponents_aura_phasing_in_with_its_host_is_explained() {
     });
     // With P2's Blessing on P2's own Bear, P1's Shelter phases neither out.
     assert_eq!(sheltered_in_their_turn_game(false).divergence, None);
+}
+
+/// KD-22's other shape, on a made-up divergence: the states differ as above,
+/// and both engines ask the same priority, mettle-core with one option more,
+/// which names the Test Sword that only it has.
+#[test] // CR 702.26g
+fn kd_22_an_option_for_the_attachment_is_explained() {
+    let mut old = summary(5, 0, [true, true, false]);
+    old.battlefield = vec![creature("Test Bear", 0, 2, 2)];
+    let mut new = old.clone();
+    new.battlefield = vec![creature("Test Bear", 0, 4, 2), permanent("Test Sword", 1)];
+    let mut d = divergence(DivergenceKind::Decision, old, new);
+    d.new_rejoined = vec![(1, 0)];
+    let asks = |labels: &[&str]| {
+        let mut p = priority(40, 0);
+        p.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+        Some(p)
+    };
+    d.old_decision = asks(&["Pass"]);
+    d.new_decision = asks(&["Pass", "Target Test Sword"]);
+    assert_eq!(explain(&d), Some("KD-22"), "{d:#?}");
+    // An extra option that names no such attachment.
+    refused_from(&d, |d| d.new_decision = asks(&["Pass", "Target Test Bear"]));
+    refused_from(&d, |d| {
+        d.new_decision = asks(&["Pass", "Target Test Sword", "Cast Test Bolt"]);
+    });
+    // The extra option in the old engine alone.
+    refused_from(&d, |d| {
+        d.old_decision = asks(&["Pass", "Target Test Sword"]);
+        d.new_decision = asks(&["Pass"]);
+    });
+    refused_from(&d, |d| d.new_decision = asks(&["Target Test Sword"]));
 }
 
 /// P1 (seat 0) keeps a Test Hoarder, paying its cumulative upkeep, and with
@@ -818,6 +851,14 @@ fn kd_23_asking_to_pay_for_a_phased_out_hoarder_is_explained() {
     assert_eq!((o.tag.as_str(), n.tag.as_str()), ("Optional", "Priority"));
     refused_from(&d, |d| d.new_phased_upkeep = None);
     refused_from(&d, |d| new_now(d, |s| s.players[0].mana_pool[1] = 0));
+    // Nor a payment asked for another source than the trigger's.
+    refused_from(&d, |d| {
+        if let Some(DecisionDetail::Optional { source, .. }) =
+            d.old_decision.as_mut().map(|o| &mut o.detail)
+        {
+            source.name = "Test Island".to_owned();
+        }
+    });
     refused_from(&d, |d| {
         if let Some(s) = &mut d.previous_summary {
             s.stack.clear();
@@ -897,17 +938,40 @@ fn kd_24_a_copy_that_left_first_is_explained() {
     let extra = TriggerExtra {
         old_only: false,
         watcher: "Test Mourner".to_owned(),
+        controller: 0,
         cause: Some(TriggerCause::Copy),
     };
     assert_eq!(d.trigger_extras, std::slice::from_ref(&extra), "{d:#?}");
     refused_from(&d, |d| d.trigger_extras.clear());
     refused_from(&d, |d| d.trigger_extras[0].cause = None);
     refused_from(&d, |d| d.trigger_extras[0].old_only = true);
+    refused_from(&d, |d| d.trigger_extras[0].controller = 1);
     // One trigger in the logs does not explain a difference of two, or none.
     refused_from(&d, |d| d.trigger_extras.push(extra.clone()));
     refused_from(&d, |d| new_now(d, |s| s.players[0].life = 3));
+    // Nor a same-named trigger someone else controls: the names still add up.
+    refused_from(&d, |d| {
+        for x in [&mut d.old_decision, &mut d.new_decision]
+            .into_iter()
+            .flatten()
+        {
+            x.player = 1;
+            x.decider = 1;
+        }
+    });
     // Two Mourner cards see each other and the Bear die in both engines.
     assert_eq!(reckoning_game(false).divergence, None);
+}
+
+/// Gives the first triggered ability named `name` on `s`'s stack to the next
+/// player.
+fn hand_a_trigger_over(s: &mut PublicSummary, name: &str) {
+    let item = s
+        .stack
+        .iter_mut()
+        .find(|i| i.triggered && i.name == name)
+        .unwrap_or_else(|| panic!("no {name} trigger on the stack"));
+    item.controller = u8::from(item.controller == 0);
 }
 
 /// Game `index` of the E4e gate's configuration `name`, which must stop at a
@@ -973,6 +1037,13 @@ fn kd_14_an_order_with_one_trigger_more_is_explained() {
     let mourner = (false, "Test Mourner", Some(TriggerCause::Animated));
     assert_eq!(extra_names(&d), [mourner]);
     refused_without_the_evidence(&d, "Test Opal");
+    // Nor is the old engine's one trigger someone else's: the names still
+    // add up.
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.old_summary {
+            hand_a_trigger_over(s, "Test Mourner");
+        }
+    });
 }
 
 /// Under Test Humbler the old engine has a Martyr's trigger and two of a

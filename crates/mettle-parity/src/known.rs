@@ -1353,9 +1353,9 @@ fn causes_hold(d: &Divergence) -> bool {
 /// Whether the divergence is exactly the triggers of
 /// [`Divergence::trigger_extras`]: the states differ only in triggered items
 /// of those names on the stack; a decision one is between priorities and
-/// orders of triggers; and for each name, the triggers each engine shows (on
-/// its stack or to be ordered) differ by the number only it logged, for some
-/// name by more than none.
+/// orders of triggers; only one engine logged any; and the triggers it shows
+/// (on its stack or to be ordered), by name and controller, are the other
+/// engine's and exactly the logged ones more.
 fn shows_only_triggers(d: &Divergence) -> bool {
     let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
         return false;
@@ -1423,29 +1423,44 @@ fn shows_only_triggers(d: &Divergence) -> bool {
     if others(&old_list) != others(&new_list) {
         return false;
     }
-    let shown = |s: &PublicSummary, list: &[(String, u16)], name: &str| {
-        s.stack
+    // The watchers' triggers an engine shows, as sorted (name, controller):
+    // those on its stack, and those its decision's player is to order (CR
+    // 603.3b).
+    let shown = |s: &PublicSummary, x: &Option<DecisionSnapshot>, list: &[(String, u16)]| {
+        let mut out: Vec<(String, u8)> = s
+            .stack
             .iter()
-            .filter(|i| i.triggered && i.name == name)
-            .count()
-            + list.iter().filter(|t| t.0 == name).count()
+            .filter(|i| i.triggered && theirs(&i.name))
+            .map(|i| (i.name.clone(), i.controller))
+            .collect();
+        if let Some(x) = x {
+            out.extend(
+                list.iter()
+                    .filter(|t| theirs(&t.0))
+                    .map(|t| (t.0.clone(), x.player)),
+            );
+        }
+        out.sort_unstable();
+        out
     };
-    let logged = |name: &str, old_only: bool| {
+    let old_shown = shown(old, &d.old_decision, &old_list);
+    let new_shown = shown(new, &d.new_decision, &new_list);
+    let old_has = d.trigger_extras.iter().all(|x| x.old_only);
+    if !old_has && d.trigger_extras.iter().any(|x| x.old_only) {
+        return false;
+    }
+    let (more, mut fewer) = if old_has {
+        (old_shown, new_shown)
+    } else {
+        (new_shown, old_shown)
+    };
+    fewer.extend(
         d.trigger_extras
             .iter()
-            .filter(|x| x.watcher == name && x.old_only == old_only)
-            .count()
-    };
-    let mut differs = false;
-    for x in &d.trigger_extras {
-        let name = x.watcher.as_str();
-        let (o, n) = (shown(old, &old_list, name), shown(new, &new_list, name));
-        if o + logged(name, false) != n + logged(name, true) {
-            return false;
-        }
-        differs |= o != n;
-    }
-    differs
+            .map(|x| (x.watcher.clone(), x.controller)),
+    );
+    fewer.sort_unstable();
+    more == fewer
 }
 
 fn kd_14_in_the_states(d: &Divergence) -> bool {
@@ -2266,7 +2281,7 @@ fn kd_23(d: &Divergence) -> bool {
                 return false;
             };
             let asked = matches!(&o.detail, DecisionDetail::Optional { source, kind }
-                if kind == "PayUnless" && source.zone == "gone");
+                if kind == "PayUnless" && source.zone == "gone" && source.name == *name);
             if !asked || o.player != *controller || n.tag != "Priority" {
                 return false;
             }

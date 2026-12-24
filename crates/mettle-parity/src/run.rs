@@ -289,6 +289,8 @@ pub struct TriggerExtra {
     pub old_only: bool,
     /// The card name of the triggered ability.
     pub watcher: String,
+    /// Who controls it.
+    pub controller: u8,
     /// `None` when the logs show none of these.
     pub cause: Option<TriggerCause>,
 }
@@ -765,7 +767,7 @@ fn trigger_extras(
             rest.swap_remove(i);
             continue;
         }
-        let (source, _, dead) = t;
+        let (source, controller, dead) = t;
         let other = source != dead && DIES_OTHER_CREATURE.contains(&watcher.as_str());
         let cause = match died(dead) {
             Some((_, true)) if other && copy_left_first(source, &watcher, at) => {
@@ -779,6 +781,7 @@ fn trigger_extras(
         out.push(TriggerExtra {
             old_only: false,
             watcher,
+            controller,
             cause,
         });
     }
@@ -787,7 +790,7 @@ fn trigger_extras(
             continue;
         };
         rest.swap_remove(i);
-        let (source, _, dead) = t;
+        let (source, controller, dead) = t;
         let fits = DIES_OTHER_CREATURE.contains(&watcher.as_str())
             || DIES_THIS.contains(&watcher.as_str()) && source == dead;
         let cause = (fits && died(dead).is_some_and(|(_, creature)| creature))
@@ -795,6 +798,7 @@ fn trigger_extras(
         out.push(TriggerExtra {
             old_only: true,
             watcher,
+            controller,
             cause,
         });
     }
