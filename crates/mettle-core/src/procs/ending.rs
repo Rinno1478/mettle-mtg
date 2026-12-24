@@ -87,6 +87,7 @@ impl Game {
             .zone(ZoneId::Battlefield)
             .iter()
             .copied()
+            .chain(self.state().phased_out().iter().map(|out| out.id))
             .chain(
                 self.state()
                     .stack()
@@ -97,6 +98,11 @@ impl Game {
             .filter(|&id| self.state().object(id).is_some_and(|o| o.controller() == p))
             .collect();
         for id in controlled {
+            // A phased-out one phases in first, as in the old engine; CR
+            // 702.26n would have it wait (Q55).
+            if !self.on_battlefield(id) && self.state().zone_of(id) == Some(ZoneId::Battlefield) {
+                self.phase_in(id);
+            }
             self.move_object(MoveRequest::new(id, ZoneId::Exile));
         }
         self.state_mut().player_mut(p).empty_pool();

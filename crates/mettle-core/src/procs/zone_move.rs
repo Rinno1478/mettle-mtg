@@ -421,6 +421,11 @@ impl Game {
         };
         let (card, owner, old_knowledge) = (old.card(), old.owner(), old.knowledge());
         let copy = old.is_copy();
+        // CR 702.26b: a phased-out permanent can't be affected by anything
+        // that doesn't name phased-out permanents.
+        if self.state().zone_of(id) == Some(ZoneId::Battlefield) && !self.on_battlefield(id) {
+            return MoveOutcome::Gone;
+        }
         let token = self.is_token_card(card);
         // CR 111.8: a token that has left the battlefield stays where it is
         // until it ceases to exist (CR 704.5d).

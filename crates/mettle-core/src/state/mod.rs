@@ -441,7 +441,6 @@ impl GameState {
     /// stays in the battlefield zone, and is removed from combat (CR 506.4).
     /// `host` is what it phases in with (CR 702.26g). Nothing for an object
     /// not in the list.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 3"))]
     pub(crate) fn phase_out(&mut self, id: ObjectId, host: Option<ObjectId>) {
         if !self.zones.list(ZoneId::Battlefield).contains(&id) {
             return;
@@ -461,7 +460,6 @@ impl GameState {
     }
 
     /// CR 702.26c: `id` phases in, at the end of the battlefield's list.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 3"))]
     pub(crate) fn phase_in(&mut self, id: ObjectId) {
         self.zones.phase_in(id);
     }
@@ -520,7 +518,10 @@ impl GameState {
 
     /// CR 514.2: damage on every permanent wears off.
     pub(crate) fn clear_damage(&mut self) {
-        for &id in self.zones.list(ZoneId::Battlefield) {
+        // Phased-out permanents too: they are still on the battlefield
+        // (CR 702.26d).
+        let listed = self.zones.list(ZoneId::Battlefield).iter().copied();
+        for id in listed.chain(self.zones.phased_out().iter().map(|p| p.id)) {
             if let Some(o) = self.objects.get_mut(id) {
                 o.clear_damage();
             }

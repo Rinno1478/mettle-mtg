@@ -105,9 +105,9 @@ impl Game {
     /// The one judge of a target, used when choosing and when resolving
     /// (CR 608.2b). A player must be in the game and stand in the slot's
     /// relation to `you`, the spell's controller (CR 109.5); an object must
-    /// be the same object (CR 400.7), on the battlefield (a spell: on the
-    /// stack, H14), and match the slot's filter by the one filter judge
-    /// (decided 19). A permanent must also be targetable by `you`, the
+    /// be the same object (CR 400.7), on the battlefield and not phased out
+    /// (CR 702.26b; a spell: on the stack, H14), and match the slot's filter
+    /// by the one filter judge (decided 19). A permanent must also be targetable by `you`, the
     /// controller of the spell or ability whose definition is `source`
     /// (K6): no shroud (CR 702.18a), no protection from the source (CR
     /// 702.16b), and hexproof only against its controller's opponents (CR
@@ -132,7 +132,7 @@ impl Game {
                 ) && self.targetable_by(id, you, source)
             }
             (TargetKind::Object(f), Target::Object(id)) => {
-                self.state().zone_of(id) == Some(ZoneId::Battlefield)
+                self.on_battlefield(id)
                     && self.matches(f, id, you, None)
                     && self.targetable_by(id, you, source)
             }
@@ -164,7 +164,7 @@ impl Game {
 
     /// `id` is on the battlefield with one of the card types in `types`.
     fn permanent_with_type(&self, id: ObjectId, types: u16) -> bool {
-        self.state().zone_of(id) == Some(ZoneId::Battlefield)
+        self.on_battlefield(id)
             && self.chars(id).is_some_and(|c| {
                 CardType::ALL
                     .iter()

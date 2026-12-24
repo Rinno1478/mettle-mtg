@@ -98,6 +98,8 @@ impl Game {
                 // CR 502.3: the active player untaps their permanents. No
                 // player receives priority (CR 502.4).
                 if self.in_game(active) {
+                    // CR 502.1: phasing in comes before untapping.
+                    self.phase_in_for(active);
                     // CR 502.3: but not those a rule says don't (M8).
                     let exempt = self.untap_exempt();
                     let tapped: Vec<ObjectId> = self

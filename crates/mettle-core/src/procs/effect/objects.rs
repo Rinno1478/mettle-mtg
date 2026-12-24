@@ -47,6 +47,14 @@ impl Game {
         self.end_leaving();
     }
 
+    /// CR 702.26b: the permanents of the set phase out, in its order
+    /// (battlefield order for "all"); a choice from a set does nothing, as in
+    /// the old engine.
+    pub(super) fn phase_out_effect(&mut self, ctx: &EffectCtx, set: &ObjSet) {
+        let ids = self.set_now(ctx, set);
+        self.phase_out_all(&ids);
+    }
+
     /// CR 111.2: the tokens of `token`, as many as `count` says, for the
     /// player `controller` names; nothing if it names nobody (K8).
     pub(super) fn create_token_effect(

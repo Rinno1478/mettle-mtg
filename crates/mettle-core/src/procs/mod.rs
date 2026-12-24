@@ -21,6 +21,7 @@ pub(crate) mod loops;
 mod mana;
 mod mulligan;
 mod pay;
+mod phasing;
 mod priority;
 pub(crate) mod replace;
 mod resolve;

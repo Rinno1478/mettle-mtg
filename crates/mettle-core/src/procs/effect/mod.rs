@@ -653,8 +653,7 @@ impl Game {
                     }
                 }
             }
-            // plan E4e Task 3
-            Eff::PhaseOut(_) => {}
+            Eff::PhaseOut(what) => self.phase_out_effect(&t.ctx, what),
             // plan E4e Task 4
             Eff::PlayerRule { .. } => {}
             // plan E4e Task 5
