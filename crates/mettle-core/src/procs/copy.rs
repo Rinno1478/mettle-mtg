@@ -24,7 +24,7 @@ impl Game {
             .iter()
             .filter(|e| e.affected.contains(&id))
             .filter_map(|e| match e.effect {
-                LayerEffect::Copy(cv) => Some((e.timestamp, cv)),
+                LayerEffect::Copy(ref cv) => Some((e.timestamp, cv)),
                 _ => None,
             })
             .max_by_key(|&(t, _)| t);
@@ -32,8 +32,10 @@ impl Game {
             || CopyValues {
                 card: self.state().object(id).map_or(DefId(0), GameObject::card),
                 keywords: Keywords::default(),
+                subtypes: Default::default(),
+                granted: Default::default(),
             },
-            |(_, cv)| cv,
+            |(_, cv)| cv.clone(),
         )
     }
 
@@ -52,8 +54,8 @@ impl Game {
         let def = self.pool().copy_token()?;
         let cv = self.copiable_values(of);
         let values = CopyValues {
-            card: cv.card,
             keywords: cv.keywords.with(extra),
+            ..cv
         };
         self.create_token(def, controller, Some(values))
     }
@@ -229,8 +231,8 @@ mod tests {
             .continuous()
             .effects()
             .iter()
-            .filter_map(|e| match e.effect {
-                LayerEffect::Copy(cv) => Some((e.affected.to_vec(), cv, e.timestamp)),
+            .filter_map(|e| match &e.effect {
+                LayerEffect::Copy(cv) => Some((e.affected.to_vec(), cv.clone(), e.timestamp)),
                 _ => None,
             })
             .collect()
@@ -286,13 +288,15 @@ mod tests {
         assert_eq!(
             copies
                 .iter()
-                .map(|(a, cv, _)| (a.clone(), *cv))
+                .map(|(a, cv, _)| (a.clone(), cv.clone()))
                 .collect::<Vec<_>>(),
             [(
                 vec![token],
                 CopyValues {
                     card: bear_def,
-                    keywords: Keywords::HASTE
+                    keywords: Keywords::HASTE,
+                    subtypes: Default::default(),
+                    granted: Default::default(),
                 }
             )]
         );
@@ -346,7 +350,9 @@ mod tests {
             g.copiable_values(second),
             CopyValues {
                 card: def_e4d("Test Bear"),
-                keywords: Keywords::HASTE
+                keywords: Keywords::HASTE,
+                subtypes: Default::default(),
+                granted: Default::default(),
             }
         );
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
@@ -425,11 +431,7 @@ mod tests {
         let stack: Vec<_> = g.state().stack().iter().map(StackItem::object).collect();
         assert_eq!(stack.len(), 2, "{stack:?}");
         let copy = stack[1];
-        assert!(
-            g.state()
-                .object(copy)
-                .is_some_and(GameObject::is_spell_copy)
-        );
+        assert!(g.state().object(copy).is_some_and(GameObject::is_copy));
         let item = &g.state().stack()[1];
         assert!(item.cast().kicked());
         assert_eq!(item.cast().targets(), [Target::Player(P2)]);
@@ -526,7 +528,7 @@ mod tests {
             g.state().stack().iter().any(|i| {
                 g.state()
                     .object(i.object())
-                    .is_some_and(GameObject::is_spell_copy)
+                    .is_some_and(GameObject::is_copy)
             })
         };
         pass_until(&mut g, copied);
@@ -556,11 +558,7 @@ mod tests {
         // Until the next check of state-based actions it is in the graveyard
         // and no card of P1's deck (7), and the cache holds it.
         assert_eq!(g.runtime().caches().copies_left(), [moved]);
-        assert!(
-            g.state()
-                .object(moved)
-                .is_some_and(GameObject::is_spell_copy)
-        );
+        assert!(g.state().object(moved).is_some_and(GameObject::is_copy));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
         g.ask_again();
         assert!(g.state().object(moved).is_none());

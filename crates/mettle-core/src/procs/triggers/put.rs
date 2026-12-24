@@ -631,6 +631,7 @@ mod tests {
             controller: P2,
             info: TriggerInfo::default(),
             delayed: None,
+            source_lki: None,
         });
         g.ask_again();
         assert!(g.state().pending_triggers().is_empty());

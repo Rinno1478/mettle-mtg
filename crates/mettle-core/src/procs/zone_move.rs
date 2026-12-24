@@ -285,7 +285,7 @@ impl Game {
             Place::Top,
             Some(cast),
         )?;
-        self.state_mut().set_spell_copy(Pipeline(()), id);
+        self.state_mut().set_copy(Pipeline(()), id);
         Some(id)
     }
 
@@ -420,7 +420,7 @@ impl Game {
             return MoveOutcome::Gone;
         };
         let (card, owner, old_knowledge) = (old.card(), old.owner(), old.knowledge());
-        let spell_copy = old.is_spell_copy();
+        let copy = old.is_copy();
         let token = self.is_token_card(card);
         // CR 111.8: a token that has left the battlefield stays where it is
         // until it ceases to exist (CR 704.5d).
@@ -494,11 +494,11 @@ impl Game {
             let item = StackItem::new(new, new_controller, CastInfo::new(from, face));
             self.state_mut().push_stack_item(Pipeline(()), item);
         }
-        // A copy of a spell stays one as it moves, and off the stack and the
+        // A copy stays one as it moves, and off the stack and the
         // battlefield it ceases to exist at the next check of state-based
         // actions (CR 704.5e), found as a token is (below).
-        if spell_copy {
-            self.state_mut().set_spell_copy(Pipeline(()), new);
+        if copy {
+            self.state_mut().set_copy(Pipeline(()), new);
             if !matches!(to, ZoneId::Stack | ZoneId::Battlefield) {
                 self.runtime_mut().caches_mut().copy_left(new);
             }

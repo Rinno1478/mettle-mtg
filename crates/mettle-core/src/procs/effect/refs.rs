@@ -222,6 +222,7 @@ impl Game {
             supertypes: now.supertypes(),
             colors: now.colors(),
             abilities: now.has_abilities(),
+            keywords: now.keywords(),
         })
     }
 
@@ -635,6 +636,7 @@ mod tests {
             supertypes: printed.supertypes(),
             colors: printed.colors(),
             abilities: true,
+            keywords: printed.keywords(),
         };
         assert_eq!(g.known(&c, wall), Some(now));
         g.record_known(&mut c, wall);

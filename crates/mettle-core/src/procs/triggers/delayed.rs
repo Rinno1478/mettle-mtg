@@ -58,6 +58,7 @@ impl Game {
                 controller: d.ctx.controller,
                 info,
                 delayed: Some(Box::new(d)),
+                source_lki: None,
             });
         }
     }

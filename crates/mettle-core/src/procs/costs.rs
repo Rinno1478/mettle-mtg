@@ -71,7 +71,7 @@ impl Game {
                     .get(usize::from(i))
                     .and_then(|a| a.condition.as_ref())
                     .is_none_or(|cond| self.condition(&ctx, cond)),
-                CastCost::Normal => true,
+                CastCost::Normal | CastCost::WithoutPaying => true,
             })
             .filter(|c| {
                 self.spell_shape(card, *c, false)
@@ -100,6 +100,12 @@ impl Game {
                 parts: SmallVec::new(),
             },
             CastCost::Alternative(i) => def?.alternatives.get(usize::from(i))?.cost.clone(),
+            // CR 118.9: no mana cost; the additional costs still apply.
+            CastCost::WithoutPaying => CostShape {
+                mana: Default::default(),
+                mana_times: None,
+                parts: SmallVec::new(),
+            },
         };
         if let Some(s) = def {
             shape.append(&s.additional);

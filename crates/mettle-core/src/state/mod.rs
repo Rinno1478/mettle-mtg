@@ -5,6 +5,7 @@
 mod combat;
 mod commander;
 pub(crate) mod continuous;
+mod links;
 mod objects;
 mod players;
 mod procedure;
@@ -28,10 +29,16 @@ use crate::rng::GameRng;
 pub use combat::{Attacker, Combat};
 pub(crate) use commander::Commanders;
 pub(crate) use continuous::{Continuous, ContinuousEffect, CopyValues, Duration, LayerEffect};
+pub(crate) use links::Links;
 pub(crate) use objects::Objects;
 pub use objects::{FaceState, GameObject, Knowledge};
 pub(crate) use players::Players;
 pub use players::{Elimination, LossReason, ManaPool, PlayerState, PlayerStatus};
+#[cfg_attr(
+    not(test),
+    expect(unused_imports, reason = "read from plan E4e Task 4")
+)]
+pub(crate) use players::{PlayerRule, RuleEnd};
 pub use procedure::{AbortReason, DrawReason, GameResult};
 pub(crate) use procedure::{LoopTracker, Procedure};
 pub(crate) use stack::Stack;
@@ -39,7 +46,7 @@ pub use stack::{CastCost, CastInfo, StackItem, StackItemKind, Target};
 pub(crate) use triggers::{DelayedTrigger, PendingTrigger, TriggerInfo, Triggers};
 pub use turn::{Step, TurnState};
 pub use zones::ZoneId;
-pub(crate) use zones::{Place, Zones};
+pub(crate) use zones::{PhasedOut, Place, Zones};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GameState {
@@ -54,6 +61,8 @@ pub struct GameState {
     players: Players,
     continuous: Continuous,
     triggers: Triggers,
+    /// CR 607.2a: what abilities remember across resolutions.
+    links: Links,
     commander: Commanders,
     procedure: Procedure,
 }
@@ -71,6 +80,7 @@ impl GameState {
             ("players", self.players == other.players),
             ("continuous", self.continuous == other.continuous),
             ("triggers", self.triggers == other.triggers),
+            ("links", self.links == other.links),
             ("commander", self.commander == other.commander),
             ("procedure", self.procedure == other.procedure),
         ];
@@ -98,16 +108,23 @@ impl GameState {
             players,
             continuous,
             triggers,
+            links,
             commander,
             procedure,
         } = self;
         rules.hash(h);
         objects.hash_loop_key(h);
-        (zones, stack, turn, combat).hash(h);
+        zones.hash(h);
+        // Decided 13 (P16): without the sources' last known information,
+        // and this turn's spells as a set.
+        stack.hash_loop_key(h);
+        turn.hash_loop_key(h);
+        combat.hash(h);
         players.hash_loop_key(h);
         // Decided 17 (N16): the effects without their timestamps.
         continuous.hash_loop_key(h);
-        (triggers, commander).hash(h);
+        triggers.hash_loop_key(h);
+        (links, commander).hash(h);
         procedure.hash_loop_key(h);
     }
 
@@ -129,6 +146,7 @@ impl GameState {
             players,
             continuous: Continuous::default(),
             triggers: Triggers::default(),
+            links: Links::default(),
             commander: Commanders,
             procedure: Procedure::new(rng),
         }
@@ -213,6 +231,12 @@ impl GameState {
 
     pub fn object(&self, id: ObjectId) -> Option<&GameObject> {
         self.objects.get(id)
+    }
+
+    /// The phased-out permanents (CR 702.26b), in the order they phased
+    /// out.
+    pub(crate) fn phased_out(&self) -> &[PhasedOut] {
+        self.zones.phased_out()
     }
 
     /// Every live object, in arena order.
@@ -413,6 +437,52 @@ impl GameState {
         }
     }
 
+    /// CR 702.26b: `id` phases out: it leaves the battlefield's list but
+    /// stays in the battlefield zone, and is removed from combat (CR 506.4).
+    /// `host` is what it phases in with (CR 702.26g). Nothing for an object
+    /// not in the list.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 3"))]
+    pub(crate) fn phase_out(&mut self, id: ObjectId, host: Option<ObjectId>) {
+        if !self.zones.list(ZoneId::Battlefield).contains(&id) {
+            return;
+        }
+        let Some(o) = self.objects.get(id) else {
+            return;
+        };
+        let controller = o.controller();
+        self.zones.phase_out(PhasedOut {
+            id,
+            controller,
+            host,
+        });
+        if let Some(c) = &mut self.combat {
+            c.remove(id);
+        }
+    }
+
+    /// CR 702.26c: `id` phases in, at the end of the battlefield's list.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 3"))]
+    pub(crate) fn phase_in(&mut self, id: ObjectId) {
+        self.zones.phase_in(id);
+    }
+
+    /// What abilities remember (CR 607.2a).
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 5"))]
+    pub(crate) fn links(&self) -> &Links {
+        &self.links
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 5"))]
+    pub(crate) fn links_mut(&mut self) -> &mut Links {
+        &mut self.links
+    }
+
+    /// The zones, for tests that need them inconsistent.
+    #[cfg(test)]
+    pub(crate) fn zones_part_mut(&mut self) -> &mut Zones {
+        &mut self.zones
+    }
+
     /// CR 701.3b, CR 701.3c, CR 613.7e: an Aura or Equipment attached to
     /// another object gets a new timestamp; attaching it to the object it is
     /// attached to does nothing. `None` unattaches it.
@@ -432,11 +502,11 @@ impl GameState {
         }
     }
 
-    /// CR 707.10: marks an object as a copy of a spell. Only the zone-change
-    /// pipeline does, as it makes or moves one.
-    pub(crate) fn set_spell_copy(&mut self, _: Pipeline, id: ObjectId) {
+    /// CR 707.10, CR 707.12: marks an object as a copy of a card or a spell.
+    /// Only the zone-change pipeline does, as it makes or moves one.
+    pub(crate) fn set_copy(&mut self, _: Pipeline, id: ObjectId) {
         if let Some(o) = self.objects.get_mut(id) {
-            o.set_spell_copy(true);
+            o.set_copy(true);
         }
     }
 
@@ -621,6 +691,7 @@ impl GameState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::card::Keywords;
     use crate::cr;
     use crate::decision::DecisionKind;
     use crate::engine::Task;
@@ -629,11 +700,30 @@ mod tests {
     use crate::hash::{STATE_HASH_VERSION, stable_hash};
     use crate::ids::DefId;
     use crate::options::GameOptions;
+    use crate::procs::effect::Known;
     use crate::testing;
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
     const P3: PlayerId = PlayerId(2);
+
+    /// Some last known information of a creature of P1's.
+    fn known() -> Known {
+        Known {
+            power: 2,
+            toughness: 2,
+            controller: P1,
+            owner: P1,
+            card: DefId(0),
+            mana_value: 2,
+            copiable: DefId(0),
+            types: 0,
+            supertypes: 0,
+            colors: Default::default(),
+            abilities: true,
+            keywords: Keywords::default(),
+        }
+    }
 
     fn fresh() -> GameState {
         GameState::new(GameRules::default(), 3, GameRng::new(1))
@@ -710,9 +800,50 @@ mod tests {
         s.set_attached(id, Some(host));
         changed(&s, "object attached_to");
         if let Some(o) = s.objects.get_mut(id) {
-            o.set_spell_copy(true);
+            o.set_copy(true);
         }
-        changed(&s, "object spell_copy");
+        changed(&s, "object copy");
+        s.players
+            .get_mut(P1)
+            .add_rule(PlayerRule::LifeCantChange, RuleEnd::EndOfTurn);
+        changed(&s, "player rules");
+        s.zones.insert(host, ZoneId::Battlefield, Place::Top);
+        changed(&s, "a permanent");
+        s.phase_out(host, None);
+        changed(&s, "phased out");
+        s.links_mut().set(id, 0, SmallVec::from_elem(host, 1));
+        changed(&s, "links");
+        assert!(!s.links().is_empty());
+        s.turn.record_cast(P1, DefId(0));
+        changed(&s, "a spell cast this turn");
+        if let Some(item) = s.stack.item_mut(id) {
+            item.set_source_lki(known());
+        }
+        changed(&s, "stack (the source's last known information)");
+        assert_eq!(
+            s.stack.item(id).and_then(StackItem::source_lki),
+            Some(&known())
+        );
+        if let Some(item) = s.stack.item_mut(id) {
+            item.cast_mut().set_any_color();
+        }
+        changed(&s, "stack (mana of any color)");
+        assert!(s.stack.item(id).is_some_and(|i| i.cast().any_color()));
+        // Two copy effects that differ in the subtypes only.
+        for subtypes in [SmallVec::new(), SmallVec::from_elem(3u32, 1)] {
+            let mut copied = s.clone();
+            copied.add_effect(
+                SmallVec::from_elem(id, 1),
+                LayerEffect::Copy(CopyValues {
+                    card: DefId(1),
+                    keywords: Keywords::default(),
+                    subtypes,
+                    granted: SmallVec::new(),
+                }),
+                Duration::Permanent,
+            );
+            changed(&copied, "continuous (copy values)");
+        }
         s.procedure.rng_mut().next_u64();
         changed(&s, "procedure rng");
         s.procedure.push_task(Task::BeginTurn);
@@ -890,7 +1021,7 @@ mod tests {
             power: 2,
             toughness: 2,
         };
-        s.add_effect(bear, boost, Duration::Permanent);
+        s.add_effect(bear, boost.clone(), Duration::Permanent);
         s.add_effect(both, boost, Duration::Permanent);
         let with_both_there = stable_hash(&s);
         s.zones.remove(ids[0]);
@@ -906,5 +1037,50 @@ mod tests {
         assert_eq!(s.continuous().effects().len(), 1);
         s.end_effects(|_| false, 3);
         assert!(s.continuous().effects().is_empty());
+    }
+
+    #[test] // CR 702.26b, CR 702.26c
+    fn phasing_out_keeps_the_zone_and_leaves_the_list() {
+        let (mut s, ids) = with_permanents(&[P1, P2]);
+        let id = ids[0];
+        s.phase_out(id, None);
+        assert_eq!(s.zone_of(id), Some(ZoneId::Battlefield));
+        assert_eq!(s.zone(ZoneId::Battlefield), &[ids[1]]);
+        assert_eq!(
+            s.zones.phased_out(),
+            &[PhasedOut {
+                id,
+                controller: P1,
+                host: None
+            }]
+        );
+        // Already phased out: nothing more.
+        s.phase_out(id, None);
+        assert_eq!(s.zones.phased_out().len(), 1);
+        s.phase_in(id);
+        assert_eq!(s.zone(ZoneId::Battlefield), &[ids[1], id]);
+        assert!(s.zones.phased_out().is_empty());
+    }
+
+    #[test] // CR 506.4, CR 702.26b
+    fn phasing_out_leaves_combat() {
+        let (mut s, ids) = with_permanents(&[P1]);
+        s.begin_combat();
+        s.declare_attacker(ids[0], P2);
+        s.phase_out(ids[0], None);
+        assert!(s.combat().is_some_and(|c| c.attacker(ids[0]).is_none()));
+    }
+
+    #[test] // CR 702.26k, CR 800.4a
+    fn detaching_a_phased_out_object_drops_it() {
+        use crate::testing::{MURDER, def_e4d, e4d, main_phase_in, put};
+        let mut g = main_phase_in(e4d(), 3, vec![MURDER; 20]);
+        let bear = put(&mut g, def_e4d("Test Bear"), P2, ZoneId::Battlefield);
+        g.state_mut().phase_out(bear, None);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        assert!(g.concede(P2));
+        assert!(g.state().object(bear).is_none());
+        assert!(g.state().zones.phased_out().is_empty());
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

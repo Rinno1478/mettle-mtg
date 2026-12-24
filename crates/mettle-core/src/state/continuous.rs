@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 
 use smallvec::SmallVec;
 
-use crate::card::Keywords;
+use crate::card::{AbilityRef, Keywords};
 use crate::ids::{DefId, ObjectId, PlayerId};
 
 /// The saved continuous effects, in the order they were made (so in
@@ -32,7 +32,7 @@ pub(crate) struct ContinuousEffect {
 }
 
 /// What an effect does, by the layer it applies in (CR 613.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum LayerEffect {
     /// Layer 1, CR 707.2.
     Copy(CopyValues),
@@ -48,11 +48,16 @@ pub(crate) enum LayerEffect {
 }
 
 /// The copiable values a copy effect gives (CR 707.2): the definition it
-/// copies, and the keywords it gets as an exception (CR 707.9a).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// copies, and what it gets as an exception (CR 707.9a): keywords, subtypes
+/// and abilities.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CopyValues {
     pub(crate) card: DefId,
     pub(crate) keywords: Keywords,
+    /// CR 707.9a: the subtypes added.
+    pub(crate) subtypes: SmallVec<[u32; 1]>,
+    /// CR 707.9a, CR 707.9b: the abilities added, a copy of a copy's twice.
+    pub(crate) granted: SmallVec<[AbilityRef; 1]>,
 }
 
 /// How long an effect lasts (CR 611.2).
@@ -231,6 +236,8 @@ mod tests {
             LayerEffect::Copy(CopyValues {
                 card: DefId(0),
                 keywords: Keywords::default(),
+                subtypes: SmallVec::new(),
+                granted: SmallVec::new(),
             }),
             LayerEffect::AddSubtype(0),
             LayerEffect::GrantKeywords(Keywords::default()),
@@ -240,8 +247,9 @@ mod tests {
             },
         ] {
             let mut with = c.clone();
+            let what = format!("{effect:?}");
             with.add(one(1), effect, Duration::Permanent);
-            assert!(with.has_layer_effects(), "{effect:?}");
+            assert!(with.has_layer_effects(), "{what}");
         }
     }
 }

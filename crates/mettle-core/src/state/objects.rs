@@ -47,9 +47,10 @@ pub struct GameObject {
     /// CR 303.4, CR 301.5: the object an Aura or Equipment is attached to
     /// (decided 10); `None` if it is attached to nothing.
     attached_to: Option<ObjectId>,
-    /// CR 707.10: it is a copy of a spell, not a card; it ceases to exist
-    /// when it is in a zone other than the stack (CR 704.5e, CR 707.10a).
-    spell_copy: bool,
+    /// CR 707.10, CR 707.12: it is a copy of a card or a spell, not a card;
+    /// it ceases to exist when it is in a zone other than the stack or the
+    /// battlefield (CR 704.5e, CR 707.10a).
+    copy: bool,
 }
 
 /// Every fork clones every object (look-ahead, `check_rerun`, the view
@@ -73,7 +74,7 @@ impl Clone for GameObject {
             counters,
             goaded_by,
             attached_to,
-            spell_copy,
+            copy,
         } = self;
         GameObject {
             card: *card,
@@ -89,7 +90,7 @@ impl Clone for GameObject {
             counters: SmallVec::from_slice(counters),
             goaded_by: SmallVec::from_slice(goaded_by),
             attached_to: *attached_to,
-            spell_copy: *spell_copy,
+            copy: *copy,
         }
     }
 }
@@ -152,9 +153,9 @@ impl GameObject {
         self.attached_to
     }
 
-    /// CR 707.10: it is a copy of a spell.
-    pub(crate) fn is_spell_copy(&self) -> bool {
-        self.spell_copy
+    /// CR 707.10, CR 707.12: it is a copy of a card or a spell.
+    pub(crate) fn is_copy(&self) -> bool {
+        self.copy
     }
 
     pub(crate) fn new(
@@ -179,7 +180,7 @@ impl GameObject {
             counters: SmallVec::new(),
             goaded_by: SmallVec::new(),
             attached_to: None,
-            spell_copy: false,
+            copy: false,
         }
     }
 
@@ -199,8 +200,8 @@ impl GameObject {
         self.attached_to = host;
     }
 
-    pub(crate) fn set_spell_copy(&mut self, copy: bool) {
-        self.spell_copy = copy;
+    pub(crate) fn set_copy(&mut self, copy: bool) {
+        self.copy = copy;
     }
 
     pub(crate) fn set_card(&mut self, card: DefId) {
@@ -301,9 +302,9 @@ impl GameObject {
             counters,
             goaded_by,
             // Decided 17 (N16): a loop's key has what an object is attached
-            // to (hashed by slot) and whether it is a spell copy.
+            // to (hashed by slot) and whether it is a copy.
             attached_to,
-            spell_copy,
+            copy,
         } = self;
         (
             card,
@@ -321,7 +322,7 @@ impl GameObject {
             kind.hash(h);
         }
         goaded_by.hash(h);
-        (attached_to, spell_copy).hash(h);
+        (attached_to, copy).hash(h);
     }
 }
 
@@ -596,17 +597,19 @@ mod tests {
             LayerEffect::Copy(crate::state::continuous::CopyValues {
                 card: DefId(1),
                 keywords: Keywords::default(),
+                subtypes: SmallVec::new(),
+                granted: SmallVec::new(),
             }),
             Duration::EndOfTurn,
         );
-        // What an object is attached to, and whether it is a spell copy.
+        // What an object is attached to, and whether it is a copy.
         let (mut attached, _) = build(0, 0, boost(1), Duration::EndOfTurn);
         attached.set_attached(ids[0], Some(ids[1]));
         let (mut copied, _) = build(0, 0, boost(1), Duration::EndOfTurn);
         if let Some(o) = copied.objects.get_mut(ids[0]) {
-            assert!(!o.is_spell_copy());
-            o.set_spell_copy(true);
-            assert!(o.is_spell_copy());
+            assert!(!o.is_copy());
+            o.set_copy(true);
+            assert!(o.is_copy());
         }
         let keys = [
             key(&plain),
@@ -628,6 +631,123 @@ mod tests {
         // An effect or none: a different key.
         let none = GameState::new(GameRules::default(), 2, GameRng::new(1));
         assert_ne!(key(&none), key(&plain));
+    }
+
+    #[test] // P16, decided 13
+    fn the_loop_key_holds_phasing_links_casts_and_copies() {
+        use crate::card::{AbilityRef, AbilitySlot, Keywords};
+        use crate::hash::StableHasher;
+        use crate::options::GameRules;
+        use crate::procs::effect::Known;
+        use crate::rng::GameRng;
+        use crate::state::{
+            GameState, PendingTrigger, Place, PlayerRule, RuleEnd, StackItem, TriggerInfo, ZoneId,
+        };
+        use mettle_types::hash_ids_by_slot;
+
+        let key = |s: &GameState| {
+            hash_ids_by_slot(|| {
+                let mut h = StableHasher::default();
+                s.hash_loop_key(&mut h);
+                h.finish()
+            })
+        };
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        // Two permanents, a spell and a waiting triggered ability.
+        let mut base = GameState::new(GameRules::default(), 2, GameRng::new(1));
+        let ids: Vec<ObjectId> = (0..3).map(|_| base.objects.alloc(obj())).collect();
+        for &id in &ids[..2] {
+            base.zones.insert(id, ZoneId::Battlefield, Place::Top);
+        }
+        base.zones.insert(ids[2], ZoneId::Stack, Place::Top);
+        let ability = AbilityRef {
+            card: DefId(0),
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        base.push_ability_item(StackItem::new_ability(
+            ids[2],
+            p0,
+            ability,
+            ZoneId::Hand(p0),
+        ));
+        base.push_pending_trigger(PendingTrigger {
+            source: ids[0],
+            ability,
+            controller: p0,
+            info: TriggerInfo::default(),
+            delayed: None,
+            source_lki: None,
+        });
+        let with = |change: &dyn Fn(&mut GameState)| {
+            let mut s = base.clone();
+            change(&mut s);
+            s
+        };
+
+        // This turn's spells: neither their order nor how often counts.
+        let cast = |list: &'static [(u8, u32)]| {
+            with(&move |s| {
+                for &(p, d) in list {
+                    s.turn_mut().record_cast(PlayerId(p), DefId(d));
+                }
+            })
+        };
+        assert_eq!(key(&cast(&[(0, 1), (1, 2)])), key(&cast(&[(1, 2), (0, 1)])));
+        assert_eq!(key(&cast(&[(0, 1)])), key(&cast(&[(0, 1), (0, 1)])));
+        assert_ne!(key(&cast(&[(0, 1)])), key(&base));
+        assert_ne!(key(&cast(&[(0, 1)])), key(&cast(&[(1, 1)])));
+
+        // A source's last known information is not in it.
+        let known = Known {
+            power: 2,
+            toughness: 2,
+            controller: p0,
+            owner: p0,
+            card: DefId(0),
+            mana_value: 2,
+            copiable: DefId(0),
+            types: 0,
+            supertypes: 0,
+            colors: Default::default(),
+            abilities: true,
+            keywords: Keywords::default(),
+        };
+        let seen = with(&|s| {
+            if let Some(item) = s.stack_item_mut(ids[2]) {
+                item.set_source_lki(known);
+            }
+            if let Some(mut t) = s.take_pending_trigger(0) {
+                t.source_lki = Some(Box::new(known));
+                s.push_pending_trigger(t);
+            }
+        });
+        assert_ne!(seen, base);
+        assert_eq!(key(&seen), key(&base));
+
+        // Phasing (and its host), links, a copy's mark and player rules are.
+        let keys = [
+            key(&base),
+            key(&with(&|s| s.phase_out(ids[1], None))),
+            key(&with(&|s| s.phase_out(ids[1], Some(ids[0])))),
+            key(&with(&|s| {
+                s.links_mut().set(ids[0], 0, SmallVec::from_elem(ids[1], 1));
+            })),
+            key(&with(&|s| {
+                if let Some(o) = s.objects.get_mut(ids[0]) {
+                    o.set_copy(true);
+                }
+            })),
+            key(&with(&|s| {
+                s.player_mut(p1)
+                    .add_rule(PlayerRule::LifeCantChange, RuleEnd::EndOfTurn);
+            })),
+        ];
+        for (i, a) in keys.iter().enumerate() {
+            for b in &keys[i + 1..] {
+                assert_ne!(a, b, "{keys:?}");
+            }
+        }
     }
 
     #[test]

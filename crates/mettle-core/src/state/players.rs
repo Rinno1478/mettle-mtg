@@ -3,6 +3,7 @@
 use std::hash::{Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 
 use crate::card::{ManaBag, ManaType};
 use crate::ids::PlayerId;
@@ -41,6 +42,24 @@ impl ManaPool {
     }
 }
 
+/// A rule an effect gives a player for a while (plan E4e, decided 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) enum PlayerRule {
+    /// "Your life total can't change" (CR 119.7, 119.8).
+    LifeCantChange,
+    /// "You have protection from everything" (CR 702.16j).
+    ProtectionFromEverything,
+}
+
+/// When an effect's rule for a player ends (CR 611.2a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) enum RuleEnd {
+    /// "Until your next turn": as this player's next turn begins.
+    NextTurnOf(PlayerId),
+    /// "Until end of turn" (CR 514.2).
+    EndOfTurn,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PlayerState {
     life: i64,
@@ -51,6 +70,8 @@ pub struct PlayerState {
     kept: bool,
     /// Drew from an empty library since state-based actions last ran (CR 704.5b).
     empty_draw: bool,
+    /// The rules effects gave the player, sorted, without repeats.
+    rules: SmallVec<[(PlayerRule, RuleEnd); 2]>,
 }
 
 impl PlayerState {
@@ -63,6 +84,7 @@ impl PlayerState {
             mulligans: 0,
             kept: false,
             empty_draw: false,
+            rules: SmallVec::new(),
         }
     }
 
@@ -138,6 +160,32 @@ impl PlayerState {
         self.kept = true;
     }
 
+    /// CR 611.2a: an effect gives the player `rule` until `end`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 4"))]
+    pub(crate) fn add_rule(&mut self, rule: PlayerRule, end: RuleEnd) {
+        if let Err(i) = self.rules.binary_search(&(rule, end)) {
+            self.rules.insert(i, (rule, end));
+        }
+    }
+
+    /// Whether an effect gives the player `rule` now.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 4"))]
+    pub(crate) fn has_rule(&self, rule: PlayerRule) -> bool {
+        self.rules.iter().any(|&(r, _)| r == rule)
+    }
+
+    /// CR 611.2a, CR 514.2: the rules whose end `ending` picks end.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 4"))]
+    pub(crate) fn end_rules(&mut self, ending: impl Fn(RuleEnd) -> bool) {
+        self.rules.retain(|&mut (_, end)| !ending(end));
+    }
+
+    /// CR 800.4a: the effects on a player who left the game go.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 4"))]
+    pub(crate) fn clear_rules(&mut self) {
+        self.rules.clear();
+    }
+
     /// CR 732.2c, L13: a shortcut repeats a loop `n` times at once: the life
     /// total changes by `life` and the pool by `pool` per iteration, with
     /// no event; the life saturates, a pool holds 0 to `u32::MAX` of a type.
@@ -160,8 +208,11 @@ impl PlayerState {
             mulligans,
             kept,
             empty_draw,
+            // Sorted without repeats: a loop that gives a rule again
+            // leaves them as they were (decided 13).
+            rules,
         } = self;
-        (status, lands_played, mulligans, kept, empty_draw).hash(h);
+        (status, lands_played, mulligans, kept, empty_draw, rules).hash(h);
     }
 }
 
@@ -323,5 +374,28 @@ mod tests {
         p.clear_empty_draw();
         assert_eq!(p.lands_played(), 0);
         assert!(!p.drew_from_empty());
+    }
+
+    #[test] // CR 611.2a, CR 514.2
+    fn rules_are_sorted_without_repeats_and_end_by_their_end() {
+        let mut ps = Players::new(2, 20);
+        let p = ps.get_mut(P1);
+        p.add_rule(PlayerRule::ProtectionFromEverything, RuleEnd::EndOfTurn);
+        for _ in 0..2 {
+            p.add_rule(PlayerRule::LifeCantChange, RuleEnd::NextTurnOf(P1));
+        }
+        assert_eq!(
+            p.rules.as_slice(),
+            [
+                (PlayerRule::LifeCantChange, RuleEnd::NextTurnOf(P1)),
+                (PlayerRule::ProtectionFromEverything, RuleEnd::EndOfTurn),
+            ]
+        );
+        p.end_rules(|e| e == RuleEnd::EndOfTurn);
+        assert!(p.has_rule(PlayerRule::LifeCantChange));
+        assert!(!p.has_rule(PlayerRule::ProtectionFromEverything));
+        p.clear_rules();
+        assert!(!p.has_rule(PlayerRule::LifeCantChange));
+        assert!(!p.has_rule(PlayerRule::ProtectionFromEverything));
     }
 }

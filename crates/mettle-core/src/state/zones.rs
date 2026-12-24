@@ -33,6 +33,18 @@ pub(crate) enum Place {
     Bottom,
 }
 
+/// A permanent that phased out (CR 702.26b): it stays in the battlefield
+/// zone, but is not in the battlefield's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PhasedOut {
+    pub(crate) id: ObjectId,
+    /// Its controller as it phased out (CR 702.26c).
+    pub(crate) controller: PlayerId,
+    /// What it was attached to, if it phased out with that object: it phases
+    /// in with it (CR 702.26g, 702.26h).
+    pub(crate) host: Option<ObjectId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Zones {
     libraries: Vec<Vec<ObjectId>>,
@@ -42,6 +54,8 @@ pub(crate) struct Zones {
     stack: Vec<ObjectId>,
     exile: Vec<ObjectId>,
     command: Vec<ObjectId>,
+    /// The phased-out permanents, in the order they phased out.
+    phased_out: Vec<PhasedOut>,
     location: BTreeMap<ObjectId, ZoneId>,
 }
 
@@ -55,6 +69,7 @@ impl Zones {
             stack: Vec::new(),
             exile: Vec::new(),
             command: Vec::new(),
+            phased_out: Vec::new(),
             location: BTreeMap::new(),
         }
     }
@@ -95,6 +110,9 @@ impl Zones {
     pub(crate) fn remove(&mut self, id: ObjectId) -> Option<ZoneId> {
         let zone = self.location.remove(&id)?;
         self.vec_mut(zone).retain(|x| *x != id);
+        if zone == ZoneId::Battlefield {
+            self.phased_out.retain(|p| p.id != id);
+        }
         Some(zone)
     }
 
@@ -109,6 +127,41 @@ impl Zones {
             ZoneId::Command => Some(&self.command),
         };
         v.map_or(&[], Vec::as_slice)
+    }
+
+    /// The phased-out permanents, in the order they phased out.
+    pub(crate) fn phased_out(&self) -> &[PhasedOut] {
+        &self.phased_out
+    }
+
+    /// CR 702.26b: takes `entry`'s object, which is in the battlefield's
+    /// list, out of the list; its zone stays the battlefield.
+    pub(crate) fn phase_out(&mut self, entry: PhasedOut) {
+        self.battlefield.retain(|x| *x != entry.id);
+        self.phased_out.push(entry);
+    }
+
+    /// CR 702.26c: the phased-out object `id` goes back to the end of the
+    /// battlefield's list; nothing for one that is not phased out.
+    pub(crate) fn phase_in(&mut self, id: ObjectId) {
+        if let Some(i) = self.phased_out.iter().position(|p| p.id == id) {
+            self.phased_out.remove(i);
+            self.battlefield.push(id);
+        }
+    }
+
+    /// Records an object as phased out whatever the list holds (the
+    /// invariants' tests only).
+    #[cfg(test)]
+    pub(crate) fn add_phased_out(&mut self, entry: PhasedOut) {
+        self.phased_out.push(entry);
+    }
+
+    /// Forgets that `id` phased out, listing it nowhere (the invariants'
+    /// tests only).
+    #[cfg(test)]
+    pub(crate) fn drop_phased_out(&mut self, id: ObjectId) {
+        self.phased_out.retain(|p| p.id != id);
     }
 
     pub(crate) fn zone_of(&self, id: ObjectId) -> Option<ZoneId> {

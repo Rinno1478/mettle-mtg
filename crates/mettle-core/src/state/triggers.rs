@@ -2,6 +2,8 @@
 //! they were found, and the delayed triggered abilities not yet triggered
 //! (CR 603.7), in the order they were made (decided 6, 7).
 
+use std::hash::{Hash, Hasher};
+
 use crate::card::effect::Path;
 use crate::card::{AbilityRef, TriggerWhen};
 use crate::ids::{ObjectId, PlayerId};
@@ -36,6 +38,9 @@ pub(crate) struct PendingTrigger {
     pub(crate) controller: PlayerId,
     pub(crate) info: TriggerInfo,
     pub(crate) delayed: Option<Box<DelayedTrigger>>,
+    /// What its source last was, if it left the battlefield while this
+    /// waited (CR 608.2h, 113.7a).
+    pub(crate) source_lki: Option<Box<Known>>,
 }
 
 /// A delayed triggered ability (CR 603.7) an effect made (L8): what it
@@ -91,6 +96,29 @@ impl Triggers {
     /// order.
     pub(crate) fn take(&mut self, i: usize) -> Option<PendingTrigger> {
         (i < self.pending.len()).then(|| self.pending.remove(i))
+    }
+
+    /// Decided 13: hashes what a loop's key takes: both lists, but the
+    /// sources' last known information.
+    pub(crate) fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
+        // Every field named: a new one must be decided here.
+        let Triggers {
+            pending,
+            delayed: waiting,
+        } = self;
+        pending.len().hash(h);
+        for t in pending {
+            let PendingTrigger {
+                source,
+                ability,
+                controller,
+                info,
+                delayed,
+                source_lki: _,
+            } = t;
+            (source, ability, controller, info, delayed).hash(h);
+        }
+        waiting.hash(h);
     }
 
     /// CR 800.4a: the abilities `p` controls cease to exist, the delayed

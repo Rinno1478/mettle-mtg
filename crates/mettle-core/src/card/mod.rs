@@ -642,7 +642,7 @@ impl TriggerKinds {
 /// says (it enters tapped, with counters, or "instead", and "can't be
 /// countered") has no bit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub(crate) struct StaticKinds(u8);
+pub(crate) struct StaticKinds(u16);
 
 impl StaticKinds {
     /// "Creatures [of a kind] enter tapped" (CR 614.1d): a permanent's
@@ -663,6 +663,15 @@ impl StaticKinds {
     /// A static ability that changes characteristics (CR 613, plan E4d): the
     /// battlefield's characteristics need the layers.
     pub(crate) const LAYERS: StaticKinds = StaticKinds(1 << 7);
+    /// "You have [a player rule]" (CR 604.1; plan E4e).
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 4"))]
+    pub(crate) const PLAYER_RULES: StaticKinds = StaticKinds(1 << 8);
+    /// "You control [a player] while they're searching" (CR 723.2).
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 6"))]
+    pub(crate) const SEARCH_CONTROL: StaticKinds = StaticKinds(1 << 9);
+    /// "You may play cards exiled with this" (CR 607.2a).
+    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 6"))]
+    pub(crate) const PLAY_EXILED: StaticKinds = StaticKinds(1 << 10);
 
     /// Whether every kind of `k` is here.
     pub(crate) fn has(self, k: StaticKinds) -> bool {
@@ -1142,5 +1151,21 @@ mod tests {
         );
         // Applied in this order (CR 613.1).
         assert!(layers.windows(2).all(|w| w[0] <= w[1]));
+    }
+
+    #[test] // decided 3, 7: each of plan E4e's kinds is a bit of its own
+    fn plan_e4e_static_kinds_are_apart() {
+        use super::StaticKinds;
+
+        let new = [
+            StaticKinds::PLAYER_RULES,
+            StaticKinds::SEARCH_CONTROL,
+            StaticKinds::PLAY_EXILED,
+        ];
+        let mut seen = StaticKinds::LAYERS;
+        for k in new {
+            assert!(!seen.has(k), "{k:?}");
+            seen = seen.with(k);
+        }
     }
 }

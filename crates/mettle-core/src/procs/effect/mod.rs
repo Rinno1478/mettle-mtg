@@ -23,7 +23,7 @@ use smallvec::{SmallVec, smallvec};
 pub(crate) use pick::{AfterPick, Pick};
 
 use crate::card::effect::{Eff, Path};
-use crate::card::{AbilityRef, AbilitySlot, CardPool, EngineAbility, ManaBag};
+use crate::card::{AbilityRef, AbilitySlot, CardPool, EngineAbility, Keywords, ManaBag};
 use crate::cost::{CostReq, CostShape};
 use crate::cr;
 use crate::decision::{DecisionKind, OptionalKind, PendingDecision};
@@ -179,6 +179,8 @@ pub(crate) struct Known {
     pub(crate) supertypes: u8,
     pub(crate) colors: Colors,
     pub(crate) abilities: bool,
+    /// Its keywords after the layers (CR 608.2h).
+    pub(crate) keywords: Keywords,
 }
 
 /// One step of an effect. A `path` names the effect node the step is about.

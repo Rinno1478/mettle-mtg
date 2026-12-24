@@ -732,6 +732,8 @@ mod tests {
             LayerEffect::Copy(CopyValues {
                 card,
                 keywords: Keywords::default(),
+                subtypes: Default::default(),
+                granted: Default::default(),
             })
         };
         g.state_mut()

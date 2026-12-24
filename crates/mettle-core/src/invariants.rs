@@ -42,12 +42,23 @@ impl Game {
                 }
             }
         }
+        // A permanent is in the battlefield's list or phased out, exactly
+        // one of the two (CR 702.26b).
+        for p in state.phased_out() {
+            let id = p.id;
+            if state.object(id).is_none() {
+                return Err(format!("{id} is phased out but is not a live object"));
+            }
+            if let Some(other) = listed.insert(id, ZoneId::Battlefield) {
+                return Err(format!("{id} is listed in {other:?} and phased out"));
+            }
+        }
         // Per seat: the objects that are cards (for 7), and every object (for 8).
         let mut owned = vec![0usize; seats];
         let mut owned_all = vec![0usize; seats];
         // The tokens off the battlefield, in arena order (for 11).
         let mut tokens_off: Vec<ObjectId> = Vec::new();
-        // The copies of spells in a zone other than the stack or the
+        // The copies (of cards and spells) in a zone other than the stack or the
         // battlefield, in arena order (for 11b).
         let mut copies_off: Vec<ObjectId> = Vec::new();
         for (id, o) in state.objects() {
@@ -110,15 +121,15 @@ impl Game {
             if token && *zone != ZoneId::Battlefield {
                 tokens_off.push(id);
             }
-            if o.is_spell_copy() && !matches!(zone, ZoneId::Stack | ZoneId::Battlefield) {
+            if o.is_copy() && !matches!(zone, ZoneId::Stack | ZoneId::Battlefield) {
                 copies_off.push(id);
             }
             let seat = usize::from(o.owner().0);
             match (owned.get_mut(seat), owned_all.get_mut(seat)) {
                 (Some(n), Some(all)) => {
-                    // (7b) A copy of a spell is no card of the deck either
-                    // (CR 707.10, CR 704.5e).
-                    *n += usize::from(!token && !o.is_spell_copy());
+                    // (7b) A copy is no card of the deck either (CR 707.10,
+                    // CR 707.12, CR 704.5e).
+                    *n += usize::from(!token && !o.is_copy());
                     *all += 1;
                 }
                 _ => return Err(format!("{id} has the unknown owner {}", o.owner())),
@@ -426,7 +437,7 @@ mod tests {
     use crate::engine::Task;
     use crate::game::Game;
     use crate::ids::{DefId, PlayerId, PlayerSet};
-    use crate::state::{GameResult, Knowledge, LossReason, PlayerStatus, ZoneId};
+    use crate::state::{GameResult, Knowledge, LossReason, PhasedOut, PlayerStatus, ZoneId};
     use crate::testing::{
         BOLT, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, cast, lands, main_phase, mixed,
         pass_until_resolved, put, setup, zone_names,
@@ -928,6 +939,7 @@ mod tests {
             controller,
             info: TriggerInfo::default(),
             delayed: None,
+            source_lki: None,
         });
         g
     }
@@ -1025,6 +1037,28 @@ mod tests {
             e.contains("is controlled by P2, who has left the game"),
             "{e}"
         );
+    }
+
+    #[test] // CR 702.26b
+    fn a_battlefield_object_is_listed_or_phased_out() {
+        use crate::testing::{def_e4d, e4d, main_phase_in};
+        let mut g = main_phase_in(e4d(), 2, vec![MURDER; 20]);
+        let bear = put(&mut g, def_e4d("Test Bear"), P1, ZoneId::Battlefield);
+        g.state_mut().phase_out(bear, None);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // In neither.
+        g.state_mut().zones_part_mut().drop_phased_out(bear);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("is alive but in no zone"), "{e}");
+        // In both.
+        let bear = put(&mut g, def_e4d("Test Bear"), P1, ZoneId::Battlefield);
+        g.state_mut().zones_part_mut().add_phased_out(PhasedOut {
+            id: bear,
+            controller: P1,
+            host: None,
+        });
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("phased out"), "{e}");
     }
 
     #[test] // CR 400.7, decided 10: only what is on the battlefield is attached

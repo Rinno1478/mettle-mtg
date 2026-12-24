@@ -231,6 +231,7 @@ impl Game {
                     controller: you,
                     info,
                     delayed: None,
+                    source_lki: None,
                 });
             }
         }
@@ -407,6 +408,7 @@ mod tests {
             supertypes: printed.supertypes(),
             colors: printed.colors(),
             abilities: true,
+            keywords: printed.keywords(),
         }
     }
 

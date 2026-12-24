@@ -54,7 +54,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 14_986_441_690_233_466_401);
+    assert_eq!(g.state_hash(), 15_302_007_532_446_237_612);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -470,15 +470,22 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
 // EffectCtx.applied (Test Diamond's own "instead" question).
 // Task 5 pins a game with an attachment and a saved effect (the Sword on the
 // Bear, Growth resolved): new in this plan, no earlier value.
-const PINNED_WITH_EFFECTS: u64 = 12_385_325_742_588_747_377;
-const PINNED_AT_DIAMOND: u64 = 13_325_094_866_946_319_032;
-const PINNED_AT_MAY: u64 = 6_794_468_171_329_267_055;
-const PINNED_WITH_ACTIONS: u64 = 7_586_130_446_371_646_220;
-const PINNED_WITH_STACK: u64 = 10_826_186_367_762_544_607;
-const PINNED_MID_PAYMENT: u64 = 17_953_766_639_723_906_137;
-const PINNED_AFTER_CONCESSION: u64 = 8_516_404_848_962_776_649;
-const PINNED_AT_DISCARD: u64 = 14_520_056_732_713_560_572;
-const PINNED_WITH_MANA: u64 = 17_566_286_242_704_864_069;
+// Plan E4e: version 9 (decided 13). Task 1 adds PlayerState's rules
+// (CR 611.2a), the phased-out permanents (CR 702.26b), GameState.links
+// (CR 607.2a), TurnState's spells cast this turn, CastInfo's mana of any
+// color (CR 609.4b), the last known information of a source (CR 608.2h,
+// in StackItem and the pending triggers) and renames GameObject.spell_copy to
+// `copy` (CR 707.12). Every state hashes the new parts and the version, so
+// every value here changed, the first one's too.
+const PINNED_WITH_EFFECTS: u64 = 5_080_958_376_329_497_418;
+const PINNED_AT_DIAMOND: u64 = 17_560_825_182_540_254_571;
+const PINNED_AT_MAY: u64 = 46_146_363_322_295_326;
+const PINNED_WITH_ACTIONS: u64 = 13_472_559_372_066_735_399;
+const PINNED_WITH_STACK: u64 = 5_691_161_424_425_990_232;
+const PINNED_MID_PAYMENT: u64 = 6_817_049_287_531_378_686;
+const PINNED_AFTER_CONCESSION: u64 = 8_065_355_340_470_973_346;
+const PINNED_AT_DISCARD: u64 = 6_230_543_935_160_224_001;
+const PINNED_WITH_MANA: u64 = 13_585_037_760_182_453_058;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {
