@@ -17,11 +17,13 @@ use serde_json::Value;
 
 use crate::cards::CardSets;
 use crate::decks::{
-    e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck, land_deck,
+    e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck, e4e_deck, land_deck,
     policy_seed, spell_deck,
 };
-use crate::known::explain;
-use crate::snapshot::{DecisionSnapshot, EndSnapshot, PublicSummary, new_option_for_old};
+use crate::known::{SENTINEL, SHELTER, explain};
+use crate::snapshot::{
+    DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, new_option_for_old,
+};
 
 /// How many of each engine's last events a divergence carries.
 const LAST_EVENTS: usize = 12;
@@ -66,6 +68,9 @@ pub enum DeckKind {
     /// The eleven E4d lands and the 120 other E4d cards ([`e4d_deck`]); needs
     /// [`crate::cards::card_sets_e4d`].
     E4d { land_permille: u64 },
+    /// The eleven E4d lands and the 125 other E4e cards ([`e4e_deck`]); needs
+    /// [`crate::cards::card_sets_e4e`].
+    E4e { land_permille: u64 },
 }
 
 /// Who decides for the seats on the old engine's view.
@@ -242,6 +247,24 @@ pub struct Divergence {
     /// tied to. Sorted, once each; empty when there is no old game. KD-14
     /// reads it (plan E4d, final review).
     pub old_trigger_leavers: Vec<String>,
+    /// The controller of a Test Sentinel's triggered ability on top of
+    /// mettle-core's stack, its source no longer on the battlefield, at the
+    /// last decision both engines agreed on: it was about to resolve or
+    /// resolving (CR 608.2h, 113.7a). KD-18 reads it.
+    pub new_departed_sentinel: Option<u8>,
+    /// The places in mettle-core's battlefield of the permanents that phased
+    /// in since the last decision both engines agreed on and were phased out
+    /// at a cleanup step, which removed their damage (CR 514.2). KD-19 reads
+    /// it.
+    pub new_cleanup_phased: Vec<usize>,
+    /// Mettle-core's phased-out attachments whose host is phased out too and
+    /// has another controller, as (name, owner, controller): they phase in
+    /// only with it (CR 702.26g). KD-20 reads it.
+    pub new_held_attachments: Vec<(String, u8, u8)>,
+    /// The seats whose Test Shelter has resolved and whose next turn has not
+    /// begun, read from mettle-core's log: their life can't change (CR
+    /// 119.8). KD-21 reads it.
+    pub new_life_locked: Vec<u8>,
 }
 
 /// One game's outcome. `seed`, `decks` and `inputs` replay it.
@@ -298,6 +321,29 @@ pub struct GameReport {
     /// 707.2) in mettle-core's log. Not in the report's bytes either.
     #[serde(skip)]
     pub copies: u64,
+    /// Permanents that phased out (`PhasedOut`, CR 702.26) in mettle-core's
+    /// log. Not in the report's bytes; the E4e smoke test is to read it, and
+    /// the four counts below.
+    #[serde(skip)]
+    pub phased: u64,
+    /// Copies of cards (CR 707.12): the `CopyCreated` events in mettle-core's
+    /// log whose original is not on the stack, as a copied spell is
+    /// (CR 707.10). Not in the report's bytes either.
+    #[serde(skip)]
+    pub card_copies: u64,
+    /// What to copy chosen as a permanent entered (`ChooseCard { Copy }`,
+    /// CR 707.5). Not in the report's bytes either.
+    #[serde(skip)]
+    pub copy_choices: u64,
+    /// Cards chosen in a search by a player other than the searcher
+    /// (CR 723.5): a `ChooseCard { Search }` whose cards are in another
+    /// seat's library. Not in the report's bytes either.
+    #[serde(skip)]
+    pub controlled_searches: u64,
+    /// Test Sentinel's triggered ability triggering (CR 603.2) in
+    /// mettle-core's log. Not in the report's bytes either.
+    #[serde(skip)]
+    pub sentinel_triggers: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -335,6 +381,9 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             DeckKind::E4d { land_permille } => {
                 e4d_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
+            DeckKind::E4e { land_permille } => {
+                e4e_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
         })
         .collect();
     run_game_with_decks(cards, spec, &decks, script)
@@ -369,6 +418,11 @@ pub fn run_game_with_decks(
         replaced: 0,
         attached: 0,
         copies: 0,
+        phased: 0,
+        card_copies: 0,
+        copy_choices: 0,
+        controlled_searches: 0,
+        sentinel_triggers: 0,
         end: None,
         divergence: None,
     };
@@ -425,6 +479,12 @@ pub fn run_game_with_decks(
             u32::try_from(resolved).unwrap_or(u32::MAX)
         });
         d.old_trigger_leavers = old.map(|g| trigger_leavers(g, cards)).unwrap_or_default();
+        d.new_departed_sentinel = played.departed_sentinel;
+        if let Some(g) = new {
+            d.new_cleanup_phased = cleanup_phased(g, played.logged);
+            d.new_held_attachments = held_attachments(g);
+            d.new_life_locked = life_locked(g);
+        }
         d.explained = explain(d);
     }
     report
@@ -454,9 +514,110 @@ fn trigger_leavers(g: &kiln_engine::Game, cards: &CardSets) -> Vec<String> {
     names
 }
 
-/// Adds what mettle-core's log shows of replacement effects from event
-/// `from` on to `report` ([`GameReport::entered_tapped`],
-/// [`GameReport::replaced`]), read at a decision or at the end; returns the
+/// [`Divergence::new_departed_sentinel`] of the game `new` now.
+fn departed_sentinel(new: &mettle_core::Game) -> Option<u8> {
+    let s = new.state();
+    let top = s.stack().last()?;
+    let mettle_core::StackItemKind::Triggered { ability } = top.kind() else {
+        return None;
+    };
+    (new.pool().card_name(ability.card) == SENTINEL
+        && !s
+            .zone(mettle_core::ZoneId::Battlefield)
+            .contains(&top.object()))
+    .then(|| top.controller().0)
+}
+
+/// [`Divergence::new_cleanup_phased`] of the game `new`, whose log had
+/// `from` events at the last decision both engines agreed on.
+fn cleanup_phased(new: &mettle_core::Game, from: usize) -> Vec<usize> {
+    use mettle_core::Event;
+    let events = new.events();
+    let battlefield = new.state().zone(mettle_core::ZoneId::Battlefield);
+    let cleanup =
+        |e: &Event| matches!(e, Event::StepBegan { step } if format!("{step:?}") == "Cleanup");
+    let mut places: Vec<usize> = events
+        .iter()
+        .skip(from)
+        .filter_map(|e| {
+            let Event::PhasedIn { object } = e else {
+                return None;
+            };
+            let out = events
+                .iter()
+                .rposition(|e| matches!(e, Event::PhasedOut { object: o } if o == object))?;
+            events[out..]
+                .iter()
+                .any(cleanup)
+                .then(|| battlefield.iter().position(|id| id == object))?
+        })
+        .collect();
+    places.sort_unstable();
+    places
+}
+
+/// [`Divergence::new_held_attachments`] of the game `new`: a permanent is
+/// phased out if its zone is the battlefield and the battlefield's order
+/// does not hold it (CR 702.26b), and its host is what the log shows it last
+/// attached to (CR 701.3a).
+fn held_attachments(new: &mettle_core::Game) -> Vec<(String, u8, u8)> {
+    use mettle_core::{Event, ZoneId};
+    let s = new.state();
+    let phased_out = |id: mettle_core::ObjectId| {
+        s.zone_of(id) == Some(ZoneId::Battlefield) && !s.zone(ZoneId::Battlefield).contains(&id)
+    };
+    let mut hosts = BTreeMap::new();
+    for e in new.events() {
+        if let Event::Attached { object, to } = e {
+            hosts.insert(*object, *to);
+        }
+    }
+    hosts
+        .into_iter()
+        .filter(|&(a, host)| phased_out(a) && phased_out(host))
+        .filter_map(|(a, host)| {
+            let (o, h) = (s.object(a)?, s.object(host)?);
+            (o.controller() != h.controller()).then(|| {
+                let name = new.pool().card_name(o.card()).to_owned();
+                (name, o.owner().0, o.controller().0)
+            })
+        })
+        .collect()
+}
+
+/// [`Divergence::new_life_locked`] of the game `new`.
+fn life_locked(new: &mettle_core::Game) -> Vec<u8> {
+    use mettle_core::Event;
+    let Some(shelter) = new.pool().by_name(SHELTER) else {
+        return Vec::new();
+    };
+    let mut casters = BTreeMap::new();
+    let mut locked = BTreeSet::new();
+    for e in new.events() {
+        match e {
+            Event::SpellCast {
+                player,
+                object,
+                card,
+            } if *card == shelter => {
+                casters.insert(*object, player.0);
+            }
+            Event::Resolved { object, .. } => {
+                locked.extend(casters.get(object).copied());
+            }
+            Event::TurnBegan { active, .. } => {
+                locked.remove(&active.0);
+            }
+            _ => {}
+        }
+    }
+    locked.into_iter().collect()
+}
+
+/// Adds what mettle-core's log shows of replacement effects and the other
+/// counted mechanisms from event `from` on to `report`
+/// ([`GameReport::entered_tapped`], [`GameReport::replaced`]), read at a
+/// decision or at the end; returns the
 /// length of the log, where the next count starts.
 fn count_replacements(new: &mettle_core::Game, from: usize, report: &mut GameReport) -> usize {
     use mettle_core::{Event, ZoneId};
@@ -479,7 +640,16 @@ fn count_replacements(new: &mettle_core::Game, from: usize, report: &mut GameRep
             }
             Event::Replaced { .. } => report.replaced += 1,
             Event::Attached { .. } => report.attached += 1,
-            Event::CopyCreated { .. } => report.copies += 1,
+            Event::CopyCreated { of, .. } => {
+                report.copies += 1;
+                if new.state().zone_of(*of).is_some_and(|z| z != ZoneId::Stack) {
+                    report.card_copies += 1;
+                }
+            }
+            Event::PhasedOut { .. } => report.phased += 1,
+            Event::Triggered { ability, .. } if new.pool().card_name(ability.card) == SENTINEL => {
+                report.sentinel_triggers += 1;
+            }
             _ => {}
         }
     }
@@ -539,6 +709,8 @@ struct Played {
     kicked_copies: Vec<mettle_core::ObjectId>,
     /// The length of mettle-core's log at that decision.
     logged: usize,
+    /// [`Divergence::new_departed_sentinel`] at that decision.
+    departed_sentinel: Option<u8>,
 }
 
 /// The loop of [`run_game`]; leaves the games and the last input's decision
@@ -701,6 +873,7 @@ fn lockstep(
             count_replacements(new, logged, report)
         });
         played.logged = logged;
+        played.departed_sentinel = calling(owner, MettleCore, || departed_sentinel(new));
         // The decision cap: both engines' decisions and states matched up to
         // here, and the game stops without a divergence.
         if report.decisions >= spec.max_decisions {
@@ -808,6 +981,17 @@ fn lockstep(
             {
                 report.blocks_declared += 1;
             }
+        }
+        if let DecisionDetail::ChooseCard { purpose, cards, .. } = &decision.detail {
+            let own = format!("Library({})", PlayerId(decision.player));
+            report.copy_choices += u64::from(purpose == "Copy");
+            report.controlled_searches += u64::from(
+                purpose == "Search"
+                    && cards
+                        .iter()
+                        .flatten()
+                        .any(|c| c.zone.starts_with("Library") && c.zone != own),
+            );
         }
         *report.tags.entry(decision.tag).or_default() += 1;
         report.decisions += 1;
@@ -1004,6 +1188,10 @@ fn diverge(
         new_next_defender: None,
         new_kicked_copies_resolved: 0,
         old_trigger_leavers: Vec::new(),
+        new_departed_sentinel: None,
+        new_cleanup_phased: Vec::new(),
+        new_held_attachments: Vec::new(),
+        new_life_locked: Vec::new(),
     }
 }
 

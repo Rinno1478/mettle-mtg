@@ -185,6 +185,31 @@ pub fn e4d_deck(game_seed: u64, seat: usize, size: usize, land_permille: u64) ->
         .collect()
 }
 
+/// The 125 other cards of the E4e pool, ascending: DefIds 6 to 135 without
+/// the lands, which are E4d's (no E4e card is a land).
+fn e4e_spells() -> Vec<u32> {
+    (6..136).filter(|i| !E4D_LANDS.contains(i)).collect()
+}
+
+/// `size` cards of the E4e pool ([`crate::cards::E4E_CARDS`]): lands from
+/// E4D_LANDS, spells from the other 125 cards. Per card: below(1000) <
+/// land_permille picks `E4D_LANDS[index(11)]`, else one of the 125 others,
+/// ascending, by index(125). Its own stream per seat:
+/// splitmix64(game_seed ^ (0xDE4E_0000 + seat)). New DefIds; no token.
+pub fn e4e_deck(game_seed: u64, seat: usize, size: usize, land_permille: u64) -> Vec<u32> {
+    let mut rng = GameRng::new(splitmix64(game_seed ^ (0xDE4E_0000 + seat as u64)));
+    let spells = e4e_spells();
+    (0..size)
+        .map(|_| {
+            if rng.below(1000) < land_permille {
+                E4D_LANDS[rng.index(E4D_LANDS.len())]
+            } else {
+                spells[rng.index(spells.len())]
+            }
+        })
+        .collect()
+}
+
 /// [`e3b_deck`] for the pool with Test Rod (DefId 59): of its spells, every
 /// third is Test Rod and the next Test Wall, the target of its ability.
 #[doc(hidden)]
@@ -478,5 +503,40 @@ mod tests {
     fn policy_seeds_follow_the_old_harness() {
         assert_eq!(policy_seed(5, 1), splitmix64(5 ^ splitmix64(0x00B0_11C2)));
         assert_ne!(policy_seed(5, 0), policy_seed(5, 1));
+    }
+
+    #[test] // plan E4e, decided 2
+    fn e4e_decks_are_deterministic_and_use_the_new_cards() {
+        let a = e4e_deck(3, 1, 800, 450);
+        assert_eq!(a, e4e_deck(3, 1, 800, 450));
+        assert_ne!(a, e4e_deck(3, 0, 800, 450));
+        assert_ne!(e4e_deck(3, 1, 40, 450), e4d_deck(3, 1, 40, 450));
+        // The first card follows the formula (the seed of seat 1).
+        let spells: Vec<u32> = (6..136).filter(|i| !E4D_LANDS.contains(i)).collect();
+        assert_eq!(e4e_spells(), spells);
+        assert_eq!(spells.len(), 125);
+        let mut rng = GameRng::new(splitmix64(3 ^ 0xDE4E_0001));
+        let first = if rng.below(1000) < 450 {
+            E4D_LANDS[rng.index(11)]
+        } else {
+            spells[rng.index(125)]
+        };
+        assert_eq!(Some(first), a.first().copied());
+        assert!(
+            e4e_deck(3, 0, 400, 1000)
+                .iter()
+                .all(|i| E4D_LANDS.contains(i))
+        );
+        assert!(e4e_deck(3, 0, 400, 0).iter().all(|i| spells.contains(i)));
+        // In the decks of 1,000 seeds, each of the 5 E4e cards (131 to 135)
+        // comes up.
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..1000 {
+            seen.extend(e4e_deck(seed, 0, 40, 400).into_iter().filter(|i| *i >= 131));
+        }
+        assert_eq!(
+            seen.into_iter().collect::<Vec<_>>(),
+            [131, 132, 133, 134, 135]
+        );
     }
 }

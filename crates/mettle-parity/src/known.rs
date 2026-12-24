@@ -22,7 +22,7 @@ pub struct KnownDifference {
 /// Every explained difference.
 pub const KNOWN: &[KnownDifference] = &[
     KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10, KD_11, KD_12, KD_13, KD_14, KD_15,
-    KD_16, KD_17,
+    KD_16, KD_17, KD_18, KD_19, KD_20, KD_21,
 ];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
@@ -1665,6 +1665,319 @@ fn kd_17(d: &Divergence) -> bool {
         differing += 1;
     }
     differing == 1 && same == *old
+}
+
+/// Test Sentinel and Test Shelter, the cards KD-18 and KD-21 are about.
+pub const SENTINEL: &str = "Test Sentinel";
+pub const SHELTER: &str = "Test Shelter";
+
+/// KD-18. An effect that needs information about its source, which is no
+/// longer where it was, uses the source's last known information (CR 608.2h,
+/// CR 113.7a). Test Sentinel's trigger asks the caster to pay {1} for each
+/// point of its power. The old engine keeps no last known information for
+/// it and reads 0 once the Sentinel has left: it asks "Don't pay / Pay" of a
+/// player who can always pay nothing, and "Pay" draws nothing. mettle-core
+/// charges the power the Sentinel last had (plan E4e, decided 12).
+///
+/// Both engines' snapshots show the departed source of the `PayUnless` and
+/// of its `PayMana` as gone.
+///
+/// Recognised only as that: at the last decision both engines agreed on, a
+/// Test Sentinel's trigger whose source is gone was on top of mettle-core's
+/// stack ([`Divergence::new_departed_sentinel`]), and either
+/// - the old engine asks a `PayUnless` of the trigger that mettle-core,
+///   finding the player unable to pay, does not: it asks a priority, the
+///   Sentinel's controller having drawn and the ability gone from its stack;
+/// - or, after "Pay" to that `PayUnless`, mettle-core asks its `PayMana`, or
+///   has paid it without asking, where the old engine has paid nothing.
+///
+/// The states differ at most in the payer's tapped permanents and mana pool
+/// (more tapped, in mettle-core), the one card the Sentinel's controller
+/// drew (mettle-core only, and only when nothing was asked), and the
+/// Sentinel's trigger on top of one engine's stack and not the other's.
+pub const KD_18: KnownDifference = KnownDifference {
+    id: "KD-18",
+    cr: "608.2h, 113.7a",
+    summary: "old engine reads the power of a Test Sentinel that left as 0",
+    matches: kd_18,
+};
+
+fn kd_18(d: &Divergence) -> bool {
+    let (Some(controller), Some(previous), Some(o), Some(n), Some(old), Some(new)) = (
+        d.new_departed_sentinel,
+        &d.previous,
+        &d.old_decision,
+        &d.new_decision,
+        &d.old_summary,
+        &d.new_summary,
+    ) else {
+        return false;
+    };
+    let asks_to_pay = |x: &DecisionSnapshot| {
+        matches!(&x.detail, DecisionDetail::Optional { source, kind }
+            if kind == "PayUnless" && source.zone == "gone")
+            && x.player != controller
+    };
+    let chose_pay = asks_to_pay(previous)
+        && matches!(d.last_input, Some(Input::Choose(i))
+            if previous.labels.get(i as usize).is_some_and(|l| l == "Pay"));
+    // Who pays, and whether mettle-core drew instead of asking.
+    let (payer, drew) = if asks_to_pay(o) && n.tag == "Priority" {
+        (o.player, true)
+    } else if chose_pay {
+        let paying = matches!(&n.detail, DecisionDetail::PayMana { spell, .. }
+            if spell.zone == "gone" && n.player == previous.player);
+        let went_on = o.tag == "Priority" && (paying || n.tag == "Priority")
+            || d.kind == DivergenceKind::Summary && o == n;
+        if !went_on {
+            return false;
+        }
+        (previous.player, false)
+    } else {
+        return false;
+    };
+    matches!(d.kind, DivergenceKind::Decision | DivergenceKind::Summary)
+        && sentinel_resolution_differs(old, new, controller, payer, drew)
+}
+
+/// Whether `new` is `old` apart from what KD-18 allows.
+fn sentinel_resolution_differs(
+    old: &PublicSummary,
+    new: &PublicSummary,
+    controller: u8,
+    payer: u8,
+    drew: bool,
+) -> bool {
+    let mut same = new.clone();
+    let trigger = |s: &StackSummary| s.triggered && s.name == SENTINEL;
+    // The ability is finished in one engine and not yet in the other.
+    if same.stack != old.stack {
+        let finished_new = old.stack.split_last().filter(|(t, _)| trigger(t));
+        let finished_old = new.stack.split_last().filter(|(t, _)| trigger(t));
+        if !finished_new.is_some_and(|(_, rest)| rest == new.stack)
+            && !finished_old.is_some_and(|(_, rest)| rest == old.stack)
+        {
+            return false;
+        }
+        same.stack.clone_from(&old.stack);
+    }
+    if same.battlefield.len() != old.battlefield.len() {
+        return false;
+    }
+    for (n, o) in same.battlefield.iter_mut().zip(&old.battlefield) {
+        if n.controller == payer && n.tapped && !o.tapped {
+            n.tapped = false;
+        }
+    }
+    for (p, (n, o)) in same.players.iter_mut().zip(&old.players).enumerate() {
+        if p == usize::from(payer) {
+            n.mana_pool = o.mana_pool;
+        }
+        if drew && p == usize::from(controller) && n.hand != o.hand {
+            // The top card of the library (its last) is now in the hand.
+            let mut drawn = o.clone();
+            let Some(card) = drawn.library.pop() else {
+                return false;
+            };
+            drawn.hand.push(card);
+            if (&n.hand, &n.library) != (&drawn.hand, &drawn.library) {
+                return false;
+            }
+            n.hand.clone_from(&o.hand);
+            n.library.clone_from(&o.library);
+        }
+    }
+    same == *old
+}
+
+/// KD-19. The cleanup step removes all damage marked on permanents,
+/// phased-out ones included (CR 514.2). The old engine removes it only from
+/// the permanents then on its battlefield, so a permanent that was phased
+/// out at cleanup phases in with its damage (plan E4e, decided 12).
+///
+/// Recognised only as that: a state divergence whose only differences are
+/// permanents that phased in since the last agreed decision having been
+/// phased out at a cleanup step ([`Divergence::new_cleanup_phased`]), each
+/// with no damage in mettle-core and either more in the old engine or gone
+/// from its battlefield, the damage having destroyed it (in its owner's
+/// graveyard there, a token in none).
+pub const KD_19: KnownDifference = KnownDifference {
+    id: "KD-19",
+    cr: "514.2",
+    summary: "old engine keeps the damage on a permanent that was phased out at cleanup",
+    matches: kd_19,
+};
+
+fn kd_19(d: &Divergence) -> bool {
+    let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+        return false;
+    };
+    if d.kind != DivergenceKind::Summary || d.new_cleanup_phased.is_empty() {
+        return false;
+    }
+    let mut same = old.clone();
+    let mut now = old.battlefield.iter().peekable();
+    let mut dead = Vec::new();
+    let mut differs = false;
+    for (i, n) in new.battlefield.iter().enumerate() {
+        let phased = d.new_cleanup_phased.contains(&i) && n.damage == 0;
+        match now.peek() {
+            Some(o) if *o == n => {
+                now.next();
+            }
+            Some(o) if phased && with_more_damage(n, o) => {
+                differs = true;
+                now.next();
+            }
+            _ if phased && n.toughness.is_some() => dead.push(n),
+            _ => return false,
+        }
+    }
+    if now.next().is_some() {
+        return false;
+    }
+    // The ones that died are in their owners' graveyards in the old engine.
+    for p in &dead {
+        differs = true;
+        if p.token {
+            continue;
+        }
+        let Some(player) = same.players.get_mut(usize::from(p.owner)) else {
+            return false;
+        };
+        let Some(at) = player.graveyard.iter().rposition(|c| *c == p.name) else {
+            return false;
+        };
+        player.graveyard.remove(at);
+    }
+    same.battlefield.clone_from(&new.battlefield);
+    differs && same == *new
+}
+
+/// KD-20. An Aura or Equipment that phased out indirectly, with what it is
+/// attached to, phases in only with it (CR 702.26g). The old engine records
+/// it under its own controller and phases it in at that player's untap step,
+/// without its host when another player controls that (plan E4e, decided
+/// 12).
+///
+/// Recognised only as that: the old engine's battlefield is mettle-core's
+/// with extra permanents, each an attachment mettle-core still holds phased
+/// out with a host of another controller
+/// ([`Divergence::new_held_attachments`], by name, owner and controller),
+/// and nothing else differs in the states. It shows as a state divergence,
+/// or as a decision one of the same kind, asker and rule whose old options
+/// are mettle-core's with extras, each naming such an attachment.
+pub const KD_20: KnownDifference = KnownDifference {
+    id: "KD-20",
+    cr: "702.26g",
+    summary: "old engine phases an indirectly phased-out attachment in without its host",
+    matches: kd_20,
+};
+
+fn kd_20(d: &Divergence) -> bool {
+    let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+        return false;
+    };
+    let mut held = d.new_held_attachments.clone();
+    let mut now = new.battlefield.iter().peekable();
+    let mut extra = Vec::new();
+    for o in &old.battlefield {
+        if now.peek() == Some(&o) {
+            now.next();
+            continue;
+        }
+        let Some(at) = held.iter().position(|(name, owner, controller)| {
+            (name, *owner, *controller) == (&o.name, o.owner, o.controller)
+        }) else {
+            return false;
+        };
+        held.remove(at);
+        extra.push(o.name.as_str());
+    }
+    let mut same = old.clone();
+    same.battlefield.clone_from(&new.battlefield);
+    if extra.is_empty() || now.next().is_some() || same != *new {
+        return false;
+    }
+    match d.kind {
+        DivergenceKind::Summary => true,
+        DivergenceKind::Decision => {
+            let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+                return false;
+            };
+            (o.id, &o.tag, o.player, o.decider, &o.cr) == (n.id, &n.tag, n.player, n.decider, &n.cr)
+                && extras(&o.labels, &n.labels).is_some_and(|more| {
+                    more.iter()
+                        .all(|l| extra.iter().any(|name| l.contains(name)))
+                })
+        }
+        _ => false,
+    }
+}
+
+/// The E4e pool's spells with a Phyrexian mana symbol (CR 107.4f); a test
+/// checks the list against the pool.
+pub const PHYREXIAN_SPELLS: &[&str] = &["Test Probe"];
+
+/// KD-21. A player whose life total can't change can't pay life (CR 119.8),
+/// so a Phyrexian mana symbol can only be paid with mana (CR 107.4f). The
+/// old engine checks that rule for life costs but not for Phyrexian symbols
+/// (plan E4e, decided 12): under its own Test Shelter a player is offered
+/// Test Probe with no blue mana to pay for it.
+///
+/// Recognised only as that, for a player whose life can't change
+/// ([`Divergence::new_life_locked`]), in a decision divergence between
+/// states that are the same:
+/// - both engines give that player the same priority, the old engine with
+///   extra options that each cast a [`PHYREXIAN_SPELLS`] card;
+/// - or the old engine asks that player how to pay a Phyrexian symbol of
+///   such a spell, `TwoLife` among the options, and mettle-core, left with
+///   mana only, asks nothing of the kind but that spell's `PayMana`.
+pub const KD_21: KnownDifference = KnownDifference {
+    id: "KD-21",
+    cr: "119.8",
+    summary: "old engine pays a Phyrexian symbol with life while life can't change",
+    matches: kd_21,
+};
+
+fn kd_21(d: &Divergence) -> bool {
+    let (Some(old), Some(new), Some(o), Some(n)) = (
+        &d.old_summary,
+        &d.new_summary,
+        &d.old_decision,
+        &d.new_decision,
+    ) else {
+        return false;
+    };
+    if d.kind != DivergenceKind::Decision
+        || old != new
+        || !d.new_life_locked.contains(&o.player)
+        || (o.id, o.player, o.decider) != (n.id, n.player, n.decider)
+    {
+        return false;
+    }
+    match &o.detail {
+        DecisionDetail::Priority { .. } => {
+            (&o.tag, &o.cr) == (&n.tag, &n.cr)
+                && extras(&o.labels, &n.labels).is_some_and(|more| {
+                    more.iter().all(|l| {
+                        l.strip_prefix("Cast ")
+                            .is_some_and(|c| PHYREXIAN_SPELLS.contains(&c))
+                    })
+                })
+        }
+        DecisionDetail::ChooseSymbolPay {
+            spell,
+            symbol,
+            options,
+        } => {
+            PHYREXIAN_SPELLS.contains(&spell.name.as_str())
+                && symbol.contains("/P")
+                && options.iter().any(|x| x == "TwoLife")
+                && matches!(&n.detail, DecisionDetail::PayMana { spell: s, .. } if s == spell)
+        }
+        _ => false,
+    }
 }
 
 /// The id of the first known difference that explains `d`.

@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use mettle_parity::cards::{CardSets, card_sets, card_sets_e4a, card_sets_e4c, card_sets_e4d};
+use mettle_parity::cards::{
+    CardSets, card_sets, card_sets_e4a, card_sets_e4c, card_sets_e4d, card_sets_e4e,
+};
 use mettle_parity::decks::{e4a_deck, land_deck};
 use mettle_parity::run::{DeckKind, GameSpec, Input, Owner, panic_texts, run_game};
 use mettle_parity::snapshot::{
@@ -931,6 +933,164 @@ fn choose_replacement_with_a_token_copy_of_the_thief() {
         DecisionDetail::ChooseReplacement { options: thieves }
     );
     // Applying the token copy's replacement goes on alike.
+    apply(&mut old, &mut new, 1);
+    snapshot(&old, &new);
+    assert_eq!(PublicSummary::of_old(&old), PublicSummary::of_new(&new));
+}
+
+/// P1 casts a Test Bear, then a Test Mimic, which asks what to copy as it
+/// enters (CR 707.5, 614.12a): both engines ask the same `ChooseCard` for
+/// `Copy`, "Stop" first (plan E4e, decided 11).
+#[test] // CR 707.5, CR 608.2d
+fn copy_choice_snapshots_match() {
+    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [
+        cycle_deck(
+            &cards,
+            &["Test Island", "Test Forest", "Test Bear", "Test Mimic"],
+        ),
+        cycle_deck(&cards, &["Test Island"]),
+    ];
+    let (mut old, mut new) = games_with(&cards, &decks, 7);
+    let (d, s) = play_until(
+        &mut old,
+        &mut new,
+        |d, s| {
+            (own_main(d, s) && d.player == 0)
+                .then(|| {
+                    option(d, "Play ").or_else(|| match controlled(s, 0, "Test Bear") {
+                        0 => option(d, "Cast Test Bear"),
+                        _ => option(d, "Cast Test Mimic"),
+                    })
+                })
+                .flatten()
+        },
+        |d, _| d.tag == "ChooseCard",
+    );
+    let DecisionDetail::ChooseCard {
+        purpose,
+        cards: offered,
+        ..
+    } = &d.detail
+    else {
+        panic!("{d:?}")
+    };
+    assert_eq!((purpose.as_str(), d.cr.as_str()), ("Copy", "608.2d"));
+    assert_eq!(offered[0], None);
+    assert!(offered.len() >= 2, "{s:?}");
+    assert_eq!(d.labels[1], "Copy Test Bear (P1)");
+    apply(&mut old, &mut new, 1);
+    snapshot(&old, &new);
+    let after = PublicSummary::of_new(&new);
+    assert_eq!(PublicSummary::of_old(&old), after);
+    assert_eq!(controlled(&after, 0, "Test Bear"), 2, "{after:?}");
+}
+
+/// P1 casts a Test Overseer; P2's Test Tutor search is controlled by P1
+/// (CR 723.5), who picks the card exiled. P1 may then play or cast it from
+/// exile: both engines offer the same `PlayLand` or `Cast` of an object in
+/// exile (plan E4e, decided 11).
+#[test] // CR 723.5, CR 607.2a
+fn exile_actions_snapshot_alike() {
+    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    for (found, land) in [("Test Island", true), ("Test Bear", false)] {
+        let decks = [
+            cycle_deck(&cards, &["Test Island", "Test Swamp", "Test Overseer"]),
+            cycle_deck(&cards, &["Test Swamp", "Test Tutor", found]),
+        ];
+        let (mut old, mut new) = games_with(&cards, &decks, 7);
+        let in_exile = |d: &DecisionSnapshot| match &d.detail {
+            DecisionDetail::Priority { actions } if d.player == 0 => actions.iter().any(|a| {
+                matches!(a, ActionSnapshot::PlayLand(o) if land && o.zone == "Exile")
+                    || matches!(a, ActionSnapshot::Cast(o) if !land && o.zone == "Exile")
+            }),
+            _ => false,
+        };
+        let (d, s) = play_until(
+            &mut old,
+            &mut new,
+            |d, s| match &d.detail {
+                DecisionDetail::Priority { .. } if own_main(d, s) => match d.player {
+                    0 => option(d, "Play ").or_else(|| {
+                        (controlled(s, 0, "Test Overseer") == 0)
+                            .then(|| option(d, "Cast Test Overseer"))
+                            .flatten()
+                    }),
+                    _ => option(d, "Play ").or_else(|| {
+                        (controlled(s, 0, "Test Overseer") > 0)
+                            .then(|| option(d, "Cast Test Tutor"))
+                            .flatten()
+                    }),
+                },
+                DecisionDetail::ChooseCard { purpose, .. } if purpose == "Search" => {
+                    option(d, &format!("Find {found}"))
+                }
+                _ => None,
+            },
+            |d, _| in_exile(d),
+        );
+        assert_eq!(s.exile, vec![found.to_owned()], "{d:?}");
+        let prefix = if land { "Play " } else { "Cast " };
+        assert!(d.labels.contains(&format!("{prefix}{found}")), "{d:?}");
+    }
+}
+
+/// P1 casts a Test Thief and a Test Mimic copying it, so when P2 draws with
+/// Test Insight both replacements apply and P2 chooses which (CR 616.1).
+/// The snapshots name each by its copiable definition and place in both
+/// engines (plan E4e, decided 11; Q55).
+#[test] // CR 616.1, CR 707.2
+fn choose_replacement_with_a_mimic_copy_of_the_thief() {
+    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [
+        cycle_deck(
+            &cards,
+            &["Test Island", "Test Swamp", "Test Thief", "Test Mimic"],
+        ),
+        cycle_deck(&cards, &["Test Island", "Test Insight"]),
+    ];
+    let (mut old, mut new) = games_with(&cards, &decks, 7);
+    let (d, s) = play_until(
+        &mut old,
+        &mut new,
+        |d, s| match &d.detail {
+            DecisionDetail::Priority { .. } if own_main(d, s) => {
+                option(d, "Play ").or_else(|| match d.player {
+                    0 if controlled(s, 0, "Test Thief") == 0 => option(d, "Cast Test Thief"),
+                    0 if controlled(s, 0, "Test Thief") == 1 => option(d, "Cast Test Mimic"),
+                    _ if controlled(s, 0, "Test Thief") >= 2 => option(d, "Cast Test Insight"),
+                    _ => None,
+                })
+            }
+            DecisionDetail::ChooseCard { purpose, .. } if purpose == "Copy" => {
+                option(d, "Copy Test Thief")
+            }
+            _ => None,
+        },
+        |d, _| d.tag == "ChooseReplacement",
+    );
+    let thieves: Vec<(ObjRef, u8)> = s
+        .battlefield
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.name == "Test Thief")
+        .map(|(index, p)| {
+            (
+                ObjRef {
+                    name: p.name.clone(),
+                    zone: "Battlefield".to_owned(),
+                    index,
+                },
+                1,
+            )
+        })
+        .collect();
+    assert_eq!(thieves.len(), 2, "{s:?}");
+    assert_eq!(
+        d.detail,
+        DecisionDetail::ChooseReplacement { options: thieves }
+    );
+    // Applying the Mimic copy's replacement goes on alike.
     apply(&mut old, &mut new, 1);
     snapshot(&old, &new);
     assert_eq!(PublicSummary::of_old(&old), PublicSummary::of_new(&new));

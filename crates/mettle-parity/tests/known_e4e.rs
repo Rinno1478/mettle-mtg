@@ -1,0 +1,563 @@
+//! The known differences of player rules and remembered exile (plan E4e):
+//! KD-18 (a departed Test Sentinel's power), KD-19 (damage on a phased-out
+//! permanent at cleanup), KD-20 (an opponent's Aura phasing in with its
+//! host) and KD-21 (Phyrexian life while life can't change), each recognised
+//! as exactly its shape and nothing else and reproduced by an E4e game
+//! against the old engine (spec §5.9). The game's inputs come from a pilot
+//! played on the old engine alone ([`piloted`]), with chosen decks.
+
+mod common;
+
+use common::{
+    creature, decision, divergence, e3_spec, labelled, obj, permanent, piloted, priority,
+    script_of, summary,
+};
+use mettle_parity::cards::{CardSets, card_sets_e4e};
+use mettle_parity::known::{PHYREXIAN_SPELLS, explain};
+use mettle_parity::run::{
+    DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, run_game_with_decks,
+};
+use mettle_parity::snapshot::{DecisionDetail, DecisionSnapshot, PublicSummary, TargetRef};
+
+/// A 2-player game of 40-card E4e decks (40 turns).
+fn e4e_spec(seed: u64) -> GameSpec {
+    GameSpec {
+        players: 2,
+        deck: DeckKind::E4e { land_permille: 400 },
+        ..e3_spec(seed)
+    }
+}
+
+/// A 40-card deck cycling through `cycle` (names of the E4e pool).
+fn deck(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
+    let ids: Vec<u32> = cycle
+        .iter()
+        .map(|n| {
+            cards
+                .new
+                .by_name(n)
+                .map_or_else(|| panic!("no {n:?} in the E4e pool"), |d| d.0)
+        })
+        .collect();
+    (0..40).map(|i| ids[i % ids.len()]).collect()
+}
+
+/// Plays `pilot`'s game with these cycles on the old engine alone, then in
+/// lockstep with its inputs as the script.
+fn lockstep(
+    cycles: [&[&str]; 2],
+    mut pilot: impl FnMut(&DecisionSnapshot, &PublicSummary) -> Option<u32>,
+) -> GameReport {
+    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let decks = [deck(&cards, cycles[0]), deck(&cards, cycles[1])];
+    let spec = e4e_spec(7);
+    let trace = piloted(&cards, &spec, &decks, |d, s| {
+        Input::Choose(pilot(d, s).unwrap_or(0))
+    });
+    run_game_with_decks(&cards, &spec, &decks, &script_of(&trace))
+}
+
+/// How many permanents named `name` `player` controls in `s`.
+fn controlled(s: &PublicSummary, player: u8, name: &str) -> usize {
+    s.battlefield
+        .iter()
+        .filter(|p| p.controller == player && p.name == name)
+        .count()
+}
+
+/// How many untapped permanents named `name` `player` controls in `s`.
+fn untapped(s: &PublicSummary, player: u8, name: &str) -> usize {
+    s.battlefield
+        .iter()
+        .filter(|p| p.controller == player && p.name == name && !p.tapped)
+        .count()
+}
+
+fn own_main(d: &DecisionSnapshot, s: &PublicSummary) -> bool {
+    d.tag == "Priority" && s.active == d.player && s.step.ends_with("Main") && s.stack.is_empty()
+}
+
+/// The divergence of `r`, with the kind and explanation asserted.
+fn first_divergence(r: GameReport, kind: DivergenceKind, id: &str) -> Divergence {
+    let d = r.divergence.unwrap_or_else(|| panic!("no divergence"));
+    assert_eq!((d.kind, d.explained), (kind, Some(id)), "{d:#?}");
+    d
+}
+
+/// `d` changed by `change`, which no known difference may explain.
+fn refused_from(d: &Divergence, change: impl Fn(&mut Divergence)) {
+    let mut d = d.clone();
+    change(&mut d);
+    assert_eq!(explain(&d), None, "{d:#?}");
+}
+
+/// Changes mettle-core's state now.
+fn new_now(d: &mut Divergence, f: impl Fn(&mut PublicSummary)) {
+    if let Some(s) = &mut d.new_summary {
+        f(s);
+    }
+}
+
+/// P1 (seat 0) casts a Test Sentinel. P2 casts a Test Bolt at P1, which the
+/// Sentinel triggers on (CR 603.2), and, with the trigger on the stack and
+/// a second Test Bolt at the Sentinel (none if `spare`): the trigger resolves
+/// with its source gone. mettle-core charges its last known power, 2
+/// (CR 608.2h); the old engine reads 0 and asks P2. P2 casts the first Bolt
+/// with `lands` untapped Mountains: with 2, the two Bolts leave nothing to pay
+/// with, so mettle-core doesn't ask and P1 draws; with 4, both ask, P2
+/// answers "Pay" and only mettle-core has it pay.
+fn sentinel_game(spare: bool, lands: usize) -> GameReport {
+    lockstep(
+        [
+            &["Test Plains", "Test Sentinel"],
+            &["Test Mountain", "Test Bolt"],
+        ],
+        |d, s| match &d.detail {
+            DecisionDetail::Priority { .. } if d.player == 0 && own_main(d, s) => {
+                labelled(d, "Play ").or_else(|| {
+                    (controlled(s, 0, "Test Sentinel") == 0)
+                        .then(|| labelled(d, "Cast Test Sentinel"))
+                        .flatten()
+                })
+            }
+            DecisionDetail::Priority { .. } if d.player == 1 => {
+                let kill = !spare
+                    && controlled(s, 0, "Test Sentinel") > 0
+                    && s.stack.len() == 2
+                    && s.stack[1].name == "Test Sentinel";
+                let first = own_main(d, s)
+                    && controlled(s, 0, "Test Sentinel") > 0
+                    && untapped(s, 1, "Test Mountain") >= lands;
+                labelled(d, "Play ").or_else(|| {
+                    (kill || first)
+                        .then(|| labelled(d, "Cast Test Bolt"))
+                        .flatten()
+                })
+            }
+            DecisionDetail::ChooseTarget { .. } if d.player == 1 => {
+                if s.stack.len() > 1 {
+                    labelled(d, "Target Test Sentinel")
+                } else {
+                    labelled(d, "Target P1")
+                }
+            }
+            DecisionDetail::Optional { kind, .. } if kind == "PayUnless" => labelled(d, "Pay"),
+            _ => None,
+        },
+    )
+}
+
+#[test] // CR 608.2h, CR 113.7a, spec §5.9: a test that reproduces it
+fn kd_18_a_departed_sentinel_is_explained() {
+    let d = first_divergence(sentinel_game(false, 2), DivergenceKind::Decision, "KD-18");
+    assert_eq!(d.new_departed_sentinel, Some(0), "{d:#?}");
+    // The shape only.
+    refused_from(&d, |d| new_now(d, |s| s.players[1].life = 1));
+    refused_from(&d, |d| new_now(d, |s| s.players[1].hand.clear()));
+    refused_from(&d, |d| new_now(d, |s| s.battlefield.clear()));
+    refused_from(&d, |d| {
+        if let Some(o) = &mut d.old_decision {
+            o.player = 0;
+        }
+    });
+}
+
+/// The other shape: P2 can pay the last known power and does.
+#[test] // CR 608.2h, CR 118.12a
+fn kd_18_paying_a_departed_sentinels_power_is_explained() {
+    let r = sentinel_game(false, 4);
+    let d = r.divergence.unwrap_or_else(|| panic!("no divergence"));
+    assert_eq!(d.explained, Some("KD-18"), "{d:#?}");
+    let tag = |x: &Option<DecisionSnapshot>| x.as_ref().map(|x| x.tag.clone());
+    assert_eq!(tag(&d.previous), Some("Optional".to_owned()), "{d:#?}");
+    // Not after "Don't pay".
+    refused_from(&d, |d| d.last_input = Some(Input::Choose(0)));
+    refused_from(&d, |d| new_now(d, |s| s.players[0].hand.clear()));
+}
+
+#[test] // CR 608.2h
+fn kd_18_not_while_the_sentinel_remains() {
+    // The same difference at the resolution of a Sentinel that is still
+    // there.
+    let d = first_divergence(sentinel_game(false, 2), DivergenceKind::Decision, "KD-18");
+    refused_from(&d, |d| d.new_departed_sentinel = None);
+    // With the Sentinel there, both engines ask for its power and the game
+    // goes on alike.
+    assert_eq!(sentinel_game(true, 4).divergence, None);
+}
+
+/// P1 (seat 0) has a Test Pinger ping its own Test Bear (CR 120.3e) and then,
+/// with `shelter`, casts Test Shelter: the Bear is phased out at cleanup,
+/// where mettle-core removes its damage (CR 514.2) and the old engine does
+/// not.
+fn damaged_bear_game(shelter: bool) -> GameReport {
+    lockstep(
+        [
+            &[
+                "Test Mountain",
+                "Test Mountain",
+                "Test Forest",
+                "Test Forest",
+                "Test Plains",
+                "Test Pinger",
+                "Test Bear",
+                "Test Shelter",
+            ],
+            &["Test Island"],
+        ],
+        |d, s| {
+            let both = controlled(s, 0, "Test Pinger") > 0 && controlled(s, 0, "Test Bear") > 0;
+            let hurt = s.battlefield.iter().any(|p| p.damage > 0);
+            match &d.detail {
+                DecisionDetail::Priority { .. } if d.player == 0 => {
+                    if hurt && shelter && s.stack.is_empty() {
+                        labelled(d, "Cast Test Shelter")
+                    } else if own_main(d, s) {
+                        labelled(d, "Play ")
+                            .or_else(|| {
+                                (controlled(s, 0, "Test Pinger") == 0)
+                                    .then(|| labelled(d, "Cast Test Pinger"))
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                                (controlled(s, 0, "Test Bear") == 0)
+                                    .then(|| labelled(d, "Cast Test Bear"))
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                                (both && !hurt && untapped(s, 0, "Test Plains") > 0)
+                                    .then(|| labelled(d, "Activate Test Pinger ability 1"))
+                                    .flatten()
+                            })
+                    } else {
+                        None
+                    }
+                }
+                DecisionDetail::ChooseTarget { spell, .. } if spell.name == "Test Pinger" => {
+                    labelled(d, "Target Test Bear")
+                }
+                _ => None,
+            }
+        },
+    )
+}
+
+#[test] // CR 514.2, spec §5.9: a test that reproduces it
+fn kd_19_damage_on_a_phased_out_creature_is_explained() {
+    let d = first_divergence(damaged_bear_game(true), DivergenceKind::Summary, "KD-19");
+    let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+        panic!("{d:?}")
+    };
+    let damage = |s: &PublicSummary| -> Vec<u32> {
+        s.battlefield
+            .iter()
+            .filter(|p| p.name == "Test Bear")
+            .map(|p| p.damage)
+            .collect()
+    };
+    assert_eq!((damage(old), damage(new)), (vec![1], vec![0]));
+    // The creature the damage killed is that shape too: in the old engine's
+    // graveyard and only on mettle-core's battlefield.
+    let mut dead = d.clone();
+    if let Some(s) = &mut dead.old_summary {
+        s.battlefield.retain(|p| p.name != "Test Bear");
+        s.players[0].graveyard.push("Test Bear".into());
+    }
+    assert_eq!(explain(&dead), Some("KD-19"), "{dead:#?}");
+    // Anything else besides: not it.
+    refused_from(&d, |d| new_now(d, |s| s.players[0].life = 3));
+    refused_from(&d, |d| new_now(d, |s| s.battlefield[0].tapped = true));
+    refused_from(&d, |d| d.kind = DivergenceKind::Decision);
+}
+
+#[test] // CR 514.2
+fn kd_19_not_without_phasing() {
+    // The same difference in damage on a permanent that was not phased out.
+    let d = first_divergence(damaged_bear_game(true), DivergenceKind::Summary, "KD-19");
+    refused_from(&d, |d| d.new_cleanup_phased.clear());
+    // Without the Shelter, both engines remove the damage at cleanup.
+    assert_eq!(damaged_bear_game(false).divergence, None);
+}
+
+/// P2 (seat 1) casts Test Blessing on the Test Bear of P1 (with `opponents`)
+/// or on its own, and P1 casts Test Shelter. The old engine phases P2's Blessing
+/// in at P2's untap step; mettle-core keeps it with its host (CR 702.26g).
+fn blessed_bear_game(opponents: bool) -> GameReport {
+    lockstep(
+        [
+            &["Test Forest", "Test Plains", "Test Bear", "Test Shelter"],
+            &["Test Plains", "Test Forest", "Test Bear", "Test Blessing"],
+        ],
+        move |d, s| {
+            let blessed = |p: u8| controlled(s, p, "Test Blessing") > 0;
+            match &d.detail {
+                DecisionDetail::Priority { .. } if d.player == 0 => {
+                    if own_main(d, s) {
+                        labelled(d, "Play ")
+                            .or_else(|| {
+                                (controlled(s, 0, "Test Bear") == 0)
+                                    .then(|| labelled(d, "Cast Test Bear"))
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                                blessed(1)
+                                    .then(|| labelled(d, "Cast Test Shelter"))
+                                    .flatten()
+                            })
+                    } else {
+                        None
+                    }
+                }
+                DecisionDetail::Priority { .. } if own_main(d, s) => labelled(d, "Play ")
+                    .or_else(|| {
+                        (!opponents && controlled(s, 1, "Test Bear") == 0)
+                            .then(|| labelled(d, "Cast Test Bear"))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        let host = u8::from(!opponents);
+                        (controlled(s, host, "Test Bear") > 0 && !blessed(1))
+                            .then(|| labelled(d, "Cast Test Blessing"))
+                            .flatten()
+                    }),
+                DecisionDetail::ChooseTarget { spell, targets, .. }
+                    if spell.name == "Test Blessing" =>
+                {
+                    let host = u8::from(!opponents);
+                    targets
+                        .iter()
+                        .position(|t| {
+                            matches!(t, Some(TargetRef::Object(o))
+                                if s.battlefield.get(o.index).is_some_and(|p| p.controller == host))
+                        })
+                        .and_then(|i| u32::try_from(i).ok())
+                }
+                _ => None,
+            }
+        },
+    )
+}
+
+#[test] // CR 702.26g, spec §5.9: a test that reproduces it
+fn kd_20_an_opponents_aura_phasing_in_early_is_explained() {
+    let d = first_divergence(blessed_bear_game(true), DivergenceKind::Summary, "KD-20");
+    let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+        panic!("{d:?}")
+    };
+    // At P2's turn: the old engine has P2's Blessing back without its host.
+    assert_eq!(old.active, 1);
+    assert_eq!(
+        (
+            controlled(old, 1, "Test Blessing"),
+            controlled(new, 1, "Test Blessing")
+        ),
+        (1, 0)
+    );
+    assert_eq!(controlled(old, 0, "Test Bear"), 0);
+    assert_eq!(d.new_held_attachments, [("Test Blessing".to_owned(), 1, 1)]);
+    // Nothing else may differ.
+    refused_from(&d, |d| new_now(d, |s| s.players[0].life = 3));
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.battlefield.push(creature("Test Bear", 0, 2, 2));
+        }
+    });
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.battlefield.push(permanent("Test Blessing", 1));
+        }
+    });
+}
+
+#[test] // CR 702.26g
+fn kd_20_not_with_one_controller() {
+    // The same difference with the Aura's host controlled by its controller:
+    // mettle-core holds nothing back.
+    let d = first_divergence(blessed_bear_game(true), DivergenceKind::Summary, "KD-20");
+    refused_from(&d, |d| d.new_held_attachments.clear());
+    // P2 enchants its own Bear, and P1's Shelter phases neither out: no
+    // divergence.
+    assert_eq!(blessed_bear_game(false).divergence, None);
+}
+
+/// P1 (seat 0) casts Test Shelter (with `shelter`) holding a Test Probe
+/// ({U/P}) and no blue source: under the Shelter it can't pay 2 life
+/// (CR 119.8); the old engine lets it.
+fn probe_game(shelter: bool) -> GameReport {
+    lockstep(
+        [
+            &["Test Plains", "Test Shelter", "Test Probe"],
+            &["Test Island"],
+        ],
+        move |d, s| match &d.detail {
+            DecisionDetail::Priority { .. } if d.player == 0 && own_main(d, s) => {
+                labelled(d, "Play ")
+                    .or_else(|| shelter.then(|| labelled(d, "Cast Test Shelter")).flatten())
+            }
+            _ => None,
+        },
+    )
+}
+
+#[test] // CR 119.8, spec §5.9: a test that reproduces it
+fn kd_21_phyrexian_life_under_the_shelter_is_explained() {
+    let d = first_divergence(probe_game(true), DivergenceKind::Decision, "KD-21");
+    let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+        panic!("{d:?}")
+    };
+    assert!(o.labels.contains(&"Cast Test Probe".to_owned()), "{o:?}");
+    assert!(!n.labels.contains(&"Cast Test Probe".to_owned()), "{n:?}");
+    assert_eq!(d.new_life_locked, [0]);
+    refused_from(&d, |d| new_now(d, |s| s.players[0].life = 3));
+    refused_from(&d, |d| {
+        if let Some(o) = &mut d.old_decision {
+            o.labels.push("Cast Test Bear".to_owned());
+        }
+    });
+}
+
+/// The other shape, on a made-up divergence: P1 is asked how to pay Test
+/// Probe's {U/P}, life among the ways, where mettle-core, left with mana
+/// only, asks for the mana. A game reaches it only if a Probe arrives after
+/// a blue source that was played under the Shelter: any earlier priority
+/// with the Probe in hand already differs.
+#[test] // CR 119.8, CR 107.4f
+fn kd_21_the_way_to_pay_a_phyrexian_symbol_is_explained() {
+    let state = summary(5, 0, [true, true, false]);
+    let probe = obj("Test Probe", "Stack", 0);
+    let mut d = divergence(DivergenceKind::Decision, state.clone(), state);
+    d.new_life_locked = vec![0];
+    d.old_decision = Some(decision(
+        40,
+        "ChooseSymbolPay",
+        0,
+        DecisionDetail::ChooseSymbolPay {
+            spell: probe.clone(),
+            symbol: "{U/P}".to_owned(),
+            options: vec!["Mana(Blue)".to_owned(), "TwoLife".to_owned()],
+        },
+    ));
+    d.new_decision = Some(decision(
+        40,
+        "PayMana",
+        0,
+        DecisionDetail::PayMana {
+            spell: probe,
+            plans: Vec::new(),
+        },
+    ));
+    assert_eq!(explain(&d), Some("KD-21"), "{d:#?}");
+    refused_from(&d, |d| d.new_life_locked.clear());
+    refused_from(&d, |d| d.new_decision = Some(priority(40, 0)));
+    refused_from(&d, |d| new_now(d, |s| s.players[0].life = 3));
+    refused_from(&d, |d| {
+        if let Some(o) = &mut d.old_decision
+            && let DecisionDetail::ChooseSymbolPay { options, .. } = &mut o.detail
+        {
+            options.pop();
+        }
+    });
+}
+
+#[test] // CR 119.8
+fn kd_21_not_without_the_rule() {
+    // The same extra cast for a player whose life can change.
+    let d = first_divergence(probe_game(true), DivergenceKind::Decision, "KD-21");
+    refused_from(&d, |d| d.new_life_locked.clear());
+    refused_from(&d, |d| d.new_life_locked = vec![1]);
+    // Without the Shelter both engines offer the Probe.
+    assert_eq!(probe_game(false).divergence, None);
+}
+
+/// The spells KD-21 is about are the E4e pool's cards with a Phyrexian mana
+/// symbol (CR 107.4f).
+#[test] // CR 107.4f
+fn the_phyrexian_spells_are_the_pools() {
+    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let phyrexian: Vec<&str> = cards
+        .old_ids
+        .iter()
+        .map(|id| cards.old.get(*id))
+        .filter(|d| {
+            d.mana_cost
+                .as_ref()
+                .is_some_and(|c| c.to_string().contains("/P}"))
+        })
+        .map(|d| d.name.as_str())
+        .collect();
+    assert_eq!(phyrexian, PHYREXIAN_SPELLS);
+}
+
+/// The E4e mechanisms the report counts, each in a game that uses it: a
+/// Sentinel's trigger, a Shelter's phasing, a Mimic's choice of what to copy,
+/// an Overseer's controlled search and a Scepter's copy of a card.
+#[test] // CR 603.2, CR 702.26, CR 707.5, CR 723.5, CR 707.12
+fn the_report_counts_the_e4e_mechanisms() {
+    assert!(sentinel_game(true, 4).sentinel_triggers > 0);
+    assert!(damaged_bear_game(true).phased > 0);
+    let main = |d: &DecisionSnapshot, s: &PublicSummary, casts: &[&str]| {
+        own_main(d, s)
+            .then(|| {
+                labelled(d, "Play ").or_else(|| {
+                    casts
+                        .iter()
+                        .find(|c| controlled(s, d.player, c) == 0)
+                        .and_then(|c| labelled(d, &format!("Cast {c}")))
+                })
+            })
+            .flatten()
+    };
+    let r = lockstep(
+        [
+            &["Test Island", "Test Forest", "Test Bear", "Test Mimic"],
+            &["Test Island"],
+        ],
+        |d, s| match &d.detail {
+            DecisionDetail::ChooseCard { purpose, .. } if purpose == "Copy" => Some(1),
+            _ => main(d, s, &["Test Bear", "Test Mimic"]),
+        },
+    );
+    assert_eq!(r.divergence, None);
+    assert!(r.copy_choices > 0);
+    let r = lockstep(
+        [
+            &["Test Island", "Test Swamp", "Test Overseer"],
+            &["Test Swamp", "Test Tutor", "Test Island"],
+        ],
+        |d, s| match &d.detail {
+            DecisionDetail::ChooseCard { purpose, .. } if purpose == "Search" => Some(1),
+            _ if d.player == 0 => main(d, s, &["Test Overseer"]),
+            _ => main(d, s, &[]).or_else(|| {
+                (controlled(s, 0, "Test Overseer") > 0)
+                    .then(|| labelled(d, "Cast Test Tutor"))
+                    .flatten()
+            }),
+        },
+    );
+    assert_eq!(r.divergence, None);
+    assert!(r.controlled_searches > 0);
+    let r = lockstep(
+        [
+            &[
+                "Test Mountain",
+                "Test Mountain",
+                "Test Scepter",
+                "Test Bolt",
+            ],
+            &["Test Island"],
+        ],
+        |d, s| match &d.detail {
+            DecisionDetail::Optional { .. } => labelled(d, "Yes"),
+            DecisionDetail::Priority { .. } if d.player == 0 && s.stack.is_empty() => {
+                main(d, s, &["Test Scepter"]).or_else(|| {
+                    (!s.exile.is_empty())
+                        .then(|| labelled(d, "Activate Test Scepter ability"))
+                        .flatten()
+                })
+            }
+            _ => None,
+        },
+    );
+    assert_eq!(r.divergence, None);
+    assert!(r.card_copies > 0, "{r:#?}");
+}

@@ -354,6 +354,36 @@ pub const E4D_CARDS: [&str; 131] = {
     cards
 };
 
+/// The E4e cards after the E4d ones (plan E4e, decided 2): 5 cards of
+/// `tests/fixtures/synthetic-ir-cards.yaml` in the file's order (131 to 135),
+/// with player rules, phasing, remembered exile and card copies, controlled
+/// searches and entering as a copy. None makes a token.
+const E4E_ADDED: [&str; 5] = [
+    "Test Sentinel",
+    "Test Scepter",
+    "Test Mimic",
+    "Test Overseer",
+    "Test Shelter",
+];
+
+/// Decided 2 (plan E4e): new DefId i is E4E_CARDS[i] (E4D_CARDS, then 5
+/// synthetic cards). The token definitions follow them in each pool as in
+/// [`E4D_CARDS`]'s.
+pub const E4E_CARDS: [&str; 136] = {
+    let mut cards = [""; 136];
+    let mut i = 0;
+    while i < E4D_CARDS.len() {
+        cards[i] = E4D_CARDS[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < E4E_ADDED.len() {
+        cards[E4D_CARDS.len() + j] = E4E_ADDED[j];
+        j += 1;
+    }
+    cards
+};
+
 /// [`E3B_CARDS`] and Test Rod (DefId 59), the one card only a parity test
 /// uses ([`card_sets_e3b_with_rod`]).
 const E3B_CARDS_WITH_ROD: [&str; 60] = {
@@ -424,6 +454,14 @@ pub fn card_sets_e4c() -> Result<CardSets, String> {
 /// first card that makes it (K8, N14).
 pub fn card_sets_e4d() -> Result<CardSets, String> {
     sets_of(&E4D_CARDS)
+}
+
+/// Decided 2 (plan E4e): the E4d sets, then 5 synthetic cards, built as
+/// [`card_sets_e4d`] is. Each pool then has the same five tokens:
+/// mettle-core's after the 136 cards, the old engine's each right after the
+/// first card that makes it (K8, N14).
+pub fn card_sets_e4e() -> Result<CardSets, String> {
+    sets_of(&E4E_CARDS)
 }
 
 /// Both pools of `names`; new DefId i is `names[i]`, and its old DefId is
@@ -1249,6 +1287,57 @@ mod tests {
         let reflection = c.old_ids[125];
         let copy = c.old.get(kiln_engine::DefId(reflection.0 + 1));
         assert_eq!((copy.name.as_str(), copy.token), ("Copy token", true));
+    }
+
+    #[test] // plan E4e, decided 2
+    fn e4e_cards_extend_e4d() {
+        assert_eq!(&E4E_CARDS[..131], &E4D_CARDS[..]);
+        assert_eq!(
+            &E4E_CARDS[131..],
+            &[
+                "Test Sentinel",
+                "Test Scepter",
+                "Test Mimic",
+                "Test Overseer",
+                "Test Shelter",
+            ]
+        );
+        // The 5 are in the synthetic YAML's order.
+        let yaml = parse_synthetic(
+            include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
+            "synthetic-ir-cards.yaml",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let at = |name: &str| {
+            yaml.iter()
+                .position(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no {name:?} in the YAML"))
+        };
+        let places: Vec<usize> = E4E_CARDS[131..].iter().map(|n| at(n)).collect();
+        assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
+    }
+
+    /// The E4e pools line up by name as the E4d ones do: the old pool has the
+    /// 136 cards in order apart from its tokens and hidden definitions;
+    /// mettle-core's five tokens follow the 136 cards (decided 2).
+    #[test] // plan E4e, decided 2
+    fn e4e_pools_line_up() {
+        let c = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((c.new.len(), c.old_ids.len()), (141, 136));
+        for (i, name) in E4E_CARDS.iter().enumerate() {
+            let new = mettle_core::DefId(def_id(i));
+            assert!(!c.new.get(new).is_token(), "{name}");
+            assert_eq!(c.new.card_name(new), *name);
+            let old = c.old.get(c.old_ids[i]);
+            assert_eq!((&old.name, old.token), (&name.to_string(), false));
+        }
+        assert!((136..141).all(|i| c.new.get(mettle_core::DefId(i)).is_token()));
+        let old_names: Vec<&str> = (0..c.old.len())
+            .map(|i| c.old.get(kiln_engine::DefId(i as u32)))
+            .filter(|d| !d.token && !d.name.ends_with("(intrinsic)"))
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(old_names, E4E_CARDS);
     }
 
     #[test] // task 9: the one parity-only card after the 59
