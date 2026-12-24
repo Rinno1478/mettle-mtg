@@ -392,6 +392,13 @@ impl<'g> Chars<'g> {
         }
     }
 
+    /// CR 613.1a: the triggered abilities a copy effect granted (none if
+    /// printed); an effect that removes abilities removes them too (CR
+    /// 613.1f).
+    pub(crate) fn granted(&self) -> &'g [AbilityRef] {
+        self.layered.map_or(&[], |l| &l.granted[..])
+    }
+
     /// The name under which the cards a search this permanent controls finds
     /// are remembered (decided 7).
     pub(crate) fn search_exile(&self) -> Option<u8> {

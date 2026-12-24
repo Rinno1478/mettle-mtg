@@ -10,7 +10,7 @@ use smallvec::{SmallVec, smallvec};
 
 use super::pick::{AfterPick, Pick, purpose_for};
 use super::{EffectCtx, EffectTask, Flow, Frame};
-use crate::card::effect::{Dest, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
+use crate::card::effect::{CopyExcept, Dest, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
 use crate::card::filter::{Filter, FilterZone};
 use crate::card::type_bit;
 use crate::counters::CounterKind;
@@ -31,6 +31,44 @@ impl Game {
         for target in self.recipients(ctx, to) {
             self.deal_damage(ctx.source, target, amount, false);
         }
+    }
+
+    /// CR 707.5, CR 614.12a: the source, which would enter, may copy an
+    /// object on the battlefield matching `of`, as the layers leave it;
+    /// asked even with one candidate, not asked with none (P13).
+    pub(super) fn enter_as_copy(&mut self, t: &mut EffectTask, of: &Filter, except: &CopyExcept) {
+        let candidates = self
+            .matching(&t.ctx, self.state().zone(ZoneId::Battlefield), of)
+            .filter(|&id| id != t.ctx.source)
+            .collect();
+        t.frames.push(Frame::Pick(Pick {
+            who: t.ctx.controller,
+            purpose: Purpose::Copy,
+            candidates,
+            picked: SmallVec::new(),
+            max: 1,
+            min: 0,
+            then: AfterPick::EnterAsCopy {
+                except: except.clone(),
+            },
+        }));
+    }
+
+    /// CR 707.5, CR 616.1c: the source enters under the effect's controller,
+    /// as a copy of `of` if one was chosen; its own "instead" has applied
+    /// (CR 614.5).
+    pub(super) fn entered_as_copy(
+        &mut self,
+        ctx: &EffectCtx,
+        of: Option<ObjectId>,
+        except: &CopyExcept,
+    ) {
+        let mut req = MoveRequest::new(ctx.source, ZoneId::Battlefield).controller(ctx.controller);
+        if let Some(of) = of {
+            let (card, face) = (ctx.ability.card, ctx.ability.face);
+            req = req.copy(self.copy_values_with(of, except, card, face));
+        }
+        self.move_object_with(req, &ctx.applied);
     }
 
     /// CR 701.8a: each object of the set that is on the battlefield, in the

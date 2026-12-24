@@ -120,13 +120,7 @@ impl Game {
     /// The triggered ability `ability` names, from the pool: it is there
     /// whether or not its source still is (CR 113.7a).
     pub(crate) fn triggered_def(&self, ability: AbilityRef) -> Option<&TriggeredDef> {
-        self.pool()
-            .get(ability.card)
-            .faces()
-            .get(usize::from(ability.face))?
-            .triggered
-            .iter()
-            .find(|t| t.slot == ability.slot)
+        self.pool().triggered_ability(ability)
     }
 
     /// J10, CR 602.2a: `p` activates `ability` of `source`: priority stays

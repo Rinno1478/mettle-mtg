@@ -2,7 +2,8 @@
 //! object, a token that is a copy of a permanent, a copy of a spell, and the
 //! choice of new targets for it.
 
-use crate::card::Keywords;
+use crate::card::effect::CopyExcept;
+use crate::card::{AbilityRef, Keywords};
 use crate::cr;
 use crate::decision::DecisionKind;
 use crate::events::Event;
@@ -13,14 +14,16 @@ use crate::state::{CopyValues, GameObject, LayerEffect, Place, Target, ZoneId};
 
 impl Game {
     /// CR 707.12: a copy of `of` in its zone, owned and controlled by
-    /// `controller`; None if `of` is gone or on the stack. It is marked as a
-    /// copy, which ceases to exist anywhere but the stack and the
-    /// battlefield (CR 704.5e).
+    /// `controller`; None if `of` is gone, or on the stack or the
+    /// battlefield (entering the battlefield goes through
+    /// `move_object_with`, with its replacement effects and events, never
+    /// through `create_object_with`). It is marked as a copy, which ceases
+    /// to exist anywhere but the stack and the battlefield (CR 704.5e).
     pub(crate) fn copy_card(&mut self, of: ObjectId, controller: PlayerId) -> Option<ObjectId> {
         let card = self.state().object(of)?.card();
         let zone = self.state().zone_of(of)?;
         // A stack object comes only with its item (`create_spell_copy`).
-        if zone == ZoneId::Stack {
+        if matches!(zone, ZoneId::Stack | ZoneId::Battlefield) {
             return None;
         }
         let copy = self.create_object_with(card, controller, controller, zone, Place::Top, None)?;
@@ -54,6 +57,32 @@ impl Game {
             },
             |(_, cv)| cv.clone(),
         )
+    }
+
+    /// CR 707.9a, CR 707.9b: the copiable values of `of`, plus the
+    /// subtypes `except` adds (once) and the abilities it grants, which are
+    /// `granter`'s on face `face` (a copy of a copy keeps its own, so both
+    /// are there).
+    pub(crate) fn copy_values_with(
+        &self,
+        of: ObjectId,
+        except: &CopyExcept,
+        granter: DefId,
+        face: u8,
+    ) -> CopyValues {
+        let mut cv = self.copiable_values(of);
+        for &s in &except.subtypes {
+            if !cv.subtypes.contains(&s) {
+                cv.subtypes.push(s);
+            }
+        }
+        cv.granted
+            .extend(except.granted.iter().map(|&slot| AbilityRef {
+                card: granter,
+                face,
+                slot,
+            }));
+        cv
     }
 
     /// CR 111.2, CR 707.2: a token under `controller`'s control that is a
@@ -163,19 +192,22 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
-    use crate::card::Keywords;
+    use std::sync::Arc;
+
+    use crate::card::{AbilityRef, AbilitySlot, CardPool, Keywords};
     use crate::counters::CounterKind;
+    use crate::decision::{DecisionKind, Purpose};
     use crate::events::Event;
     use crate::game::Game;
-    use crate::ids::{ObjectId, PlayerId};
+    use crate::ids::{DefId, ObjectId, PlayerId};
     use crate::procs::MoveRequest;
     use crate::state::{
-        CastCost, CastInfo, CopyValues, Duration, GameObject, LayerEffect, Place, StackItem,
-        StackItemKind, Target, ZoneId,
+        CastCost, CastInfo, CopyValues, Duration, GameObject, LayerEffect, Place, PlayerState,
+        StackItem, StackItemKind, Target, ZoneId,
     };
     use crate::testing::{
-        BOLT, MOUNTAIN, MURDER, cast, choose, def_e4d, e4d, e4d_with, main_phase_in, pass_until,
-        pass_until_resolved, put,
+        BOLT, ISLAND, MOUNTAIN, MURDER, cast, choose, def_e4d, def_e4e, e4d, e4d_with, e4e,
+        e4e_with, main_phase_in, pass_until, pass_until_resolved, put, zone_names,
     };
     use mettle_types::CardType;
 
@@ -750,6 +782,249 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::SpellCast { .. }))
         );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// A warded Mimic: one printed ability, and the one it makes, before the
+    /// granted ability.
+    const WARDED_MIMIC: &str = "
+- name: Test Warded Mimic
+  cost: \"{1}{U}\"
+  types: Creature — Shapeshifter
+  pt: [0, 0]
+  abilities:
+    - keyword: { ward: [{ mana: \"{2}\" }] }
+    - replacement:
+        event: { would_enter: { this: true } }
+        instead:
+          enter_as_copy:
+            of: { types: [creature] }
+            except:
+              abilities:
+                - triggered:
+                    trigger: { becomes_target: { by: any, what: { this: true } } }
+                    effect: { sacrifice: { who: you, what: { one: this } } }
+";
+
+    const GATE: &str = "
+- name: Test Gate
+  cost: \"{2}\"
+  types: Artifact
+  abilities:
+    - replacement:
+        event: { would_enter: { types: [artifact], controller: opponent } }
+        instead: enters_tapped
+";
+
+    fn e4e_game(pool: Arc<CardPool>) -> Game {
+        main_phase_in(pool, 2, vec![MURDER; 20])
+    }
+
+    fn by_name(g: &Game, name: &str) -> DefId {
+        card(g, name)
+    }
+
+    /// P1 casts `mimic` with two Islands and passes until it resolves.
+    fn cast_mimic(g: &mut Game, mimic: &str) {
+        let def = by_name(g, mimic);
+        put(g, def, P1, ZoneId::Hand(P1));
+        put(g, ISLAND, P1, BF);
+        put(g, ISLAND, P1, BF);
+        cast(g, mimic, &[]);
+        pass_until_resolved(g);
+    }
+
+    /// The battlefield object of card `def`.
+    fn of_card(g: &Game, def: DefId) -> ObjectId {
+        g.state()
+            .zone(BF)
+            .iter()
+            .copied()
+            .rev()
+            .find(|&id| g.state().object(id).map(GameObject::card) == Some(def))
+            .unwrap_or_else(|| panic!("not on the battlefield: {}", g.pool().card_name(def)))
+    }
+
+    /// P1's Mimic enters as a copy of P2's Test Herald, and the copied
+    /// "enters" trigger resolves.
+    fn mimic_of_herald(pool: Arc<CardPool>, mimic: &str) -> (Game, ObjectId) {
+        let mut g = e4e_game(pool);
+        let herald = by_name(&g, "Test Herald");
+        put(&mut g, herald, P2, BF);
+        cast_mimic(&mut g, mimic);
+        choose(&mut g, "Copy Test Herald (P2)");
+        choose(&mut g, "Target P2");
+        pass_until_resolved(&mut g);
+        let def = by_name(&g, mimic);
+        let id = of_card(&g, def);
+        (g, id)
+    }
+
+    /// P1 passes and P2 casts Test Bolt at what `target` names.
+    fn p2_bolts(g: &mut Game, target: &str) {
+        put(g, BOLT, P2, ZoneId::Hand(P2));
+        put(g, MOUNTAIN, P2, BF);
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        cast(g, "Test Bolt", &[target]);
+    }
+
+    /// The abilities of the triggered items on the stack.
+    fn triggers_on_stack(g: &Game) -> Vec<AbilityRef> {
+        g.state()
+            .stack()
+            .iter()
+            .filter_map(|i| match i.kind() {
+                StackItemKind::Triggered { ability, .. } => Some(ability),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn granted_at(card: DefId, i: u16) -> AbilityRef {
+        AbilityRef {
+            card,
+            face: 0,
+            slot: AbilitySlot::Granted(i),
+        }
+    }
+
+    #[test] // CR 707.5, CR 614.12a: asked even with one choice; none, unasked
+    fn a_mimic_asks_what_to_copy_even_with_one_choice() {
+        let mut g = e4e_game(e4e());
+        let herald = put(&mut g, def_e4e("Test Herald"), P2, BF);
+        cast_mimic(&mut g, "Test Mimic");
+        let d = g.pending().unwrap_or_else(|| panic!("no decision"));
+        let DecisionKind::ChooseCard {
+            source,
+            purpose,
+            cards,
+        } = &d.kind
+        else {
+            panic!("{:?}", d.kind);
+        };
+        let mimic = *source;
+        assert_eq!(d.player, P1);
+        assert_eq!(*purpose, Purpose::Copy);
+        assert_eq!(cards.as_slice(), [None, Some(herald)]);
+        assert_eq!(d.cr.to_string(), "608.2d");
+        assert_eq!(g.option_labels(), ["Stop", "Copy Test Herald (P2)"]);
+        // A permanent is no card to copy (CR 707.12).
+        assert_eq!(g.copy_card(herald, P1), None);
+        // The object stays where it was meanwhile (CR 614.6).
+        assert_eq!(g.state().zone_of(mimic), Some(ZoneId::Stack));
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::Replaced { source, .. } if *source == mimic))
+        );
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        choose(&mut g, "Stop");
+        // As itself, a 0/0 (CR 704.5f).
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Mimic"]);
+
+        let mut g = e4e_game(e4e());
+        cast_mimic(&mut g, "Test Mimic");
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Mimic"]);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 707.9a, CR 613.1a
+    fn a_mimic_copy_has_illusion_and_the_granted_trigger() {
+        let (mut g, mimic) = mimic_of_herald(e4e(), "Test Mimic");
+        let c = g.chars(mimic).unwrap_or_else(|| panic!("no chars"));
+        assert_eq!(c.name(), "Test Herald");
+        assert!(c.has_subtype(g.pool().subtype_id("Illusion")));
+        assert!(c.has_subtype(g.pool().subtype_id("Soldier")));
+        let granted = granted_at(def_e4e("Test Mimic"), 1);
+        assert_eq!(c.granted(), [granted]);
+        p2_bolts(&mut g, "Target Test Herald (P1)");
+        assert_eq!(triggers_on_stack(&g), [granted]);
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        pass_until(&mut g, |g| triggers_on_stack(g).is_empty());
+        assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Mimic"]);
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e, Event::Sacrificed { object } if *object == mimic))
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 707.9a: the old engine's hidden index follows every ability
+    fn a_granted_abilitys_slot_follows_the_granters_abilities() {
+        // Ward is printed ability 0 and the replacement 1; ward's trigger is
+        // the old engine's ability 2 (the printed count), so the granted one
+        // is ability 3.
+        let (mut g, mimic) = mimic_of_herald(e4e_with(WARDED_MIMIC), "Test Warded Mimic");
+        let granted = granted_at(by_name(&g, "Test Warded Mimic"), 3);
+        assert_eq!(
+            g.chars(mimic).map(|c| c.granted().to_vec()),
+            Some(vec![granted])
+        );
+        p2_bolts(&mut g, "Target Test Herald (P1)");
+        assert_eq!(triggers_on_stack(&g), [granted]);
+    }
+
+    #[test] // CR 707.5, CR 603.6a: the copied "enters" ability triggers
+    fn the_copied_enters_trigger_fires() {
+        let (g, mimic) = mimic_of_herald(e4e(), "Test Mimic");
+        assert_eq!(g.state().player(P2).map(PlayerState::life), Some(18));
+        assert_eq!(name(&g, mimic), "Test Herald");
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 614.12, CR 707.5: judged as the copy
+    fn entering_replacements_judge_the_copy() {
+        for (pick, tapped) in [("Copy Test Sentinel (P2)", true), ("Stop", false)] {
+            let mut g = e4e_game(e4e_with(GATE));
+            let gate = by_name(&g, "Test Gate");
+            put(&mut g, gate, P2, BF);
+            let sentinel = by_name(&g, "Test Sentinel");
+            put(&mut g, sentinel, P2, BF);
+            cast_mimic(&mut g, "Test Mimic");
+            choose(&mut g, pick);
+            if tapped {
+                let mimic = of_card(&g, by_name(&g, "Test Mimic"));
+                assert!(g.state().object(mimic).is_some_and(GameObject::tapped));
+            } else {
+                // As itself it is no artifact; a 0/0 (CR 704.5f).
+                assert_eq!(zone_names(&g, ZoneId::Graveyard(P1)), ["Test Mimic"]);
+            }
+            g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+
+    #[test] // CR 707.9b: a copy of a copy has the granted ability twice
+    fn a_copy_of_a_mimic_copy_has_the_trigger_twice() {
+        let (mut g, first) = mimic_of_herald(e4e(), "Test Mimic");
+        cast_mimic(&mut g, "Test Mimic");
+        choose(&mut g, "Copy Test Herald (P1)");
+        choose(&mut g, "Target P2");
+        pass_until_resolved(&mut g);
+        let second = of_card(&g, def_e4e("Test Mimic"));
+        assert_ne!(first, second);
+        let granted = granted_at(def_e4e("Test Mimic"), 1);
+        assert_eq!(
+            g.copiable_values(second).granted.as_slice(),
+            [granted, granted]
+        );
+        assert_eq!(g.copiable_values(second).subtypes.len(), 1);
+        // Only the second Mimic is a Test Herald of P1's now.
+        g.move_object(MoveRequest::new(first, ZoneId::Graveyard(P1)));
+        g.ask_again();
+        p2_bolts(&mut g, "Target Test Herald (P1)");
+        let d = g.pending().unwrap_or_else(|| panic!("no decision"));
+        assert_eq!(d.player, P1);
+        assert!(
+            matches!(&d.kind, DecisionKind::OrderTriggers { triggers }
+                if triggers.as_slice() == [(second, granted), (second, granted)]),
+            "{:?}",
+            d.kind
+        );
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(triggers_on_stack(&g), [granted, granted]);
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

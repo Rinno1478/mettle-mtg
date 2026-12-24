@@ -203,7 +203,8 @@ impl Game {
     }
 
     /// Adds to `found` the triggered abilities of kind `kind` among `c`'s
-    /// that `e` triggers, in slot order: `source`'s, controlled by `you`.
+    /// that `e` triggers, in slot order, the granted ones last (CR 707.9a):
+    /// `source`'s, controlled by `you`.
     #[expect(
         clippy::too_many_arguments,
         reason = "the battlefield and the look-back each give the source, its abilities and its controller their own way"
@@ -218,8 +219,13 @@ impl Game {
         e: &Event,
         info: TriggerInfo,
     ) {
-        for t in c.triggered().iter().filter(|t| t.when.kind() == kind) {
-            let ability = c.ability(t.slot);
+        let own = c.triggered().iter().map(|t| (c.ability(t.slot), t));
+        // A granted ability is the granter's, not the copied definition's.
+        let granted = c
+            .granted()
+            .iter()
+            .filter_map(|&r| Some((r, self.pool().triggered_ability(r)?)));
+        for (ability, t) in own.chain(granted).filter(|(_, t)| t.when.kind() == kind) {
             let ctx = EffectCtx::triggered(source, you, ability, info);
             // CR 603.4: an intervening "if" must hold as it triggers.
             if self.hits(&t.when, &ctx, e)

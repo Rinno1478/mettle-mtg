@@ -262,7 +262,6 @@ impl CardPool {
 
     /// The triggered ability `r` names: printed, keyword-made or granted by a
     /// copy effect (CR 707.9a).
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 7"))]
     pub(crate) fn triggered_ability(&self, r: AbilityRef) -> Option<&TriggeredDef> {
         let face = self.find(r.card)?.faces().get(usize::from(r.face))?;
         face.triggered

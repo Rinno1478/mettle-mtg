@@ -71,7 +71,7 @@ impl MoveOutcome {
 }
 
 /// One zone change (design §5.4, Q47). Plan E4d makes it a resumable task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MoveRequest {
     pub(crate) object: ObjectId,
     pub(crate) to: ZoneId,
@@ -85,6 +85,8 @@ pub(crate) struct MoveRequest {
     pub(crate) face_down: bool,
     /// CR 303.4f: the object an Aura enters the battlefield attached to.
     pub(crate) host: Option<ObjectId>,
+    /// CR 707.5: what it enters the battlefield as a copy of.
+    pub(crate) copy: Option<CopyValues>,
 }
 
 impl MoveRequest {
@@ -99,6 +101,7 @@ impl MoveRequest {
             x: 0,
             face_down: false,
             host: None,
+            copy: None,
         }
     }
 
@@ -119,6 +122,15 @@ impl MoveRequest {
     pub(crate) fn host(self, host: ObjectId) -> MoveRequest {
         MoveRequest {
             host: Some(host),
+            ..self
+        }
+    }
+
+    /// CR 707.5, CR 614.1c: enters as a copy; the copy effect is added
+    /// before the other entering replacements are judged (CR 614.12).
+    pub(crate) fn copy(self, values: CopyValues) -> MoveRequest {
+        MoveRequest {
+            copy: Some(values),
             ..self
         }
     }
@@ -410,7 +422,9 @@ impl Game {
     ///
     /// 1. the object's own "instead", unless applied, replaces the move
     ///    ([`MoveOutcome::Replaced`]; CR 614.1a, CR 614.6);
-    /// 2. the object moves, under the control it enters under;
+    /// 2. the object moves, under the control it enters under, and takes
+    ///    the copy effect of `req.copy` (CR 707.5), so what follows judges
+    ///    the copy (CR 614.12);
     /// 3. it enters tapped, if a replacement says so (CR 614.1d);
     /// 4. it enters with its counters, X being `req.x` (CR 614.1c,
     ///    CR 107.3m);
@@ -429,6 +443,7 @@ impl Game {
             x,
             face_down,
             host,
+            copy: values,
         } = req;
         // CR 406.3: only a card put into exile can be face down.
         let face_down = face_down && to == ZoneId::Exile;
@@ -527,6 +542,14 @@ impl Game {
             self.runtime_mut().caches_mut().token_left(new);
         }
         if to == ZoneId::Battlefield {
+            // CR 707.5, CR 616.1c: the copy effect comes first.
+            if let Some(cv) = values {
+                self.state_mut().add_effect(
+                    smallvec::smallvec![new],
+                    LayerEffect::Copy(cv),
+                    Duration::Permanent,
+                );
+            }
             // Decided 6 (3), (4): how it enters (CR 614.12).
             self.enter_tapped(new);
             self.enter_with_counters(new, x);
@@ -888,7 +911,7 @@ mod tests {
             MoveRequest::new(bolt, ZoneId::Graveyard(P1)).cause(cast_by(P1)),
         ];
         for req in refused {
-            assert_eq!(g.move_object(req), MoveOutcome::Refused, "{req:?}");
+            assert_eq!(g.move_object(req.clone()), MoveOutcome::Refused, "{req:?}");
         }
         assert_eq!(g.state().zone_of(bolt), Some(ZoneId::Hand(P1)));
         assert!(g.state().stack().is_empty());

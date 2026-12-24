@@ -295,7 +295,7 @@ fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p 
         &a.effect
     } else if let Some(m) = face.mana_abilities.iter().find(|m| m.slot == slot) {
         &m.effect
-    } else if let Some(t) = face.triggered.iter().find(|t| t.slot == slot) {
+    } else if let Some(t) = pool.triggered_ability(ability) {
         &t.effect
     } else {
         face.replacements()
@@ -674,8 +674,8 @@ impl Game {
             }
             Eff::CopyCard { what, remember } => self.copy_cards(&mut t.ctx, what, *remember),
             Eff::Cast(what) => return self.cast_effect(t, what),
-            // plan E4e Task 7
-            Eff::EnterAsCopy { .. } => {}
+            // CR 707.5, CR 614.1c: what to copy is chosen as it would enter.
+            Eff::EnterAsCopy { of, except } => self.enter_as_copy(t, of, except),
         }
         Flow::Continue
     }
