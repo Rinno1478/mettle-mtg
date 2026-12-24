@@ -4,7 +4,7 @@
 //! gap (loop shortcuts), was deleted when plan E4b brought CR 732 to
 //! mettle-core; its number is not used again.
 
-use crate::run::{Divergence, DivergenceKind, Input, Owner};
+use crate::run::{Divergence, DivergenceKind, Input, Owner, TriggerCause};
 use crate::snapshot::{
     ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, PermanentSummary, PublicSummary,
     StackSummary, TargetRef,
@@ -22,7 +22,7 @@ pub struct KnownDifference {
 /// Every explained difference.
 pub const KNOWN: &[KnownDifference] = &[
     KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10, KD_11, KD_12, KD_13, KD_14, KD_15,
-    KD_16, KD_17, KD_18, KD_19, KD_20, KD_21,
+    KD_16, KD_17, KD_18, KD_19, KD_20, KD_21, KD_22, KD_23, KD_24,
 ];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
@@ -1231,6 +1231,14 @@ fn kd_13_damage(d: &Divergence) -> bool {
 /// This reads the cards on the battlefield, not what mettle-core last knew
 /// of the dead object (its `Known`), which is not kept once nothing
 /// triggered on it.
+///
+/// Where the states no longer show what left (it left at an earlier decision,
+/// or several of these differences meet), it is recognised from the engines'
+/// logs instead: every dies trigger that only one of them logged
+/// ([`Divergence::trigger_extras`]) is mettle-core's for an animated
+/// enchantment card, with a Test Opal on the battlefield, or the old engine's
+/// for a creature, with a Test Humbler there, and the divergence shows
+/// exactly those triggers ([`shows_only_triggers`]).
 pub const KD_14: KnownDifference = KnownDifference {
     id: "KD-14",
     cr: "603.10a",
@@ -1313,6 +1321,134 @@ fn left_since<'a>(before: &'a PublicSummary, now: &PublicSummary) -> Vec<&'a Per
 }
 
 fn kd_14(d: &Divergence) -> bool {
+    kd_14_in_the_states(d) || kd_14_in_the_logs(d)
+}
+
+fn kd_14_in_the_logs(d: &Divergence) -> bool {
+    d.trigger_extras
+        .iter()
+        .all(|x| x.cause != Some(TriggerCause::Copy))
+        && causes_hold(d)
+        && shows_only_triggers(d)
+}
+
+/// Whether every dies trigger only one engine logged has a cause, on the
+/// right side, with the card that makes it on a battlefield: Test Opal for an
+/// animated enchantment, Test Humbler for the old engine's printed trigger.
+fn causes_hold(d: &Divergence) -> bool {
+    let out = |name: &str| {
+        [&d.previous_summary, &d.new_summary]
+            .into_iter()
+            .flatten()
+            .any(|s| s.battlefield.iter().any(|p| p.name == name))
+    };
+    d.trigger_extras.iter().all(|x| match x.cause {
+        Some(TriggerCause::Animated) => !x.old_only && out(OPAL),
+        Some(TriggerCause::Copy) => !x.old_only,
+        Some(TriggerCause::Printed) => x.old_only && out(HUMBLER),
+        None => false,
+    })
+}
+
+/// Whether the divergence is exactly the triggers of
+/// [`Divergence::trigger_extras`]: the states differ only in triggered items
+/// of those names on the stack; a decision one is between priorities and
+/// orders of triggers; and for each name, the triggers each engine shows (on
+/// its stack or to be ordered) differ by the number only it logged, for some
+/// name by more than none.
+fn shows_only_triggers(d: &Divergence) -> bool {
+    let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+        return false;
+    };
+    if d.trigger_extras.is_empty() {
+        return false;
+    }
+    let theirs = |name: &str| d.trigger_extras.iter().any(|x| x.watcher == name);
+    let without = |s: &PublicSummary| {
+        let mut s = s.clone();
+        s.stack.retain(|i| !(i.triggered && theirs(&i.name)));
+        s
+    };
+    if without(old) != without(new) {
+        return false;
+    }
+    let listed = |x: &Option<DecisionSnapshot>| match x.as_ref().map(|x| &x.detail) {
+        Some(DecisionDetail::OrderTriggers { triggers }) => triggers.clone(),
+        _ => Vec::new(),
+    };
+    let (mut old_list, mut new_list) = (Vec::new(), Vec::new());
+    match d.kind {
+        DivergenceKind::Summary => {}
+        DivergenceKind::Decision => {
+            let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+                return false;
+            };
+            let asks = |x: &DecisionSnapshot| matches!(&*x.tag, "Priority" | "OrderTriggers");
+            if !asks(o) || !asks(n) {
+                return false;
+            }
+            if o.tag == n.tag {
+                if (o.player, o.decider, &o.cr) != (n.player, n.decider, &n.cr) {
+                    return false;
+                }
+                // Two priorities: the one with fewer triggers on its stack
+                // has the other's options and more (sorcery timing).
+                if o.tag == "Priority"
+                    && o.labels != n.labels
+                    && extras(&o.labels, &n.labels).is_none()
+                    && extras(&n.labels, &o.labels).is_none()
+                {
+                    return false;
+                }
+            } else {
+                // The one with nothing to order is at the active player's
+                // priority.
+                let (priority, state) = if o.tag == "Priority" {
+                    (o, old)
+                } else {
+                    (n, new)
+                };
+                if (priority.player, priority.decider) != (state.active, state.active) {
+                    return false;
+                }
+            }
+            old_list = listed(&d.old_decision);
+            new_list = listed(&d.new_decision);
+        }
+        _ => return false,
+    }
+    let others = |l: &[(String, u16)]| -> Vec<(String, u16)> {
+        l.iter().filter(|t| !theirs(&t.0)).cloned().collect()
+    };
+    if others(&old_list) != others(&new_list) {
+        return false;
+    }
+    let shown = |s: &PublicSummary, list: &[(String, u16)], name: &str| {
+        s.stack
+            .iter()
+            .filter(|i| i.triggered && i.name == name)
+            .count()
+            + list.iter().filter(|t| t.0 == name).count()
+    };
+    let logged = |name: &str, old_only: bool| {
+        d.trigger_extras
+            .iter()
+            .filter(|x| x.watcher == name && x.old_only == old_only)
+            .count()
+    };
+    let mut differs = false;
+    for x in &d.trigger_extras {
+        let name = x.watcher.as_str();
+        let (o, n) = (shown(old, &old_list, name), shown(new, &new_list, name));
+        if o + logged(name, false) != n + logged(name, true) {
+            return false;
+        }
+        differs |= o != n;
+    }
+    differs
+}
+
+fn kd_14_in_the_states(d: &Divergence) -> bool {
     let (Some(before), Some(old), Some(new)) =
         (&d.previous_summary, &d.old_summary, &d.new_summary)
     else {
@@ -1667,6 +1803,9 @@ fn kd_17(d: &Divergence) -> bool {
     differing == 1 && same == *old
 }
 
+/// The E4e pool's cards with cumulative upkeep (CR 702.24a).
+pub const CUMULATIVE_UPKEEP: &[&str] = &["Test Hoarder"];
+
 /// Test Sentinel and Test Shelter, the cards KD-18 and KD-21 are about.
 pub const SENTINEL: &str = "Test Sentinel";
 pub const SHELTER: &str = "Test Shelter";
@@ -2012,6 +2151,162 @@ fn kd_21(d: &Divergence) -> bool {
         }
         _ => false,
     }
+}
+
+/// The E4e pool's attachments that change their host's power or toughness,
+/// with by how much.
+pub const PUMPS: &[(&str, i32, i32)] = &[("Test Blessing", 1, 1), ("Test Sword", 2, 0)];
+
+/// KD-22. The other side of KD-20: an Aura or Equipment that phased out
+/// indirectly phases in with what it is attached to (CR 702.26g), at that
+/// permanent's controller's untap step. The old engine waits for the
+/// attachment's controller's, so for a while only mettle-core has it, and its
+/// host has its power and toughness (plan E4e, task 10).
+///
+/// Recognised only as that: mettle-core's state without the attachments of
+/// another controller that phased in with their host since the last agreed
+/// decision ([`Divergence::new_rejoined`], each a [`PUMPS`] card) and without
+/// what they give their host is the old engine's state exactly. It shows as a
+/// state divergence, or as a decision one of the same kind, asker and rule
+/// whose options are the old engine's, with extras that each name such an
+/// attachment.
+pub const KD_22: KnownDifference = KnownDifference {
+    id: "KD-22",
+    cr: "702.26g",
+    summary: "old engine leaves an indirectly phased-out attachment out when its host phases in",
+    matches: kd_22,
+};
+
+fn kd_22(d: &Divergence) -> bool {
+    let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+        return false;
+    };
+    let mut same = new.clone();
+    let mut names = Vec::new();
+    for &(place, host) in &d.new_rejoined {
+        let Some(name) = new.battlefield.get(place).map(|p| p.name.as_str()) else {
+            return false;
+        };
+        let (Some(&(_, power, toughness)), Some(host)) = (
+            PUMPS.iter().find(|p| p.0 == name),
+            same.battlefield.get_mut(host),
+        ) else {
+            return false;
+        };
+        host.power = host.power.map(|p| p - power);
+        host.toughness = host.toughness.map(|t| t - toughness);
+        names.push(name);
+    }
+    for &(place, _) in d.new_rejoined.iter().rev() {
+        if place >= same.battlefield.len() {
+            return false;
+        }
+        same.battlefield.remove(place);
+    }
+    if names.is_empty() || same != *old {
+        return false;
+    }
+    match d.kind {
+        DivergenceKind::Summary => true,
+        DivergenceKind::Decision => {
+            let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+                return false;
+            };
+            (o.id, &o.tag, o.player, o.decider, &o.cr) == (n.id, &n.tag, n.player, n.decider, &n.cr)
+                && (o.labels == n.labels
+                    || extras(&n.labels, &o.labels).is_some_and(|more| {
+                        more.iter()
+                            .all(|l| names.iter().any(|name| l.contains(name)))
+                    }))
+        }
+        _ => false,
+    }
+}
+
+/// KD-23. A phased-out permanent is treated as though it does not exist (CR
+/// 702.26b), and cumulative upkeep acts only on a permanent on the
+/// battlefield (CR 702.24a, 603.4): when its trigger resolves with the
+/// permanent phased out, nothing is paid or sacrificed. The old engine leaves
+/// that condition out, asks to pay for the phased-out permanent and
+/// sacrifices it (plan E4e, task 10).
+///
+/// Recognised only as that: at the last decision both engines agreed on, a
+/// [`CUMULATIVE_UPKEEP`] trigger of a phased-out permanent was on top of the
+/// stack ([`Divergence::new_phased_upkeep`]), and either
+/// - the old engine asks the controller a `PayUnless` of it, the trigger
+///   still on its stack, where mettle-core is at a priority with the trigger
+///   gone and everything else the same;
+/// - or the states differ only in that permanent's card, in its owner's
+///   graveyard in the old engine alone, the trigger gone from both stacks.
+pub const KD_23: KnownDifference = KnownDifference {
+    id: "KD-23",
+    cr: "702.24a, 702.26b",
+    summary: "old engine asks for or sacrifices a phased-out permanent's cumulative upkeep",
+    matches: kd_23,
+};
+
+fn kd_23(d: &Divergence) -> bool {
+    let (Some((name, owner, controller)), Some(before), Some(old), Some(new)) = (
+        &d.new_phased_upkeep,
+        &d.previous_summary,
+        &d.old_summary,
+        &d.new_summary,
+    ) else {
+        return false;
+    };
+    let its_trigger =
+        |i: &StackSummary| i.triggered && i.name == *name && i.controller == *controller;
+    if !before.stack.last().is_some_and(its_trigger) {
+        return false;
+    }
+    let mut same = old.clone();
+    match d.kind {
+        DivergenceKind::Decision => {
+            let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+                return false;
+            };
+            let asked = matches!(&o.detail, DecisionDetail::Optional { source, kind }
+                if kind == "PayUnless" && source.zone == "gone");
+            if !asked || o.player != *controller || n.tag != "Priority" {
+                return false;
+            }
+            same.stack.pop().is_some_and(|i| its_trigger(&i)) && same == *new
+        }
+        DivergenceKind::Summary => {
+            let below = &before.stack[..before.stack.len() - 1];
+            let Some(player) = same.players.get_mut(usize::from(*owner)) else {
+                return false;
+            };
+            new.stack == below && player.graveyard.pop().as_ref() == Some(name) && same == *new
+        }
+        _ => false,
+    }
+}
+
+/// KD-24. A leaves-the-battlefield ability looks back at what its source was
+/// just before (CR 603.10a), and a copy had the abilities it copied (CR
+/// 707.2). For a source that left in the same simultaneous batch, before
+/// what died, the old engine reads the source's own card instead: a token
+/// copy or a Test Mimic that copied a Test Mourner does not see the others
+/// die (plan E4e, task 10).
+///
+/// Recognised only as that, from the engines' logs: every dies trigger only
+/// one of them logged ([`Divergence::trigger_extras`]) has a cause as for
+/// KD-14, at least one of them a copy that had left first, and the
+/// divergence shows exactly those triggers ([`shows_only_triggers`]).
+pub const KD_24: KnownDifference = KnownDifference {
+    id: "KD-24",
+    cr: "603.10a, 707.2",
+    summary: "old engine looks back at a copy's own card for a trigger of one that left first",
+    matches: kd_24,
+};
+
+fn kd_24(d: &Divergence) -> bool {
+    d.trigger_extras
+        .iter()
+        .any(|x| x.cause == Some(TriggerCause::Copy))
+        && causes_hold(d)
+        && shows_only_triggers(d)
 }
 
 /// The id of the first known difference that explains `d`.

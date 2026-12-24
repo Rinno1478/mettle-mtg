@@ -20,7 +20,9 @@ use crate::decks::{
     e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck, e4e_deck, land_deck,
     policy_seed, spell_deck,
 };
-use crate::known::{SENTINEL, SHELTER, explain};
+use crate::known::{
+    CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES, SENTINEL, SHELTER, explain,
+};
 use crate::snapshot::{
     DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, new_option_for_old,
 };
@@ -265,6 +267,45 @@ pub struct Divergence {
     /// begun, read from mettle-core's log: their life can't change (CR
     /// 119.8). KD-21 reads it.
     pub new_life_locked: Vec<u8>,
+    /// The attachments that phased in with their host since the last
+    /// decision both engines agreed on and have another controller than it
+    /// (CR 702.26g), as (place of the attachment, place of the host) in
+    /// mettle-core's battlefield. KD-22 reads it.
+    pub new_rejoined: Vec<(usize, usize)>,
+    /// The name, owner and controller of a permanent that is phased out
+    /// while its cumulative upkeep trigger is on top of mettle-core's stack,
+    /// at the last decision both engines agreed on (CR 702.24a, 702.26b).
+    /// KD-23 reads it.
+    pub new_phased_upkeep: Option<(String, u8, u8)>,
+    /// The dies triggers that only one engine's log holds, each with what
+    /// the logs show made it ([`trigger_extras`]). KD-14 and KD-24 read it.
+    pub trigger_extras: Vec<TriggerExtra>,
+}
+
+/// A dies trigger (CR 700.4) that one engine logged and the other did not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TriggerExtra {
+    /// Whether it is the old engine's.
+    pub old_only: bool,
+    /// The card name of the triggered ability.
+    pub watcher: String,
+    /// `None` when the logs show none of these.
+    pub cause: Option<TriggerCause>,
+}
+
+/// Why the engines differ on a dies trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum TriggerCause {
+    /// mettle-core only: what died is an enchantment card that was a
+    /// creature (CR 603.10a).
+    Animated,
+    /// mettle-core only: the trigger's source is a copy that left in the
+    /// same simultaneous batch, before what died (CR 603.10a, 707.2).
+    Copy,
+    /// The old engine only: what died was a creature, and its trigger is of
+    /// the printed card (CR 603.10a). It is a difference only under Test
+    /// Humbler, which takes the abilities away.
+    Printed,
 }
 
 /// One game's outcome. `seed`, `decks` and `inputs` replay it.
@@ -484,6 +525,11 @@ pub fn run_game_with_decks(
             d.new_cleanup_phased = cleanup_phased(g, played.logged);
             d.new_held_attachments = held_attachments(g);
             d.new_life_locked = life_locked(g);
+            d.new_rejoined = rejoined(g, played.logged);
+        }
+        d.new_phased_upkeep = played.phased_upkeep.take();
+        if let (Some(o), Some(n)) = (old, new) {
+            d.trigger_extras = trigger_extras(o, n, cards);
         }
         d.explained = explain(d);
     }
@@ -524,6 +570,235 @@ fn departed_sentinel(new: &mettle_core::Game) -> Option<u8> {
     (new.pool().card_name(ability.card) == SENTINEL
         && s.zone_of(top.object()) != Some(mettle_core::ZoneId::Battlefield))
     .then(|| top.controller().0)
+}
+
+/// [`Divergence::new_phased_upkeep`] of the game `new` now.
+fn phased_upkeep(new: &mettle_core::Game) -> Option<(String, u8, u8)> {
+    use mettle_core::ZoneId;
+    let s = new.state();
+    let top = s.stack().last()?;
+    let mettle_core::StackItemKind::Triggered { ability } = top.kind() else {
+        return None;
+    };
+    let id = top.object();
+    let name = new.pool().card_name(ability.card);
+    if !CUMULATIVE_UPKEEP.contains(&name)
+        || s.zone_of(id) != Some(ZoneId::Battlefield)
+        || s.zone(ZoneId::Battlefield).contains(&id)
+    {
+        return None;
+    }
+    let o = s.object(id)?;
+    Some((name.to_owned(), o.owner().0, o.controller().0))
+}
+
+/// [`Divergence::new_rejoined`] of the game `new`, whose log had `from`
+/// events at the last decision both engines agreed on.
+fn rejoined(new: &mettle_core::Game, from: usize) -> Vec<(usize, usize)> {
+    use mettle_core::{Event, ZoneId};
+    let s = new.state();
+    let battlefield = s.zone(ZoneId::Battlefield);
+    let mut hosts = BTreeMap::new();
+    for e in new.events() {
+        if let Event::Attached { object, to } = e {
+            hosts.insert(*object, *to);
+        }
+    }
+    let phased_in: BTreeSet<_> = new
+        .events()
+        .get(from..)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| match e {
+            Event::PhasedIn { object } => Some(*object),
+            _ => None,
+        })
+        .collect();
+    let mut out: Vec<(usize, usize)> = hosts
+        .into_iter()
+        .filter(|(a, host)| phased_in.contains(a) && phased_in.contains(host))
+        .filter_map(|(a, host)| {
+            let (o, h) = (s.object(a)?, s.object(host)?);
+            if o.controller() == h.controller() {
+                return None;
+            }
+            let at = |id| battlefield.iter().position(|x| *x == id);
+            Some((at(a)?, at(host)?))
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// A dies trigger as a log shows it: its source's id (index, generation),
+/// its controller and the id of what died.
+type DiesTrigger = ((u32, u32), u8, (u32, u32));
+
+/// The dies triggers of `events` with their card names: a `Triggered` event
+/// of a [`DIES_THIS`] or [`DIES_OTHER_CREATURE`] card is that of the next
+/// zone change from the battlefield, which the engines log after it.
+/// `triggered` reads a trigger event as (source, controller, name), `left`
+/// a zone change from the battlefield as its object.
+fn dies_triggers<E>(
+    events: &[E],
+    triggered: impl Fn(&E) -> Option<((u32, u32), u8, String)>,
+    left: impl Fn(&E) -> Option<(u32, u32)>,
+) -> Vec<(DiesTrigger, String, usize)> {
+    events
+        .iter()
+        .enumerate()
+        .filter_map(|(at, e)| {
+            let (source, controller, name) = triggered(e)?;
+            if !DIES_THIS.contains(&name.as_str()) && !DIES_OTHER_CREATURE.contains(&name.as_str())
+            {
+                return None;
+            }
+            let died = events[at..].iter().find_map(&left)?;
+            Some(((source, controller, died), name, at))
+        })
+        .collect()
+}
+
+/// [`Divergence::trigger_extras`] of the games `old` and `new`: the
+/// multiset difference of their dies triggers, the object ids being the
+/// same in both engines.
+fn trigger_extras(
+    old: &kiln_engine::Game,
+    new: &mettle_core::Game,
+    cards: &CardSets,
+) -> Vec<TriggerExtra> {
+    use kiln_engine::{Event as O, ZoneId as OldZone};
+    use mettle_core::{Event as N, ZoneId};
+    let old_events = old.events();
+    let new_events = new.events();
+    let olds = dies_triggers(
+        old_events,
+        |e| match e {
+            O::Triggered {
+                source,
+                def,
+                controller,
+                ..
+            } => Some((
+                (source.index, source.generation),
+                controller.0,
+                cards.old.get(*def).name.clone(),
+            )),
+            _ => None,
+        },
+        |e| match e {
+            O::ZoneChange {
+                from: OldZone::Battlefield,
+                old,
+                ..
+            } => Some((old.index, old.generation)),
+            _ => None,
+        },
+    );
+    let news = dies_triggers(
+        new_events,
+        |e| match e {
+            N::Triggered {
+                source,
+                ability,
+                controller,
+            } => Some((
+                (source.index, source.generation),
+                controller.0,
+                new.pool().card_name(ability.card).to_owned(),
+            )),
+            _ => None,
+        },
+        |e| match e {
+            N::ZoneChange {
+                from: ZoneId::Battlefield,
+                old,
+                ..
+            } => Some((old.index, old.generation)),
+            _ => None,
+        },
+    );
+    // What died as the old engine last knew it: its card and whether it had
+    // a toughness, as a creature does.
+    let died = |id: (u32, u32)| {
+        old_events.iter().find_map(|e| match e {
+            O::ZoneChange {
+                from: OldZone::Battlefield,
+                old,
+                def,
+                toughness,
+                ..
+            } if (old.index, old.generation) == id => {
+                Some((cards.old.get(*def).name.as_str(), *toughness > 0))
+            }
+            _ => None,
+        })
+    };
+    // Whether mettle-core's trigger at `at`, of `source`, comes after its
+    // source left as a copy of the card `watcher` (its card is another), with
+    // nothing between but that simultaneous batch leaving.
+    let copy_left_first = |source: (u32, u32), watcher: &str, at: usize| {
+        let before = &new_events[..at];
+        let Some(gone) = before.iter().position(|e| {
+            matches!(e, N::ZoneChange { from: ZoneId::Battlefield, old, card, .. }
+                if (old.index, old.generation) == source
+                    && new.pool().card_name(*card) != watcher)
+        }) else {
+            return false;
+        };
+        before[gone..].iter().all(|e| {
+            matches!(
+                e,
+                N::Destroyed { .. }
+                    | N::Triggered { .. }
+                    | N::ZoneChange {
+                        from: ZoneId::Battlefield,
+                        ..
+                    }
+            )
+        })
+    };
+    let mut rest: Vec<DiesTrigger> = olds.iter().map(|(t, ..)| *t).collect();
+    let mut out = Vec::new();
+    for (t, watcher, at) in news {
+        if let Some(i) = rest.iter().position(|x| *x == t) {
+            rest.swap_remove(i);
+            continue;
+        }
+        let (source, _, dead) = t;
+        let other = source != dead && DIES_OTHER_CREATURE.contains(&watcher.as_str());
+        let cause = match died(dead) {
+            Some((_, true)) if other && copy_left_first(source, &watcher, at) => {
+                Some(TriggerCause::Copy)
+            }
+            Some((card, true)) if other && OPAL_ANIMATES.contains(&card) => {
+                Some(TriggerCause::Animated)
+            }
+            _ => None,
+        };
+        out.push(TriggerExtra {
+            old_only: false,
+            watcher,
+            cause,
+        });
+    }
+    for (t, watcher, _) in olds {
+        let Some(i) = rest.iter().position(|x| *x == t) else {
+            continue;
+        };
+        rest.swap_remove(i);
+        let (source, _, dead) = t;
+        let fits = DIES_OTHER_CREATURE.contains(&watcher.as_str())
+            || DIES_THIS.contains(&watcher.as_str()) && source == dead;
+        let cause = (fits && died(dead).is_some_and(|(_, creature)| creature))
+            .then_some(TriggerCause::Printed);
+        out.push(TriggerExtra {
+            old_only: true,
+            watcher,
+            cause,
+        });
+    }
+    out
 }
 
 /// [`Divergence::new_cleanup_phased`] of the game `new`, whose log had
@@ -721,6 +996,8 @@ struct Played {
     logged: usize,
     /// [`Divergence::new_departed_sentinel`] at that decision.
     departed_sentinel: Option<u8>,
+    /// [`Divergence::new_phased_upkeep`] at that decision.
+    phased_upkeep: Option<(String, u8, u8)>,
 }
 
 /// The loop of [`run_game`]; leaves the games and the last input's decision
@@ -884,6 +1161,7 @@ fn lockstep(
         });
         played.logged = logged;
         played.departed_sentinel = calling(owner, MettleCore, || departed_sentinel(new));
+        played.phased_upkeep = calling(owner, MettleCore, || phased_upkeep(new));
         // The decision cap: both engines' decisions and states matched up to
         // here, and the game stops without a divergence.
         if report.decisions >= spec.max_decisions {
@@ -1202,6 +1480,9 @@ fn diverge(
         new_cleanup_phased: Vec::new(),
         new_held_attachments: Vec::new(),
         new_life_locked: Vec::new(),
+        new_rejoined: Vec::new(),
+        new_phased_upkeep: None,
+        trigger_extras: Vec::new(),
     }
 }
 
