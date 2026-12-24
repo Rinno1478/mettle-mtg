@@ -137,12 +137,10 @@ impl CastInfo {
     }
 
     /// CR 609.4b: whether mana of any color can be spent on its cost.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 6"))]
     pub(crate) fn any_color(&self) -> bool {
         self.any_color
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 6"))]
     pub(crate) fn set_any_color(&mut self) {
         self.any_color = true;
     }

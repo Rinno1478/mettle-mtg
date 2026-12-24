@@ -7,7 +7,9 @@ use smallvec::SmallVec;
 
 use crate::card::effect::{DiscardSel, Eff, ObjSet, Qty};
 use crate::card::{AbilityRef, AbilitySlot};
-use crate::cost::{CostPart, CostReq, CostShape, SymbolPay, payable, requirement, symbol_options};
+use crate::cost::{
+    CostPart, CostReq, CostShape, SymbolPay, payable, requirement, symbol_options, with_any_color,
+};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::effect::EffectCtx;
@@ -107,6 +109,16 @@ impl Game {
                 parts: SmallVec::new(),
             },
         };
+        // CR 609.4b: on the stack the item says so; before it is cast, the
+        // permission to play it does. What is added below is paid as printed.
+        if self
+            .state()
+            .stack_item(spell)
+            .is_some_and(|i| i.cast().any_color())
+            || self.exile_permission(spell).is_some_and(|(_, any)| any)
+        {
+            shape.mana = with_any_color(&shape.mana);
+        }
         if let Some(s) = def {
             shape.append(&s.additional);
             if kicked && let Some(k) = &s.kicker {

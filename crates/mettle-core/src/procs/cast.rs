@@ -59,7 +59,7 @@ impl Game {
     ) {
         let priority = when == CastWhen::Priority;
         let c = match self.chars(card) {
-            Some(c) if !priority || self.state().zone_of(card) == Some(ZoneId::Hand(p)) => c,
+            Some(c) if !priority || self.may_play_from_here(p, card) => c,
             _ => {
                 refusals.push(Refusal::NotInHand);
                 return;
@@ -136,9 +136,14 @@ impl Game {
     /// G3: priority to the caster (CR 117.3c), the card to the stack (CR 601.2a), the procedure.
     pub(crate) fn begin_cast(&mut self, p: PlayerId, card: ObjectId, face: u8) {
         self.state_mut().turn_mut().set_priority(Some(p));
+        // The permission is read where the card is, before it moves (P12).
+        let any_color = self.exile_permission(card).is_some_and(|(_, any)| any);
         let Some(spell) = self.cast_to_stack(p, card, face) else {
             return;
         };
+        if any_color && let Some(item) = self.state_mut().stack_item_mut(spell) {
+            item.cast_mut().set_any_color();
+        }
         self.push_cast(spell, p);
     }
 

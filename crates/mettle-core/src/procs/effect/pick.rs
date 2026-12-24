@@ -57,10 +57,14 @@ pub(crate) enum AfterPick {
         count: u32,
         subtype: u32,
     },
-    /// Searching (CR 701.23): the cards found go to `to`, revealed if `reveal`.
+    /// Searching (CR 701.23): the cards `searcher` found go to `to`, revealed
+    /// if `reveal`. With `found_by`, a permanent that controls the search,
+    /// they are exiled instead, remembered under that name (CR 607.2a).
     Search {
         to: Dest,
         reveal: bool,
+        searcher: PlayerId,
+        found_by: Option<(ObjectId, u8)>,
     },
     /// Taking from the cards `looked` at: the cards taken go to `to`, the
     /// rest as `rest` says.
@@ -219,7 +223,12 @@ impl Game {
                     self.amass_onto(id, count, subtype);
                 }
             }
-            AfterPick::Search { to, reveal } => self.found(t, who, &p.picked, to, reveal),
+            AfterPick::Search {
+                to,
+                reveal,
+                searcher,
+                found_by,
+            } => self.found(t, searcher, &p.picked, to, reveal, found_by),
             AfterPick::Take { to, rest, looked } => {
                 self.took(t, who, &p.picked, to, rest, looked);
             }

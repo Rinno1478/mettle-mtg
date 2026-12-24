@@ -1,6 +1,7 @@
 //! Priority (CR 117): the actions a player may take, the one judge of
 //! whether they may take one now, and the answer.
 
+use crate::card::StaticKinds;
 use crate::cr;
 use crate::decision::{Action, DecisionKind, PendingDecision};
 use crate::engine::{PutTriggersTask, SbaTask, Task};
@@ -18,9 +19,9 @@ use crate::state::{GameObject, ZoneId};
 pub(crate) enum Refusal {
     /// CR 117.1: only the player with priority may take an action.
     NoPriority,
-    /// CR 601.3, CR 305.1: a rule must allow the play; E2's rules allow
-    /// playing and casting cards from the player's own hand (CR 302.1,
-    /// CR 304.1, CR 307.1).
+    /// CR 601.3, CR 305.1: a rule must allow the play; cards are played and
+    /// cast from the player's own hand (CR 302.1, CR 304.1, CR 307.1), or
+    /// from exile with a permission to (CR 607.2a). The name is the hand's.
     NotInHand,
     /// CR 117.1a, CR 307.1, CR 305.1: a noninstant spell, or a land, needs a
     /// main phase of the player's own turn with the stack empty.
@@ -87,7 +88,7 @@ impl Game {
         match *action {
             Action::Pass => {}
             Action::PlayLand(id) => {
-                if self.state().zone_of(id) != Some(ZoneId::Hand(p)) {
+                if !self.may_play_from_here(p, id) {
                     refusals.push(Refusal::NotInHand);
                     return refusals;
                 }
@@ -122,6 +123,13 @@ impl Game {
             }
         }
         refusals
+    }
+
+    /// Whether `card` is where `p` may play it from: their hand, or exile
+    /// with a permission to (CR 601.3, CR 607.2a).
+    pub(crate) fn may_play_from_here(&self, p: PlayerId, card: ObjectId) -> bool {
+        self.state().zone_of(card) == Some(ZoneId::Hand(p))
+            || self.exile_permission(card).is_some_and(|(who, _)| who == p)
     }
 
     /// CR 117.1a, CR 307.1: `p`'s main phase with the stack empty.
@@ -171,7 +179,8 @@ impl Game {
 
     /// The actions `p` may take, those [`Game::check_action`] does not
     /// refuse, in the old engine's order (G1): Pass; then the hand in hand
-    /// order, a land as `PlayLand` and any other card as `Cast`; then each
+    /// order, a land as `PlayLand` and any other card as `Cast`; then the
+    /// cards in exile they may play (exile order; P12), alike; then each
     /// permanent `p` controls (battlefield order) with each of its mana
     /// abilities (definition order), then its other activated abilities
     /// (definition order; J10). Under split second (CR 702.61a, J9) only Pass
@@ -189,7 +198,19 @@ impl Game {
         } else {
             self.state().zone(ZoneId::Hand(p))
         };
-        for &id in hand {
+        // Exile is searched only if some card here can permit a play from it.
+        let permits = self
+            .runtime()
+            .cards()
+            .static_kinds()
+            .has(StaticKinds::PLAY_EXILED);
+        let exile = if split_second || !permits {
+            &[][..]
+        } else {
+            self.state().zone(ZoneId::Exile)
+        };
+        let permitted = exile.iter().filter(|&&id| self.may_play_from_here(p, id));
+        for &id in hand.iter().chain(permitted) {
             if self.chars(id).is_some_and(|c| c.is_land()) {
                 offer(Action::PlayLand(id));
             } else {
@@ -294,9 +315,13 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use crate::game::Game;
-    use crate::ids::PlayerId;
-    use crate::state::{LossReason, PlayerStatus, Step};
-    use crate::testing::{lands, mixed, setup};
+    use crate::ids::{ObjectId, PlayerId};
+    use crate::procs::MoveRequest;
+    use crate::state::{GameObject, LossReason, PlayerState, PlayerStatus, Step, ZoneId};
+    use crate::testing::{
+        ISLAND, MURDER, SWAMP, cast, choose, def_e4e, e4e, lands, main_phase_in, mixed, pass_until,
+        pass_until_resolved, put, setup, stack_library, zone_names,
+    };
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
@@ -340,5 +365,118 @@ mod tests {
         }
         let d = g.pending().unwrap_or_else(|| panic!("over"));
         assert_eq!((d.player, g.state().turn().step()), (P2, Step::Draw));
+    }
+
+    /// P2 has cast Test Tutor twice on their turn, and P1's Overseer exiled
+    /// their Test Bolt, then their Test Wastes; now P1's next main phase, with
+    /// an Island in hand and one in play. The Overseer's id.
+    fn found() -> (Game, ObjectId) {
+        let mut g = main_phase_in(e4e(), 2, vec![MURDER; 20]);
+        let main_of = |p: PlayerId| {
+            move |g: &Game| {
+                g.state().turn().active() == p
+                    && g.state().turn().step() == Step::PrecombatMain
+                    && g.pending()
+                        .is_some_and(|d| d.player == p && d.kind.tag() == "Priority")
+            }
+        };
+        pass_until(&mut g, main_of(P2));
+        let overseer = put(&mut g, def_e4e("Test Overseer"), P1, ZoneId::Battlefield);
+        stack_library(&mut g, P2, &["Test Bolt", "Test Wastes"]);
+        for _ in 0..4 {
+            put(&mut g, SWAMP, P2, ZoneId::Battlefield);
+        }
+        for find in ["Find Test Bolt", "Find Test Wastes"] {
+            put(&mut g, def_e4e("Test Tutor"), P2, ZoneId::Hand(P2));
+            cast(&mut g, "Test Tutor", &[]);
+            pass_until(&mut g, |g| {
+                g.pending().is_some_and(|d| d.kind.tag() == "ChooseCard")
+            });
+            choose(&mut g, find);
+        }
+        assert_eq!(zone_names(&g, ZoneId::Exile), ["Test Bolt", "Test Wastes"]);
+        pass_until(&mut g, main_of(P1));
+        put(&mut g, ISLAND, P1, ZoneId::Hand(P1));
+        put(&mut g, ISLAND, P1, ZoneId::Battlefield);
+        (g, overseer)
+    }
+
+    fn offers(g: &Game, label: &str) -> bool {
+        g.option_labels().iter().any(|l| l == label)
+    }
+
+    #[test] // CR 607.2a, CR 609.4b, CR 305.1
+    fn found_cards_are_playable_with_any_mana() {
+        let (mut g, _) = found();
+        let labels = g.option_labels();
+        assert_eq!(
+            labels[..4],
+            [
+                "Pass",
+                "Play Test Island",
+                "Cast Test Bolt",
+                "Play Test Wastes"
+            ],
+            "{labels:?}"
+        );
+        assert!(labels.len() > 4, "the permanents' abilities: {labels:?}");
+
+        // The Island's {U} pays {R}.
+        cast(&mut g, "Test Bolt", &["Target P2"]);
+        let bolt = g.state().zone(ZoneId::Stack)[0];
+        let item = g
+            .state()
+            .stack_item(bolt)
+            .unwrap_or_else(|| panic!("no item"));
+        assert!(item.cast().any_color());
+        assert_eq!(item.controller(), P1);
+        assert_eq!(g.state().object(bolt).map(GameObject::owner), Some(P2));
+        // No land is played with a spell on the stack (CR 305.1).
+        assert!(!offers(&g, "Play Test Wastes"), "{:?}", g.option_labels());
+        pass_until_resolved(&mut g);
+        assert_eq!(
+            zone_names(&g, ZoneId::Graveyard(P2))
+                .last()
+                .map(String::as_str),
+            Some("Test Bolt")
+        );
+
+        choose(&mut g, "Play Test Wastes");
+        let wastes = g
+            .state()
+            .zone(ZoneId::Battlefield)
+            .last()
+            .copied()
+            .unwrap_or_else(|| panic!("no permanent"));
+        assert_eq!(
+            g.state().object(wastes).map(GameObject::controller),
+            Some(P1)
+        );
+        assert_eq!(g.state().player(P1).map(PlayerState::lands_played), Some(1));
+        assert!(!offers(&g, "Play Test Island"), "{:?}", g.option_labels());
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 305.2
+    fn a_found_land_needs_a_land_play() {
+        let (mut g, _) = found();
+        choose(&mut g, "Play Test Island");
+        assert!(offers(&g, "Cast Test Bolt"), "{:?}", g.option_labels());
+        assert!(!offers(&g, "Play Test Wastes"), "{:?}", g.option_labels());
+    }
+
+    #[test] // CR 400.7, CR 607.2a
+    fn found_cards_are_not_playable_once_the_overseer_leaves() {
+        let (mut g, overseer) = found();
+        g.move_object(MoveRequest::new(overseer, ZoneId::Graveyard(P1)));
+        g.ask_again();
+        for label in ["Cast Test Bolt", "Play Test Wastes"] {
+            assert!(!offers(&g, label), "{label}: {:?}", g.option_labels());
+        }
+        // One that returns is a new object, which remembers nothing.
+        put(&mut g, def_e4e("Test Overseer"), P1, ZoneId::Battlefield);
+        for label in ["Cast Test Bolt", "Play Test Wastes"] {
+            assert!(!offers(&g, label), "{label}: {:?}", g.option_labels());
+        }
     }
 }

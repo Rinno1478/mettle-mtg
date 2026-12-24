@@ -392,6 +392,16 @@ impl<'g> Chars<'g> {
         }
     }
 
+    /// The name under which the cards a search this permanent controls finds
+    /// are remembered (decided 7).
+    pub(crate) fn search_exile(&self) -> Option<u8> {
+        if self.has_abilities() {
+            self.def.search_exile()
+        } else {
+            None
+        }
+    }
+
     /// The static abilities that change the rules (CR 604.1), in printed
     /// order.
     pub(crate) fn statics(&self) -> &'g [StaticDef] {

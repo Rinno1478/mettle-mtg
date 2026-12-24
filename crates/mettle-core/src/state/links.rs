@@ -53,7 +53,6 @@ impl Links {
     }
 
     /// Adds to what is remembered.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used from plan E4e Task 6"))]
     pub(crate) fn extend(&mut self, source: ObjectId, name: u8, objects: &[ObjectId]) {
         match self.find(source, name) {
             Ok(i) => self.links[i].objects.extend_from_slice(objects),
@@ -69,7 +68,6 @@ impl Links {
     }
 
     /// Whether `source` remembers `card`, under any name.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used from plan E4e Task 6"))]
     pub(crate) fn holds(&self, source: ObjectId, card: ObjectId) -> bool {
         self.links
             .iter()

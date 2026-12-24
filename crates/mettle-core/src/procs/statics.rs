@@ -12,7 +12,7 @@ use crate::card::{EnterFilter, RuleStatic, StaticKinds};
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::effect::EffectCtx;
-use crate::state::{PlayerRule, PlayerState, RuleEnd, ZoneId};
+use crate::state::{GameObject, PlayerRule, PlayerState, RuleEnd, ZoneId};
 
 impl Game {
     /// Design §5.4: the one player-rule query. Effects first, then the static
@@ -68,6 +68,50 @@ impl Game {
             );
         }
         found
+    }
+
+    /// CR 723.2, 723.5: the permanent, and its controller, that controls
+    /// `searcher`'s search: the latest by timestamp among those an opponent
+    /// of the searcher controls (P11).
+    pub(crate) fn search_controller(&self, searcher: PlayerId) -> Option<(ObjectId, PlayerId)> {
+        let kinds = self.runtime().cards().static_kinds();
+        if !kinds.has(StaticKinds::SEARCH_CONTROL) {
+            return None;
+        }
+        self.rule_statics()
+            .into_iter()
+            .filter(|(_, controller, rule)| {
+                matches!(rule, RuleStatic::ControlSearches) && *controller != searcher
+            })
+            .max_by_key(|(source, ..)| self.state().object(*source).map(GameObject::timestamp))
+            .map(|(source, controller, _)| (source, controller))
+    }
+
+    /// CR 607.2a, 609.4b: who may play the exiled `card`, and whether mana of
+    /// any color pays for it (P12): the controller of the first permanent with
+    /// "you may play those cards" that remembers it, under any name.
+    pub(crate) fn exile_permission(&self, card: ObjectId) -> Option<(PlayerId, bool)> {
+        if !self
+            .runtime()
+            .cards()
+            .static_kinds()
+            .has(StaticKinds::PLAY_EXILED)
+            || self.state().links().is_empty()
+            || self.state().zone_of(card) != Some(ZoneId::Exile)
+        {
+            return None;
+        }
+        self.rule_statics()
+            .into_iter()
+            .find_map(|(source, controller, rule)| {
+                let RuleStatic::PlayExiled { any_color } = rule else {
+                    return None;
+                };
+                self.state()
+                    .links()
+                    .holds(source, card)
+                    .then_some((controller, *any_color))
+            })
     }
 
     /// The context a static ability's filters are judged in: its

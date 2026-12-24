@@ -151,6 +151,22 @@ impl ManaSym {
 /// The mana symbols of a cost, in printed order.
 pub(crate) type ManaShape = SmallVec<[ManaSym; 4]>;
 
+/// CR 609.4b (P12): `shape` when mana of any color pays for it. Each colored,
+/// hybrid, two-generic hybrid and colorless hybrid symbol asks for one mana of
+/// any kind; `{C}`, Phyrexian symbols and the rest stay.
+pub(crate) fn with_any_color(shape: &ManaShape) -> ManaShape {
+    shape
+        .iter()
+        .map(|&s| match s {
+            ManaSym::Colored(_)
+            | ManaSym::Hybrid(..)
+            | ManaSym::TwoHybrid(_)
+            | ManaSym::ColorlessHybrid(_) => ManaSym::Generic(1),
+            other => other,
+        })
+        .collect()
+}
+
 /// How one hybrid or Phyrexian symbol is paid (CR 107.4e, CR 107.4f).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum SymbolPay {
@@ -877,5 +893,18 @@ mod tests {
             .count(),
             2
         );
+    }
+
+    #[test] // CR 609.4b (the old engine's P12)
+    fn any_color_turns_colored_and_hybrid_symbols_into_generic() {
+        let turned = |cost: &str| with_any_color(&shape(cost));
+        let three = requirement(&turned("{1}{U}{B}"), 0, &[]).0;
+        assert_eq!(three, requirement(&shape("{3}"), 0, &[]).0);
+        for cost in ["{G/W}", "{2/R}", "{C/W}"] {
+            assert_eq!(turned(cost), shape("{1}"), "{cost}");
+        }
+        for cost in ["{U/P}", "{C}", "{G/W/P}", "{X}", "{2}"] {
+            assert_eq!(turned(cost), shape(cost), "{cost}");
+        }
     }
 }

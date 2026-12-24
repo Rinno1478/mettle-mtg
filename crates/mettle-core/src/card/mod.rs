@@ -405,7 +405,6 @@ impl FaceDef {
     }
 
     /// The name under which the cards a search finds are linked (decided 7).
-    #[cfg_attr(not(test), expect(dead_code, reason = "read from plan E4e Task 6"))]
     pub(crate) fn search_exile(&self) -> Option<u8> {
         self.search_exile
     }
