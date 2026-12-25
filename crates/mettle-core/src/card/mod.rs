@@ -881,10 +881,12 @@ fn kinds_of(pool: &CardPool, defs: &BTreeSet<DefId>) -> TriggerKinds {
 /// ones its keywords make and copy effects grant included, delayed ones not
 /// (decided 9). Only then are the turn's spells recorded, and the loop key
 /// hashes them, so recording more could change when a shortcut is offered.
-/// The old engine's `tracks_spells` (`card.rs`, `has_triggers`) is the same
-/// condition over its whole card pool; `defs` here are only the game's
-/// cards. So in a game whose decks hold no such card, beside a pool that
-/// does, the old engine records spells and mettle-core doesn't.
+/// The old engine's `tracks_spells` (`card.rs`) is wider in two ways: it is
+/// judged over the whole card pool, where `defs` are only the game's cards,
+/// and besides a triggered ability it counts the conditions that count the
+/// turn's spells, which `lower` still refuses. So in a game whose decks
+/// hold no such card, beside a pool that does, the old engine records spells
+/// and mettle-core doesn't (Q55).
 fn records_casts_of(pool: &CardPool, defs: &BTreeSet<DefId>) -> bool {
     defs.iter()
         .filter_map(|d| pool.find(*d))
