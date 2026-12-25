@@ -253,7 +253,8 @@ pub struct Divergence {
     /// mettle-core's stack, its source no longer on the battlefield, at the
     /// last decision both engines agreed on: it was about to resolve or
     /// resolving (CR 608.2h, 113.7a); with the source's last known power, 0
-    /// if it was negative (CR 107.1b). KD-18 reads it.
+    /// if it was negative (CR 107.1b); `None` also when the ability has no
+    /// last known information of its source. KD-18 reads it.
     pub new_departed_sentinel: Option<(u8, u32)>,
     /// The places in mettle-core's battlefield of the permanents that phased
     /// in since the last decision both engines agreed on, had been dealt

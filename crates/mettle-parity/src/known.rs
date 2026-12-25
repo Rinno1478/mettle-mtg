@@ -795,9 +795,10 @@ fn kd_10(d: &Divergence) -> bool {
 }
 
 /// Whether `o` and `n` are the same priority decision apart from the
-/// decision number, except that `n` may offer more lands to play and spells
-/// to cast between `o`'s actions (sorcery-speed actions, which only an
-/// empty stack allows; CR 307.1, CR 305.1).
+/// decision number, except that `n` may offer more sorcery-speed actions,
+/// which only an empty stack allows, between `o`'s: lands to play (CR
+/// 305.1), casts of cards not in [`INSTANT_SPEED_SPELLS`] (CR 307.1,
+/// 702.8a) and activations of [`SORCERY_ABILITIES`] (CR 602.5d, 702.6a).
 fn priority_with_more_sorcery_actions(o: &DecisionSnapshot, n: &DecisionSnapshot) -> bool {
     let (DecisionDetail::Priority { actions: oa }, DecisionDetail::Priority { actions: na }) =
         (&o.detail, &n.detail)
@@ -816,14 +817,46 @@ fn priority_with_more_sorcery_actions(o: &DecisionSnapshot, n: &DecisionSnapshot
     for (action, label) in na.iter().zip(&n.labels) {
         if oa.get(next) == Some(action) && o.labels.get(next) == Some(label) {
             next += 1;
-        } else if !matches!(
-            action,
-            ActionSnapshot::PlayLand(_) | ActionSnapshot::Cast(_)
-        ) {
+        } else if !sorcery_speed(action) {
             return false;
         }
     }
     next == oa.len()
+}
+
+/// Whether only an empty stack allows `action` (see
+/// [`priority_with_more_sorcery_actions`]).
+fn sorcery_speed(action: &ActionSnapshot) -> bool {
+    match action {
+        ActionSnapshot::PlayLand(_) => true,
+        ActionSnapshot::Cast(card) => !INSTANT_SPEED_SPELLS.contains(&card.name.as_str()),
+        ActionSnapshot::Activate { source, ability } => SORCERY_ABILITIES
+            .iter()
+            .any(|a| a.0 == source.name && a.1 == *ability),
+        ActionSnapshot::Pass | ActionSnapshot::ActivateMana { .. } => false,
+    }
+}
+
+/// Whether the priority decisions `o` and `n` offer the same options, or
+/// the side with fewer of the extra triggers (mettle-core's when `old_has`,
+/// the old engine has them; its state `old` or `new`) is its active player's
+/// priority in a main phase with an empty stack, and offers the other's and
+/// more sorcery-speed actions (CR 307.1).
+fn same_but_sorcery_timing(
+    o: &DecisionSnapshot,
+    n: &DecisionSnapshot,
+    old: &PublicSummary,
+    new: &PublicSummary,
+    old_has: bool,
+) -> bool {
+    if o.labels == n.labels {
+        return true;
+    }
+    let (fewer_options, more_options, state) = if old_has { (o, n, new) } else { (n, o, old) };
+    (more_options.player, more_options.decider) == (state.active, state.active)
+        && state.step.ends_with("Main")
+        && state.stack.is_empty()
+        && priority_with_more_sorcery_actions(fewer_options, more_options)
 }
 
 /// Whether `o`, at its place in `s`, is `seat`'s: a permanent it owns or
@@ -1413,19 +1446,9 @@ fn shows_only_triggers(d: &Divergence) -> bool {
                 if (o.player, o.decider, &o.cr) != (n.player, n.decider, &n.cr) {
                     return false;
                 }
-                // Two priorities have the same options, or the one with
-                // fewer triggers, its stack empty, has the other's and more
-                // sorcery-speed ones (CR 307.1).
-                if o.tag == "Priority" && o.labels != n.labels {
-                    let (more, fewer, fewer_stack) = if old_has {
-                        (o, n, &new.stack)
-                    } else {
-                        (n, o, &old.stack)
-                    };
-                    if !(fewer_stack.is_empty() && priority_with_more_sorcery_actions(more, fewer))
-                    {
-                        return false;
-                    }
+                // Two priorities differ only by what sorcery timing adds.
+                if o.tag == "Priority" && !same_but_sorcery_timing(o, n, old, new, old_has) {
+                    return false;
                 }
             } else {
                 // The one with nothing to order is at the active player's
@@ -1517,11 +1540,18 @@ fn kd_14_in_the_states(d: &Divergence) -> bool {
             same.stack = fewer.stack.clone();
             (same == *fewer).then_some((name, count))
         };
-        match (extra(old, new), extra(new, old)) {
+        let found = match (extra(old, new), extra(new, old)) {
             (Some((n, c)), None) => (true, n, c),
             (None, Some((n, c))) => (false, n, c),
             _ => return false,
+        };
+        if let (DivergenceKind::Decision, Some(o), Some(n)) =
+            (d.kind, &d.old_decision, &d.new_decision)
+            && !same_but_sorcery_timing(o, n, old, new, found.0)
+        {
+            return false;
         }
+        found
     } else {
         // The states are alike: the triggers are in an order to choose, in
         // one engine's decision (or both's, one with more), the other
@@ -1908,7 +1938,7 @@ fn kd_18(d: &Divergence) -> bool {
             if previous.labels.get(i as usize).is_some_and(|l| l == "Pay"));
     // Who pays, and what mettle-core did instead.
     let (payer, did) =
-        if asks_to_pay(o) && n.tag == "Priority" && mana_to_hand(old, o.player) < power {
+        if asks_to_pay(o) && n.tag == "Priority" && mana_to_hand(old, o.player, &[]) < power {
             (o.player, Resolution::Drew)
         } else if chose_pay {
             let paying = matches!(&n.detail, DecisionDetail::PayMana { spell, .. }
@@ -2181,14 +2211,75 @@ pub const LAND_TYPE_EFFECTS: &[&str] = &["Test Moon", "Test Crypt"];
 
 /// The E4e pool's permanent that adds one more mana when its controller taps
 /// a nonland for mana (CR 605.1b).
-const BONDER: &str = "Test Bonder";
+pub const BONDER: &str = "Test Bonder";
+
+/// The [`MANA_SOURCES`] whose mana abilities also cost life, which a player
+/// whose life can't change can't pay (CR 119.8); a test checks the list
+/// against the pool.
+pub const LIFE_COST_SOURCES: &[&str] = &["Test Confluence"];
+
+/// The E4e pool's cards with an ability that may be activated only as a
+/// sorcery, by name and ability index (CR 602.5d, 702.6a); a test checks the
+/// list against the pool.
+pub const SORCERY_ABILITIES: &[(&str, u8)] = &[("Test Totem", 0), ("Test Sword", 2)];
+
+/// The E4e pool's cards that can be cast whenever an instant could: the
+/// instants and the cards with flash (CR 117.1a, 702.8a); a test checks the
+/// list against the pool.
+pub const INSTANT_SPEED_SPELLS: &[&str] = &[
+    "Test Bolt",
+    "Test Murder",
+    "Test Insight",
+    "Test Renewal",
+    "Test Scry",
+    "Test Brainstorm",
+    "Test Exile",
+    "Test Ritual",
+    "Test Prism",
+    "Test Tax",
+    "Test Consult",
+    "Test Bounce",
+    "Test Charm",
+    "Test Command",
+    "Test Counterspell",
+    "Test Pierce",
+    "Test Reversal",
+    "Test Tuck",
+    "Parity Doomsday",
+    "Parity Pact",
+    "Test Will",
+    "Test Flare",
+    "Test Volley",
+    "Test Kicker Bolt",
+    "Test Split Second",
+    "Test Flash Bear",
+    "Test Clue Maker",
+    "Test Beast Gift",
+    "Test Wither",
+    "Test Pact",
+    "Test Drain",
+    "Test Decay",
+    "Test Growth",
+    "Test Echo Mage",
+    "Test Overseer",
+    "Test Shelter",
+];
+
+/// The names of `player`'s untapped permanents in `s`.
+fn untapped_of(s: &PublicSummary, player: u8) -> impl Iterator<Item = &str> {
+    s.battlefield
+        .iter()
+        .filter(move |x| x.controller == player && !x.tapped)
+        .map(|x| x.name.as_str())
+}
 
 /// The most mana `player` has to hand in `s`: the pool, and what each of its
 /// untapped [`MANA_SOURCES`] and, under a [`LAND_TYPE_EFFECTS`] card,
 /// [`TYPELESS_LANDS`] can add, one more for each [`BONDER`] it controls. It
 /// errs on the high side: summoning sickness, costs and lands are not told
-/// apart. A player `s` does not have counts as having any amount.
-fn mana_to_hand(s: &PublicSummary, player: u8) -> u32 {
+/// apart. The sources in `not` are left out. A player `s` does not have
+/// counts as having any amount.
+fn mana_to_hand(s: &PublicSummary, player: u8, not: &[&str]) -> u32 {
     let Some(p) = s.players.get(usize::from(player)) else {
         return u32::MAX;
     };
@@ -2196,12 +2287,15 @@ fn mana_to_hand(s: &PublicSummary, player: u8) -> u32 {
         .battlefield
         .iter()
         .any(|x| LAND_TYPE_EFFECTS.contains(&x.name.as_str()));
-    let own = || s.battlefield.iter().filter(|x| x.controller == player);
-    let bonders = own().filter(|x| x.name == BONDER).map(|_| 1).sum::<u32>();
-    own()
-        .filter(|x| !x.tapped)
-        .filter_map(|x| {
-            let name = x.name.as_str();
+    let bonders = s
+        .battlefield
+        .iter()
+        .filter(|x| x.controller == player && x.name == BONDER)
+        .map(|_| 1)
+        .sum::<u32>();
+    untapped_of(s, player)
+        .filter(|name| !not.contains(name))
+        .filter_map(|name| {
             MANA_SOURCES
                 .iter()
                 .find(|m| m.0 == name)
@@ -2227,7 +2321,7 @@ fn mana_to_hand(s: &PublicSummary, player: u8) -> u32 {
 ///   having no blue mana in the pool and no untapped [`BLUE_SOURCES`]
 ///   permanent to make any; under a Test Overseer of theirs, which lets any
 ///   mana pay for a card it exiled (CR 609.4b), no mana to hand at all
-///   ([`mana_to_hand`]);
+///   ([`mana_to_hand`]). [`LIFE_COST_SOURCES`] don't count;
 /// - or the old engine asks that player how to pay a Phyrexian symbol of
 ///   such a spell, `TwoLife` among the options, and mettle-core, left with
 ///   mana only, asks nothing of the kind but that spell's `PayMana`.
@@ -2262,16 +2356,15 @@ fn kd_21(d: &Divergence) -> bool {
                 .battlefield
                 .iter()
                 .any(|p| p.controller == o.player && p.name == OVERSEER);
+            // The player can't pay the life a source may also cost.
             let payable = if any_color {
-                mana_to_hand(old, o.player) > 0
+                mana_to_hand(old, o.player, LIFE_COST_SOURCES) > 0
             } else {
                 old.players
                     .get(usize::from(o.player))
                     .is_none_or(|p| p.mana_pool[1] > 0)
-                    || old.battlefield.iter().any(|p| {
-                        p.controller == o.player
-                            && !p.tapped
-                            && BLUE_SOURCES.contains(&p.name.as_str())
+                    || untapped_of(old, o.player).any(|name| {
+                        BLUE_SOURCES.contains(&name) && !LIFE_COST_SOURCES.contains(&name)
                     })
             };
             !payable

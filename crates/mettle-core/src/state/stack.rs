@@ -313,8 +313,8 @@ impl StackItem {
         self.source_lki.as_deref()
     }
 
-    /// The last known power of the item's source once it has left the
-    /// battlefield (CR 608.2h), read by mettle-parity's KD-18.
+    /// The power the item's source had when it left the battlefield (CR
+    /// 608.2h); `None` while the item has no last known information of it.
     pub fn source_lki_power(&self) -> Option<i32> {
         self.source_lki.as_ref().map(|k| k.power)
     }

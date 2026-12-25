@@ -15,10 +15,12 @@ use common::{
     creature, decision, divergence, e3_spec, labelled, obj, permanent, piloted, priority,
     script_of, spell, summary,
 };
-use mettle_cards::ir::{Ability, CostPart};
+use kiln_engine::CardDef;
+use mettle_cards::ir::{Ability, CostPart, Effect, Keyword, StaticEffect, Timing};
 use mettle_parity::cards::{CardSets, card_sets_e4e};
 use mettle_parity::known::{
-    BLUE_SOURCES, CUMULATIVE_UPKEEP, MANA_SOURCES, PHYREXIAN_SPELLS, TYPELESS_LANDS, explain,
+    BLUE_SOURCES, BONDER, CUMULATIVE_UPKEEP, INSTANT_SPEED_SPELLS, LAND_TYPE_EFFECTS,
+    LIFE_COST_SOURCES, MANA_SOURCES, PHYREXIAN_SPELLS, SORCERY_ABILITIES, TYPELESS_LANDS, explain,
 };
 use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, TriggerCause, TriggerExtra,
@@ -218,7 +220,7 @@ fn kd_18_drew_not_when_the_payer_could_pay() {
     });
     // A Test Bonder adds one to what a source makes (CR 605.1b); a land type
     // gives a land without a mana ability one (CR 305.6).
-    refused_from(&d, |d| both_now(d, add(&["Test Bonder", "Test Rock"])));
+    refused_from(&d, |d| both_now(d, add(&["Test Bonder", "Test Elf"])));
     refused_from(&d, |d| {
         both_now(d, add(&["Test Bonder", "Test Prism Bird"]));
     });
@@ -235,37 +237,94 @@ fn kd_18_drew_not_when_the_payer_could_pay() {
     assert_eq!(explain(&other), Some("KD-18"), "{other:#?}");
 }
 
+/// The E4e pool's definitions on the old engine, tokens included, without the
+/// hidden ones of the land types' abilities (CR 305.6).
+fn pool_defs(cards: &CardSets) -> impl Iterator<Item = &CardDef> {
+    cards
+        .old
+        .iter()
+        .map(|(_, def)| def)
+        .filter(|def| !def.name.ends_with("(intrinsic)"))
+}
+
+/// The cost of each mana ability of `def`, each of which taps its source, so
+/// only an untapped source matters; one without {T} would have to be refused
+/// tapped too (CR 107.5).
+fn mana_costs(def: &CardDef) -> Vec<&[CostPart]> {
+    def.mana_abilities
+        .iter()
+        .map(|a| match &def.abilities[usize::from(a.ability)] {
+            Ability::Activated(x) if x.cost.contains(&CostPart::Tap) => x.cost.as_slice(),
+            _ => panic!("{} makes mana without {{T}}", def.name),
+        })
+        .collect()
+}
+
 /// The mana sources are the pool's permanents, tokens included, with a mana
-/// ability, and the lands without one are those listed.
-#[test] // CR 605.1a, CR 107.5, CR 305.6
+/// ability; the lands without one, the cards that give lands a type, those
+/// that add mana by a trigger and the sources that cost life are those listed.
+#[test] // CR 605.1a, CR 605.1b, CR 305.6, CR 119.8
 fn mana_sources_are_the_pools() {
     let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
-    let mut sources = Vec::new();
-    let mut typeless = Vec::new();
-    for (_, def) in cards.old.iter() {
-        if def.name.ends_with("(intrinsic)") {
-            continue;
-        }
+    let (mut sources, mut typeless, mut typing) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut bonders, mut for_life) = (Vec::new(), Vec::new());
+    for def in pool_defs(&cards) {
+        let name = def.name.as_str();
         let mut most = 0;
         for a in &def.mana_abilities {
-            assert!(!a.dynamic, "{} makes an amount the game decides", def.name);
-            assert!(
-                matches!(&def.abilities[usize::from(a.ability)],
-                    Ability::Activated(x) if x.cost.contains(&CostPart::Tap)),
-                "{} makes mana without {{T}}",
-                def.name
-            );
+            assert!(!a.dynamic, "{name} makes an amount the game decides");
             let bags = a.bags.iter().map(|b| b.iter().map(|n| u32::from(*n)).sum());
             most = bags.fold(most, u32::max);
         }
-        if !def.mana_abilities.is_empty() {
-            sources.push((def.name.as_str(), most));
+        let costs = mana_costs(def);
+        if !costs.is_empty() {
+            sources.push((name, most));
+            let life = |c: &&[CostPart]| c.iter().any(|p| matches!(p, CostPart::PayLife(_)));
+            if costs.iter().all(life) {
+                for_life.push(name);
+            }
         } else if def.is(CardType::Land) {
-            typeless.push(def.name.as_str());
+            typeless.push(name);
+        }
+        for ability in &def.abilities {
+            match ability {
+                Ability::Static(x) if matches!(x.effect, StaticEffect::LandType { .. }) => {
+                    typing.push(name);
+                }
+                Ability::Triggered(x) if matches!(x.effect, Effect::AddMana { .. }) => {
+                    bonders.push(name);
+                }
+                _ => {}
+            }
         }
     }
     assert_eq!(sources, MANA_SOURCES);
     assert_eq!(typeless, TYPELESS_LANDS);
+    assert_eq!(typing, LAND_TYPE_EFFECTS);
+    assert_eq!(bonders, [BONDER]);
+    assert_eq!(for_life, LIFE_COST_SOURCES);
+}
+
+/// The sorcery-speed abilities and instant-speed spells that the priority
+/// rule of the trigger differences and KD-10 reads are the pool's.
+#[test] // CR 602.5d, CR 702.6a, CR 117.1a, CR 702.8a
+fn sorcery_abilities_and_instant_speed_spells_are_the_pools() {
+    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let (mut sorcery, mut instant) = (Vec::new(), Vec::new());
+    for def in pool_defs(&cards) {
+        for (i, ability) in def.abilities.iter().enumerate() {
+            if matches!(ability, Ability::Activated(x) if x.timing == Timing::Sorcery) {
+                let i = u8::try_from(i).unwrap_or_else(|e| panic!("{e}"));
+                sorcery.push((def.name.as_str(), i));
+            }
+        }
+        let flash = def.abilities.contains(&Ability::Keyword(Keyword::Flash));
+        if def.is(CardType::Instant) || flash {
+            instant.push(def.name.as_str());
+        }
+    }
+    assert_eq!(sorcery, SORCERY_ABILITIES);
+    assert_eq!(instant, INSTANT_SPEED_SPELLS);
 }
 
 /// Taps the first untapped permanent `player` controls.
@@ -650,9 +709,12 @@ fn both_now(d: &mut Divergence, f: impl Fn(&mut PublicSummary)) {
 fn kd_21_not_with_an_untapped_blue_source() {
     let d = first_divergence(probe_game(true), DivergenceKind::Decision, "KD-21");
     for name in BLUE_SOURCES {
-        refused_from(&d, |d| {
-            both_now(d, |s| s.battlefield.push(permanent(name, 0)));
-        });
+        let mut with = d.clone();
+        both_now(&mut with, |s| s.battlefield.push(permanent(name, 0)));
+        // A player whose life can't change can't pay the life a Confluence
+        // costs (CR 119.8).
+        let id = (*name == "Test Confluence").then_some("KD-21");
+        assert_eq!(explain(&with), id, "{with:#?}");
     }
     // A tapped one, or an opponent's, pays nothing.
     let mut other = d.clone();
@@ -691,6 +753,11 @@ fn kd_21_not_with_any_mana_under_an_overseer() {
     refused_from(&overseer, |d| {
         both_now(d, |s| s.players[0].mana_pool[3] = 1);
     });
+    let mut life = overseer.clone();
+    both_now(&mut life, |s| {
+        s.battlefield.push(permanent("Test Confluence", 0));
+    });
+    assert_eq!(explain(&life), Some("KD-21"), "{life:#?}");
     // Without the Overseer a Mountain's mana can't pay {U/P}.
     let mut red = d.clone();
     both_now(&mut red, |s| {
@@ -700,35 +767,18 @@ fn kd_21_not_with_any_mana_under_an_overseer() {
 }
 
 /// KD-21's list of blue sources is the pool's permanents, tokens included,
-/// with a mana ability that can make blue (CR 605.1a). Each of those abilities
-/// taps its source, so only an untapped one matters; a source without {T}
-/// would have to be refused tapped too.
+/// with a mana ability that can make blue (CR 605.1a).
 #[test] // CR 605.1a, CR 107.5
 fn blue_sources_are_the_pools() {
     let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
-    let mut blue = Vec::new();
-    for (_, def) in cards.old.iter() {
-        // The hidden definitions of the land types' abilities (CR 305.6).
-        if def.name.ends_with("(intrinsic)") {
-            continue;
-        }
-        let makes_blue: Vec<_> = def
-            .mana_abilities
-            .iter()
-            .filter(|a| a.dynamic || a.bags.iter().any(|b| b[1] > 0))
-            .collect();
-        for a in &makes_blue {
-            assert!(
-                matches!(&def.abilities[usize::from(a.ability)],
-                    Ability::Activated(x) if x.cost.contains(&CostPart::Tap)),
-                "{} makes blue without {{T}}",
-                def.name
-            );
-        }
-        if !makes_blue.is_empty() {
-            blue.push(def.name.as_str());
-        }
-    }
+    let blue: Vec<&str> = pool_defs(&cards)
+        .filter(|def| {
+            def.mana_abilities
+                .iter()
+                .any(|a| a.dynamic || a.bags.iter().any(|b| b[1] > 0))
+        })
+        .map(|def| def.name.as_str())
+        .collect();
     assert_eq!(blue, BLUE_SOURCES);
 }
 
@@ -1180,6 +1230,7 @@ fn kd_24_a_copy_that_left_first_is_explained() {
 /// engine can offer sorcery-speed actions (CR 307.1).
 fn one_trigger_more(watcher: &str, cause: TriggerCause) -> Divergence {
     let mut old = summary(5, 0, [true, true, false]);
+    old.step = "PrecombatMain".to_owned();
     old.battlefield.push(permanent("Test Opal", 0));
     let mut new = old.clone();
     let mut trigger = spell(watcher, 0);
@@ -1198,17 +1249,22 @@ fn one_trigger_more(watcher: &str, cause: TriggerCause) -> Divergence {
 }
 
 /// P1's priority with these actions: a label starting with "Cast " is a spell,
-/// "Pass" passes, anything else an activation.
+/// "Pass" passes, anything else an activation of that permanent's sorcery-speed
+/// ability, or its first one if it has none.
 fn actions(labels: &[&str]) -> DecisionSnapshot {
     let actions = labels
         .iter()
         .map(|l| match l.strip_prefix("Cast ") {
             Some(name) => ActionSnapshot::Cast(obj(name, "Hand", 0)),
             None if *l == "Pass" => ActionSnapshot::Pass,
-            None => ActionSnapshot::Activate {
-                source: obj("Test Bear", "Battlefield", 0),
-                ability: 0,
-            },
+            None => {
+                let name = l.strip_prefix("Activate ").unwrap_or(l);
+                let ability = SORCERY_ABILITIES.iter().find(|a| a.0 == name);
+                ActionSnapshot::Activate {
+                    source: obj(name, "Battlefield", 0),
+                    ability: ability.map_or(0, |a| a.1),
+                }
+            }
         })
         .collect();
     let mut d = decision(40, "Priority", 0, DecisionDetail::Priority { actions });
@@ -1216,32 +1272,77 @@ fn actions(labels: &[&str]) -> DecisionSnapshot {
     d
 }
 
-#[test] // CR 603.10a, CR 307.1
-fn shows_only_triggers_refuses_extra_options_on_the_side_with_more_triggers() {
+/// What the side with an empty stack may offer more, and what it may not
+/// (CR 307.1): sorcery-speed actions only, in its own main phase. `d` is
+/// explained as `id` and its old engine has the empty stack.
+fn only_sorcery_extras_are_explained(d: &Divergence, id: &str) {
+    assert_eq!(explain(d), Some(id), "{d:#?}");
+    let offers = |d: &mut Divergence, extra: &str| {
+        d.old_decision = Some(actions(&[extra, "Pass"]));
+    };
+    for extra in [
+        "Cast Test Bear",
+        "Activate Test Totem",
+        "Activate Test Sword",
+    ] {
+        let mut more = d.clone();
+        offers(&mut more, extra);
+        assert_eq!(explain(&more), Some(id), "{more:#?}");
+        // Sorcery timing adds nothing to the side with more triggers.
+        refused_from(d, |d| d.new_decision = Some(actions(&[extra, "Pass"])));
+        // Nor anything outside the player's own main phase with an empty
+        // stack (the previous state stays as it was).
+        refused_from(&more, |d| both_now(d, |s| s.step = "Upkeep".to_owned()));
+        refused_from(&more, |d| both_now(d, |s| s.active = 1));
+        refused_from(&more, |d| {
+            both_now(d, |s| s.stack.insert(0, spell("Test Bolt", 1)));
+        });
+    }
+    // Nor an instant-speed action.
+    for extra in [
+        "Cast Test Bolt",
+        "Cast Test Flash Bear",
+        "Activate Test Bear",
+    ] {
+        refused_from(d, |d| offers(d, extra));
+    }
+    // Nor another ability of a card with a sorcery-speed one.
+    refused_from(d, |d| {
+        offers(d, "Activate Test Totem");
+        if let Some(o) = &mut d.old_decision
+            && let DecisionDetail::Priority { actions } = &mut o.detail
+            && let Some(ActionSnapshot::Activate { ability, .. }) = actions.first_mut()
+        {
+            *ability += 1;
+        }
+    });
+}
+
+#[test] // CR 603.10a, CR 307.1, CR 602.5d
+fn shows_only_triggers_allows_only_sorcery_speed_extras() {
     for (cause, id) in [
         (TriggerCause::Animated, "KD-14"),
         (TriggerCause::Copy, "KD-24"),
     ] {
-        let d = one_trigger_more("Test Mourner", cause);
-        assert_eq!(explain(&d), Some(id), "{d:#?}");
-        // The side with the empty stack may cast more.
-        let mut sorcery = d.clone();
-        sorcery.old_decision = Some(actions(&["Cast Test Bear", "Pass"]));
-        assert_eq!(explain(&sorcery), Some(id), "{sorcery:#?}");
-        // Sorcery timing adds nothing to the side with more triggers.
-        for extra in ["Activate Test Bear", "Cast Test Bear"] {
-            refused_from(&d, |d| d.new_decision = Some(actions(&[extra, "Pass"])));
-        }
-        // Nor an instant-speed action to the other side.
-        refused_from(&d, |d| {
-            d.old_decision = Some(actions(&["Activate Test Bear", "Pass"]));
-        });
-        // Nor anything where that side's stack is not empty.
-        refused_from(&d, |d| {
-            d.old_decision = Some(actions(&["Cast Test Bear", "Pass"]));
-            both_now(d, |s| s.stack.insert(0, spell("Test Bolt", 1)));
-        });
+        only_sorcery_extras_are_explained(&one_trigger_more("Test Mourner", cause), id);
     }
+}
+
+/// The same rule where KD-14 is read from the states: the Test Opal's
+/// enchantment left since the last agreed state.
+#[test] // CR 603.10a, CR 307.1
+fn kd_14_in_the_states_allows_only_sorcery_speed_extras() {
+    let mut d = one_trigger_more("Test Mourner", TriggerCause::Animated);
+    d.trigger_extras.clear();
+    both_now(&mut d, |s| s.battlefield.push(permanent("Test Mourner", 0)));
+    let mut before = d.old_summary.clone();
+    if let Some(s) = &mut before {
+        s.battlefield.push(permanent("Test Enchantment", 0));
+    }
+    d.previous_summary = before;
+    only_sorcery_extras_are_explained(&d, "KD-14");
+    // It is the state path that reads it.
+    refused_from(&d, |d| d.previous_summary = None);
 }
 
 /// Gives the first triggered ability named `name` on `s`'s stack to the next
