@@ -6,6 +6,9 @@
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::state::ZoneId;
 
+/// CR 903.10a: the combat damage from one commander that loses the game.
+const DAMAGE_LIMIT: u32 = 21;
+
 /// One commander (CR 903.3).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Commander {
@@ -241,6 +244,33 @@ impl Commanders {
         self.since_sba.iter().any(|id| in_gy_or_exile(*id))
     }
 
+    /// CR 903.10a: `source` dealt `amount` combat damage to `p`. It is added
+    /// to the commander `source` is, if it is one; a token or a copy of a
+    /// commander is none (CR 903.3).
+    pub(crate) fn record_damage(&mut self, source: ObjectId, p: PlayerId, amount: u32) {
+        let Some(i) = self.index_of(source) else {
+            return;
+        };
+        if let Some(dealt) = self.commanders[i].damage.get_mut(usize::from(p.0)) {
+            *dealt += amount;
+        }
+    }
+
+    /// CR 704.6c: the players one commander has dealt 21 or more combat
+    /// damage, by commander then seat, each listed once. The partners are
+    /// counted apart (CR 702.124d).
+    pub(crate) fn damage_losers(&self) -> Vec<PlayerId> {
+        let mut out = Vec::new();
+        for c in &self.commanders {
+            for (seat, &dealt) in (0..).map(PlayerId).zip(&c.damage) {
+                if dealt >= DAMAGE_LIMIT && !out.contains(&seat) {
+                    out.push(seat);
+                }
+            }
+        }
+        out
+    }
+
     /// The commanders `p` owns that are still in the game.
     pub(crate) fn owned(&self, p: PlayerId) -> usize {
         self.commanders
@@ -331,6 +361,23 @@ mod tests {
         assert_eq!(c.next_offer(), None);
         assert_eq!(c.take_accepted(), [id(6)]);
         assert!(c.take_accepted().is_empty());
+    }
+
+    #[test] // CR 903.10a, CR 702.124d
+    fn losers_have_21_from_one_commander_and_are_listed_once() {
+        let mut c = table();
+        let (first, second) = (id(0), id(1));
+        c.record_damage(first, P2, 11);
+        c.record_damage(second, P2, 10);
+        c.record_damage(id(9), P2, 30);
+        assert!(c.damage_losers().is_empty(), "not summed");
+        c.record_damage(second, P2, 11);
+        assert_eq!(c.damage_losers(), [P2]);
+        // By commander, then seat.
+        c.record_damage(second, P1, 21);
+        assert_eq!(c.damage_losers(), [P1, P2]);
+        c.record_damage(first, P2, 10);
+        assert_eq!(c.damage_losers(), [P2, P1]);
     }
 
     #[test]

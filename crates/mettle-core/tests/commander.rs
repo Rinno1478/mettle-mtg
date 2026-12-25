@@ -1,6 +1,6 @@
 //! The commander rules through the public API (plan E4f): casting a commander
-//! from the command zone (CR 903.8) and mana of the commander's color
-//! identity (CR 903.4). Games that need a set-up board are unit tests in the
+//! from the command zone (CR 903.8), mana of the commander's color
+//! identity (CR 903.4) and commander damage (CR 903.10a). Games that need a set-up board are unit tests in the
 //! crate.
 
 mod common;
@@ -10,7 +10,8 @@ use std::sync::Arc;
 use common::{P1, P2, choose_label, labels, setup, until};
 use mettle_cards::defs::parse_synthetic;
 use mettle_core::{
-    CardInput, CardPool, DefId, FaceInput, Game, GameLimits, Layout, PlayerId, Step, ZoneId,
+    CardInput, CardPool, DefId, FaceInput, Game, GameLimits, GameRules, Layout, LossReason,
+    PlayerId, PlayerState, PlayerStatus, Step, ZoneId,
 };
 use mettle_types::{Colors, ManaCost};
 
@@ -19,6 +20,7 @@ const TOWER: DefId = DefId(1);
 const COMMANDER: DefId = DefId(2);
 const PARTNER_RED: DefId = DefId(3);
 const PARTNER_BLUE: DefId = DefId(4);
+const TITAN: DefId = DefId(5);
 
 /// A Test Forest, then the named cards of the synthetic YAML.
 fn pool() -> Arc<CardPool> {
@@ -46,6 +48,7 @@ fn pool() -> Arc<CardPool> {
         "Test Commander",
         "Test Partner Red",
         "Test Partner Blue",
+        "Test Titan",
     ] {
         let c = cards.iter().find(|c| c.name == name);
         let c = c.unwrap_or_else(|| panic!("no {name}"));
@@ -81,6 +84,75 @@ fn to_main(g: &mut Game, p: PlayerId, turn: u32) {
 
 fn pool_of(g: &Game, p: PlayerId) -> [u32; 6] {
     g.state().player(p).map_or([0; 6], |s| s.mana_pool().0)
+}
+
+/// [`game`] with the starting life of a Commander game.
+fn commander_game(land: DefId, commanders: Vec<Vec<DefId>>) -> Game {
+    let mut s = setup(vec![vec![land; 20]; 2], Some(P1), GameLimits::default());
+    s.rules = GameRules::commander();
+    s.commanders = commanders;
+    Game::new(pool(), &s).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Casts `name` in `p`'s main phase of turn `turn` after a land drop, and
+/// lets it resolve.
+fn cast_commander(g: &mut Game, p: PlayerId, turn: u32, land: &str, name: &str) {
+    to_main(g, p, turn);
+    choose_label(g, &format!("Play {land}"));
+    choose_label(g, &format!("Cast {name}"));
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    until(g, |g| g.state().stack().is_empty());
+}
+
+/// Attacks P2 with `names`, the only creatures asked about, and plays on to
+/// the postcombat main phase or the end of the game.
+fn attack(g: &mut Game, turn: u32, names: &[&str]) {
+    let first = format!("{} attacks P2", names[0]);
+    until(g, |g| {
+        g.state().turn().number() == turn && labels(g).contains(&first)
+    });
+    for name in names {
+        choose_label(g, &format!("{name} attacks P2"));
+    }
+    until(g, |g| g.state().turn().step() == Step::PostcombatMain);
+}
+
+fn life(g: &Game, p: PlayerId) -> i64 {
+    g.state().player(p).map_or(0, PlayerState::life)
+}
+
+#[test] // CR 903.10a, CR 704.6c
+fn twenty_one_from_one_commander_loses() {
+    let mut g = commander_game(FOREST, vec![vec![TITAN], Vec::new()]);
+    cast_commander(&mut g, P1, 1, "Test Forest", "Test Titan");
+    attack(&mut g, 3, &["Test Titan"]);
+    assert_eq!(life(&g, P2), 19);
+    assert_eq!(g.state().commanders().list()[0].damage_to(P2), 21);
+    assert_eq!(
+        g.state().player(P2).map(PlayerState::status),
+        Some(PlayerStatus::Lost(LossReason::CommanderDamage))
+    );
+    assert!(
+        g.state()
+            .zone(ZoneId::Battlefield)
+            .iter()
+            .filter_map(|id| g.state().object(*id))
+            .all(|o| o.owner() != P2)
+    );
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test] // CR 702.124d
+fn partner_damage_is_counted_apart() {
+    let mut g = commander_game(TOWER, vec![vec![PARTNER_RED, PARTNER_BLUE], Vec::new()]);
+    cast_commander(&mut g, P1, 1, "Test Tower", "Test Partner Red");
+    cast_commander(&mut g, P1, 3, "Test Tower", "Test Partner Blue");
+    attack(&mut g, 3, &["Test Partner Red", "Test Partner Blue"]);
+    // 21 in all, but no one commander dealt 21.
+    assert_eq!(life(&g, P2), 19);
+    assert_eq!(g.result(), None);
+    let list = g.state().commanders().list();
+    assert_eq!((list[0].damage_to(P2), list[1].damage_to(P2)), (11, 10));
 }
 
 #[test] // CR 903.8, CR 903.6

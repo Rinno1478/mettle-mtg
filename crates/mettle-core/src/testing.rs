@@ -271,6 +271,7 @@ pub(crate) fn commander_pool() -> Arc<CardPool> {
         "Test Tuck",
         "Test Thief",
         "Test Split Second",
+        "Test Reflection",
     ]
     .map(synthetic)
     .to_vec();

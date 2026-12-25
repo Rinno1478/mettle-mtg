@@ -12,7 +12,8 @@
 //! (leaving together, so a dies ability of one that went first still sees
 //! the rest go, CR 603.10a), the Auras attached illegally move too (CR
 //! 704.5m; `attach.rs`), the deathtouch marks wear off, then the losers
-//! lose (CR 704.5a, CR 704.5b). A creature with toughness 0 or less goes to
+//! lose (CR 704.5a, CR 704.5b, then CR 704.6c: 21 combat damage from one
+//! commander). A creature with toughness 0 or less goes to
 //! its owner's graveyard (CR 704.5f); one with lethal damage (CR 704.5g) or
 //! damage from a deathtouch source (CR 704.5h) is destroyed, unless it is
 //! indestructible (CR 702.12b).
@@ -36,7 +37,8 @@ use crate::state::{Commander, GameObject, LossReason, ZoneId};
 /// only asks about.
 #[derive(Debug)]
 struct SbaChecks {
-    /// CR 704.5a, CR 704.5b: players who lose, in seat order.
+    /// The players who lose: CR 704.5a, CR 704.5b in seat order, then CR
+    /// 704.6c.
     losers: Vec<(PlayerId, LossReason)>,
     /// CR 704.5f, CR 704.5g, CR 704.5h: creatures that die, in battlefield
     /// order.
@@ -197,7 +199,7 @@ impl Game {
     /// What a check performs, found from the state as it is (the part of a
     /// check that reads and changes nothing).
     fn sba_checks(&self) -> SbaChecks {
-        let losers: Vec<(PlayerId, LossReason)> = self
+        let mut losers: Vec<(PlayerId, LossReason)> = self
             .state()
             .seats()
             .filter(|p| self.in_game(*p))
@@ -212,6 +214,12 @@ impl Game {
                 }
             })
             .collect();
+        // CR 704.6c: 21 or more combat damage from one commander.
+        for p in self.state().commanders().damage_losers() {
+            if self.in_game(p) && !losers.iter().any(|(q, _)| *q == p) {
+                losers.push((p, LossReason::CommanderDamage));
+            }
+        }
         let dying: Vec<(ObjectId, Death)> = self
             .state()
             .zone(ZoneId::Battlefield)

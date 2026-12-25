@@ -10,7 +10,10 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
-use crate::state::{CastCost, Commander, GameObject, PlayerState, Step, ZoneId};
+use crate::state::{
+    CastCost, Commander, GameObject, LossReason, PlayerRule, PlayerState, PlayerStatus, RuleEnd,
+    Step, Target, ZoneId,
+};
 use crate::testing::{
     BOLT, FOREST, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, cast, choose, commander_main,
     commander_table, def_cmd, pass_until, pass_until_resolved, put, zone_names,
@@ -504,6 +507,153 @@ fn one_commander_move_is_deferred_until_answered() {
     g.place_or_defer(&mut t, top, crate::card::effect::Dest::Hand, P1);
     assert_eq!(t.frames.len(), 1, "answered: placed at once");
     assert_eq!(zone_of_commander(&g, P1), Some(ZoneId::Hand(P1)));
+}
+
+// ---- commander damage (CR 903.10a, CR 704.6c) -------------------------------
+
+fn damage_to(g: &Game, commander: usize, p: PlayerId) -> u32 {
+    g.state().commanders().list()[commander].damage_to(p)
+}
+
+fn status(g: &Game, p: PlayerId) -> Option<PlayerStatus> {
+    g.state().player(p).map(PlayerState::status)
+}
+
+fn life(g: &Game, p: PlayerId) -> i64 {
+    g.state().player(p).map_or(0, PlayerState::life)
+}
+
+/// `p` gets 40 life more, so that 21 damage is not lethal by itself.
+fn pad_life(g: &mut Game, p: PlayerId) {
+    g.state_mut().player_mut(p).add_life(40);
+}
+
+/// Combat damage from `source` to `p`, without a combat.
+fn hit(g: &mut Game, source: ObjectId, p: PlayerId, amount: u32) {
+    g.deal_damage(source, None, Target::Player(p), amount, true);
+}
+
+#[test] // CR 903.10a, CR 702.16e
+fn prevented_damage_is_not_counted() {
+    let mut g = commander_main([&["Test Titan"], &[]]);
+    move_commander(&mut g, P1, ZoneId::Battlefield, P1);
+    choose(&mut g, "Pass");
+    play(&mut g, P2, "Test Shelter", &[PLAINS], &[]);
+    pass_until_resolved(&mut g);
+    let titan = commander_of(&g, P1);
+    hit(&mut g, titan, P2, 21);
+    assert!(
+        matches!(g.events().last(), Some(Event::DamagePrevented { .. })),
+        "{:?}",
+        g.events().last()
+    );
+    assert_eq!(damage_to(&g, 0, P2), 0);
+}
+
+#[test] // CR 903.10a, CR 119.8: damage is dealt even if no life is lost
+fn damage_that_costs_no_life_is_counted() {
+    let mut g = commander_main([&["Test Titan"], &[]]);
+    move_commander(&mut g, P1, ZoneId::Battlefield, P1);
+    g.state_mut()
+        .player_mut(P2)
+        .add_rule(PlayerRule::LifeCantChange, RuleEnd::EndOfTurn);
+    let titan = commander_of(&g, P1);
+    hit(&mut g, titan, P2, 5);
+    assert_eq!(damage_to(&g, 0, P2), 5);
+}
+
+#[test] // CR 903.10a: combat damage only
+fn noncombat_damage_is_not_counted() {
+    let mut g = commander_main([&["Test Titan"], &[]]);
+    move_commander(&mut g, P1, ZoneId::Battlefield, P1);
+    let titan = commander_of(&g, P1);
+    g.deal_damage(titan, None, Target::Player(P2), 5, false);
+    assert_eq!(damage_to(&g, 0, P2), 0);
+}
+
+#[test] // CR 903.3, CR 903.10a
+fn damage_follows_the_commander_across_zones() {
+    let mut g = commander_main([&["Test Partner Red"], &[]]);
+    pad_life(&mut g, P2);
+    move_commander(&mut g, P1, ZoneId::Battlefield, P1);
+    let first = commander_of(&g, P1);
+    hit(&mut g, first, P2, 10);
+    die(&mut g, P1);
+    choose(&mut g, "Put Test Partner Red into the command zone");
+    put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+    cast(&mut g, "Test Partner Red", &[]);
+    pass_until_resolved(&mut g);
+    assert_ne!(commander_of(&g, P1), first);
+    assert_eq!(damage_to(&g, 0, P2), 10);
+    let attack = "Test Partner Red attacks P2";
+    pass_until(&mut g, |g| offered(g, attack));
+    choose(&mut g, attack);
+    pass_until(&mut g, |g| g.result().is_some());
+    assert_eq!(damage_to(&g, 0, P2), 21);
+    assert_eq!(life(&g, P2), 39);
+    assert_eq!(
+        status(&g, P2),
+        Some(PlayerStatus::Lost(LossReason::CommanderDamage))
+    );
+}
+
+#[test] // CR 903.3: a copy is no commander
+fn a_token_copy_of_a_commander_deals_no_commander_damage() {
+    let mut g = commander_main([&["Test Titan"], &[]]);
+    pad_life(&mut g, P1);
+    move_commander(&mut g, P1, ZoneId::Battlefield, P1);
+    pass_until(&mut g, |g| {
+        g.state().turn().active() == P2
+            && g.state().turn().step() == Step::PrecombatMain
+            && tag(g) == Some(("Priority", P2))
+    });
+    play(
+        &mut g,
+        P2,
+        "Test Reflection",
+        &[MOUNTAIN; 3],
+        &["Target Test Titan (P1)"],
+    );
+    pass_until_resolved(&mut g);
+    pass_until(&mut g, |g| offered(g, "Test Titan attacks P1"));
+    choose(&mut g, "Test Titan attacks P1");
+    pass_until(&mut g, |g| g.state().turn().step() == Step::PostcombatMain);
+    assert_eq!(life(&g, P1), 39);
+    assert_eq!(damage_to(&g, 0, P1), 0);
+    assert_eq!(status(&g, P1), Some(PlayerStatus::Playing));
+}
+
+#[test] // CR 800.4a, CR 704.6c
+fn a_player_who_left_keeps_the_damage_their_commander_dealt() {
+    let mut g = commander_table(&[&["Test Titan"], &[], &[]]);
+    pad_life(&mut g, P2);
+    move_commander(&mut g, P1, ZoneId::Battlefield, P1);
+    let titan = commander_of(&g, P1);
+    // Dealt, and not yet looked at by state-based actions.
+    hit(&mut g, titan, P2, 21);
+    assert!(g.concede(P1));
+    assert_eq!(g.state().commanders().list()[0].object(), None);
+    assert_eq!(damage_to(&g, 0, P2), 21);
+    assert_eq!(
+        status(&g, P2),
+        Some(PlayerStatus::Lost(LossReason::CommanderDamage))
+    );
+    sound(&g);
+}
+
+#[test] // CR 704.5a, CR 704.6c: one loss, by the rule found first
+fn a_player_with_no_life_loses_for_that_first() {
+    let mut g = commander_table(&[&["Test Titan"], &[], &[]]);
+    move_commander(&mut g, P1, ZoneId::Battlefield, P1);
+    let titan = commander_of(&g, P1);
+    hit(&mut g, titan, P2, 21);
+    g.ask_again();
+    assert_eq!(
+        status(&g, P2),
+        Some(PlayerStatus::Lost(LossReason::ZeroLife))
+    );
+    let lost = |e: &&Event| matches!(e, Event::PlayerLost { .. });
+    assert_eq!(g.events().iter().filter(lost).count(), 1);
 }
 
 // ---- casting from the command zone (CR 903.8, CR 903.4) ---------------------

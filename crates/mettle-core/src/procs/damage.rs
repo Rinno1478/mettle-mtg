@@ -65,6 +65,13 @@ impl Game {
                     });
                     return;
                 }
+                // CR 903.10a: combat damage from a commander is tallied,
+                // whether or not it costs life; prevented damage is not.
+                if combat {
+                    self.state_mut()
+                        .commanders_mut()
+                        .record_damage(source, p, amount);
+                }
                 self.log(Event::Damage {
                     source,
                     target,
