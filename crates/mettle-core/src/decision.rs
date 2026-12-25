@@ -214,7 +214,9 @@ pub enum DecisionKind {
     /// CR 508.1a: whether `creature` attacks, and whom. Option 0 is `None`
     /// (it doesn't attack); the others are the players still in the game
     /// other than the active player, in turn order from them (CR 802.3,
-    /// CR 903.2). No planeswalker is offered until plan E4e (decided 13).
+    /// CR 903.2). No planeswalker is offered: `lower` still refuses
+    /// planeswalker cards (Q55); the old engine lists theirs after the
+    /// players (CR 508.1b).
     DeclareAttacker {
         creature: ObjectId,
         targets: Vec<Option<PlayerId>>,

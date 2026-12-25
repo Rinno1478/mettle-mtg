@@ -113,7 +113,8 @@ impl Game {
                 self.activate_refusals(p, source, ability, &mut refusals);
             }
             Action::ActivateMana { source, ability } => {
-                let yours = self.state().zone_of(source) == Some(ZoneId::Battlefield)
+                // CR 702.26b: a phased-out permanent is no one's to tap.
+                let yours = self.on_battlefield(source)
                     && self.state().object(source).map(GameObject::controller) == Some(p);
                 if !yours {
                     refusals.push(Refusal::NotYourPermanent);
