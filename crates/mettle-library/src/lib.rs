@@ -238,6 +238,14 @@ mod tests {
         r.expect_err("the record should be refused").reason
     }
 
+    #[test] // CR 903.4
+    fn a_records_color_identity_is_carried() {
+        let mut rec = record(7, vec![face("Made-up Shrine", None, "Land", None)]);
+        rec.color_identity = [Color::White, Color::Black].into_iter().collect();
+        let input = from_record(&rec, &[]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(input.color_identity, rec.color_identity);
+    }
+
     #[test]
     fn records_are_refused_for_the_old_reasons() {
         let bear = || {

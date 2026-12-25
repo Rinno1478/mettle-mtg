@@ -864,6 +864,17 @@ mod tests {
             );
             changed(&copied, "continuous (copy values)");
         }
+        // CR 903.3: the commander table is hashed, but is no part of a
+        // loop's key (decided 3 of plan E4f).
+        let loop_key = |s: &GameState| {
+            let mut h = std::hash::DefaultHasher::new();
+            s.hash_loop_key(&mut h);
+            std::hash::Hasher::finish(&h)
+        };
+        let key = loop_key(&s);
+        s.commanders_mut().add(P1, DefId(0), id, 3);
+        changed(&s, "commanders");
+        assert_eq!(loop_key(&s), key, "commanders changed the loop key");
         s.procedure.rng_mut().next_u64();
         changed(&s, "procedure rng");
         s.procedure.push_task(Task::BeginTurn);

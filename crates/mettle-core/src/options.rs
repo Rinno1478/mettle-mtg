@@ -58,7 +58,9 @@ pub struct GameSetup {
     pub seed: u64,
     pub first_player: Option<PlayerId>,
     /// Each seat's commanders (CR 903.3), not part of its deck; empty
-    /// outside Commander games.
+    /// outside Commander games. Only the lists of seats that have a deck
+    /// create commanders: any lists beyond the number of decks are checked
+    /// as the others are, but make nothing.
     pub commanders: Vec<Vec<DefId>>,
 }
 
