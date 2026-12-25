@@ -7,9 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use mettle_data::CardDb;
-use mettle_parity::real::{DeckList, RealCards, VERIFIED_DECKS, load_real_cards, parse_deck};
-use mettle_parity::run::{DEFAULT_MAX_DECISIONS, DeckKind, GameSpec, Pilots, run_game};
+use mettle_parity::real::{DeckList, RealCards, load_real_cards, verified_decks};
+use mettle_parity::run::{DEFAULT_MAX_DECISIONS, DeckKind, GameReport, GameSpec, Pilots, run_game};
+use mettle_parity::suite::{e4f_real_smoke, run_suite};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -24,15 +24,7 @@ fn real() -> Option<RealCards> {
 }
 
 fn lists() -> Vec<DeckList> {
-    VERIFIED_DECKS
-        .iter()
-        .map(|name| {
-            let path = repo_root().join(format!("tests/fixtures/decks/{name}.txt"));
-            let text = std::fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            parse_deck(name, &text).unwrap_or_else(|e| panic!("{e}"))
-        })
-        .collect()
+    verified_decks(&repo_root()).unwrap_or_else(|e| panic!("{e}"))
 }
 
 #[test] // decided 12
@@ -90,23 +82,46 @@ fn the_real_decks_keep_their_size() {
     }
 }
 
+#[test] // decided 12, CR 903.4
+fn a_refused_commander_still_counts_for_the_identity() {
+    let Some(real) = real() else {
+        return;
+    };
+    let lists = lists();
+    let (list, deck) = (&lists[3], &real.sets.decks[3]);
+    assert_eq!(list.name, "rograkh-silas");
+    // Silas is refused today; if that changes, this test needs another deck.
+    assert!(
+        real.refused
+            .iter()
+            .any(|(c, _)| c == "Silas Renn, Seeker Adept")
+    );
+    let replacements: BTreeSet<&str> = list
+        .cards
+        .iter()
+        .zip(&deck.cards)
+        .filter(|(had, _)| real.refused.iter().any(|(c, _)| c == *had))
+        .map(|(_, has)| real.sets.new.card_name(mettle_core::DefId(*has)))
+        .collect();
+    for basic in ["Island", "Swamp"] {
+        assert!(replacements.contains(basic), "{basic}: {replacements:?}");
+    }
+}
+
 #[test] // decided 1
 fn the_accepted_count_is_printed() {
     let Some(real) = real() else {
         return;
     };
-    let explicit = std::env::var_os("METTLE_CARD_DB").map(PathBuf::from);
-    let db = CardDb::locate(explicit.as_deref(), &repo_root().join("data/cache"))
-        .and_then(|p| CardDb::load(&p))
-        .unwrap_or_else(|e| panic!("{e}"));
     let distinct: BTreeSet<String> = lists()
         .into_iter()
         .flat_map(|d| d.commanders.into_iter().chain(d.cards))
         .collect();
+    assert_eq!(real.accepted + real.refused.len(), distinct.len());
     println!(
         "{}: {} of {} cards accepted",
-        db.id(),
-        distinct.len() - real.refused.len(),
+        real.db_id,
+        real.accepted,
         distinct.len()
     );
     let mut reasons: BTreeMap<&str, usize> = BTreeMap::new();
@@ -143,12 +158,56 @@ fn a_real_game_rotates_the_four_decks() {
     };
     let r = run_game(&real.sets, &spec, &[]);
     assert!(r.divergence.is_none(), "{:?}", r.divergence);
-    for (seat, deck) in r.decks.iter().enumerate() {
-        let want: Vec<&str> = real.sets.decks[(seat + 3) % 4]
-            .cards
-            .iter()
+    assert_eq!((r.decks.len(), r.commanders.len()), (4, 4));
+    let names = |ids: &[u32]| -> Vec<&str> {
+        ids.iter()
             .map(|i| real.sets.new.card_name(mettle_core::DefId(*i)))
-            .collect();
-        assert_eq!(deck, &want, "seat {seat}");
+            .collect()
+    };
+    for (seat, (deck, commanders)) in r.decks.iter().zip(&r.commanders).enumerate() {
+        let want = &real.sets.decks[(seat + 3) % 4];
+        assert_eq!(deck, &names(&want.cards), "seat {seat}");
+        assert_eq!(commanders, &names(&want.commanders), "seat {seat}");
     }
+    // A deck whose commanders are all refused has none; the check above
+    // compares something only while other decks keep theirs.
+    let kept: BTreeSet<&Vec<String>> = r.commanders.iter().filter(|c| !c.is_empty()).collect();
+    assert!(kept.len() >= 2, "{:?}", r.commanders);
+}
+
+#[test] // plan E4f, Task 9
+fn e4f_real_smoke_has_no_unexplained_divergence() {
+    let Some(real) = real() else {
+        return;
+    };
+    let r = run_suite(&real.sets, &e4f_real_smoke(), None);
+    assert_eq!(r.games.len(), 40);
+    let unexplained: Vec<String> = r
+        .games
+        .iter()
+        .filter_map(|g| {
+            let d = g.report.divergence.as_ref()?;
+            d.explained.is_none().then(|| {
+                format!(
+                    "{} game {}: {:?} at decision {}: old {} / new {}",
+                    g.config, g.index, d.kind, d.decision, d.old, d.new
+                )
+            })
+        })
+        .collect();
+    assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
+    // The counts depend on the database's version: printed, not pinned.
+    let sum = |f: fn(&GameReport) -> u64| r.games.iter().map(|g| f(&g.report)).sum::<u64>();
+    println!(
+        "e4f-real-smoke: {} decisions, {} explained, {} capped, command casts {}, offers {}, \
+         redirects {}, commander damage losses {}, shock land questions {}",
+        r.decisions(),
+        r.explained(),
+        r.capped(),
+        sum(|g| g.command_casts),
+        sum(|g| g.commander_offers),
+        sum(|g| g.commander_redirects),
+        sum(|g| g.commander_damage_losses),
+        sum(|g| g.shock_questions),
+    );
 }

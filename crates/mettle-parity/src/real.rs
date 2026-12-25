@@ -127,6 +127,10 @@ pub struct RealDeck {
 #[derive(Debug, Clone)]
 pub struct RealCards {
     pub sets: CardSets,
+    /// The database's identifier ([`CardDb::id`]).
+    pub db_id: String,
+    /// The cards the decks name, by name, that both engines accept.
+    pub accepted: usize,
     pub refused: Vec<(String, String)>,
 }
 
@@ -193,6 +197,7 @@ pub fn real_cards(
         }
     }
 
+    let accepted = cards.len();
     let mut played = Vec::with_capacity(decks.len());
     for deck in decks {
         // CR 903.4: the identity of every commander, a refused one included.
@@ -250,6 +255,8 @@ pub fn real_cards(
             old_ids,
             decks,
         },
+        db_id: db.id(),
+        accepted,
         refused,
     })
 }
@@ -267,7 +274,12 @@ pub fn load_real_cards(repo_root: &Path) -> Result<Option<RealCards>, String> {
     };
     let db = CardDb::load(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let files = load_dir(&repo_root.join("cards/defs")).map_err(|e| e.to_string())?;
-    let decks = VERIFIED_DECKS
+    real_cards(&db, &files, &verified_decks(repo_root)?).map(Some)
+}
+
+/// [`VERIFIED_DECKS`], read and parsed.
+pub fn verified_decks(repo_root: &Path) -> Result<Vec<DeckList>, String> {
+    VERIFIED_DECKS
         .iter()
         .map(|name| {
             let path = repo_root.join(format!("tests/fixtures/decks/{name}.txt"));
@@ -275,22 +287,12 @@ pub fn load_real_cards(repo_root: &Path) -> Result<Option<RealCards>, String> {
                 std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             parse_deck(name, &text)
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    real_cards(&db, &files, &decks).map(Some)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn verified(name: &str) -> DeckList {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/decks")
-            .join(format!("{name}.txt"));
-        let text =
-            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        parse_deck(name, &text).unwrap_or_else(|e| panic!("{e}"))
-    }
 
     #[test] // decided 12
     fn the_four_verified_decks_parse() {
@@ -300,8 +302,9 @@ mod tests {
             &["Najeela, the Blade-Blossom"],
             &["Rograkh, Son of Rohgahh", "Silas Renn, Seeker Adept"],
         ];
-        for (name, want) in VERIFIED_DECKS.iter().zip(commanders) {
-            let deck = verified(name);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let decks = verified_decks(&root).unwrap_or_else(|e| panic!("{e}"));
+        for ((name, want), deck) in VERIFIED_DECKS.iter().zip(commanders).zip(decks) {
             assert_eq!(deck.name, *name);
             assert_eq!(deck.commanders, want, "{name}");
             assert_eq!(deck.commanders.len() + deck.cards.len(), 100, "{name}");

@@ -340,6 +340,10 @@ pub enum TriggerCause {
 pub struct GameReport {
     pub seed: u64,
     pub decks: Vec<Vec<String>>,
+    /// Each seat's commanders, as both games were set up with them; empty for
+    /// decks without commanders. Not in the report's bytes.
+    #[serde(skip)]
+    pub commanders: Vec<Vec<String>>,
     pub inputs: Vec<Input>,
     pub decisions: u64,
     pub turns: u32,
@@ -508,6 +512,7 @@ pub fn run_game_with_decks(
             .iter()
             .map(|d| d.iter().map(|i| card_name(cards, *i)).collect())
             .collect(),
+        commanders: Vec::new(),
         inputs: Vec::new(),
         decisions: 0,
         turns: 0,
@@ -1234,6 +1239,10 @@ fn lockstep(
             .collect(),
         _ => Vec::new(),
     };
+    report.commanders = commanders
+        .iter()
+        .map(|c| c.iter().map(|i| card_name(cards, *i)).collect())
+        .collect();
     let old = calling(owner, KilnEngine, || {
         kiln_engine::Game::new(
             cards.old.clone(),

@@ -426,8 +426,98 @@ pub fn e4e() -> Vec<Config> {
     })
 }
 
-/// The rows of [`e2`], [`e3`], [`e3b`], [`e4a`], [`e4b`], [`e4c`], [`e4d`] and
-/// [`e4e`].
+/// The decision cap of [`e4f`]'s rows: [`E4E_MAX_DECISIONS`], as its decks
+/// keep the E4b cards and with them Test Mirror's endless chain (plan E4f,
+/// Task 9).
+pub const E4F_MAX_DECISIONS: u64 = E4E_MAX_DECISIONS;
+
+/// The E4f gate: E2's 84 rows with E4f decks and their commanders; seeds
+/// splitmix64(0x2026_E4F0 ^ i), and the decision cap [`E4F_MAX_DECISIONS`].
+/// The decks hold lands and the other E4f cards ([`DeckKind::E4f`]), so the
+/// suite needs [`crate::cards::card_sets_e4f`]: 3,460 games.
+pub fn e4f() -> Vec<Config> {
+    spell_configs(e2_rows(), 0x2026_E4F0, E4F_MAX_DECISIONS, |land_permille| {
+        DeckKind::E4f { land_permille }
+    })
+}
+
+/// The decision cap of [`e4f_real`]'s and [`e4f_real_smoke`]'s rows.
+pub const E4F_REAL_MAX_DECISIONS: u64 = 50_000;
+
+/// The E4f gate on real cards: 800 Commander games (100 cards, 40 life,
+/// commanders) of the four verified decks ([`DeckKind::Real`]); seeds
+/// splitmix64(0x2026_E4F8 ^ i), and the decision cap
+/// [`E4F_REAL_MAX_DECISIONS`]. Needs [`crate::real::load_real_cards`].
+pub fn e4f_real() -> Vec<Config> {
+    spell_configs(e4f_real_rows(), 0x2026_E4F8, E4F_REAL_MAX_DECISIONS, |_| {
+        DeckKind::Real
+    })
+}
+
+/// The rows of [`e4f_real`] and [`e4f_real_smoke`].
+fn e4f_real_rows() -> Vec<E2Row> {
+    // (name, seats, pass, keep, concede, pilots, games)
+    [
+        (
+            "p4-real-pass300-keep700-concede0-random",
+            4,
+            300,
+            700,
+            0,
+            Pilots::Random,
+            300,
+        ),
+        (
+            "p4-real-pass700-keep700-concede0-random",
+            4,
+            700,
+            700,
+            0,
+            Pilots::Random,
+            200,
+        ),
+        (
+            "p4-real-pass300-keep700-concede2-random",
+            4,
+            300,
+            700,
+            2,
+            Pilots::Random,
+            100,
+        ),
+        ("p4-real-greedy", 4, 0, 0, 0, Pilots::Greedy, 100),
+        (
+            "p2-real-pass300-keep700-concede0-random",
+            2,
+            300,
+            700,
+            0,
+            Pilots::Random,
+            100,
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(name, players, pass, keep, concede, pilots, games)| E2Row {
+            name: name.to_owned(),
+            players,
+            deck_size: 100,
+            life: 40,
+            turns: 500,
+            // The real decks have their lands: nothing reads this share.
+            land: 0,
+            pass,
+            keep,
+            concede,
+            pilots,
+            games,
+        },
+    )
+    .collect()
+}
+
+/// The rows of [`e2`], [`e3`], [`e3b`], [`e4a`], [`e4b`], [`e4c`], [`e4d`],
+/// [`e4e`] and [`e4f`].
 fn e2_rows() -> Vec<E2Row> {
     // (label, deck size, life, turn limit)
     const DECKS: [(&str, usize, i64, u32); 2] = [("c40", 40, 20, 200), ("x100", 100, 40, 500)];
@@ -631,8 +721,40 @@ pub fn e4e_smoke() -> Vec<Config> {
     )
 }
 
+/// The decision cap of [`e4f_smoke`]'s rows: [`E4E_SMOKE_MAX_DECISIONS`]
+/// (plan E4f, Task 9).
+pub const E4F_SMOKE_MAX_DECISIONS: u64 = E4E_SMOKE_MAX_DECISIONS;
+
+/// 30 games in each of E2-smoke's four rows, with E4f decks and their
+/// commanders and the same seed formula as [`e4f`]:
+/// `splitmix64(0x2026_E4F0 ^ i)`, and the decision cap
+/// [`E4F_SMOKE_MAX_DECISIONS`]. Needs [`crate::cards::card_sets_e4f`].
+pub fn e4f_smoke() -> Vec<Config> {
+    const GAMES: u64 = 30;
+    let rows = e2_smoke_rows()
+        .into_iter()
+        .map(|r| E2Row { games: GAMES, ..r })
+        .collect();
+    spell_configs(
+        rows,
+        0x2026_E4F0,
+        E4F_SMOKE_MAX_DECISIONS,
+        |land_permille| DeckKind::E4f { land_permille },
+    )
+}
+
+/// [`e4f_real`]'s rows with 8 games each: 40 games.
+pub fn e4f_real_smoke() -> Vec<Config> {
+    const GAMES: u64 = 8;
+    e4f_real()
+        .into_iter()
+        .map(|c| Config { games: GAMES, ..c })
+        .collect()
+}
+
 /// The rows of [`e2_smoke`], [`e3_smoke`], [`e3b_smoke`], [`e4a_smoke`],
-/// [`e4b_smoke`], [`e4c_smoke`], [`e4d_smoke`] and [`e4e_smoke`].
+/// [`e4b_smoke`], [`e4c_smoke`], [`e4d_smoke`], [`e4e_smoke`] and
+/// [`e4f_smoke`].
 fn e2_smoke_rows() -> Vec<E2Row> {
     let random = |name: &str, players, deck_size, turns, land, pass, keep, concede| E2Row {
         name: name.to_owned(),
@@ -997,6 +1119,111 @@ mod tests {
         assert_derived_from_e2(e2_smoke_capped, smoke, 0x2026_E4E0, e4e);
     }
 
+    #[test] // plan E4f, Task 9
+    fn e4f_has_the_e2_rows_with_e4f_decks() {
+        let configs = e4f();
+        assert_eq!(configs.len(), 84);
+        assert_eq!(configs.iter().map(|c| c.games).sum::<u64>(), 3_460);
+        assert!(
+            configs
+                .iter()
+                .all(|c| matches!(c.deck, DeckKind::E4f { .. }))
+        );
+        let e4f = |land_permille| DeckKind::E4f { land_permille };
+        // The gate's rows and the smoke rows have their own decision caps.
+        let e2_capped = e2()
+            .into_iter()
+            .map(|c| Config {
+                max_decisions: E4F_MAX_DECISIONS,
+                ..c
+            })
+            .collect();
+        assert_derived_from_e2(e2_capped, configs, 0x2026_E4F0, e4f);
+        let smoke = e4f_smoke();
+        assert_eq!(smoke.iter().map(|c| c.games).sum::<u64>(), 120);
+        let e2_smoke_capped = e2_smoke_with_30_games()
+            .into_iter()
+            .map(|c| Config {
+                max_decisions: E4F_SMOKE_MAX_DECISIONS,
+                ..c
+            })
+            .collect();
+        assert_derived_from_e2(e2_smoke_capped, smoke, 0x2026_E4F0, e4f);
+    }
+
+    #[test] // plan E4f, Task 9
+    fn e4f_real_has_its_five_rows() {
+        // (name, games, seats, pass, keep, concede, pilots)
+        let rows = [
+            (
+                "p4-real-pass300-keep700-concede0-random",
+                300,
+                4,
+                300,
+                700,
+                0,
+                Pilots::Random,
+            ),
+            (
+                "p4-real-pass700-keep700-concede0-random",
+                200,
+                4,
+                700,
+                700,
+                0,
+                Pilots::Random,
+            ),
+            (
+                "p4-real-pass300-keep700-concede2-random",
+                100,
+                4,
+                300,
+                700,
+                2,
+                Pilots::Random,
+            ),
+            ("p4-real-greedy", 100, 4, 0, 0, 0, Pilots::Greedy),
+            (
+                "p2-real-pass300-keep700-concede0-random",
+                100,
+                2,
+                300,
+                700,
+                0,
+                Pilots::Random,
+            ),
+        ];
+        let want: Vec<Config> = rows
+            .into_iter()
+            .zip(0u64..)
+            .map(
+                |((name, games, players, pass, keep, concede, pilots), i)| Config {
+                    name: name.to_owned(),
+                    players,
+                    deck_size: 100,
+                    starting_life: 40,
+                    max_turns: 500,
+                    max_decisions: E4F_REAL_MAX_DECISIONS,
+                    pass_permille: pass,
+                    keep_permille: keep,
+                    concede_permille: concede,
+                    checks: true,
+                    games,
+                    seed: splitmix64(0x2026_E4F8 ^ i),
+                    first_game: 0,
+                    deck: DeckKind::Real,
+                    pilots,
+                    concede_other_permille: concede,
+                },
+            )
+            .collect();
+        assert_eq!(E4F_REAL_MAX_DECISIONS, 50_000);
+        assert_eq!(want.iter().map(|c| c.games).sum::<u64>(), 800);
+        assert_eq!(e4f_real(), want);
+        let smoke: Vec<Config> = want.into_iter().map(|c| Config { games: 8, ..c }).collect();
+        assert_eq!(e4f_real_smoke(), smoke);
+    }
+
     #[test] // plan E4b, Task 10, and plan E4c, Task 9: the harness's decision cap
     fn every_suite_row_has_its_decision_cap() {
         for (cap, configs) in [
@@ -1008,6 +1235,10 @@ mod tests {
             (E4D_SMOKE_MAX_DECISIONS, e4d_smoke()),
             (E4E_MAX_DECISIONS, e4e()),
             (E4E_SMOKE_MAX_DECISIONS, e4e_smoke()),
+            (E4F_MAX_DECISIONS, e4f()),
+            (E4F_SMOKE_MAX_DECISIONS, e4f_smoke()),
+            (E4F_REAL_MAX_DECISIONS, e4f_real()),
+            (E4F_REAL_MAX_DECISIONS, e4f_real_smoke()),
         ] {
             for c in configs {
                 assert_eq!(c.max_decisions, cap, "{}", c.name);

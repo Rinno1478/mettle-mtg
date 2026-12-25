@@ -351,6 +351,7 @@ mod tests {
             report: GameReport {
                 seed: index,
                 decks: Vec::new(),
+                commanders: Vec::new(),
                 inputs: Vec::new(),
                 decisions: 1,
                 turns: 1,
@@ -451,6 +452,7 @@ mod tests {
             report: GameReport {
                 seed: index,
                 decks: Vec::new(),
+                commanders: Vec::new(),
                 inputs: Vec::new(),
                 decisions,
                 turns: 3,
