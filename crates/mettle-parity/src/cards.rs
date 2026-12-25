@@ -564,6 +564,7 @@ fn new_input(def: &kiln_engine::CardDef) -> Result<CardInput, String> {
     Ok(CardInput {
         oracle_id: def.oracle_id,
         layout: Layout::Normal,
+        color_identity: def.color_identity,
         faces: vec![FaceInput {
             name: def.name.clone(),
             mana_cost: def.mana_cost.clone(),

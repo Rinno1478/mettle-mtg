@@ -1150,6 +1150,7 @@ fn lockstep(
                     .collect(),
                 seed: spec.seed,
                 first_player: None,
+                commanders: Vec::new(),
             },
         )
     });
@@ -1649,6 +1650,9 @@ fn new_setup_error(e: &mettle_core::SetupError) -> String {
         E::TooManyPlayers(n) => format!("TooManyPlayers({n})"),
         E::UnknownDef { seat, def } => format!("UnknownDef {{ seat: {seat}, def: {} }}", def.0),
         E::BadFirstPlayer(p) => format!("BadFirstPlayer({p})"),
+        E::TooManyCommanders { seat, count } => {
+            format!("TooManyCommanders {{ seat: {seat}, count: {count} }}")
+        }
     }
 }
 
@@ -1732,6 +1736,7 @@ mod tests {
                 decks: cycles.iter().map(|c| deck(c)).collect(),
                 seed: 7,
                 first_player: None,
+                commanders: Vec::new(),
             },
         )
         .unwrap_or_else(|e| panic!("{e:?}"));

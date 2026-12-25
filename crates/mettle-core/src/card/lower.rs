@@ -7,7 +7,7 @@
 use std::fmt;
 
 use mettle_cards::ir::{self, Ability, ActivatedAbility, Effect, Keyword};
-use mettle_types::{CardType, ManaCost, ManaSymbol};
+use mettle_types::{CardType, Colors, ManaCost, ManaSymbol};
 use smallvec::smallvec;
 
 use super::effect::{Cond, Eff, ObjRef};
@@ -328,6 +328,11 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
         layout: input.layout,
         token: false,
         creates,
+        color_identity: input.color_identity.union(face.colors).union(
+            face.mana_cost
+                .as_ref()
+                .map_or(Colors::COLORLESS, ManaCost::colors),
+        ),
         faces: vec![FaceDef {
             name: names.name(&face.name),
             mana_cost: face.mana_cost.clone(),

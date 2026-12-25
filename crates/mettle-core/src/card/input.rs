@@ -28,6 +28,10 @@ pub struct CardInput {
     pub oracle_id: Option<OracleId>,
     pub layout: Layout,
     pub faces: Vec<FaceInput>,
+    /// The card's color identity (CR 903.4) as the card database records
+    /// it; colorless for a made-up card. [`super::CardDef::color_identity`]
+    /// adds the colors of the faces and of their costs.
+    pub color_identity: Colors,
 }
 
 /// Why a card can't be compiled yet.

@@ -57,6 +57,7 @@ fn games_with(
                 .collect(),
             seed,
             first_player: None,
+            commanders: Vec::new(),
         },
     )
     .unwrap_or_else(|e| panic!("{e}"));
@@ -363,6 +364,7 @@ fn games_of(
                 .collect(),
             seed: spec.seed,
             first_player: None,
+            commanders: Vec::new(),
         },
     )
     .unwrap_or_else(|e| panic!("{e}"));

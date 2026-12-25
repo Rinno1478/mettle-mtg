@@ -22,6 +22,7 @@ pub fn from_synthetic(card: &SyntheticCard) -> CardInput {
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: vec![FaceInput {
             name: card.name.clone(),
             colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
@@ -77,6 +78,7 @@ pub fn from_record(rec: &CardRecord, abilities: &[Ability]) -> Result<CardInput,
     Ok(CardInput {
         oracle_id: Some(rec.oracle_id),
         layout: Layout::Normal,
+        color_identity: rec.color_identity,
         faces: vec![FaceInput {
             name: rec.name.clone(),
             mana_cost: f.mana_cost.clone(),

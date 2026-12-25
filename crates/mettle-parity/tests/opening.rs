@@ -51,6 +51,7 @@ fn starting_player_libraries_and_opening_hands_match_old_engine() {
                         .collect(),
                     seed,
                     first_player: None,
+                    commanders: Vec::new(),
                 },
             )
             .unwrap_or_else(|e| panic!("{e}"));

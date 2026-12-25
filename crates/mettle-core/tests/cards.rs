@@ -21,6 +21,7 @@ fn input() -> CardInput {
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: Vec::new(),
     }
 }

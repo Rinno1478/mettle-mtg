@@ -41,6 +41,7 @@ pub(crate) fn land(name: &str, type_line: &str, abilities: Vec<Ability>) -> Card
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: vec![FaceInput {
             name: name.into(),
             mana_cost: None,
@@ -67,6 +68,7 @@ pub(crate) fn card(
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: vec![FaceInput {
             name: name.into(),
             colors: cost.colors(),
@@ -186,6 +188,38 @@ pub(crate) fn spells_with(extra: Vec<CardInput>) -> Arc<CardPool> {
     Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
 }
 
+/// The synthetic card `name` without `partner`, which `lower` refuses until
+/// plan E4f's Task 2; it does nothing in a game (CR 702.124a).
+pub(crate) fn commander_input(name: &str) -> CardInput {
+    let mut input = synthetic(name);
+    for face in &mut input.faces {
+        face.abilities
+            .retain(|a| !matches!(a, Ability::Keyword(ir::Keyword::Partner)));
+    }
+    input
+}
+
+pub(crate) const COMMANDER: DefId = DefId(13);
+pub(crate) const PARTNER_RED: DefId = DefId(14);
+pub(crate) const PARTNER_BLUE: DefId = DefId(15);
+
+/// [`spells`], then Test Commander and the two Test Partners.
+pub(crate) fn commander_pool() -> Arc<CardPool> {
+    spells_with(
+        ["Test Commander", "Test Partner Red", "Test Partner Blue"]
+            .map(commander_input)
+            .to_vec(),
+    )
+}
+
+/// Three players with `mixed(10)` each, seed 7, no fixed first player: P1's
+/// commander is Test Commander, P3's the two partners, P2 has none.
+pub(crate) fn commander_setup() -> GameSetup {
+    let mut s = setup(vec![mixed(10); 3], None);
+    s.commanders = vec![vec![COMMANDER], Vec::new(), vec![PARTNER_RED, PARTNER_BLUE]];
+    s
+}
+
 /// The inputs of the 13 E2 cards (DefId 0 to 12).
 fn e2_inputs() -> Vec<CardInput> {
     let mut inputs: Vec<CardInput> = vec![
@@ -268,6 +302,7 @@ pub(crate) fn synthetic_input(c: &SyntheticCard) -> CardInput {
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: vec![FaceInput {
             name: c.name.clone(),
             colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
@@ -1016,6 +1051,7 @@ pub(crate) fn setup(decks: Vec<Vec<DefId>>, first_player: Option<PlayerId>) -> G
         decks,
         seed: 7,
         first_player,
+        commanders: Vec::new(),
     }
 }
 

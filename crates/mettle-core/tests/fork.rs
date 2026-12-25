@@ -54,7 +54,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 14_224_507_487_706_452_095);
+    assert_eq!(g.state_hash(), 7_975_767_373_244_757_354);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -271,6 +271,86 @@ fn state_hash_at_an_artifacts_own_instead_question_is_pinned() {
     assert_eq!(g.state_hash(), PINNED_AT_DIAMOND);
 }
 
+#[test]
+fn a_commander_game_is_pinned() {
+    // Three players with 40 Plains each, seed 7, P1 first, passive, at the
+    // first decision of turn 3. P1 has Test Commander and P3 the two Test
+    // Partners (CR 903.6): the commander table and the command zone are
+    // hashed.
+    let pool = spells_with(
+        ["Test Commander", "Test Partner Red", "Test Partner Blue"]
+            .map(commander)
+            .to_vec(),
+    );
+    let mut s = setup(vec![vec![PLAINS; 40]; 3], Some(P1), GameLimits::default());
+    s.commanders = vec![vec![DefId(9)], Vec::new(), vec![DefId(10), DefId(11)]];
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    until(&mut g, |g| g.state().turn().number() == 3);
+    assert_eq!(g.state().zone(ZoneId::Command).len(), 3);
+    assert_eq!(g.state().commanders().list().len(), 3);
+    assert!(g.check_invariants().is_ok());
+    assert_eq!(g.state_hash(), PINNED_COMMANDERS);
+}
+
+/// The synthetic commander `name` without `partner`, which `lower` refuses
+/// until plan E4f's Task 2; the keyword does nothing in a game (CR 702.124a).
+fn commander(name: &str) -> CardInput {
+    let mut input = synthetic(name);
+    for face in &mut input.faces {
+        face.abilities
+            .retain(|a| !matches!(a, Ability::Keyword(ir::Keyword::Partner)));
+    }
+    input
+}
+
+#[test]
+fn a_draw_task_under_a_choose_replacement_is_pinned() {
+    // P1 gets two Test Thieves onto the battlefield; then P2 casts Test Maybe
+    // and draws. Both Thieves would replace that draw (CR 616.1), so P2 is
+    // asked which applies first: the draw task waits under the question,
+    // inside the effect of the spell on the stack. Q55: no other pin has it.
+    const THIEF: DefId = DefId(9);
+    const MAYBE_HERE: DefId = DefId(10);
+    let pool = spells_with(vec![synthetic("Test Thief"), maybe()]);
+    let mut p1 = vec![ISLAND; 8];
+    p1.extend(vec![SWAMP; 8]);
+    p1.extend(vec![THIEF; 8]);
+    let mut p2 = vec![ISLAND; 12];
+    p2.extend(vec![MAYBE_HERE; 12]);
+    let s = setup(vec![p1, p2], Some(P1), GameLimits::default());
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    let can = |g: &Game, who, label: &str| {
+        g.state().stack().is_empty()
+            && g.pending()
+                .is_some_and(|d| d.player == who && d.kind.tag() == "Priority")
+            && labels(g).iter().any(|l| l == label)
+    };
+    for _ in 0..2 {
+        passive_playing_lands(&mut g, |g| can(g, P1, "Cast Test Thief"));
+        choose_label(&mut g, "Cast Test Thief");
+        g.apply_option(0).unwrap_or_else(|e| panic!("{e}")); // pay
+        passive_playing_lands(&mut g, |g| g.state().stack().is_empty());
+    }
+    assert_eq!(
+        g.state()
+            .zone(ZoneId::Battlefield)
+            .iter()
+            .filter(|id| { g.state().object(**id).is_some_and(|o| o.card() == THIEF) })
+            .count(),
+        2
+    );
+    passive_playing_lands(&mut g, |g| can(g, P2, "Cast Test Maybe"));
+    choose_label(&mut g, "Cast Test Maybe");
+    choose(&mut g, "Pay with ");
+    choose_label(&mut g, "Pass");
+    choose_label(&mut g, "Pass");
+    choose_label(&mut g, "Yes");
+    let d = g.pending().unwrap_or_else(|| panic!("over"));
+    assert_eq!((d.kind.tag(), d.player), ("ChooseReplacement", P2));
+    assert_eq!(g.state().stack().len(), 1);
+    assert_eq!(g.state_hash(), PINNED_AT_DRAW_REPLACEMENT);
+}
+
 /// Test Diamond (`{0}` artifact), after the nine cards of `spells`.
 const DIAMOND: DefId = DefId(9);
 
@@ -347,6 +427,7 @@ fn synthetic(name: &str) -> CardInput {
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: vec![FaceInput {
             name: c.name.clone(),
             colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
@@ -554,17 +635,25 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
 // The E4e review fix plan's Task 1: version 10. The new hashed field is
 // CastInfo.exiled_as (CR 733.1); with the version, every pinned value
 // changed, the first one's too.
-const PINNED_AFTER_IMPRINT: u64 = 3_361_587_322_033_901_566;
-const PINNED_AFTER_SHELTER: u64 = 7_427_321_759_212_157_519;
-const PINNED_WITH_EFFECTS: u64 = 8_179_692_433_268_706_107;
-const PINNED_AT_DIAMOND: u64 = 1_198_560_938_948_592_114;
-const PINNED_AT_MAY: u64 = 4_683_520_774_516_637_583;
-const PINNED_WITH_ACTIONS: u64 = 10_009_887_506_691_257_713;
-const PINNED_WITH_STACK: u64 = 11_427_245_666_298_781_861;
-const PINNED_MID_PAYMENT: u64 = 6_744_370_764_545_864_355;
-const PINNED_AFTER_CONCESSION: u64 = 16_218_366_822_130_820_963;
-const PINNED_AT_DISCARD: u64 = 15_730_512_883_014_683_930;
-const PINNED_WITH_MANA: u64 = 15_219_502_762_565_278_483;
+// Plan E4f: version 11 (decided 14). Task 1 adds GameState's commander table
+// (CR 903), empty outside Commander games, which every state hashes; with the
+// version every value changed, the first one's too. It adds
+// PINNED_COMMANDERS (a game with three commanders) and
+// PINNED_AT_DRAW_REPLACEMENT (Q55, Minor 7: a draw task under a replacement
+// choice), new here.
+const PINNED_COMMANDERS: u64 = 1_836_197_222_290_175_177;
+const PINNED_AT_DRAW_REPLACEMENT: u64 = 4_492_044_725_798_624_686;
+const PINNED_AFTER_IMPRINT: u64 = 5_087_058_562_196_577_107;
+const PINNED_AFTER_SHELTER: u64 = 13_757_247_416_058_811_104;
+const PINNED_WITH_EFFECTS: u64 = 15_900_332_861_684_369_572;
+const PINNED_AT_DIAMOND: u64 = 916_616_249_567_119_629;
+const PINNED_AT_MAY: u64 = 9_737_381_371_607_205_664;
+const PINNED_WITH_ACTIONS: u64 = 5_397_951_826_535_916_126;
+const PINNED_WITH_STACK: u64 = 6_980_286_585_027_425_490;
+const PINNED_MID_PAYMENT: u64 = 16_809_451_396_549_236_014;
+const PINNED_AFTER_CONCESSION: u64 = 18_172_695_946_834_127_212;
+const PINNED_AT_DISCARD: u64 = 12_080_310_496_804_110_983;
+const PINNED_WITH_MANA: u64 = 3_399_422_914_549_171_088;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

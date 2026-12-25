@@ -575,6 +575,8 @@ impl DecisionSnapshot {
             K::LegendRule { candidates } => DecisionDetail::LegendRule {
                 candidates: refs(candidates),
             },
+            // Plan E4f's Task 7 maps it; no parity game has a commander yet.
+            K::CommanderZone { .. } => DecisionDetail::Other,
             K::DeclareAttacker { creature, targets } => DecisionDetail::DeclareAttacker {
                 creature: new_ref(g, *creature),
                 targets: targets.iter().map(|t| t.map(|p| p.0)).collect(),
@@ -1378,6 +1380,7 @@ mod tests {
                     .collect(),
                 seed,
                 first_player: None,
+                commanders: Vec::new(),
             },
         )
         .unwrap_or_else(|e| panic!("{e}"));

@@ -36,6 +36,7 @@ fn token_input(
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: vec![FaceInput {
             name: name.to_owned(),
             mana_cost: None::<ManaCost>,

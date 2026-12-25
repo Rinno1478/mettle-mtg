@@ -780,9 +780,17 @@ pub struct CardDef {
     pub(crate) token: bool,
     /// The token definitions this card can create (decided 7), sorted.
     pub(crate) creates: Vec<DefId>,
+    /// [`CardDef::color_identity`], computed at lowering.
+    pub(crate) color_identity: Colors,
 }
 
 impl CardDef {
+    /// CR 903.4: the input's color identity with the faces' colors (which
+    /// hold a color indicator) and the colors of their mana costs.
+    pub fn color_identity(&self) -> Colors {
+        self.color_identity
+    }
+
     pub fn layout(&self) -> Layout {
         self.layout
     }
@@ -918,8 +926,19 @@ impl GameCards {
     /// The decks' cards and the tokens they can create (design 5.3, decided
     /// 7); a token makes no token, so one step closes the set. A DefId the
     /// pool lacks makes nothing (setup refuses such a deck).
+    #[cfg(test)]
     pub(crate) fn from_decks(pool: &CardPool, decks: &[Vec<DefId>]) -> GameCards {
-        let mut defs: BTreeSet<DefId> = decks.iter().flatten().copied().collect();
+        GameCards::with_commanders(pool, decks, &[])
+    }
+
+    /// [`Self::from_decks`] with each seat's commanders, which are cards of
+    /// the game too; the deck sizes don't count them (CR 903.6).
+    pub(crate) fn with_commanders(
+        pool: &CardPool,
+        decks: &[Vec<DefId>],
+        commanders: &[Vec<DefId>],
+    ) -> GameCards {
+        let mut defs: BTreeSet<DefId> = decks.iter().chain(commanders).flatten().copied().collect();
         let made: Vec<DefId> = defs
             .iter()
             .filter_map(|d| pool.find(*d))
@@ -1004,15 +1023,43 @@ impl GameCards {
 
 #[cfg(test)]
 mod tests {
-    use mettle_types::{CardType, Colors};
+    use mettle_types::{CardType, Color, Colors};
     use smallvec::SmallVec;
 
     use super::effect::Eff;
-    use super::{AbilitySlot, EngineAbility, FaceDef, Keywords, ManaType, TriggerKinds, type_bit};
+    use super::{
+        AbilitySlot, CardPool, EngineAbility, FaceDef, Keywords, ManaType, TriggerKinds, type_bit,
+    };
     use crate::cost::CostPart;
     use crate::game::Game;
     use crate::ids::{DefId, NameId, PlayerId};
-    use crate::testing::{PLAINS, def_a, def_e4b, def_e4d, e4a, e4b, e4c, e4d, e4d_with, setup};
+    use crate::testing::{
+        PLAINS, card, commander_input, def_a, def_e4b, def_e4d, e4a, e4b, e4c, e4d, e4d_with, setup,
+    };
+
+    #[test] // CR 903.4, decided 9 of plan E4f
+    fn color_identity_joins_the_input_the_colors_and_the_cost() {
+        let red = commander_input("Test Partner Red");
+        assert_eq!(red.color_identity, Colors::COLORLESS);
+        let mut mixed = card(
+            "Test Mixed",
+            "{1}{G}",
+            "Creature — Test",
+            Some((1, 1)),
+            vec![],
+        );
+        mixed.color_identity = Colors::single(Color::Blue);
+        mixed.faces[0].colors = Colors::COLORLESS;
+        let pool = CardPool::from_inputs(&[red, mixed]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            pool.get(DefId(0)).color_identity(),
+            Colors::single(Color::Red)
+        );
+        assert_eq!(
+            pool.get(DefId(1)).color_identity(),
+            Colors::single(Color::Blue).union(Colors::single(Color::Green))
+        );
+    }
 
     #[test] // decided 5
     fn game_cards_know_their_trigger_kinds() {
