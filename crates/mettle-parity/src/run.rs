@@ -10,6 +10,7 @@ use std::fmt::Debug;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use kiln_engine::rng::{GameRng, splitmix64};
+use mettle_cards::ir::{Ability, CostPart, Effect, Quantity, ReplaceEvent};
 use mettle_policy::{GreedyPolicy, Policy, RandomPolicy};
 use mettle_types::PlayerId;
 use serde::Serialize;
@@ -26,6 +27,7 @@ use crate::known::{
 use crate::real::RealDeck;
 use crate::snapshot::{
     DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, new_option_for_old,
+    old_eliminations,
 };
 
 /// How many of each engine's last events a divergence carries.
@@ -542,6 +544,11 @@ pub fn run_game_with_decks(
         None => (None, None),
     };
     report.turns = old.map_or(0, |g| g.turn().number);
+    if let (Some(o), Some(n)) = (old, new) {
+        // A game that panicked may be half-changed: read it under a guard.
+        let counted = catch_unwind(AssertUnwindSafe(|| commander_counts(o, n)));
+        (report.command_casts, report.commander_damage_losses) = counted.unwrap_or_default();
+    }
     report.divergence = match outcome {
         Ok(d) => d,
         Err(payload) => {
@@ -602,6 +609,19 @@ pub fn run_game_with_decks(
         d.explained = explain(d);
     }
     report
+}
+
+/// [`GameReport::command_casts`] and
+/// [`GameReport::commander_damage_losses`] of the games as they stopped: at
+/// their end, at the decision cap or at a divergence.
+fn commander_counts(old: &kiln_engine::Game, new: &mettle_core::Game) -> (u64, u64) {
+    let commanders = new.state().commanders().list();
+    let casts = commanders.iter().map(|c| u64::from(c.casts())).sum();
+    let losses = old_eliminations(old.events())
+        .iter()
+        .filter(|e| e.reason == "CommanderDamage")
+        .count() as u64;
+    (casts, losses)
 }
 
 /// [`Divergence::old_trigger_leavers`] of the old game `g`.
@@ -1141,8 +1161,10 @@ struct Played {
 
 /// Whether mettle-core asks a shock land's "you may pay 2 life" (CR 614.1c,
 /// 119.4): an "if you do" about a land that is not on the battlefield yet,
-/// being played or put there.
-fn is_shock_question(new: &mettle_core::Game) -> bool {
+/// being played or put there, whose own "instead" as it enters is to pay 2
+/// life. Its definition is read in the old pool, by name, where abilities
+/// are the card IR.
+fn is_shock_question(old: &kiln_engine::CardPool, new: &mettle_core::Game) -> bool {
     use mettle_core::{DecisionKind, OptionalKind, ZoneId};
     let Some(DecisionKind::Optional {
         source,
@@ -1152,9 +1174,29 @@ fn is_shock_question(new: &mettle_core::Game) -> bool {
         return false;
     };
     new.state().zone_of(*source) != Some(ZoneId::Battlefield)
-        && new
-            .copiable_def(*source)
-            .is_some_and(|def| new.pool().get(def).front().is_land())
+        && new.copiable_def(*source).is_some_and(|def| {
+            new.pool().get(def).front().is_land()
+                && old
+                    .by_name(new.pool().card_name(def))
+                    .is_some_and(|id| pays_two_life_to_enter(old.get(id)))
+        })
+}
+
+/// Whether the card's own "instead" as it enters asks to pay 2 life.
+fn pays_two_life_to_enter(def: &kiln_engine::CardDef) -> bool {
+    def.abilities.iter().any(|a| {
+        let Ability::Replacement(r) = a else {
+            return false;
+        };
+        let (ReplaceEvent::WouldEnter(what), Effect::IfDoes { action, .. }) =
+            (&r.event, &r.instead)
+        else {
+            return false;
+        };
+        what.this
+            && matches!(&**action, Effect::Pay { cost, .. }
+                if matches!(cost[..], [CostPart::PayLife(Quantity::Fixed(2))]))
+    })
 }
 
 /// The loop of [`run_game`]; leaves the games and the last input's decision
@@ -1364,7 +1406,7 @@ fn lockstep(
             }
             Input::Choose(calling(owner, KilnEngine, || ai_choice(old, &mut policies)))
         });
-        let shock = calling(owner, MettleCore, || is_shock_question(new));
+        let shock = calling(owner, MettleCore, || is_shock_question(&cards.old, new));
         report.inputs.push(input);
         played.previous = Some(decision.clone());
         played.previous_summary = Some(summary);
@@ -1467,16 +1509,8 @@ fn lockstep(
     calling(owner, MettleCore, || {
         count_replacements(new, logged, report)
     });
-    report.command_casts = calling(owner, MettleCore, || {
-        let commanders = new.state().commanders().list();
-        commanders.iter().map(|c| u64::from(c.casts())).sum()
-    });
     let end = calling(owner, KilnEngine, || EndSnapshot::of_old(old));
     report.end = Some(end.clone());
-    let by_commander = end.eliminations.iter();
-    report.commander_damage_losses = by_commander
-        .filter(|e| e.reason == "CommanderDamage")
-        .count() as u64;
     if let Err(d) = compare_summaries(report.decisions, old, new, owner) {
         return Some(*d);
     }
@@ -2223,6 +2257,7 @@ mod tests {
 
     #[test] // CR 614.1c, CR 119.4
     fn a_shock_land_question_is_counted_and_others_are_not() {
+        // Test Toll asks an "if you do" as it enters too, but to pay 3 life.
         let yaml = r#"
 - name: Test Shock
   types: Land
@@ -2235,42 +2270,63 @@ mod tests {
             action: { pay: { who: you, cost: [{ pay_life: 2 }] } }
             then: { move: { what: { one: this }, to: battlefield } }
             otherwise: { move: { what: { one: this }, to: battlefield_tapped } }
+- name: Test Toll
+  types: Land
+  abilities:
+    - replacement:
+        event: { would_enter: { this: true } }
+        instead:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ pay_life: 3 }] } }
+            then: { move: { what: { one: this }, to: battlefield } }
+            otherwise: { move: { what: { one: this }, to: battlefield_tapped } }
 "#;
         let cards = mettle_cards::defs::parse_synthetic(yaml, "shock.yaml")
             .unwrap_or_else(|e| panic!("{e}"));
+        let mut old = kiln_engine::CardPool::new();
+        for card in &cards {
+            let ch = kiln_engine::card::synthetic(&card.name, None, &card.types, None);
+            let def = kiln_engine::CardDef::new(ch, card.abilities.clone())
+                .unwrap_or_else(|e| panic!("{e}"));
+            old.try_add(def).unwrap_or_else(|e| panic!("{e}"));
+        }
         let inputs: Vec<_> = cards.iter().map(mettle_library::from_synthetic).collect();
         let pool = mettle_core::CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}"));
-        let deck = vec![mettle_core::DefId(0); 20];
-        let mut g = mettle_core::Game::new(
-            std::sync::Arc::new(pool),
-            &mettle_core::GameSetup {
-                rules: mettle_core::GameRules::default(),
-                options: mettle_core::GameOptions {
-                    log_events: false,
-                    limits: mettle_core::GameLimits::default(),
+        let pool = std::sync::Arc::new(pool);
+        // Whether the first "if you do" of a game of `card` alone counts.
+        let counted = |card: u32| -> bool {
+            let deck = vec![mettle_core::DefId(card); 20];
+            let mut g = mettle_core::Game::new(
+                pool.clone(),
+                &mettle_core::GameSetup {
+                    rules: mettle_core::GameRules::default(),
+                    options: mettle_core::GameOptions {
+                        log_events: false,
+                        limits: mettle_core::GameLimits::default(),
+                    },
+                    decks: vec![deck.clone(), deck],
+                    seed: 7,
+                    first_player: None,
+                    commanders: Vec::new(),
                 },
-                decks: vec![deck.clone(), deck],
-                seed: 7,
-                first_player: None,
-                commanders: Vec::new(),
-            },
-        )
-        .unwrap_or_else(|e| panic!("{e:?}"));
-        let mut questions = 0;
-        for _ in 0..40 {
-            let Some(d) = DecisionSnapshot::of_new(&g) else {
-                break;
-            };
-            if is_shock_question(&g) {
-                assert_eq!(d.tag, "Optional");
-                questions += 1;
-                break;
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+            for _ in 0..40 {
+                let Some(d) = DecisionSnapshot::of_new(&g) else {
+                    break;
+                };
+                if d.tag == "Optional" {
+                    return is_shock_question(&old, &g);
+                }
+                assert!(!is_shock_question(&old, &g));
+                let play = d.labels.iter().position(|l| l.starts_with("Play "));
+                let option = u32::try_from(play.unwrap_or(0)).unwrap_or(0);
+                g.apply_option(option).unwrap_or_else(|e| panic!("{e:?}"));
             }
-            assert_ne!(d.tag, "Optional");
-            let play = d.labels.iter().position(|l| l.starts_with("Play "));
-            let option = u32::try_from(play.unwrap_or(0)).unwrap_or(0);
-            g.apply_option(option).unwrap_or_else(|e| panic!("{e:?}"));
-        }
-        assert_eq!(questions, 1);
+            panic!("no \"if you do\" was asked");
+        };
+        assert!(counted(0), "Test Shock");
+        assert!(!counted(1), "Test Toll");
     }
 }

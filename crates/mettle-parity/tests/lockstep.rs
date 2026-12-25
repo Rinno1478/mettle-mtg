@@ -332,3 +332,39 @@ fn a_commander_game_agrees_to_the_end() {
     assert!(r.command_casts > 0);
     assert!(r.commander_offers > 0);
 }
+
+/// A game stopped by a divergence counts its casts from the command zone and
+/// its commander damage losses as a finished one does: seed 3 has both, and
+/// the same game with its last input replaced by one neither engine takes
+/// still reports them.
+#[test] // plan E4f, Task 8: a follow-up of Task 7's review
+fn a_stopped_commander_game_keeps_its_commander_counts() {
+    let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
+    let spec = GameSpec {
+        players: 4,
+        deck_size: 60,
+        starting_life: 40,
+        max_turns: 500,
+        max_decisions: DEFAULT_MAX_DECISIONS,
+        pass_permille: 300,
+        keep_permille: 700,
+        concede_permille: 0,
+        checks: false,
+        seed: 3,
+        deck: DeckKind::E4f { land_permille: 400 },
+        pilots: Pilots::Greedy,
+        concede_other_permille: 0,
+        game: 0,
+    };
+    let whole = run_game(&cards, &spec, &[]);
+    assert!(whole.divergence.is_none(), "{:?}", whole.divergence);
+    assert!(whole.command_casts > 0);
+    assert!(whole.commander_damage_losses > 0);
+    let mut script = whole.inputs.clone();
+    script.pop();
+    script.push(Input::Choose(u32::MAX));
+    let stopped = run_game(&cards, &spec, &script);
+    assert!(stopped.divergence.is_some());
+    assert_eq!(stopped.command_casts, whole.command_casts);
+    assert!(stopped.commander_damage_losses > 0);
+}
