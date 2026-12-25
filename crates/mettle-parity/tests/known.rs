@@ -42,6 +42,7 @@ fn spec() -> GameSpec {
         deck: DeckKind::Lands,
         pilots: Pilots::Random,
         concede_other_permille: 0,
+        game: 0,
     }
 }
 

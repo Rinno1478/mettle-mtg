@@ -23,6 +23,7 @@ use crate::decks::{
 use crate::known::{
     CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES, SENTINEL, SHELTER, explain,
 };
+use crate::real::RealDeck;
 use crate::snapshot::{
     DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, new_option_for_old,
 };
@@ -77,6 +78,11 @@ pub enum DeckKind {
     /// seat with its commanders ([`e4f_commanders`]); needs
     /// [`crate::cards::card_sets_e4f`].
     E4f { land_permille: u64 },
+    /// The verified decks of the real card sets with their commanders: seat
+    /// s of game g ([`GameSpec::game`]) plays deck (s + g) mod their number
+    /// ([`CardSets::decks`]), whatever [`GameSpec::deck_size`] says; needs
+    /// [`crate::real::real_cards`].
+    Real,
 }
 
 /// Who decides for the seats on the old engine's view.
@@ -117,6 +123,9 @@ pub struct GameSpec {
     /// when the deciding player did not concede, that another player still in
     /// the game concedes (CR 104.3a: at any time).
     pub concede_other_permille: u64,
+    /// The game's number in its set; [`DeckKind::Real`] rotates the decks by
+    /// it, and nothing else reads it.
+    pub game: u64,
 }
 
 /// An answer given to both engines.
@@ -463,9 +472,22 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             DeckKind::E4f { land_permille } => {
                 e4f_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
+            DeckKind::Real => real_deck(cards, spec, seat).cards.clone(),
         })
         .collect();
     run_game_with_decks(cards, spec, &decks, script)
+}
+
+/// The deck seat `seat` plays in a [`DeckKind::Real`] game.
+///
+/// # Panics
+/// When `cards` has no decks: a game of empty decks would pass for a
+/// comparison of nothing.
+fn real_deck<'a>(cards: &'a CardSets, spec: &GameSpec, seat: usize) -> &'a RealDeck {
+    let len = cards.decks.len() as u64;
+    assert!(len > 0, "DeckKind::Real needs the real card sets");
+    let i = (seat as u64 % len + spec.game % len) % len;
+    &cards.decks[usize::try_from(i).unwrap_or_default()]
 }
 
 /// [`run_game`] with these decks (new DefIds, one per seat) in place of the
@@ -1138,8 +1160,8 @@ fn is_shock_question(new: &mettle_core::Game) -> bool {
 /// The loop of [`run_game`]; leaves the games and the last input's decision
 /// and state in `played` for the divergence, and who is running in `owner`.
 /// The decks are new DefIds; the old engine gets [`CardSets::old_ids`].
-/// The commanders are those `spec.deck` names (only [`DeckKind::E4f`] has
-/// any).
+/// The commanders are those `spec.deck` names (only [`DeckKind::E4f`] and
+/// [`DeckKind::Real`] have any).
 fn lockstep(
     cards: &CardSets,
     spec: &GameSpec,
@@ -1164,6 +1186,9 @@ fn lockstep(
     let commanders: Vec<Vec<u32>> = match spec.deck {
         DeckKind::E4f { .. } => (0..spec.players)
             .map(|seat| e4f_commanders(spec.seed, seat))
+            .collect(),
+        DeckKind::Real => (0..spec.players)
+            .map(|seat| real_deck(cards, spec, seat).commanders.clone())
             .collect(),
         _ => Vec::new(),
     };
@@ -2045,6 +2070,7 @@ mod tests {
             deck: DeckKind::Spells { land_permille: 450 },
             pilots: Pilots::Random,
             concede_other_permille: 0,
+            game: 0,
         }
     }
 

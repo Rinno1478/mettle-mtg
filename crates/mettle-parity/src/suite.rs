@@ -53,6 +53,7 @@ impl Config {
             deck: self.deck,
             pilots: self.pilots,
             concede_other_permille: self.concede_other_permille,
+            game: self.first_game + index,
         }
     }
 }

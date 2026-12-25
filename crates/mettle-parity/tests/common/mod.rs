@@ -163,6 +163,7 @@ pub fn e3_spec(seed: u64) -> GameSpec {
         deck: DeckKind::E3 { land_permille: 400 },
         pilots: Pilots::Random,
         concede_other_permille: 0,
+        game: 0,
     }
 }
 

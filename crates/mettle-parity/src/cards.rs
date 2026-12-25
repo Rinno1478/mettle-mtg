@@ -16,6 +16,8 @@ use mettle_cards::ir::Ability;
 use mettle_core::{CardInput, FaceInput, Layout};
 use mettle_types::CardType;
 
+use crate::real::RealDeck;
+
 /// The E2 cards (decision 1); new DefId i is E2_CARDS[i]. Six lands, Test Wall
 /// (a defender never offered as an attacker, CR 702.3b) and six spells, all
 /// from the old engine's `CardPool::test_set()`.
@@ -42,6 +44,9 @@ pub struct CardSets {
     pub new: Arc<mettle_core::CardPool>,
     /// The old DefId of new DefId i.
     pub old_ids: Vec<kiln_engine::DefId>,
+    /// The verified decks of the real card sets
+    /// ([`crate::real::real_cards`]); empty for synthetic sets.
+    pub decks: Vec<RealDeck>,
 }
 
 /// Both pools; the new one is built from the old test set's definitions
@@ -62,6 +67,7 @@ pub fn card_sets() -> Result<CardSets, String> {
         old: Arc::new(old),
         new: Arc::new(new),
         old_ids,
+        decks: Vec::new(),
     })
 }
 
@@ -514,6 +520,7 @@ fn sets_of(names: &[&str]) -> Result<CardSets, String> {
         old: Arc::new(old),
         new: Arc::new(new),
         old_ids,
+        decks: Vec::new(),
     })
 }
 
@@ -620,7 +627,7 @@ fn new_input(def: &kiln_engine::CardDef) -> Result<CardInput, String> {
 /// An old definition's abilities without the intrinsic mana abilities of its
 /// basic land types, which the old definition appends after the printed ones
 /// and mettle-core adds by itself (CR 305.6).
-fn printed_abilities(def: &kiln_engine::CardDef) -> Result<Vec<Ability>, String> {
+pub(crate) fn printed_abilities(def: &kiln_engine::CardDef) -> Result<Vec<Ability>, String> {
     let intrinsic: Vec<Ability> = if def.type_line.has_type(CardType::Land) {
         def.type_line
             .basic_land_types()

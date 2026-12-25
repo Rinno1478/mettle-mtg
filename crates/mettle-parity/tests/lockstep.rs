@@ -94,6 +94,7 @@ fn a_scripted_game_reports_its_inputs_and_matches() {
         deck: DeckKind::Lands,
         pilots: Pilots::Random,
         concede_other_permille: 0,
+        game: 0,
     };
     let report = run_game(&cards, &spec, &[Input::Choose(1)]);
     assert!(report.divergence.is_none(), "{:?}", report.divergence);
@@ -126,6 +127,7 @@ fn a_game_that_reaches_its_decision_cap_stops_as_capped() {
         deck: DeckKind::Lands,
         pilots: Pilots::Random,
         concede_other_permille: 0,
+        game: 0,
     };
     let capped = run_game(&cards, &spec, &[]);
     assert!(capped.divergence.is_none(), "{:?}", capped.divergence);
@@ -173,6 +175,7 @@ fn a_refused_input_stops_the_game_with_what_reproduces_it() {
         deck: DeckKind::Lands,
         pilots: Pilots::Random,
         concede_other_permille: 0,
+        game: 0,
     };
     // The first decision is a mulligan (two options): option 5 is refused by both.
     let report = run_game(&cards, &spec, &[Input::Choose(5)]);
@@ -208,6 +211,7 @@ fn the_same_setup_refusal_from_both_engines_is_no_divergence() {
             deck: DeckKind::Lands,
             pilots: Pilots::Random,
             concede_other_permille: 0,
+            game: 0,
         };
         let report = run_game(&cards, &spec, &[]);
         assert_eq!(report.divergence, None, "{players} players");
@@ -248,6 +252,7 @@ fn spell_games_match_decision_by_decision() {
             deck: DeckKind::Spells { land_permille: 450 },
             pilots: Pilots::Random,
             concede_other_permille: 0,
+            game: 0,
         };
         let r = run_game(&cards, &spec, &[]);
         assert!(r.divergence.is_none(), "seed {seed}: {:?}", r.divergence);
@@ -281,6 +286,7 @@ fn greedy_pilots_and_concessions_of_others_match() {
                 Pilots::Random
             },
             concede_other_permille: 8,
+            game: 0,
         };
         let r = run_game(&cards, &spec, &[]);
         assert!(
@@ -318,6 +324,7 @@ fn a_commander_game_agrees_to_the_end() {
         deck: DeckKind::E4f { land_permille: 400 },
         pilots: Pilots::Greedy,
         concede_other_permille: 0,
+        game: 0,
     };
     let r = run_game(&cards, &spec, &[]);
     assert!(r.divergence.is_none(), "{:?}", r.divergence);
