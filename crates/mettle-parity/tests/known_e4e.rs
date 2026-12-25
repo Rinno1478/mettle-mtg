@@ -739,6 +739,65 @@ fn kd_22_not_with_a_different_detail() {
     refused_from(&d, |d| {
         d.new_decision = Some(choose_at("Search", 0, &["Test Bear"]));
     });
+    // A place after the attachment left unshifted: the old engine's cards are
+    // at 1, as mettle-core's are, though its source moved down.
+    refused_from(&d, |d| {
+        if let Some(o) = &mut d.old_decision
+            && let DecisionDetail::ChooseCard { cards, .. } = &mut o.detail
+        {
+            *cards = vec![Some(obj("Test Bear", "Battlefield", 1))];
+        }
+    });
+}
+
+/// A decision of P2's about one of `places` of the battlefield, each named,
+/// its source in the graveyard.
+fn choose_among(purpose: &str, places: &[(&str, usize)]) -> Option<DecisionSnapshot> {
+    let at = |(name, place): &(&str, usize)| Some(obj(name, "Battlefield", *place));
+    let detail = DecisionDetail::ChooseCard {
+        source: obj("Test Bolt", "Graveyard(P2)", 0),
+        purpose: purpose.to_owned(),
+        cards: places.iter().map(at).collect(),
+    };
+    let mut d = decision(40, "ChooseCard", 1, detail);
+    d.labels = places.iter().map(|(n, _)| (*n).to_owned()).collect();
+    Some(d)
+}
+
+/// KD-20's extra options: the rest of the decision is the same.
+#[test] // CR 702.26g
+fn kd_20_not_an_extra_option_with_another_detail() {
+    let mut d = blessing_back_early(DivergenceKind::Decision);
+    d.old_decision = choose_among("Search", &[("Test Blessing", 0), ("Test Bear", 1)]);
+    d.new_decision = choose_among("Search", &[("Test Bear", 0)]);
+    assert_eq!(explain(&d), Some("KD-20"), "{d:#?}");
+    refused_from(&d, |d| {
+        d.new_decision = choose_among("PutOnTop", &[("Test Bear", 0)]);
+    });
+    // The option both have did not shift.
+    refused_from(&d, |d| {
+        d.new_decision = choose_among("Search", &[("Test Bear", 1)]);
+    });
+}
+
+/// KD-22's extra options: the rest of the decision is the same.
+#[test] // CR 702.26g
+fn kd_22_not_an_extra_option_with_another_detail() {
+    let mut old = summary(5, 0, [true, true, false]);
+    old.battlefield = vec![creature("Test Bear", 0, 2, 2)];
+    let mut new = old.clone();
+    new.battlefield = vec![permanent("Test Sword", 1), creature("Test Bear", 0, 4, 2)];
+    let mut d = divergence(DivergenceKind::Decision, old, new);
+    d.new_rejoined = vec![(0, 1)];
+    d.old_decision = choose_among("Search", &[("Test Bear", 0)]);
+    d.new_decision = choose_among("Search", &[("Test Sword", 0), ("Test Bear", 1)]);
+    assert_eq!(explain(&d), Some("KD-22"), "{d:#?}");
+    refused_from(&d, |d| {
+        d.old_decision = choose_among("PutOnTop", &[("Test Bear", 0)]);
+    });
+    refused_from(&d, |d| {
+        d.old_decision = choose_among("Search", &[("Test Bear", 1)]);
+    });
 }
 
 /// P1 (seat 0) casts Test Shelter (with `shelter`) holding a Test Probe
@@ -1594,6 +1653,30 @@ fn kd_11_does_not_take_a_phased_in_token_for_one_that_entered() {
     d.previous_summary = Some(before);
     assert_eq!(explain(&d), Some("KD-11"), "{d:#?}");
     refused_from(&d, |d| d.new_phased_in = vec![1]);
+}
+
+/// Under Test Humbler a token copy of a Mourner phases out as a Bear leaves:
+/// the old engine's extra Mourner trigger is not the copy's, which did not
+/// leave.
+#[test] // CR 603.10a, CR 702.26b, CR 707.2
+fn kd_14_in_the_states_does_not_count_a_phased_out_copy() {
+    let mut now = summary(5, 0, [true, true, false]);
+    now.battlefield = vec![permanent("Test Humbler", 0)];
+    let mut before = now.clone();
+    let mut copy = creature("Test Mourner", 0, 1, 1);
+    copy.token = true;
+    before.battlefield.push(copy);
+    before.battlefield.push(creature("Test Bear", 0, 1, 1));
+    let mut old = now.clone();
+    let mut trigger = spell("Test Mourner", 0);
+    trigger.triggered = true;
+    old.stack.push(trigger);
+    let mut d = divergence(DivergenceKind::Summary, old, now);
+    d.previous_summary = Some(before);
+    assert_eq!(explain(&d), Some("KD-14"), "{d:#?}");
+    refused_from(&d, |d| {
+        d.new_phased_out = vec![("Test Mourner".to_owned(), 0, 0)];
+    });
 }
 
 /// Gives the first triggered ability named `name` on `s`'s stack to the next

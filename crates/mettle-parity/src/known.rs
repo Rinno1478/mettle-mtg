@@ -909,7 +909,7 @@ fn removed_after_leaving(events: &[String]) -> bool {
 /// in the tapped state of permanents, and each permanent that differs is a
 /// creature token (it has power and toughness), tapped in mettle-core and
 /// untapped in the old engine, that entered after the state at the last
-/// input ([`first_entered_since`]), and whose controller is an opponent of
+/// input ([`entered_since`]), and whose controller is an opponent of
 /// the controller of a Test Frost Orb on the battlefield: any other player
 /// (CR 102.2 with two players; CR 806.1, players compete as individuals,
 /// with more). It recognises the summary form, and the decision form where
@@ -970,12 +970,12 @@ fn kd_11(d: &Divergence) -> bool {
 /// The index in `now`'s battlefield from which every permanent surely
 /// entered after the state `before`. Both engines put a permanent that
 /// enters at the end of the battlefield's order and keep the others' order,
-/// so the permanents of `now` that were there
-/// before are a subsequence of `before`'s battlefield, and every one that
-/// entered comes after them. The longest prefix of `now` that is such a
-/// subsequence, matched by name, owner and token-ness (which do not change
-/// on the battlefield), is taken as theirs: a permanent at or after the
-/// index this returns cannot be one of them.
+/// so the permanents of `now` that were there before are a subsequence of
+/// `before`'s battlefield, and every one that entered comes after them. The
+/// longest prefix of `now` that is such a subsequence, matched by name,
+/// owner and token-ness (which do not change on the battlefield), is taken
+/// as theirs: a permanent at or after the index this returns cannot be one
+/// of them.
 ///
 /// Both engines also put a permanent that phases in at the end, though it
 /// did not enter (CR 702.26d): the callers leave out those of
@@ -993,8 +993,8 @@ fn first_entered_since(before: &PublicSummary, now: &PublicSummary) -> usize {
 }
 
 /// Whether the permanent at a place of `now`'s battlefield surely entered
-/// after the state `before`: at or after [`first_entered_since`] and not one
-/// that phased in (CR 702.26d).
+/// after the state `before`: at or after [`first_entered_since`] and not
+/// one that phased in (CR 702.26d).
 fn entered_since<'a>(
     d: &'a Divergence,
     before: &PublicSummary,
@@ -1690,7 +1690,7 @@ fn kd_14_in_the_states(d: &Divergence) -> bool {
 /// a kind that reads whether lands are tapped, where the two states differ
 /// only in the tapped state of Test Taplands, each tapped in the old engine
 /// and untapped in mettle-core, that entered since the state at the last
-/// input ([`first_entered_since`]), with a Test Moon on mettle-core's
+/// input ([`entered_since`]), with a Test Moon on mettle-core's
 /// battlefield. The decision's tag, player, decider and rule are the same,
 /// and mettle-core's options are the old engine's with extras (the Tapland
 /// can be tapped for mana there): the same labels in the same order apart
@@ -1788,7 +1788,7 @@ pub const TAPLAND: &str = "Test Tapland";
 /// divergence where the states differ only in the tapped state of permanents,
 /// each a card of [`OPAL_ANIMATES`] (no token), tapped in mettle-core and
 /// untapped in the old engine, that entered since the state at the last
-/// input ([`first_entered_since`]), with a Test Opal on the battlefield and
+/// input ([`entered_since`]), with a Test Opal on the battlefield and
 /// a Test Frost Orb there whose controller is not the permanent's. A Test
 /// Opal is such a card when another Opal is on the battlefield.
 pub const KD_16: KnownDifference = KnownDifference {
@@ -1853,7 +1853,7 @@ fn kd_16(d: &Divergence) -> bool {
 /// a state divergence where the states differ only in one Test Ballista,
 /// which has `n` +1/+1 counters and `n` more power and toughness in the old
 /// engine and no counters in mettle-core, that entered since the state at the
-/// last input ([`first_entered_since`]), with a Test Humbler on the
+/// last input ([`entered_since`]), with a Test Humbler on the
 /// battlefield.
 pub const KD_17: KnownDifference = KnownDifference {
     id: "KD-17",
@@ -2151,7 +2151,8 @@ fn kd_19(d: &Divergence) -> bool {
 /// ([`Divergence::new_held_attachments`], by name, owner and controller),
 /// and nothing else differs in the states. It shows as a state divergence,
 /// or as a decision one of the same kind, asker and rule whose old options
-/// are mettle-core's with extras, each naming such an attachment, or are the
+/// are mettle-core's with extras, each naming such an attachment, the rest of
+/// the decision the same ([`same_but_options`]), or are the
 /// same, the decisions differing only in the places the extra permanents
 /// shift ([`same_but_places`]).
 pub const KD_20: KnownDifference = KnownDifference {
@@ -2199,7 +2200,7 @@ fn kd_20(d: &Divergence) -> bool {
                     || extras(&o.labels, &n.labels).is_some_and(|more| {
                         more.iter()
                             .all(|l| extra.iter().any(|name| l.contains(name)))
-                    }))
+                    }) && same_but_options(o, &places, n))
         }
         _ => false,
     }
@@ -2209,9 +2210,26 @@ fn kd_20(d: &Divergence) -> bool {
 /// lost the permanents at `places` of `more`'s: each place after one moves
 /// down, and `more`'s refers to none of them.
 fn same_but_places(more: &DecisionSnapshot, places: &[usize], fewer: &DecisionSnapshot) -> bool {
+    same_without(more, places, fewer, false)
+}
+
+/// [`same_but_places`], but `more` may also have options that refer to the
+/// permanents at `places`: the elements of its detail's lists that do so are
+/// dropped first.
+fn same_but_options(more: &DecisionSnapshot, places: &[usize], fewer: &DecisionSnapshot) -> bool {
+    same_without(more, places, fewer, true)
+}
+
+fn same_without(
+    more: &DecisionSnapshot,
+    places: &[usize],
+    fewer: &DecisionSnapshot,
+    drop_options: bool,
+) -> bool {
     // Every reference to an object is read from the serialised form, so that
-    // no kind of decision is left out.
-    fn moved(v: &mut Value, places: &[usize]) -> Option<()> {
+    // no kind of decision is left out. A list is one of options until an
+    // outer one has been (`options`).
+    fn moved(v: &mut Value, places: &[usize], options: bool) -> Option<()> {
         match v {
             Value::Object(map) => {
                 if map.get("zone").and_then(Value::as_str) == Some("Battlefield") {
@@ -2222,9 +2240,13 @@ fn same_but_places(more: &DecisionSnapshot, places: &[usize], fewer: &DecisionSn
                     let below = places.iter().filter(|p| **p < at).count();
                     map.insert("index".to_owned(), Value::from(at - below));
                 }
-                map.values_mut().try_for_each(|x| moved(x, places))
+                map.values_mut().try_for_each(|x| moved(x, places, options))
             }
-            Value::Array(all) => all.iter_mut().try_for_each(|x| moved(x, places)),
+            Value::Array(all) if options => {
+                all.retain_mut(|x| moved(x, places, false).is_some());
+                Some(())
+            }
+            Value::Array(all) => all.iter_mut().try_for_each(|x| moved(x, places, false)),
             _ => Some(()),
         }
     }
@@ -2234,7 +2256,7 @@ fn same_but_places(more: &DecisionSnapshot, places: &[usize], fewer: &DecisionSn
     ) else {
         return false;
     };
-    moved(&mut a, places).is_some() && a == b
+    moved(&mut a, places, drop_options).is_some() && a == b
 }
 
 /// The E4e pool's spells with a Phyrexian mana symbol (CR 107.4f); a test
@@ -2536,7 +2558,8 @@ pub const PUMPS: &[(&str, i32, i32)] = &[("Test Blessing", 1, 1), ("Test Sword",
 /// what they give their host is the old engine's state exactly. It shows as a
 /// state divergence, or as a decision one of the same kind, asker and rule
 /// whose options are the old engine's, with extras that each name such an
-/// attachment, or are the same, the decisions differing only in the places
+/// attachment, the rest of the decision the same ([`same_but_options`]), or
+/// are the same, the decisions differing only in the places
 /// the attachments shift ([`same_but_places`]).
 pub const KD_22: KnownDifference = KnownDifference {
     id: "KD-22",
@@ -2586,7 +2609,7 @@ fn kd_22(d: &Divergence) -> bool {
                     || extras(&n.labels, &o.labels).is_some_and(|more| {
                         more.iter()
                             .all(|l| names.iter().any(|name| l.contains(name)))
-                    }))
+                    }) && same_but_options(n, &rejoined, o))
         }
         _ => false,
     }

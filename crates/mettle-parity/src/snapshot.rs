@@ -805,7 +805,8 @@ fn old_source(g: &kiln_engine::Game, id: mettle_types::ObjectId) -> ObjRef {
 /// The players an old `DeclareAttacker` offers (CR 508.1a, 508.1b). Its
 /// planeswalkers, options after the players, are never offered with the
 /// suites' cards, which have no planeswalker (plan E4a, decided 13), and
-/// mettle-core offers none, so one here is an error of the comparison, not a difference to compare.
+/// mettle-core offers none, so one here is an error of the comparison, not
+/// a difference to compare.
 fn old_attack_targets(
     players: &[Option<PlayerId>],
     planeswalkers: &[mettle_types::ObjectId],
