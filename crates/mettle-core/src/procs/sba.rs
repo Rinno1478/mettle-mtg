@@ -214,7 +214,9 @@ impl Game {
                 }
             })
             .collect();
-        // CR 704.6c: 21 or more combat damage from one commander.
+        // CR 704.6c: 21 or more combat damage from one commander. Once a
+        // "can't lose the game" rule exists (plan E4i, Angel's Grace), these
+        // losers must be filtered for it too.
         for p in self.state().commanders().damage_losers() {
             if self.in_game(p) && !losers.iter().any(|(q, _)| *q == p) {
                 losers.push((p, LossReason::CommanderDamage));

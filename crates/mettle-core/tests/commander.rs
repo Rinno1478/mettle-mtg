@@ -1,7 +1,7 @@
 //! The commander rules through the public API (plan E4f): casting a commander
 //! from the command zone (CR 903.8), mana of the commander's color
-//! identity (CR 903.4) and commander damage (CR 903.10a). Games that need a set-up board are unit tests in the
-//! crate.
+//! identity (CR 903.4) and commander damage (CR 903.10a). Games that need a
+//! set-up board are unit tests in the crate.
 
 mod common;
 
@@ -125,6 +125,18 @@ fn life(g: &Game, p: PlayerId) -> i64 {
 fn twenty_one_from_one_commander_loses() {
     let mut g = commander_game(FOREST, vec![vec![TITAN], Vec::new()]);
     cast_commander(&mut g, P1, 1, "Test Forest", "Test Titan");
+    // P2 has a permanent for the loss to remove (CR 800.4a).
+    to_main(&mut g, P2, 2);
+    choose_label(&mut g, "Play Test Forest");
+    let of_p2 = |g: &Game| {
+        g.state()
+            .zone(ZoneId::Battlefield)
+            .iter()
+            .filter_map(|id| g.state().object(*id))
+            .filter(|o| o.owner() == P2)
+            .count()
+    };
+    assert_eq!(of_p2(&g), 1);
     attack(&mut g, 3, &["Test Titan"]);
     assert_eq!(life(&g, P2), 19);
     assert_eq!(g.state().commanders().list()[0].damage_to(P2), 21);
@@ -132,13 +144,7 @@ fn twenty_one_from_one_commander_loses() {
         g.state().player(P2).map(PlayerState::status),
         Some(PlayerStatus::Lost(LossReason::CommanderDamage))
     );
-    assert!(
-        g.state()
-            .zone(ZoneId::Battlefield)
-            .iter()
-            .filter_map(|id| g.state().object(*id))
-            .all(|o| o.owner() != P2)
-    );
+    assert_eq!(of_p2(&g), 0);
     g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
 }
 
