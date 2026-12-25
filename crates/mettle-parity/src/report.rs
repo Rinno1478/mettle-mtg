@@ -406,6 +406,8 @@ mod tests {
                     new_life_locked: Vec::new(),
                     new_rejoined: Vec::new(),
                     new_phased_upkeep: None,
+                    new_departed_upkeep: None,
+                    new_phased_commander: Vec::new(),
                     trigger_extras: Vec::new(),
                 }),
             },

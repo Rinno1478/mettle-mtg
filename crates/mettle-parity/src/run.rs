@@ -302,6 +302,14 @@ pub struct Divergence {
     /// at the last decision both engines agreed on (CR 702.24a, 702.26b).
     /// KD-23 reads it.
     pub new_phased_upkeep: Option<(String, u8, u8)>,
+    /// The name and controller of the cumulative upkeep trigger that was on
+    /// top of mettle-core's stack at the last decision both engines agreed on
+    /// and whose permanent had left the battlefield. KD-23 reads it.
+    pub new_departed_upkeep: Option<(String, u8)>,
+    /// The players who then, by mettle-core's state now, controlled a
+    /// phased-out commander and no other (CR 702.26b, 903.3d). KD-25 reads
+    /// it.
+    pub new_phased_commander: Vec<u8>,
     /// The dies triggers that only one engine's log holds, each with what
     /// the logs show made it ([`trigger_extras`]). KD-14 and KD-24 read it.
     pub trigger_extras: Vec<TriggerExtra>,
@@ -605,9 +613,11 @@ pub fn run_game_with_decks(
             (d.new_phased_in, d.new_phased_out) =
                 phasing(g, &moved, &played.battlefield, d.previous_summary.as_ref());
             d.new_life_locked = life_locked(g);
+            d.new_phased_commander = phased_commanders(g);
             d.new_rejoined = rejoined(g, &moved.0);
         }
         d.new_phased_upkeep = played.phased_upkeep.take();
+        d.new_departed_upkeep = played.departed_upkeep.take();
         if let (Some(o), Some(n)) = (old, new) {
             d.trigger_extras = trigger_extras(o, n, cards);
         }
@@ -669,24 +679,62 @@ fn departed_sentinel(new: &mettle_core::Game) -> Option<(u8, u32)> {
     Some((top.controller().0, power))
 }
 
-/// [`Divergence::new_phased_upkeep`] of the game `new` now.
-fn phased_upkeep(new: &mettle_core::Game) -> Option<(String, u8, u8)> {
-    use mettle_core::ZoneId;
-    let s = new.state();
-    let top = s.stack().last()?;
+/// The cumulative upkeep trigger on top of `new`'s stack, if one is: its
+/// source and the card's name, which is in [`CUMULATIVE_UPKEEP`], and its
+/// controller.
+fn upkeep_on_top(new: &mettle_core::Game) -> Option<(mettle_core::ObjectId, &str, u8)> {
+    let top = new.state().stack().last()?;
     let mettle_core::StackItemKind::Triggered { ability } = top.kind() else {
         return None;
     };
-    let id = top.object();
     let name = new.pool().card_name(ability.card);
-    if !CUMULATIVE_UPKEEP.contains(&name)
-        || s.zone_of(id) != Some(ZoneId::Battlefield)
-        || s.zone(ZoneId::Battlefield).contains(&id)
-    {
+    // Its other triggered abilities are not its upkeep's (Mystic Remora).
+    (CUMULATIVE_UPKEEP.contains(&name)
+        && matches!(ability.slot, mettle_core::AbilitySlot::Keyword(_)))
+    .then(|| (top.object(), name, top.controller().0))
+}
+
+/// [`Divergence::new_phased_upkeep`] of the game `new` now.
+fn phased_upkeep(new: &mettle_core::Game) -> Option<(String, u8, u8)> {
+    let (id, name, _) = upkeep_on_top(new)?;
+    if !phased_out(new, id) {
         return None;
     }
-    let o = s.object(id)?;
+    let o = new.state().object(id)?;
     Some((name.to_owned(), o.owner().0, o.controller().0))
+}
+
+/// [`Divergence::new_departed_upkeep`] of the game `new` now.
+fn departed_upkeep(new: &mettle_core::Game) -> Option<(String, u8)> {
+    let (id, name, controller) = upkeep_on_top(new)?;
+    (new.state().zone_of(id) != Some(mettle_core::ZoneId::Battlefield))
+        .then(|| (name.to_owned(), controller))
+}
+
+/// [`Divergence::new_phased_commander`] of the game `new`.
+fn phased_commanders(new: &mettle_core::Game) -> Vec<u8> {
+    let s = new.state();
+    let mut phased = BTreeSet::new();
+    let mut controlled = BTreeSet::new();
+    for id in s
+        .commanders()
+        .list()
+        .iter()
+        .filter_map(mettle_core::Commander::object)
+    {
+        if s.zone_of(id) != Some(mettle_core::ZoneId::Battlefield) {
+            continue;
+        }
+        if let Some(o) = s.object(id) {
+            let set = if phased_out(new, id) {
+                &mut phased
+            } else {
+                &mut controlled
+            };
+            set.insert(o.controller().0);
+        }
+    }
+    phased.difference(&controlled).copied().collect()
 }
 
 /// What each permanent of `new` that was ever attached is attached to now
@@ -1162,6 +1210,8 @@ struct Played {
     departed_sentinel: Option<(u8, u32)>,
     /// [`Divergence::new_phased_upkeep`] at that decision.
     phased_upkeep: Option<(String, u8, u8)>,
+    /// [`Divergence::new_departed_upkeep`] at that decision.
+    departed_upkeep: Option<(String, u8)>,
 }
 
 /// Whether mettle-core asks a shock land's "you may pay 2 life" (CR 614.1c,
@@ -1385,6 +1435,7 @@ fn lockstep(
         played.logged = logged;
         played.departed_sentinel = calling(owner, MettleCore, || departed_sentinel(new));
         played.phased_upkeep = calling(owner, MettleCore, || phased_upkeep(new));
+        played.departed_upkeep = calling(owner, MettleCore, || departed_upkeep(new));
         // The decision cap: both engines' decisions and states matched up to
         // here, and the game stops without a divergence.
         if report.decisions >= spec.max_decisions {
@@ -1714,6 +1765,8 @@ fn diverge(
         new_life_locked: Vec::new(),
         new_rejoined: Vec::new(),
         new_phased_upkeep: None,
+        new_departed_upkeep: None,
+        new_phased_commander: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }

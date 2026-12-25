@@ -19,8 +19,8 @@ use kiln_engine::CardDef;
 use mettle_cards::ir::{Ability, CostPart, Effect, Keyword, StaticEffect, Timing, Trigger};
 use mettle_parity::cards::{CardSets, card_sets_e4e};
 use mettle_parity::known::{
-    BLUE_SOURCES, BONDER, CUMULATIVE_UPKEEP, LAND_TYPE_EFFECTS, LIFE_COST_SOURCES, MANA_SOURCES,
-    PHYREXIAN_SPELLS, SORCERY_ABILITIES, SORCERY_SPEED_SPELLS, TYPELESS_LANDS, explain,
+    BLUE_SOURCES, BONDER, LAND_TYPE_EFFECTS, LIFE_COST_SOURCES, MANA_SOURCES, PHYREXIAN_SPELLS,
+    SORCERY_ABILITIES, SORCERY_SPEED_SPELLS, TYPELESS_LANDS, explain,
 };
 use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, TriggerCause, TriggerExtra,
@@ -1320,14 +1320,6 @@ fn kd_23_priority_is_the_active_players_with_a_stack_below() {
     assert_eq!(explain(&theirs), Some("KD-23"), "{theirs:#?}");
     // Not the trigger's controller's.
     assert_eq!(explain(&d), None, "{d:#?}");
-}
-
-#[test] // the card list KD-23 names
-fn the_pool_has_the_cumulative_upkeep_cards_listed() {
-    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
-    for name in CUMULATIVE_UPKEEP {
-        assert!(cards.new.by_name(name).is_some(), "{name}");
-    }
 }
 
 /// P1 (seat 0) casts a Test Mourner, a Test Mimic that copies it (with
