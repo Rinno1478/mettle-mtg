@@ -8,8 +8,8 @@ use crate::engine::{PutTriggersTask, SbaTask, Task};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
-use crate::procs::MoveRequest;
 use crate::procs::cast::CastWhen;
+use crate::procs::{MoveOutcome, MoveRequest};
 use crate::state::{GameObject, ZoneId};
 
 /// Why a player may not take an action now (design §5.4). An action is
@@ -293,14 +293,18 @@ impl Game {
                 self.push_task(Task::Priority { checked: false });
                 self.state_mut().player_mut(p).play_land();
                 // CR 305.1: the player who plays it controls it.
-                if let Some(new) = self
+                // CR 614.1c: a land's own "instead" (a shock land) replaces
+                // the move; it was still played, and is logged as the card
+                // it was in hand (decided 11 of plan E4f).
+                let object = match self
                     .move_object(MoveRequest::new(id, ZoneId::Battlefield).controller(p))
-                    .moved()
                 {
-                    self.log(Event::LandPlayed {
-                        player: p,
-                        object: new,
-                    });
+                    MoveOutcome::Moved(new) => Some(new),
+                    MoveOutcome::Replaced => Some(id),
+                    MoveOutcome::Gone | MoveOutcome::Refused => None,
+                };
+                if let Some(object) = object {
+                    self.log(Event::LandPlayed { player: p, object });
                 }
             }
             Action::Cast { card, face } => {

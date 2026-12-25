@@ -51,12 +51,17 @@ impl Game {
     /// replacement's effect is pushed as an effect task, with `id` as its
     /// source, `controller` (who asked the move; the caster, as a spell
     /// resolves) as its controller and `applied` with this replacement
-    /// added (CR 614.5, decided 8). Returns whether it was replaced.
+    /// added (CR 614.5, decided 8). A move that was to put it there
+    /// `tapped` leaves that to the effect's context, so the effect's own
+    /// move of `id` to the battlefield still does (CR 614.1c, CR 616.1f;
+    /// decided 11 of plan E4f: the old engine forgets it). Returns whether it
+    /// was replaced.
     pub(crate) fn replace_entering(
         &mut self,
         id: ObjectId,
         controller: PlayerId,
         applied: &[ReplacementRef],
+        tapped: bool,
     ) -> bool {
         let Some(c) = self.chars(id) else {
             return false;
@@ -77,6 +82,7 @@ impl Game {
         }
         let mut ctx = EffectCtx::new(id, controller, r.ability);
         ctx.applied = applied.iter().copied().chain([r]).collect();
+        ctx.enters_tapped = tapped;
         self.log(Event::Replaced {
             source: id,
             ability: r.ability,

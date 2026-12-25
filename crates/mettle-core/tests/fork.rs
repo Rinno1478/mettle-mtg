@@ -629,14 +629,15 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
 // version every value changed, the first one's too. It adds
 // PINNED_COMMANDERS (a game with three commanders) and
 // PINNED_AT_DRAW_REPLACEMENT (Q55, Minor 7: a draw task under a replacement
-// choice), new here.
+// choice), new here. Task 6 adds EffectCtx's enters_tapped (decided 11),
+// hashed with every effect task: PINNED_AT_DIAMOND and PINNED_AT_MAY changed.
 const PINNED_COMMANDERS: u64 = 1_836_197_222_290_175_177;
 const PINNED_AT_DRAW_REPLACEMENT: u64 = 4_492_044_725_798_624_686;
 const PINNED_AFTER_IMPRINT: u64 = 5_087_058_562_196_577_107;
 const PINNED_AFTER_SHELTER: u64 = 13_757_247_416_058_811_104;
 const PINNED_WITH_EFFECTS: u64 = 15_900_332_861_684_369_572;
-const PINNED_AT_DIAMOND: u64 = 916_616_249_567_119_629;
-const PINNED_AT_MAY: u64 = 9_737_381_371_607_205_664;
+const PINNED_AT_DIAMOND: u64 = 13_076_009_418_563_247_573;
+const PINNED_AT_MAY: u64 = 10_860_642_055_162_779_880;
 const PINNED_WITH_ACTIONS: u64 = 5_397_951_826_535_916_126;
 const PINNED_WITH_STACK: u64 = 6_980_286_585_027_425_490;
 const PINNED_MID_PAYMENT: u64 = 16_809_451_396_549_236_014;

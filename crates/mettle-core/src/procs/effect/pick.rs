@@ -361,7 +361,8 @@ impl Game {
         if face_down {
             req = req.face_down();
         }
-        if to == Dest::BattlefieldTapped {
+        let replaced_tapped = ctx.enters_tapped && id == ctx.source && zone == ZoneId::Battlefield;
+        if to == Dest::BattlefieldTapped || replaced_tapped {
             req = req.tapped();
         }
         let new = self.move_object_with(req, &ctx.applied).moved()?;

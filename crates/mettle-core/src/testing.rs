@@ -97,6 +97,44 @@ pub(crate) fn shockland(name: &str, color: Color) -> CardInput {
     )
 }
 
+/// Made-up cards only the shock land tests use: searches that put lands onto
+/// the battlefield.
+const SHOCK_TEST_CARDS: &str = r#"
+- name: Test Twin Seeker
+  cost: "{G}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          seq:
+            - search: { who: you, filter: { types: [land] }, count: 2, to: battlefield, reveal: false }
+            - shuffle: you
+
+- name: Test Sunken Seeker
+  cost: "{G}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          seq:
+            - search: { who: you, filter: { types: [land] }, count: 1, to: battlefield_tapped, reveal: false }
+            - shuffle: you
+"#;
+
+/// [`spells`], then two [`shockland`]s (Test Cinder Vent, red, and Test Tide
+/// Gate, blue), Test Shelter and the cards of [`SHOCK_TEST_CARDS`].
+pub(crate) fn shock_pool() -> Arc<CardPool> {
+    let mut cards = vec![
+        shockland("Test Cinder Vent", Color::Red),
+        shockland("Test Tide Gate", Color::Blue),
+        synthetic("Test Shelter"),
+    ];
+    let made_up = parse_synthetic(SHOCK_TEST_CARDS, "the shock land tests' cards")
+        .unwrap_or_else(|e| panic!("{e}"));
+    cards.extend(made_up.iter().map(synthetic_input));
+    spells_with(cards)
+}
+
 /// A face with the given cost, type line and power and toughness; its colors
 /// come from the cost (CR 202.2), as in the old engine's `synthetic`.
 pub(crate) fn card(

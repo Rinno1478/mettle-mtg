@@ -535,7 +535,7 @@ impl Game {
         }
         // Decided 6 (1), CR 614.1a: the object's own "instead" replaces the
         // move; it stays where it is, a spell with its stack item (M3).
-        if to == ZoneId::Battlefield && self.replace_entering(id, new_controller, applied) {
+        if to == ZoneId::Battlefield && self.replace_entering(id, new_controller, applied, tapped) {
             return MoveOutcome::Replaced;
         }
         // CR 603.10a: what a permanent last was on the battlefield, for the
