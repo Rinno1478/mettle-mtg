@@ -232,8 +232,9 @@ impl Game {
 
     /// CR 514.3a: whether a check would perform anything: a player to lose,
     /// a creature to die, a token or a copy to cease to exist,
-    /// counters to cancel, an attachment to put right or a legend-rule group
-    /// to put right. The same judge `sba` performs from.
+    /// counters to cancel, an attachment to put right, a legend-rule group
+    /// to put right or a commander's CR 903.9a offer pending. The same judge
+    /// `sba` performs from.
     pub(crate) fn sba_would_act(&self) -> bool {
         self.sba_checks().any()
             || !self.legend_groups().is_empty()

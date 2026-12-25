@@ -85,6 +85,39 @@ fn commander_moves(g: &Game, from: usize) -> Vec<(PlayerId, ZoneId)> {
         .collect()
 }
 
+/// The object of the first commander `p` owns.
+fn commander_of(g: &Game, p: PlayerId) -> ObjectId {
+    g.state()
+        .commanders()
+        .list()
+        .iter()
+        .find(|c| c.owner() == p)
+        .and_then(Commander::object)
+        .unwrap_or_else(|| panic!("no commander"))
+}
+
+fn casts_of(g: &Game, p: PlayerId) -> u32 {
+    g.state()
+        .commanders()
+        .list()
+        .iter()
+        .find(|c| c.owner() == p)
+        .map_or(0, Commander::casts)
+}
+
+fn offered(g: &Game, label: &str) -> bool {
+    g.option_labels().iter().any(|l| l == label)
+}
+
+/// Moves `p`'s commander to `zone` under `controller` and asks again.
+fn move_commander(g: &mut Game, p: PlayerId, zone: ZoneId, controller: PlayerId) {
+    let id = commander_of(g, p);
+    g.move_object(MoveRequest::new(id, zone).controller(controller))
+        .moved()
+        .unwrap_or_else(|| panic!("no move"));
+    g.ask_again();
+}
+
 // ---- CR 903.9a --------------------------------------------------------------
 
 #[test] // CR 903.9a
@@ -209,7 +242,7 @@ fn a_concession_does_not_drop_another_owners_offer() {
 }
 
 #[test] // CR 903.9a, CR 800.4a: a legend-rule chooser who leaves ends the check
-fn an_offer_survives_a_legend_rule_chooser_who_leaves() {
+fn an_offer_not_yet_asked_is_lost_with_a_legend_rule_chooser_who_leaves() {
     let mut g = commander_table(&[&["Test Commander"], &[], &[]]);
     for _ in 0..2 {
         let champion = def_cmd("Test Champion");
@@ -219,11 +252,14 @@ fn an_offer_survives_a_legend_rule_chooser_who_leaves() {
     die(&mut g, P1);
     assert_eq!(tag(&g), Some(("LegendRule", P2)));
     assert!(g.concede(P2));
-    // The check that asked is over, as the old engine's; the offer it had
-    // not asked yet is made by the next one.
+    // The check that asked is over, and the next one starts its own list, as
+    // the old engine's: the offer it had not asked yet is not made. CR 903.9a
+    // would still give the owner the choice; Q55 records the gap, to be
+    // closed after the switch.
     assert_eq!(tag(&g), Some(("Priority", P1)));
     choose(&mut g, "Pass");
-    assert_eq!(asked(&g).map(|a| a.0), Some(P1));
+    assert_eq!(asked(&g), None);
+    assert_eq!(zone_of_commander(&g, P1), Some(ZoneId::Graveyard(P1)));
     sound(&g);
 }
 
@@ -270,14 +306,15 @@ fn an_offer_left_repeats_the_cleanup() {
 
 // ---- CR 903.9b --------------------------------------------------------------
 
-/// P1's Test Commander on the battlefield, targeted by P1's Test Tuck, which
-/// resolves: P1 is asked.
+/// P1's Test Commander on the battlefield, targeted by P2's Test Tuck, which
+/// resolves: its owner P1 is asked.
 fn tucked() -> Game {
     let mut g = commander_main([&["Test Commander"], &[]]);
     move_commander(&mut g, P1, ZoneId::Battlefield, P1);
+    choose(&mut g, "Pass");
     play(
         &mut g,
-        P1,
+        P2,
         "Test Tuck",
         &[ISLAND],
         &["Target Test Commander (P1)"],
@@ -494,39 +531,6 @@ fn split_second_hides_the_commander() {
     play(&mut g, P1, "Test Split Second", &[PLAINS], &[]);
     assert_eq!(tag(&g), Some(("Priority", P1)));
     assert!(!offered(&g, "Cast Test Warlord"), "{:?}", g.option_labels());
-}
-
-/// The object of the first commander `p` owns.
-fn commander_of(g: &Game, p: PlayerId) -> ObjectId {
-    g.state()
-        .commanders()
-        .list()
-        .iter()
-        .find(|c| c.owner() == p)
-        .and_then(Commander::object)
-        .unwrap_or_else(|| panic!("no commander"))
-}
-
-fn casts_of(g: &Game, p: PlayerId) -> u32 {
-    g.state()
-        .commanders()
-        .list()
-        .iter()
-        .find(|c| c.owner() == p)
-        .map_or(0, Commander::casts)
-}
-
-fn offered(g: &Game, label: &str) -> bool {
-    g.option_labels().iter().any(|l| l == label)
-}
-
-/// Moves `p`'s commander to `zone` under `controller` and asks again.
-fn move_commander(g: &mut Game, p: PlayerId, zone: ZoneId, controller: PlayerId) {
-    let id = commander_of(g, p);
-    g.move_object(MoveRequest::new(id, zone).controller(controller))
-        .moved()
-        .unwrap_or_else(|| panic!("no move"));
-    g.ask_again();
 }
 
 #[test] // CR 903.8, CR 601.2f

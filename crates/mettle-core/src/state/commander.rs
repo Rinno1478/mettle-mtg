@@ -200,12 +200,12 @@ impl Commanders {
 
     /// CR 903.9a: a check of state-based actions starts. The commanders put
     /// into a graveyard or exile since the last check that are `still_there`
-    /// get an offer, in the order they were put there. An offer left over
-    /// from a check that a concession ended before it was asked (the leaver
-    /// had a legend-rule choice) is kept, ahead of the new ones.
+    /// get an offer, in the order they were put there. The list is replaced,
+    /// as the old engine's: an offer left unasked by a check that a
+    /// concession ended (the leaver had a legend-rule choice) is not made,
+    /// though CR 903.9a would still give the owner the choice (Q55).
     pub(crate) fn begin_offers(&mut self, still_there: impl Fn(ObjectId) -> bool) {
-        let since = std::mem::take(&mut self.since_sba);
-        self.offers.extend(since);
+        self.offers = std::mem::take(&mut self.since_sba);
         self.offers.retain(|id| still_there(*id));
     }
 

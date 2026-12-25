@@ -247,8 +247,9 @@ pub(crate) enum Frame {
     /// Puts `ids` at `to` (`who` controls what enters), once the owner of
     /// each commander among them has said whether it goes to the command
     /// zone instead (CR 903.9b), asked in `ids` order; nothing moves before
-    /// the last answer. The "as it enters" choices (CR 614.12) and an Aura's
-    /// host (CR 303.4f) go after that question, in this frame.
+    /// the last answer. A later plan adds the "as it enters" choices
+    /// (CR 614.12) and an Aura's host (CR 303.4f) to this frame, asked after
+    /// that question.
     Place {
         ids: SmallVec<[ObjectId; 2]>,
         to: Dest,

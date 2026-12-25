@@ -34,11 +34,11 @@ pub(crate) const DISCARD: CrRef = CrRef::from_parts(701, Some(9), Some('a'));
 pub(crate) const SACRIFICE: CrRef = CrRef::from_parts(701, Some(21), Some('a'));
 /// CR 701.26a: choosing a permanent to tap for a cost.
 pub(crate) const TAP: CrRef = CrRef::from_parts(701, Some(26), Some('a'));
-/// CR 704.5j: the legend rule.
 /// CR 903.9a: a commander in a graveyard or exile may go to the command zone.
 pub(crate) const COMMANDER_FROM_PUBLIC: CrRef = CrRef::from_parts(903, Some(9), Some('a'));
 /// CR 903.9b: a commander may go to the command zone instead of a hand or library.
 pub(crate) const COMMANDER_INSTEAD: CrRef = CrRef::from_parts(903, Some(9), Some('b'));
+/// CR 704.5j: the legend rule.
 pub(crate) const LEGEND_RULE: CrRef = CrRef::from_parts(704, Some(5), Some('j'));
 /// CR 508.1a: declaring one attacker.
 pub(crate) const DECLARE_ATTACKER: CrRef = CrRef::from_parts(508, Some(1), Some('a'));
@@ -85,6 +85,8 @@ mod tests {
             (SACRIFICE, "701.21a"),
             (SCRY_BOTTOM, "701.22a"),
             (TAP, "701.26a"),
+            (COMMANDER_FROM_PUBLIC, "903.9a"),
+            (COMMANDER_INSTEAD, "903.9b"),
             (LEGEND_RULE, "704.5j"),
             (DECLARE_ATTACKER, "508.1a"),
             (DECLARE_BLOCKER, "509.1a"),
