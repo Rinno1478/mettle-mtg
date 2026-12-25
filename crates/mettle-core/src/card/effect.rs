@@ -425,6 +425,20 @@ pub(crate) enum Cond {
 }
 
 impl Eff {
+    /// The steps of this effect that add mana: the effect itself, or those
+    /// of a sequence's steps that do (CR 605.1a). The one place that knows
+    /// where a mana ability's mana is, so that what finds its outcomes and
+    /// what asks whether they are the commander's identity agree.
+    pub(crate) fn mana_steps(&self) -> impl Iterator<Item = &Eff> {
+        let steps = match self {
+            Eff::Seq(steps) => &steps[..],
+            e => std::slice::from_ref(e),
+        };
+        steps
+            .iter()
+            .filter(|e| matches!(e, Eff::AddMana { .. } | Eff::AddManaIdentity { .. }))
+    }
+
     /// Child `i` by the old engine's numbering (decided 3): Seq's i-th
     /// effect, Modal's mode i, 0 for May, Unless, ForEachPlayer and Delayed;
     /// IfDoes 0 action, 1 then, 2 otherwise; If 0 then, 1 otherwise.

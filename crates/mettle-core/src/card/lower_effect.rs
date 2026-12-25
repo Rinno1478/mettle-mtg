@@ -1625,18 +1625,15 @@ impl<'a> Lowering<'a> {
 /// is the effect or a step of its sequence; none if it adds mana otherwise.
 /// Mana of the commander's identity has none here: its outcomes are dynamic.
 fn mana_outcomes(e: &Eff) -> Option<SmallVec<[ManaBag; 1]>> {
-    let bags = |e: &Eff| match e {
+    let mut adds = e.mana_steps();
+    let only = adds.next()?;
+    if adds.next().is_some() {
+        return None;
+    }
+    match only {
         Eff::AddMana { bags, .. } => Some(bags.clone()),
-        Eff::AddManaIdentity { .. } => Some(SmallVec::new()),
-        _ => None,
-    };
-    match e {
-        Eff::Seq(steps) => {
-            let mut adds = steps.iter().filter_map(bags);
-            let only = adds.next()?;
-            adds.next().is_none().then_some(only)
-        }
-        e => bags(e),
+        // The identity's outcomes are the game's to work out.
+        _ => Some(SmallVec::new()),
     }
 }
 
