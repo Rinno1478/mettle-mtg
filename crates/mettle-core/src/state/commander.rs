@@ -98,10 +98,6 @@ impl Commanders {
     /// CR 400.7, CR 903.3: the object `old` became `new` in the zone `to`,
     /// or left the game (`None`). A commander put into a graveyard or exile
     /// waits for the next check of state-based actions (CR 903.9a).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "plan E4f's Task 3 calls it from the move flow")
-    )]
     pub(crate) fn moved(&mut self, old: ObjectId, new: Option<ObjectId>, to: ZoneId) {
         if self.is_empty() {
             return;
@@ -116,6 +112,47 @@ impl Commanders {
         {
             self.since_sba.push(new);
         }
+    }
+
+    /// CR 903.8: the tax for casting `card`, if it is a commander: {2} for
+    /// each earlier cast from the command zone. The caller has seen that the
+    /// card is in the command zone.
+    pub(crate) fn command_zone_tax(&self, card: ObjectId) -> Option<u32> {
+        self.index_of(card).map(|i| 2 * self.commanders[i].casts)
+    }
+
+    /// The tax the spell `spell` was cast from the command zone with; 0 for
+    /// any other object.
+    pub(crate) fn tax(&self, spell: ObjectId) -> u32 {
+        self.taxed
+            .iter()
+            .find(|(s, _)| *s == spell)
+            .map_or(0, |&(_, tax)| tax)
+    }
+
+    /// CR 903.8: a commander cast from the command zone is now `spell`: the
+    /// cast is counted and its tax fixed.
+    pub(crate) fn cast(&mut self, spell: ObjectId, tax: u32) {
+        if let Some(i) = self.index_of(spell) {
+            self.commanders[i].casts += 1;
+            self.taxed.push((spell, tax));
+        }
+    }
+
+    /// CR 733.1: the cast of `spell` is reversed before it moves back, so a
+    /// cast from the command zone is not counted.
+    pub(crate) fn uncast(&mut self, spell: ObjectId) {
+        if self.taxed.iter().any(|(s, _)| *s == spell)
+            && let Some(i) = self.index_of(spell)
+        {
+            self.commanders[i].casts -= 1;
+        }
+    }
+
+    /// Sets how often commander `i` has been cast, for tests.
+    #[cfg(test)]
+    pub(crate) fn set_casts(&mut self, i: usize, casts: u32) {
+        self.commanders[i].casts = casts;
     }
 
     /// The commanders `p` owns that are still in the game.

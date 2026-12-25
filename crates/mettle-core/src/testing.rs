@@ -234,13 +234,54 @@ pub(crate) const COMMANDER: DefId = DefId(13);
 pub(crate) const PARTNER_RED: DefId = DefId(14);
 pub(crate) const PARTNER_BLUE: DefId = DefId(15);
 
-/// [`spells`], then Test Commander and the two Test Partners.
+/// [`spells`], then Test Commander, the two Test Partners, the cards of the
+/// commander tests and Test Warlord, a legendary instant with kicker.
 pub(crate) fn commander_pool() -> Arc<CardPool> {
-    spells_with(
-        ["Test Commander", "Test Partner Red", "Test Partner Blue"]
-            .map(synthetic)
-            .to_vec(),
-    )
+    let mut cards = [
+        "Test Commander",
+        "Test Partner Red",
+        "Test Partner Blue",
+        "Test Tower",
+        "Test Guardianship",
+        "Test Flare",
+        "Test Shelter",
+        "Test Counterspell",
+    ]
+    .map(synthetic)
+    .to_vec();
+    // A legendary instant: lowering has no kicker on a permanent spell (plan
+    // E4), and a commander's tax does not look at its types.
+    cards.push(card(
+        "Test Warlord",
+        "{1}{G}",
+        "Legendary Instant",
+        None,
+        vec![
+            keyword(ir::Keyword::Kicker(vec![CostPart::Mana("{1}".to_owned())])),
+            gain_life(1),
+        ],
+    ));
+    spells_with(cards)
+}
+
+/// The DefId of `name` in [`commander_pool`]; panics if absent.
+pub(crate) fn def_cmd(name: &str) -> DefId {
+    commander_pool()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the commander pool"))
+}
+
+/// Two players over [`commander_pool`] with these commanders, at P1's first
+/// priority in turn 1's precombat main phase.
+pub(crate) fn commander_main(commanders: [&[&str]; 2]) -> Game {
+    let mut s = setup(vec![vec![MURDER; 20]; 2], Some(PlayerId(0)));
+    s.commanders = commanders
+        .iter()
+        .map(|c| c.iter().map(|name| def_cmd(name)).collect())
+        .collect();
+    let mut g = Game::new(commander_pool(), &s).unwrap_or_else(|e| panic!("{e}"));
+    to_main_phase(&mut g);
+    g
 }
 
 /// Three players with `mixed(10)` each, seed 7, no fixed first player: P1's
@@ -1102,6 +1143,14 @@ pub(crate) fn main_phase_in(pool: Arc<CardPool>, players: usize, deck: Vec<DefId
     let p1 = PlayerId(0);
     let mut g =
         Game::new(pool, &setup(vec![deck; players], Some(p1))).unwrap_or_else(|e| panic!("{e}"));
+    to_main_phase(&mut g);
+    g
+}
+
+/// Keeps every hand and passes to P1's first priority in turn 1's precombat
+/// main phase.
+fn to_main_phase(g: &mut Game) {
+    let p1 = PlayerId(0);
     let there = |g: &Game| {
         let turn = g.state().turn();
         turn.number() == 1
@@ -1110,7 +1159,7 @@ pub(crate) fn main_phase_in(pool: Arc<CardPool>, players: usize, deck: Vec<DefId
                 .is_some_and(|d| d.player == p1 && d.kind.tag() == "Priority")
     };
     // Option 0 keeps every hand and passes every priority.
-    while !there(&g) {
+    while !there(g) {
         assert!(
             g.pending().is_some(),
             "the game ended before turn 1's main phase"
@@ -1118,7 +1167,6 @@ pub(crate) fn main_phase_in(pool: Arc<CardPool>, players: usize, deck: Vec<DefId
         g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
         g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
     }
-    g
 }
 
 /// Creates `card` for `owner` in `zone` through the pipeline (a stack object

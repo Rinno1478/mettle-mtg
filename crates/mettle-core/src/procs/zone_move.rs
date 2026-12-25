@@ -538,6 +538,8 @@ impl Game {
             to,
             place,
         );
+        // CR 903.3: a commander stays one as its card moves.
+        self.state_mut().commanders_mut().moved(id, Some(new), to);
         if face_down {
             self.state_mut().set_face_down(new, true);
         }

@@ -13,7 +13,7 @@ use crate::hash::{STATE_HASH_VERSION, stable_hash};
 use crate::ids::{DefId, PlayerId};
 use crate::options::{GameOptions, GameSetup, SetupError};
 use crate::runtime::Runtime;
-use crate::state::{AbortReason, Elimination, GameResult, GameState};
+use crate::state::{AbortReason, Commander, Elimination, GameObject, GameResult, GameState};
 use crate::view::PlayerView;
 
 /// A game: its value and the runtime around it.
@@ -81,6 +81,20 @@ impl Game {
             .filter(|c| c.owner() == p)
             .map(|c| self.pool().get(c.def()).color_identity())
             .reduce(Colors::union)
+    }
+
+    /// CR 903.3d: whether `p` controls a permanent that is a commander,
+    /// anyone's; a phased-out one is not controlled (CR 702.26b).
+    pub(crate) fn controls_commander(&self, p: PlayerId) -> bool {
+        self.state()
+            .commanders()
+            .list()
+            .iter()
+            .filter_map(Commander::object)
+            .any(|id| {
+                self.on_battlefield(id)
+                    && self.state().object(id).map(GameObject::controller) == Some(p)
+            })
     }
 
     /// The decision waiting for an answer; `None` once the game is over.

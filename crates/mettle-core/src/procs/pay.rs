@@ -48,8 +48,10 @@ impl Game {
             };
             let abilities: SmallVec<[_; 2]> = c
                 .mana_abilities()
-                .filter(|m| m.tap_only && !m.bags.is_empty())
-                .map(|m| (c.ability(m.slot), m.bags.clone()))
+                .filter(|m| m.tap_only)
+                .map(|m| (c.ability(m.slot), self.mana_ability_bags(m, p)))
+                // Mana that makes nothing now can't help pay.
+                .filter(|(_, bags)| !bags.is_empty())
                 .collect();
             if abilities.is_empty() {
                 continue;

@@ -172,6 +172,20 @@ pub struct ManaAbilityDef {
     pub(crate) effect: Eff,
 }
 
+impl ManaAbilityDef {
+    /// Whether its mana is of the commander's identity (CR 903.4), so that
+    /// its outcomes are the game's to work out and `bags` is empty.
+    pub(crate) fn adds_identity_mana(&self) -> bool {
+        match &self.effect {
+            Eff::AddManaIdentity { .. } => true,
+            Eff::Seq(steps) => steps
+                .iter()
+                .any(|e| matches!(e, Eff::AddManaIdentity { .. })),
+            _ => false,
+        }
+    }
+}
+
 /// One compiled face. Types and subtypes are small integers; names are ids.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaceDef {

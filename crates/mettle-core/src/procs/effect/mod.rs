@@ -515,8 +515,11 @@ impl Game {
                 let n = u8::try_from(self.amount(&t.ctx, amount)).unwrap_or(u8::MAX);
                 self.add_mana(t, to.as_ref(), &mana::x_mana_bags(*kind, n));
             }
-            // Plan E4f's Task 3 works out its outcomes; nothing until then.
-            Eff::AddManaIdentity { .. } => {}
+            // CR 903.4, decided 9 of plan E4f.
+            Eff::AddManaIdentity { to } => {
+                let bags = self.identity_bags(t.ctx.controller);
+                self.add_mana(t, to.as_ref(), &bags);
+            }
             Eff::AddManaProduced { to } => {
                 let bags = mana::produced_bags(&t.ctx);
                 self.add_mana(t, to.as_ref(), &bags);

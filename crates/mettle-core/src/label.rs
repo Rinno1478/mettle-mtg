@@ -7,7 +7,7 @@ use crate::cost::SymbolPay;
 use crate::decision::{Action, DecisionKind, ManaStep, OptionalKind, PendingDecision, Purpose};
 use crate::game::Game;
 use crate::ids::ObjectId;
-use crate::state::{CastCost, Target, ZoneId};
+use crate::state::{CastCost, GameObject, Target, ZoneId};
 
 /// Mana symbols in W U B R G C order: `{G}`, `{C}{C}`.
 fn bag_text(bag: &ManaBag) -> String {
@@ -51,7 +51,9 @@ impl Game {
                         "Activate"
                     };
                     // The mana, when one activation has only one outcome.
-                    let what = match m.map(|m| m.bags.as_slice()) {
+                    let controller = self.state().object(source).map(GameObject::controller);
+                    let bags = m.zip(controller).map(|(m, p)| self.mana_ability_bags(m, p));
+                    let what = match bags.as_deref() {
                         Some([bag]) => bag_text(bag),
                         _ => "mana".to_owned(),
                     };

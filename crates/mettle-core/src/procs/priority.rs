@@ -180,7 +180,8 @@ impl Game {
 
     /// The actions `p` may take, those [`Game::check_action`] does not
     /// refuse, in the old engine's order (G1): Pass; then the hand in hand
-    /// order, a land as `PlayLand` and any other card as `Cast`; then the
+    /// order, a land as `PlayLand` and any other card as `Cast`; then their
+    /// commanders in the command zone, in its order (CR 903.8); then the
     /// cards in exile they may play (exile order; P12), alike; then each
     /// permanent `p` controls (battlefield order) with each of its mana
     /// abilities (definition order), then its other activated abilities
@@ -210,8 +211,16 @@ impl Game {
         } else {
             self.state().zone(ZoneId::Exile)
         };
+        let command = if split_second {
+            &[][..]
+        } else {
+            self.state().zone(ZoneId::Command)
+        };
+        let commanders = command
+            .iter()
+            .filter(|&&id| self.is_own_commander_in_command_zone(p, id));
         let permitted = exile.iter().filter(|&&id| self.may_play_from_here(p, id));
-        for &id in hand.iter().chain(permitted) {
+        for &id in hand.iter().chain(commanders).chain(permitted) {
             if self.chars(id).is_some_and(|c| c.is_land()) {
                 offer(Action::PlayLand(id));
             } else {
