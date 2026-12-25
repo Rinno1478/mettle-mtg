@@ -225,6 +225,16 @@ fn kd_2_not_into_exile_without_an_overseer() {
     assert_eq!(explain(&d), None);
 }
 
+/// Only the Overseer's controller may cast the cards it found (CR 607.2a).
+#[test] // CR 733.1, CR 607.2a
+fn kd_2_not_into_exile_with_an_opponents_overseer() {
+    let (mut old, mut new) = rewound_from_exile_pair();
+    old.battlefield = vec![permanent("Test Overseer", 1)];
+    new.battlefield.clone_from(&old.battlefield);
+    let d = rewound_from_exile(DivergenceKind::Decision, old, new, Input::ConcedeSeat(2));
+    assert_eq!(explain(&d), None);
+}
+
 #[test] // CR 733.1
 fn kd_2_not_into_exile_without_a_concession() {
     for input in [None, Some(Input::Choose(0))] {

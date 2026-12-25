@@ -73,9 +73,10 @@ fn kd_1(d: &Divergence) -> bool {
 /// leaves the source where it was. Recognised only as that: the item on top
 /// of the old stack is not on the new stack, and removing it from the old
 /// state gives the new state exactly, except that a spell's card is the last
-/// card of its controller's hand, or the last card of exile when the old
-/// battlefield has a Test Overseer (the pool's one permission to cast from
-/// exile) and the last input is a concession. For an activated ability's
+/// card of its controller's hand, or the last card of exile when that player
+/// controls a Test Overseer on the old battlefield (the pool's one permission
+/// to cast from exile, CR 607.2a) and the last input is a concession. For an
+/// activated ability's
 /// item (named by its source's definition) more is required, since no card
 /// can legitimately rewind one outside this shape: the last input is a
 /// concession, given at the `ChooseTarget` of that source on the battlefield
@@ -118,7 +119,10 @@ fn kd_2(d: &Divergence) -> bool {
         // exile if something let it be cast from there.
         None => {
             if matches!(d.last_input, Some(Input::Concede | Input::ConcedeSeat(_)))
-                && old.battlefield.iter().any(|p| p.name == OVERSEER)
+                && old
+                    .battlefield
+                    .iter()
+                    .any(|p| p.name == OVERSEER && p.controller == top.controller)
             {
                 let mut exiled = rewound.clone();
                 exiled.exile.push(top.name.clone());
@@ -1643,12 +1647,20 @@ fn kd_14_in_the_states(d: &Divergence) -> bool {
         }
     };
     let gone = left_since(before, new, &d.new_phased_out);
+    // How many permanents named `name` watched since then: those of `before`
+    // but the ones that phased out (CR 702.26b). One that phased in since is
+    // not in `before`.
+    let watching = |name: &str| {
+        let were = before.battlefield.iter().filter(|p| p.name == name).count();
+        let out = d.new_phased_out.iter().filter(|p| p.0 == name).count();
+        were.saturating_sub(out)
+    };
     if old_has {
         // The old engine's triggers are printed ones of creatures that left,
         // under a Humbler (which affects every creature): a Martyr's own dies
         // trigger, or a Mourner's trigger for each creature that left
         // with it or after it.
-        if !before.battlefield.iter().any(|p| p.name == HUMBLER) {
+        if watching(HUMBLER) == 0 {
             return false;
         }
         let creatures = gone.iter().filter(|p| p.power.is_some()).count();
@@ -1672,9 +1684,9 @@ fn kd_14_in_the_states(d: &Divergence) -> bool {
             .iter()
             .filter(|p| p.power.is_none() && OPAL_ANIMATES.contains(&p.name.as_str()))
             .count();
-        let mourners = before.battlefield.iter().filter(|p| p.name == name).count();
+        let mourners = watching(&name);
         DIES_OTHER_CREATURE.contains(&name.as_str())
-            && before.battlefield.iter().any(|p| p.name == OPAL)
+            && watching(OPAL) > 0
             && animated > 0
             && count <= animated * mourners
     }

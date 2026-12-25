@@ -1637,6 +1637,26 @@ fn kd_14_in_the_states_does_not_count_a_phased_out_permanent() {
     });
 }
 
+/// A watcher or a Test Opal that phased out does not watch (CR 702.26b): the
+/// state path counts neither.
+#[test] // CR 603.10a, CR 702.26b
+fn kd_14_in_the_states_does_not_count_a_phased_out_watcher() {
+    let mut d = one_trigger_more("Test Mourner", TriggerCause::Animated);
+    d.trigger_extras.clear();
+    let mut before = d.old_summary.clone();
+    if let Some(s) = &mut before {
+        s.battlefield.push(permanent("Test Mourner", 0));
+        s.battlefield.push(permanent("Test Enchantment", 0));
+    }
+    d.previous_summary = before;
+    assert_eq!(explain(&d), Some("KD-14"), "{d:#?}");
+    for name in ["Test Mourner", "Test Opal"] {
+        refused_from(&d, |d| {
+            d.new_phased_out = vec![(name.to_owned(), 0, 0)];
+        });
+    }
+}
+
 /// A permanent that phased in did not enter (CR 702.26d): KD-11 does not
 /// take it for one.
 #[test] // CR 614.1d, CR 702.26d
@@ -1676,6 +1696,10 @@ fn kd_14_in_the_states_does_not_count_a_phased_out_copy() {
     assert_eq!(explain(&d), Some("KD-14"), "{d:#?}");
     refused_from(&d, |d| {
         d.new_phased_out = vec![("Test Mourner".to_owned(), 0, 0)];
+    });
+    // Nor does a Humbler that phased out take any abilities.
+    refused_from(&d, |d| {
+        d.new_phased_out = vec![("Test Humbler".to_owned(), 0, 0)];
     });
 }
 

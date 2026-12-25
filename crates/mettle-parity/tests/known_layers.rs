@@ -13,7 +13,7 @@ mod common;
 use common::{
     creature, divergence, e3_spec, labelled, obj, permanent, piloted, priority, script_of,
 };
-use mettle_parity::cards::{CardSets, card_sets_e4d};
+use mettle_parity::cards::{CardSets, card_sets_e4d, card_sets_e4e};
 use mettle_parity::known::explain;
 use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, run_game_with_decks,
@@ -979,7 +979,7 @@ fn kd_14_not_with_other_differences() {
 #[test] // CR 603.10a
 fn kd_14_names_match_the_pool() {
     use mettle_cards::ir::{Ability, Trigger};
-    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
     let (mut this, mut other, mut animated) = (Vec::new(), Vec::new(), Vec::new());
     for id in &cards.old_ids {
         let def = cards.old.get(*id);
