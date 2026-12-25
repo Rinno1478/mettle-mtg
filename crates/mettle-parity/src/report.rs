@@ -293,6 +293,8 @@ mod tests {
             battlefield: Vec::new(),
             exile: Vec::new(),
             stack: Vec::new(),
+            command: Vec::new(),
+            commanders: Vec::new(),
         };
         assert_eq!(stack_text(None), "(no game)");
         assert_eq!(stack_text(Some(&summary)), "(empty)");
@@ -367,6 +369,11 @@ mod tests {
                 copy_choices: 0,
                 controlled_searches: 0,
                 sentinel_triggers: 0,
+                command_casts: 0,
+                commander_offers: 0,
+                commander_redirects: 0,
+                commander_damage_losses: 0,
+                shock_questions: 0,
                 end: None,
                 divergence: explained.map(|explained| Divergence {
                     kind: DivergenceKind::Decision,
@@ -462,6 +469,11 @@ mod tests {
                 copy_choices: 0,
                 controlled_searches: 0,
                 sentinel_triggers: 0,
+                command_casts: 0,
+                commander_offers: 0,
+                commander_redirects: 0,
+                commander_damage_losses: 0,
+                shock_questions: 0,
                 end: Some(EndSnapshot {
                     result: result.to_owned(),
                     eliminations: Vec::new(),

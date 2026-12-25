@@ -41,6 +41,8 @@ pub fn summary(turn: u32, active: u8, in_game: [bool; 3]) -> PublicSummary {
         battlefield: Vec::new(),
         exile: Vec::new(),
         stack: Vec::new(),
+        command: Vec::new(),
+        commanders: Vec::new(),
     }
 }
 

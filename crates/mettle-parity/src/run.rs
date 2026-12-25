@@ -17,8 +17,8 @@ use serde_json::Value;
 
 use crate::cards::CardSets;
 use crate::decks::{
-    e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck, e4e_deck, land_deck,
-    policy_seed, spell_deck,
+    e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck, e4e_deck,
+    e4f_commanders, e4f_deck, land_deck, policy_seed, spell_deck,
 };
 use crate::known::{
     CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES, SENTINEL, SHELTER, explain,
@@ -73,6 +73,10 @@ pub enum DeckKind {
     /// The eleven E4d lands and the 125 other E4e cards ([`e4e_deck`]); needs
     /// [`crate::cards::card_sets_e4e`].
     E4e { land_permille: u64 },
+    /// The twelve E4f lands and the 126 other E4f cards ([`e4f_deck`]), each
+    /// seat with its commanders ([`e4f_commanders`]); needs
+    /// [`crate::cards::card_sets_e4f`].
+    E4f { land_permille: u64 },
 }
 
 /// Who decides for the seats on the old engine's view.
@@ -397,6 +401,25 @@ pub struct GameReport {
     /// mettle-core's log. Not in the report's bytes either.
     #[serde(skip)]
     pub sentinel_triggers: u64,
+    /// Casts from the command zone (CR 903.8), a reversed one not counted:
+    /// the casts in mettle-core's commander table. Not in the report's bytes;
+    /// the E4f smoke test is to read it, and the four counts below.
+    #[serde(skip)]
+    pub command_casts: u64,
+    /// CR 903.9a offers answered. Not in the report's bytes either.
+    #[serde(skip)]
+    pub commander_offers: u64,
+    /// CR 903.9b questions answered. Not in the report's bytes either.
+    #[serde(skip)]
+    pub commander_redirects: u64,
+    /// Players who lost to commander damage (CR 903.10a). Not in the report's
+    /// bytes either.
+    #[serde(skip)]
+    pub commander_damage_losses: u64,
+    /// Shock land questions answered ([`is_shock_question`]); only the real
+    /// card sets have such a land. Not in the report's bytes either.
+    #[serde(skip)]
+    pub shock_questions: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -437,6 +460,9 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             DeckKind::E4e { land_permille } => {
                 e4e_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
+            DeckKind::E4f { land_permille } => {
+                e4f_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
         })
         .collect();
     run_game_with_decks(cards, spec, &decks, script)
@@ -476,6 +502,11 @@ pub fn run_game_with_decks(
         copy_choices: 0,
         controlled_searches: 0,
         sentinel_triggers: 0,
+        command_casts: 0,
+        commander_offers: 0,
+        commander_redirects: 0,
+        commander_damage_losses: 0,
+        shock_questions: 0,
         end: None,
         divergence: None,
     };
@@ -1086,9 +1117,29 @@ struct Played {
     phased_upkeep: Option<(String, u8, u8)>,
 }
 
+/// Whether mettle-core asks a shock land's "you may pay 2 life" (CR 614.1c,
+/// 119.4): an "if you do" about a land that is not on the battlefield yet,
+/// being played or put there.
+fn is_shock_question(new: &mettle_core::Game) -> bool {
+    use mettle_core::{DecisionKind, OptionalKind, ZoneId};
+    let Some(DecisionKind::Optional {
+        source,
+        kind: OptionalKind::IfDoes,
+    }) = new.pending().map(|d| &d.kind)
+    else {
+        return false;
+    };
+    new.state().zone_of(*source) != Some(ZoneId::Battlefield)
+        && new
+            .copiable_def(*source)
+            .is_some_and(|def| new.pool().get(def).front().is_land())
+}
+
 /// The loop of [`run_game`]; leaves the games and the last input's decision
 /// and state in `played` for the divergence, and who is running in `owner`.
 /// The decks are new DefIds; the old engine gets [`CardSets::old_ids`].
+/// The commanders are those `spec.deck` names (only [`DeckKind::E4f`] has
+/// any).
 fn lockstep(
     cards: &CardSets,
     spec: &GameSpec,
@@ -1110,6 +1161,12 @@ fn lockstep(
             })
             .collect()
     };
+    let commanders: Vec<Vec<u32>> = match spec.deck {
+        DeckKind::E4f { .. } => (0..spec.players)
+            .map(|seat| e4f_commanders(spec.seed, seat))
+            .collect(),
+        _ => Vec::new(),
+    };
     let old = calling(owner, KilnEngine, || {
         kiln_engine::Game::new(
             cards.old.clone(),
@@ -1124,7 +1181,7 @@ fn lockstep(
                 decks: decks.iter().map(old_deck).collect(),
                 seed: spec.seed,
                 first_player: None,
-                commanders: Vec::new(),
+                commanders: commanders.iter().map(old_deck).collect(),
             },
         )
     });
@@ -1150,7 +1207,10 @@ fn lockstep(
                     .collect(),
                 seed: spec.seed,
                 first_player: None,
-                commanders: Vec::new(),
+                commanders: commanders
+                    .iter()
+                    .map(|d| d.iter().map(|i| mettle_core::DefId(*i)).collect())
+                    .collect(),
             },
         )
     });
@@ -1279,6 +1339,7 @@ fn lockstep(
             }
             Input::Choose(calling(owner, KilnEngine, || ai_choice(old, &mut policies)))
         });
+        let shock = calling(owner, MettleCore, || is_shock_question(new));
         report.inputs.push(input);
         played.previous = Some(decision.clone());
         played.previous_summary = Some(summary);
@@ -1369,6 +1430,11 @@ fn lockstep(
                         .any(|c| c.zone.starts_with("Library") && c.zone != own),
             );
         }
+        if decision.tag == "CommanderZone" {
+            report.commander_offers += u64::from(decision.cr == "903.9a");
+            report.commander_redirects += u64::from(decision.cr == "903.9b");
+        }
+        report.shock_questions += u64::from(shock);
         *report.tags.entry(decision.tag).or_default() += 1;
         report.decisions += 1;
     }
@@ -1376,8 +1442,16 @@ fn lockstep(
     calling(owner, MettleCore, || {
         count_replacements(new, logged, report)
     });
+    report.command_casts = calling(owner, MettleCore, || {
+        let commanders = new.state().commanders().list();
+        commanders.iter().map(|c| u64::from(c.casts())).sum()
+    });
     let end = calling(owner, KilnEngine, || EndSnapshot::of_old(old));
     report.end = Some(end.clone());
+    let by_commander = end.eliminations.iter();
+    report.commander_damage_losses = by_commander
+        .filter(|e| e.reason == "CommanderDamage")
+        .count() as u64;
     if let Err(d) = compare_summaries(report.decisions, old, new, owner) {
         return Some(*d);
     }
@@ -2094,6 +2168,8 @@ mod tests {
             }],
             exile: Vec::new(),
             stack: Vec::new(),
+            command: Vec::new(),
+            commanders: Vec::new(),
         };
         let a = summary(&["Test Forest", "Test Plains"], false);
         assert_eq!(
@@ -2117,5 +2193,58 @@ mod tests {
                 "battlefield[0].tapped: true".to_owned()
             )
         );
+    }
+
+    #[test] // CR 614.1c, CR 119.4
+    fn a_shock_land_question_is_counted_and_others_are_not() {
+        let yaml = r#"
+- name: Test Shock
+  types: Land
+  abilities:
+    - replacement:
+        event: { would_enter: { this: true } }
+        instead:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ pay_life: 2 }] } }
+            then: { move: { what: { one: this }, to: battlefield } }
+            otherwise: { move: { what: { one: this }, to: battlefield_tapped } }
+"#;
+        let cards = mettle_cards::defs::parse_synthetic(yaml, "shock.yaml")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let inputs: Vec<_> = cards.iter().map(mettle_library::from_synthetic).collect();
+        let pool = mettle_core::CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}"));
+        let deck = vec![mettle_core::DefId(0); 20];
+        let mut g = mettle_core::Game::new(
+            std::sync::Arc::new(pool),
+            &mettle_core::GameSetup {
+                rules: mettle_core::GameRules::default(),
+                options: mettle_core::GameOptions {
+                    log_events: false,
+                    limits: mettle_core::GameLimits::default(),
+                },
+                decks: vec![deck.clone(), deck],
+                seed: 7,
+                first_player: None,
+                commanders: Vec::new(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        let mut questions = 0;
+        for _ in 0..40 {
+            let Some(d) = DecisionSnapshot::of_new(&g) else {
+                break;
+            };
+            if is_shock_question(&g) {
+                assert_eq!(d.tag, "Optional");
+                questions += 1;
+                break;
+            }
+            assert_ne!(d.tag, "Optional");
+            let play = d.labels.iter().position(|l| l.starts_with("Play "));
+            let option = u32::try_from(play.unwrap_or(0)).unwrap_or(0);
+            g.apply_option(option).unwrap_or_else(|e| panic!("{e:?}"));
+        }
+        assert_eq!(questions, 1);
     }
 }

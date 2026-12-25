@@ -1,7 +1,7 @@
 //! Whole games in lockstep: the old engine and mettle-core with the same seeds
 //! and the old engine's AI streams (F1), stopping at the first divergence.
 
-use mettle_parity::cards::card_sets;
+use mettle_parity::cards::{card_sets, card_sets_e4f};
 use mettle_parity::run::{
     DEFAULT_MAX_DECISIONS, DeckKind, DivergenceKind, GameSpec, Input, Pilots, run_game,
 };
@@ -295,4 +295,33 @@ fn greedy_pilots_and_concessions_of_others_match() {
             .count();
     }
     assert!(conceded_others > 0);
+}
+
+/// A 4-player E4f game, with commanders (CR 903.6), to its end. Seed 1: a
+/// commander is cast from the command zone (CR 903.8), and its owner is
+/// offered to put it back there
+/// (CR 903.9a).
+#[test] // plan E4f, Task 7
+fn a_commander_game_agrees_to_the_end() {
+    let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
+    let spec = GameSpec {
+        players: 4,
+        deck_size: 60,
+        starting_life: 40,
+        max_turns: 60,
+        max_decisions: DEFAULT_MAX_DECISIONS,
+        pass_permille: 300,
+        keep_permille: 700,
+        concede_permille: 0,
+        checks: true,
+        seed: 1,
+        deck: DeckKind::E4f { land_permille: 400 },
+        pilots: Pilots::Greedy,
+        concede_other_permille: 0,
+    };
+    let r = run_game(&cards, &spec, &[]);
+    assert!(r.divergence.is_none(), "{:?}", r.divergence);
+    assert!(r.end.is_some_and(|e| !e.is_capped()));
+    assert!(r.command_casts > 0);
+    assert!(r.commander_offers > 0);
 }

@@ -130,6 +130,13 @@ pub enum DecisionDetail {
         remaining: u32,
         recipients: Vec<TargetRef>,
     },
+    /// Whether the owner of `commander` puts it into the command zone
+    /// instead: from `to`, where it is (CR 903.9a), or instead of moving to
+    /// `to` (CR 903.9b).
+    CommanderZone {
+        commander: ObjRef,
+        to: String,
+    },
     /// The legendary permanent to keep among `candidates`, by place
     /// (CR 704.5j).
     LegendRule {
@@ -392,6 +399,10 @@ impl DecisionSnapshot {
             K::LegendRule { candidates } => DecisionDetail::LegendRule {
                 candidates: refs(candidates),
             },
+            K::CommanderZone { commander, to } => DecisionDetail::CommanderZone {
+                commander: old_ref(g, *commander),
+                to: old_zone(*to),
+            },
             K::OrderTriggers { triggers } => DecisionDetail::OrderTriggers {
                 triggers: triggers
                     .iter()
@@ -575,8 +586,10 @@ impl DecisionSnapshot {
             K::LegendRule { candidates } => DecisionDetail::LegendRule {
                 candidates: refs(candidates),
             },
-            // Plan E4f's Task 7 maps it; no parity game has a commander yet.
-            K::CommanderZone { .. } => DecisionDetail::Other,
+            K::CommanderZone { commander, to } => DecisionDetail::CommanderZone {
+                commander: new_ref(g, *commander),
+                to: new_zone(*to),
+            },
             K::DeclareAttacker { creature, targets } => DecisionDetail::DeclareAttacker {
                 creature: new_ref(g, *creature),
                 targets: targets.iter().map(|t| t.map(|p| p.0)).collect(),
@@ -955,6 +968,17 @@ pub struct StackSummary {
     pub modes: Vec<u8>,
 }
 
+/// One row of the commander table (CR 903.3): the card's name, its owner,
+/// the times it was cast from the command zone (CR 903.8) and the combat
+/// damage it has dealt to each seat (CR 903.10a).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommanderSummary {
+    pub name: String,
+    pub owner: usize,
+    pub casts: u32,
+    pub damage: Vec<u32>,
+}
+
 /// What both engines show of a game: the public zones (CR 400.2) and, since
 /// this is a test oracle, the hidden ones too (hands and libraries, in
 /// order). `stack` holds the stack's items, bottom first (CR 405.2).
@@ -969,6 +993,10 @@ pub struct PublicSummary {
     /// nobody may look at (CR 406.3), as [`FACE_DOWN`].
     pub exile: Vec<String>,
     pub stack: Vec<StackSummary>,
+    /// The command zone by card names in zone order (CR 408).
+    pub command: Vec<String>,
+    /// The commander table, in setup order; empty outside Commander games.
+    pub commanders: Vec<CommanderSummary>,
 }
 
 fn seat(i: usize) -> PlayerId {
@@ -1060,6 +1088,20 @@ impl PublicSummary {
                 }
             })
             .collect();
+        let commanders = g
+            .commanders()
+            .iter()
+            .enumerate()
+            .map(|(i, c)| CommanderSummary {
+                name: g.card_pool().get(c.def).name.clone(),
+                owner: usize::from(c.owner.0),
+                casts: c.casts,
+                damage: (0..g.player_count())
+                    .map(|p| g.commander_damage(i, seat(p)))
+                    .collect(),
+            })
+            .collect();
+        let command = names(ZoneId::Command);
         let turn = g.turn();
         PublicSummary {
             turn: turn.number,
@@ -1069,6 +1111,8 @@ impl PublicSummary {
             battlefield,
             exile,
             stack,
+            command,
+            commanders,
         }
     }
 
@@ -1168,6 +1212,20 @@ impl PublicSummary {
                 }
             })
             .collect();
+        let commanders = s
+            .commanders()
+            .list()
+            .iter()
+            .map(|c| CommanderSummary {
+                name: g.pool().card_name(c.def()).to_owned(),
+                owner: usize::from(c.owner().0),
+                casts: c.casts(),
+                damage: (0..s.player_count())
+                    .map(|p| c.damage_to(seat(p)))
+                    .collect(),
+            })
+            .collect();
+        let command = names(ZoneId::Command);
         let turn = s.turn();
         PublicSummary {
             turn: turn.number(),
@@ -1177,6 +1235,8 @@ impl PublicSummary {
             battlefield,
             exile,
             stack,
+            command,
+            commanders,
         }
     }
 }
@@ -1334,7 +1394,7 @@ mod tests {
     use super::*;
     use crate::cards::{
         CardSets, E3_CARDS, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b,
-        card_sets_e4d,
+        card_sets_e4d, card_sets_e4f,
     };
 
     /// A two-player game in both engines with these decks (new DefIds).
@@ -2572,5 +2632,168 @@ mod tests {
             .get("Test Pinger")
             .unwrap_or_else(|| panic!("no Pinger ability"));
         assert_eq!((pinger.ability, pinger.triggered), (Some(0), false));
+    }
+
+    /// Both engines' games with these decks and commanders (new DefIds), at
+    /// 40 life.
+    fn commander_games(
+        cards: &CardSets,
+        decks: &[Vec<u32>],
+        commanders: &[Vec<u32>],
+        seed: u64,
+    ) -> (kiln_engine::Game, mettle_core::Game) {
+        let old_of = |d: &Vec<u32>| d.iter().map(|i| cards.old_ids[*i as usize]).collect();
+        let new_of = |d: &Vec<u32>| d.iter().map(|i| mettle_core::DefId(*i)).collect();
+        let old = kiln_engine::Game::new(
+            Arc::clone(&cards.old),
+            &kiln_engine::GameSetup {
+                rules: kiln_engine::GameRules {
+                    starting_life: 40,
+                    starting_hand_size: 7,
+                    max_hand_size: 7,
+                    turn_limit: Some(40),
+                    log_events: true,
+                },
+                decks: decks.iter().map(old_of).collect(),
+                seed,
+                first_player: None,
+                commanders: commanders.iter().map(old_of).collect(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let new = mettle_core::Game::new(
+            Arc::clone(&cards.new),
+            &mettle_core::GameSetup {
+                rules: mettle_core::GameRules::commander(),
+                options: mettle_core::GameOptions {
+                    log_events: true,
+                    limits: mettle_core::GameLimits {
+                        max_turns: Some(40),
+                        ..mettle_core::GameLimits::default()
+                    },
+                },
+                decks: decks.iter().map(new_of).collect(),
+                seed,
+                first_player: None,
+                commanders: commanders.iter().map(new_of).collect(),
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        (old, new)
+    }
+
+    #[test] // CR 903.6, CR 408.3; plan E4f, decided 3
+    fn the_summaries_carry_the_command_zone_and_the_commanders() {
+        let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
+        let deck = vec![def(&cards, "Test Forest"); 40];
+        let commanders = [
+            vec![def(&cards, "Test Commander")],
+            vec![
+                def(&cards, "Test Partner Red"),
+                def(&cards, "Test Partner Blue"),
+            ],
+        ];
+        let (old, new) = commander_games(&cards, &[deck.clone(), deck], &commanders, 7);
+        let s = PublicSummary::of_new(&new);
+        assert_eq!(PublicSummary::of_old(&old), s);
+        assert_eq!(
+            s.command,
+            ["Test Commander", "Test Partner Red", "Test Partner Blue"]
+        );
+        let entry = |name: &str, owner| CommanderSummary {
+            name: name.to_owned(),
+            owner,
+            casts: 0,
+            damage: vec![0, 0],
+        };
+        assert_eq!(
+            s.commanders,
+            [
+                entry("Test Commander", 0),
+                entry("Test Partner Red", 1),
+                entry("Test Partner Blue", 1),
+            ]
+        );
+    }
+
+    /// P0 casts its commander, destroys it (CR 903.9a), takes the command
+    /// zone, casts it again and puts it on top of its library (CR 903.9b).
+    #[test] // CR 903.9a, CR 903.9b
+    fn a_commander_zone_decision_has_the_same_detail_on_both_sides() {
+        let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
+        let cycle = [
+            "Test Forest",
+            "Test Swamp",
+            "Test Island",
+            "Test Forest",
+            "Test Murder",
+            "Test Swamp",
+            "Test Tuck",
+            "Test Island",
+        ]
+        .map(|n| def(&cards, n));
+        let deck: Vec<u32> = (0..40).map(|i| cycle[i % cycle.len()]).collect();
+        let forests = vec![def(&cards, "Test Forest"); 40];
+        let commanders = [vec![def(&cards, "Test Commander")], Vec::new()];
+        let (mut old, mut new) = commander_games(&cards, &[deck, forests], &commanders, 7);
+        let mut asked = Vec::new();
+        while asked.len() < 2 {
+            assert!(new.result().is_none(), "the game ended: {asked:?}");
+            let d = snapshot(&old, &new);
+            assert_eq!(PublicSummary::of_old(&old), PublicSummary::of_new(&new));
+            let choice = match d.tag.as_str() {
+                "Priority" if d.player == 0 => {
+                    let spell = if asked.is_empty() {
+                        "Cast Test Murder"
+                    } else {
+                        "Cast Test Tuck"
+                    };
+                    let there = !PublicSummary::of_new(&new).battlefield.is_empty()
+                        && new.state().stack().is_empty()
+                        && PublicSummary::of_new(&new)
+                            .battlefield
+                            .iter()
+                            .any(|p| p.name == "Test Commander");
+                    option(&d, "Cast Test Commander")
+                        .or_else(|| option(&d, spell).filter(|_| there))
+                        .or_else(|| option(&d, "Play "))
+                        .unwrap_or(0)
+                }
+                "ChooseTarget" => d
+                    .labels
+                    .iter()
+                    .position(|l| l.contains("Test Commander"))
+                    .map_or(0, |i| i as u32),
+                "CommanderZone" => {
+                    let summary = PublicSummary::of_new(&new);
+                    asked.push((d.clone(), summary));
+                    1
+                }
+                _ => 0,
+            };
+            apply(&mut old, &mut new, choice);
+        }
+        let (died, _) = &asked[0];
+        assert_eq!(died.cr, "903.9a");
+        assert_eq!(
+            died.detail,
+            DecisionDetail::CommanderZone {
+                commander: obj("Test Commander", "Graveyard(P1)", 0),
+                to: "Graveyard(P1)".to_owned(),
+            }
+        );
+        let (tucked, at) = &asked[1];
+        assert_eq!(tucked.cr, "903.9b");
+        assert!(
+            matches!(
+                &tucked.detail,
+                DecisionDetail::CommanderZone { commander, to }
+                    if commander.zone == "Battlefield" && to == "Library(P1)"
+            ),
+            "{:?}",
+            tucked.detail
+        );
+        assert_eq!(at.commanders[0].casts, 2);
+        assert_eq!(PublicSummary::of_old(&old), PublicSummary::of_new(&new));
     }
 }
