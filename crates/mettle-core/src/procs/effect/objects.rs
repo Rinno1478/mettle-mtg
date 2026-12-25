@@ -61,7 +61,8 @@ impl Game {
 
     /// CR 707.5, CR 616.1c: the source enters under the effect's controller,
     /// as a copy of `of` if one was chosen; its own "instead" has applied
-    /// (CR 614.5).
+    /// (CR 614.5). A move it replaced that was to put it there tapped still
+    /// does (CR 614.1c, CR 616.1f; decided 11 of plan E4f).
     pub(super) fn entered_as_copy(
         &mut self,
         ctx: &EffectCtx,
@@ -72,6 +73,9 @@ impl Game {
         if let Some(of) = of {
             let (card, face) = (ctx.ability.card, ctx.ability.face);
             req = req.copy(self.copy_values_with(of, except, card, face));
+        }
+        if ctx.enters_tapped {
+            req = req.tapped();
         }
         self.move_object_with(req, &ctx.applied);
     }
