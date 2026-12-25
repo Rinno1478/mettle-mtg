@@ -73,9 +73,9 @@ fn kd_1(d: &Divergence) -> bool {
 /// state gives the new state exactly, except that a spell's card is the last
 /// card of its controller's hand, or the last card of exile when the old
 /// battlefield has a Test Overseer (the pool's one permission to cast from
-/// exile) and the last input is a concession. For an activated ability's item (named by
-/// its source's definition) more is required, since no card can
-/// legitimately rewind one outside this shape: the last input is a
+/// exile) and the last input is a concession. For an activated ability's
+/// item (named by its source's definition) more is required, since no card
+/// can legitimately rewind one outside this shape: the last input is a
 /// concession, given at the `ChooseTarget` of that source on the battlefield
 /// (the state at `previous` shows it at that place), and the source is still
 /// in the new state at that place less the conceding seat's permanents below
@@ -1389,6 +1389,11 @@ fn shows_only_triggers(d: &Divergence) -> bool {
     if without(old) != without(new) {
         return false;
     }
+    // Which engine has the extra triggers: one of them, for all of them.
+    let old_has = d.trigger_extras.iter().all(|x| x.old_only);
+    if !old_has && d.trigger_extras.iter().any(|x| x.old_only) {
+        return false;
+    }
     let listed = |x: &Option<DecisionSnapshot>| match x.as_ref().map(|x| &x.detail) {
         Some(DecisionDetail::OrderTriggers { triggers }) => triggers.clone(),
         _ => Vec::new(),
@@ -1408,14 +1413,19 @@ fn shows_only_triggers(d: &Divergence) -> bool {
                 if (o.player, o.decider, &o.cr) != (n.player, n.decider, &n.cr) {
                     return false;
                 }
-                // Two priorities: the one with fewer triggers on its stack
-                // has the other's options and more (sorcery timing).
-                if o.tag == "Priority"
-                    && o.labels != n.labels
-                    && extras(&o.labels, &n.labels).is_none()
-                    && extras(&n.labels, &o.labels).is_none()
-                {
-                    return false;
+                // Two priorities have the same options, or the one with
+                // fewer triggers, its stack empty, has the other's and more
+                // sorcery-speed ones (CR 307.1).
+                if o.tag == "Priority" && o.labels != n.labels {
+                    let (more, fewer, fewer_stack) = if old_has {
+                        (o, n, &new.stack)
+                    } else {
+                        (n, o, &old.stack)
+                    };
+                    if !(fewer_stack.is_empty() && priority_with_more_sorcery_actions(more, fewer))
+                    {
+                        return false;
+                    }
                 }
             } else {
                 // The one with nothing to order is at the active player's
@@ -1462,10 +1472,6 @@ fn shows_only_triggers(d: &Divergence) -> bool {
     };
     let old_shown = shown(old, &d.old_decision, &old_list);
     let new_shown = shown(new, &d.new_decision, &new_list);
-    let old_has = d.trigger_extras.iter().all(|x| x.old_only);
-    if !old_has && d.trigger_extras.iter().any(|x| x.old_only) {
-        return false;
-    }
     let (more, mut fewer) = if old_has {
         (old_shown, new_shown)
     } else {
@@ -2124,6 +2130,19 @@ fn kd_20(d: &Divergence) -> bool {
 /// checks the list against the pool.
 pub const PHYREXIAN_SPELLS: &[&str] = &["Test Probe"];
 
+/// The E4e pool's permanents, tokens included, with a mana ability that can
+/// make blue (CR 605.1a), each of which taps its source (CR 107.5); a test
+/// checks the list against the pool.
+pub const BLUE_SOURCES: &[&str] = &[
+    "Test Island",
+    "Test Petal",
+    "Test Confluence",
+    "Test Signet",
+    "Test Prism Bird",
+    "Treasure",
+    "Test Tapland",
+];
+
 /// KD-21. A player whose life total can't change can't pay life (CR 119.8),
 /// so a Phyrexian mana symbol can only be paid with mana (CR 107.4f). The
 /// old engine checks that rule for life costs but not for Phyrexian symbols
@@ -2134,7 +2153,9 @@ pub const PHYREXIAN_SPELLS: &[&str] = &["Test Probe"];
 /// ([`Divergence::new_life_locked`]), in a decision divergence between
 /// states that are the same:
 /// - both engines give that player the same priority, the old engine with
-///   extra options that each cast a [`PHYREXIAN_SPELLS`] card;
+///   extra options that each cast a [`PHYREXIAN_SPELLS`] card, the player
+///   having no blue mana in the pool and no untapped [`BLUE_SOURCES`]
+///   permanent to make any;
 /// - or the old engine asks that player how to pay a Phyrexian symbol of
 ///   such a spell, `TwoLife` among the options, and mettle-core, left with
 ///   mana only, asks nothing of the kind but that spell's `PayMana`.
@@ -2163,7 +2184,16 @@ fn kd_21(d: &Divergence) -> bool {
     }
     match &o.detail {
         DecisionDetail::Priority { .. } => {
-            (&o.tag, &o.cr) == (&n.tag, &n.cr)
+            // With blue mana to be had, both engines should offer the cast.
+            let blue = old
+                .players
+                .get(usize::from(o.player))
+                .is_none_or(|p| p.mana_pool[1] > 0)
+                || old.battlefield.iter().any(|p| {
+                    p.controller == o.player && !p.tapped && BLUE_SOURCES.contains(&p.name.as_str())
+                });
+            !blue
+                && (&o.tag, &o.cr) == (&n.tag, &n.cr)
                 && extras(&o.labels, &n.labels).is_some_and(|more| {
                     more.iter().all(|l| {
                         l.strip_prefix("Cast ")
@@ -2267,7 +2297,8 @@ fn kd_22(d: &Divergence) -> bool {
 /// stack ([`Divergence::new_phased_upkeep`]), and either
 /// - the old engine asks the controller a `PayUnless` of it, the trigger
 ///   still on its stack, where mettle-core is at a priority with the trigger
-///   gone and everything else the same;
+///   gone and everything else the same: the active player's with an empty
+///   stack, and otherwise that of the player the old engine asks;
 /// - or the states differ only in that permanent's card, in its owner's
 ///   graveyard in the old engine alone, the trigger gone from both stacks.
 pub const KD_23: KnownDifference = KnownDifference {
@@ -2302,7 +2333,14 @@ fn kd_23(d: &Divergence) -> bool {
             if !asked || o.player != *controller || n.tag != "Priority" {
                 return false;
             }
-            same.stack.pop().is_some_and(|i| its_trigger(&i)) && same == *new
+            let priority = if new.stack.is_empty() {
+                (new.active, new.active)
+            } else {
+                (o.player, o.decider)
+            };
+            (n.player, n.decider) == priority
+                && same.stack.pop().is_some_and(|i| its_trigger(&i))
+                && same == *new
         }
         DivergenceKind::Summary => {
             let below = &before.stack[..before.stack.len() - 1];

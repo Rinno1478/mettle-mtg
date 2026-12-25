@@ -13,15 +13,18 @@ mod common;
 
 use common::{
     creature, decision, divergence, e3_spec, labelled, obj, permanent, piloted, priority,
-    script_of, summary,
+    script_of, spell, summary,
 };
+use mettle_cards::ir::{Ability, CostPart};
 use mettle_parity::cards::{CardSets, card_sets_e4e};
-use mettle_parity::known::{CUMULATIVE_UPKEEP, PHYREXIAN_SPELLS, explain};
+use mettle_parity::known::{BLUE_SOURCES, CUMULATIVE_UPKEEP, PHYREXIAN_SPELLS, explain};
 use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, TriggerCause, TriggerExtra,
     run_game, run_game_with_decks,
 };
-use mettle_parity::snapshot::{DecisionDetail, DecisionSnapshot, PublicSummary, TargetRef};
+use mettle_parity::snapshot::{
+    ActionSnapshot, DecisionDetail, DecisionSnapshot, PublicSummary, TargetRef,
+};
 use mettle_parity::suite::{e4e, select};
 
 /// A 2-player game of 40-card E4e decks (40 turns).
@@ -557,6 +560,74 @@ fn kd_21_not_without_the_rule() {
     assert_eq!(probe_game(false).divergence, None);
 }
 
+/// Changes both engines' states now, which stay alike.
+fn both_now(d: &mut Divergence, f: impl Fn(&mut PublicSummary)) {
+    for s in [&mut d.old_summary, &mut d.new_summary]
+        .into_iter()
+        .flatten()
+    {
+        f(s);
+    }
+}
+
+#[test] // CR 119.8, CR 107.4f
+fn kd_21_not_with_an_untapped_blue_source() {
+    let d = first_divergence(probe_game(true), DivergenceKind::Decision, "KD-21");
+    for name in BLUE_SOURCES {
+        refused_from(&d, |d| {
+            both_now(d, |s| s.battlefield.push(permanent(name, 0)));
+        });
+    }
+    // A tapped one, or an opponent's, pays nothing.
+    let mut other = d.clone();
+    both_now(&mut other, |s| {
+        let mut tapped = permanent("Test Island", 0);
+        tapped.tapped = true;
+        s.battlefield.push(tapped);
+        s.battlefield.push(permanent("Test Island", 1));
+    });
+    assert_eq!(explain(&other), Some("KD-21"), "{other:#?}");
+}
+
+#[test] // CR 119.8, CR 107.4f
+fn kd_21_not_with_blue_in_the_pool() {
+    let d = first_divergence(probe_game(true), DivergenceKind::Decision, "KD-21");
+    refused_from(&d, |d| both_now(d, |s| s.players[0].mana_pool[1] = 1));
+}
+
+/// KD-21's list of blue sources is the pool's permanents, tokens included,
+/// with a mana ability that can make blue (CR 605.1a). Each of those abilities
+/// taps its source, so only an untapped one matters; a source without {T}
+/// would have to be refused tapped too.
+#[test] // CR 605.1a, CR 107.5
+fn blue_sources_are_the_pools() {
+    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let mut blue = Vec::new();
+    for (_, def) in cards.old.iter() {
+        // The hidden definitions of the land types' abilities (CR 305.6).
+        if def.name.ends_with("(intrinsic)") {
+            continue;
+        }
+        let makes_blue: Vec<_> = def
+            .mana_abilities
+            .iter()
+            .filter(|a| a.dynamic || a.bags.iter().any(|b| b[1] > 0))
+            .collect();
+        for a in &makes_blue {
+            assert!(
+                matches!(&def.abilities[usize::from(a.ability)],
+                    Ability::Activated(x) if x.cost.contains(&CostPart::Tap)),
+                "{} makes blue without {{T}}",
+                def.name
+            );
+        }
+        if !makes_blue.is_empty() {
+            blue.push(def.name.as_str());
+        }
+    }
+    assert_eq!(blue, BLUE_SOURCES);
+}
+
 /// The spells KD-21 is about are the E4e pool's cards with a Phyrexian mana
 /// symbol (CR 107.4f).
 #[test] // CR 107.4f
@@ -851,6 +922,18 @@ fn kd_23_asking_to_pay_for_a_phased_out_hoarder_is_explained() {
     assert_eq!((o.tag.as_str(), n.tag.as_str()), ("Optional", "Priority"));
     refused_from(&d, |d| d.new_phased_upkeep = None);
     refused_from(&d, |d| new_now(d, |s| s.players[0].mana_pool[1] = 0));
+    // Nor where mettle-core's priority is another player's, or decided by one.
+    refused_from(&d, |d| {
+        if let Some(n) = &mut d.new_decision {
+            n.player = 1;
+            n.decider = 1;
+        }
+    });
+    refused_from(&d, |d| {
+        if let Some(n) = &mut d.new_decision {
+            n.decider = 1;
+        }
+    });
     // Nor a payment asked for another source than the trigger's.
     refused_from(&d, |d| {
         if let Some(DecisionDetail::Optional { source, .. }) =
@@ -961,6 +1044,75 @@ fn kd_24_a_copy_that_left_first_is_explained() {
     });
     // Two Mourner cards see each other and the Bear die in both engines.
     assert_eq!(reckoning_game(false).divergence, None);
+}
+
+/// A made-up priority divergence: mettle-core has one trigger of `watcher` more
+/// on its stack than the old engine, whose stack is empty, so only the old
+/// engine can offer sorcery-speed actions (CR 307.1).
+fn one_trigger_more(watcher: &str, cause: TriggerCause) -> Divergence {
+    let mut old = summary(5, 0, [true, true, false]);
+    old.battlefield.push(permanent("Test Opal", 0));
+    let mut new = old.clone();
+    let mut trigger = spell(watcher, 0);
+    trigger.triggered = true;
+    new.stack.push(trigger);
+    let mut d = divergence(DivergenceKind::Decision, old, new);
+    d.old_decision = Some(actions(&["Pass"]));
+    d.new_decision = Some(actions(&["Pass"]));
+    d.trigger_extras = vec![TriggerExtra {
+        old_only: false,
+        watcher: watcher.to_owned(),
+        controller: 0,
+        cause: Some(cause),
+    }];
+    d
+}
+
+/// P1's priority with these actions: a label starting with "Cast " is a spell,
+/// "Pass" passes, anything else an activation.
+fn actions(labels: &[&str]) -> DecisionSnapshot {
+    let actions = labels
+        .iter()
+        .map(|l| match l.strip_prefix("Cast ") {
+            Some(name) => ActionSnapshot::Cast(obj(name, "Hand", 0)),
+            None if *l == "Pass" => ActionSnapshot::Pass,
+            None => ActionSnapshot::Activate {
+                source: obj("Test Bear", "Battlefield", 0),
+                ability: 0,
+            },
+        })
+        .collect();
+    let mut d = decision(40, "Priority", 0, DecisionDetail::Priority { actions });
+    d.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+    d
+}
+
+#[test] // CR 603.10a, CR 307.1
+fn shows_only_triggers_refuses_extra_options_on_the_side_with_more_triggers() {
+    for (cause, id) in [
+        (TriggerCause::Animated, "KD-14"),
+        (TriggerCause::Copy, "KD-24"),
+    ] {
+        let d = one_trigger_more("Test Mourner", cause);
+        assert_eq!(explain(&d), Some(id), "{d:#?}");
+        // The side with the empty stack may cast more.
+        let mut sorcery = d.clone();
+        sorcery.old_decision = Some(actions(&["Cast Test Bear", "Pass"]));
+        assert_eq!(explain(&sorcery), Some(id), "{sorcery:#?}");
+        // Sorcery timing adds nothing to the side with more triggers.
+        for extra in ["Activate Test Bear", "Cast Test Bear"] {
+            refused_from(&d, |d| d.new_decision = Some(actions(&[extra, "Pass"])));
+        }
+        // Nor an instant-speed action to the other side.
+        refused_from(&d, |d| {
+            d.old_decision = Some(actions(&["Activate Test Bear", "Pass"]));
+        });
+        // Nor anything where that side's stack is not empty.
+        refused_from(&d, |d| {
+            d.old_decision = Some(actions(&["Cast Test Bear", "Pass"]));
+            both_now(d, |s| s.stack.insert(0, spell("Test Bolt", 1)));
+        });
+    }
 }
 
 /// Gives the first triggered ability named `name` on `s`'s stack to the next

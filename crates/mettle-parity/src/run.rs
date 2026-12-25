@@ -738,7 +738,10 @@ fn trigger_extras(
     };
     // Whether mettle-core's trigger at `at`, of `source`, comes after its
     // source left as a copy of the card `watcher` (its card is another), with
-    // nothing between but that simultaneous batch leaving.
+    // only destructions, triggers and others leaving the battlefield between.
+    // That is what one simultaneous batch leaving logs, and also what two
+    // consecutive passes of state-based actions log (CR 704.3): the log has
+    // no boundary between batches, so this cannot tell them apart.
     let copy_left_first = |source: (u32, u32), watcher: &str, at: usize| {
         let before = &new_events[..at];
         let Some(gone) = before.iter().position(|e| {
