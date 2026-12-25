@@ -135,6 +135,18 @@ pub(super) fn purpose_for(to: Dest) -> Purpose {
     }
 }
 
+/// The zone of `owner`'s that `to` names, and the place in it.
+fn destination(to: Dest, owner: PlayerId) -> (ZoneId, Place) {
+    match to {
+        Dest::Hand => (ZoneId::Hand(owner), Place::Top),
+        Dest::Graveyard => (ZoneId::Graveyard(owner), Place::Top),
+        Dest::Exile => (ZoneId::Exile, Place::Top),
+        Dest::Battlefield | Dest::BattlefieldTapped => (ZoneId::Battlefield, Place::Top),
+        Dest::LibraryTop => (ZoneId::Library(owner), Place::Top),
+        Dest::LibraryBottom => (ZoneId::Library(owner), Place::Bottom),
+    }
+}
+
 impl Game {
     /// One step of a pick (H5). The pick ends unasked when nothing more can
     /// be chosen, and takes the rest unasked when all of it must be taken
@@ -153,9 +165,7 @@ impl Game {
         if usize::from(p.min) == left && (!p.ordered() || left == 1) {
             for id in std::mem::take(&mut p.candidates) {
                 match p.then {
-                    AfterPick::Place(to) => {
-                        self.place(&mut t.ctx, id, to, p.who);
-                    }
+                    AfterPick::Place(to) => self.place_or_defer(t, id, to, p.who),
                     _ => p.picked.push(id),
                 }
             }
@@ -204,7 +214,7 @@ impl Game {
         let who = p.who;
         t.frames.push(Frame::Pick(p));
         if let Some(to) = to {
-            self.place(&mut t.ctx, id, to, who);
+            self.place_or_defer(t, id, to, who);
         }
     }
 
@@ -245,6 +255,74 @@ impl Game {
         }
     }
 
+    /// CR 903.9b: the question to ask before `id` is put at `to`, if it is
+    /// a commander on its way into its owner's hand or library.
+    fn place_question(&self, id: ObjectId, to: Dest) -> Option<(PlayerId, DecisionKind)> {
+        let owner = self.state().object(id).map(GameObject::owner)?;
+        let (zone, _) = destination(to, owner);
+        self.commander_question(id, zone)
+    }
+
+    /// [`Game::place`], unless a commander's owner must first answer
+    /// CR 903.9b: then a `Place` frame goes on top, which asks and moves it
+    /// after this step.
+    pub(crate) fn place_or_defer(
+        &mut self,
+        t: &mut EffectTask,
+        id: ObjectId,
+        to: Dest,
+        who: PlayerId,
+    ) {
+        if self.place_question(id, to).is_some() {
+            t.frames.push(Frame::Place {
+                ids: SmallVec::from_elem(id, 1),
+                to,
+                who,
+            });
+        } else {
+            self.place(&mut t.ctx, id, to, who);
+        }
+    }
+
+    /// The objects of `ids` go to `to` as one move of an effect: in order,
+    /// once every commander's owner among them has answered CR 903.9b (a
+    /// `Place` frame asks, only when there is something to ask).
+    pub(super) fn place_all(
+        &mut self,
+        t: &mut EffectTask,
+        ids: SmallVec<[ObjectId; 2]>,
+        to: Dest,
+        who: PlayerId,
+    ) {
+        if ids.iter().any(|&id| self.place_question(id, to).is_some()) {
+            t.frames.push(Frame::Place { ids, to, who });
+        } else {
+            for id in ids {
+                self.place(&mut t.ctx, id, to, who);
+            }
+        }
+    }
+
+    /// The `Place` frame: asks the first commander of `ids` still without an
+    /// answer, else places them all. A commander whose owner left is gone
+    /// and asks nothing (CR 800.4a).
+    pub(super) fn place_frame(
+        &mut self,
+        t: &mut EffectTask,
+        ids: SmallVec<[ObjectId; 2]>,
+        to: Dest,
+        who: PlayerId,
+    ) -> Flow {
+        if let Some((owner, kind)) = ids.iter().find_map(|&id| self.place_question(id, to)) {
+            let frame = Frame::Place { ids, to, who };
+            return self.effect_ask(t, frame, owner, kind, cr::COMMANDER_INSTEAD);
+        }
+        for id in ids {
+            self.place(&mut t.ctx, id, to, who);
+        }
+        Flow::Continue
+    }
+
     /// Puts `id` at `to` (H9): into its owner's hand, graveyard or library
     /// (top or bottom), into exile, or onto the battlefield under `who`'s
     /// control (CR 110.2). A card already in that library only takes its
@@ -274,14 +352,7 @@ impl Game {
         face_down: bool,
     ) -> Option<ObjectId> {
         let owner = self.state().object(id).map(GameObject::owner)?;
-        let (zone, place) = match to {
-            Dest::Hand => (ZoneId::Hand(owner), Place::Top),
-            Dest::Graveyard => (ZoneId::Graveyard(owner), Place::Top),
-            Dest::Exile => (ZoneId::Exile, Place::Top),
-            Dest::Battlefield | Dest::BattlefieldTapped => (ZoneId::Battlefield, Place::Top),
-            Dest::LibraryTop => (ZoneId::Library(owner), Place::Top),
-            Dest::LibraryBottom => (ZoneId::Library(owner), Place::Bottom),
-        };
+        let (zone, place) = destination(to, owner);
         let reorder = matches!(zone, ZoneId::Library(_)) && self.state().zone_of(id) == Some(zone);
         // CR 608.2h: what the effect knew of it, kept only if it moves (a
         // replaced move never happens, CR 614.6).

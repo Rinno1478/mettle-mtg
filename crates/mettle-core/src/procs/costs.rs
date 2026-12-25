@@ -85,9 +85,9 @@ impl Game {
 
     /// J6: the total cost of `spell` cast for `cost` (CR 601.2f): the mana
     /// cost or the alternative cost, then the additional costs, then the
-    /// kicker cost if `kicked`, then the commander tax (CR 903.8). `None` for a card with no such cost (no mana
-    /// cost, CR 118.6; no such alternative cost). The Phyrexian life is added
-    /// by the stage that pays it.
+    /// kicker cost if `kicked`, then the commander tax (CR 903.8). `None` for
+    /// a card with no such cost (no mana cost, CR 118.6; no such alternative
+    /// cost). The Phyrexian life is added by the stage that pays it.
     pub(crate) fn spell_shape(
         &self,
         spell: ObjectId,
@@ -377,15 +377,14 @@ mod tests {
     use crate::card::effect::{DiscardSel, ObjSet, Qty};
     use crate::card::filter::{Filter, FilterZone};
     use crate::card::type_bit;
-    use crate::cost::{CostPart, CostShape, ManaShape, ManaSym};
+    use crate::cost::{CostPart, CostShape, ManaShape};
     use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId};
-    use crate::state::{CastCost, PlayerState, ZoneId};
+    use crate::state::{PlayerState, ZoneId};
     use mettle_types::CardType;
 
     use crate::testing::{
-        FOREST, ISLAND, MOUNTAIN, MURDER, WALL, choose, commander_main, extra, extra_def,
-        main_phase_in, put,
+        FOREST, ISLAND, MOUNTAIN, MURDER, WALL, extra, extra_def, main_phase_in, put,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -565,29 +564,5 @@ mod tests {
         g.state_mut().add_counters(source, CounterKind::CHARGE, 2);
         g.state_mut().add_counters(source, CounterKind::PLUS_ONE, 5);
         assert!(can(&g, 2) && !can(&g, 3));
-    }
-
-    #[test] // CR 903.8, CR 601.2f: the tax comes after the additional costs
-    fn the_tax_follows_the_kicker() {
-        let mut g = commander_main([&["Test Warlord"], &[]]);
-        g.state_mut().commanders_mut().set_casts(0, 1);
-        for _ in 0..5 {
-            put(&mut g, FOREST, P1, ZoneId::Battlefield);
-        }
-        choose(&mut g, "Cast Test Warlord");
-        choose(&mut g, "Kick");
-        let spell = g.state().zone(ZoneId::Stack)[0];
-        let shape = g
-            .spell_shape(spell, CastCost::Normal, true)
-            .unwrap_or_else(|| panic!("no cost"));
-        assert_eq!(
-            shape.mana.as_slice(),
-            [
-                ManaSym::Generic(1),
-                ManaSym::Colored(ManaType::Green),
-                ManaSym::Generic(1),
-                ManaSym::Generic(2)
-            ]
-        );
     }
 }

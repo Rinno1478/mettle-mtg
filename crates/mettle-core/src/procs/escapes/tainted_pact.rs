@@ -92,7 +92,8 @@ pub(super) fn answer(
     match f.object {
         Some(card) if option == 1 => {
             let who = t.ctx.controller;
-            g.place(&mut t.ctx, card, Dest::Hand, who);
+            // CR 903.9b: a commander's owner may choose the command zone.
+            g.place_or_defer(t, card, Dest::Hand, who);
         }
         _ => {
             let next = EscapeFrame { object: None, ..f };

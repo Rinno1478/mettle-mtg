@@ -841,7 +841,7 @@ impl Game {
     /// the last stage, so only a manual payment under way has spent any).
     /// A triggered ability is not reversed: with no legal target left for a
     /// slot, it is removed from the stack (CR 603.3d).
-    fn rewind_cast(&mut self, spell: ObjectId, caster: PlayerId) {
+    pub(crate) fn rewind_cast(&mut self, spell: ObjectId, caster: PlayerId) {
         // The item left the stack: its caster left the game (CR 800.4a).
         let Some((kind, from, exiled_as)) = self
             .state()
@@ -970,23 +970,21 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
-    use crate::card::ManaType;
-    use crate::cost::ManaSym;
     use crate::cost::{CostReq, SymbolPay};
     use crate::decision::{Action, DecisionKind, PendingDecision, Purpose};
     use crate::engine::{ManualPayTask, Task};
     use crate::events::Event;
     use crate::game::Game;
-    use crate::ids::{DefId, ObjectId, PlayerId};
+    use crate::ids::{DefId, PlayerId};
     use crate::procs::MoveRequest;
     use crate::procs::cast::CastWhen;
     use crate::procs::priority::Refusal;
-    use crate::state::{CastCost, Commander, GameObject, PlayerState, Target, ZoneId};
+    use crate::state::{CastCost, GameObject, PlayerState, Target, ZoneId};
     use crate::testing::{
         BLAST, BOLT, FOREST, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, SWAMP,
-        WALL, card, cast, choose, commander_main, def, def_cmd, def_e4e, destroy_creature, draw,
-        e3, e4e, e4e_with, extra, extra_def, land, main_phase, main_phase_in, pass_until,
-        pass_until_resolved, put, spells_with, zone_names,
+        WALL, card, cast, choose, def, def_e4e, destroy_creature, draw, e3, e4e, e4e_with, extra,
+        extra_def, land, main_phase, main_phase_in, pass_until, pass_until_resolved, put,
+        spells_with, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -2154,227 +2152,5 @@ mod tests {
         assert_eq!(g.state().zone_of(forest), Some(ZoneId::Exile));
         assert!(g.begin_cast_during_resolution(P1, study));
         assert_eq!(zone_names(&g, ZoneId::Stack).len(), 2);
-    }
-
-    /// The object of the first commander `p` owns.
-    fn commander_of(g: &Game, p: PlayerId) -> ObjectId {
-        g.state()
-            .commanders()
-            .list()
-            .iter()
-            .find(|c| c.owner() == p)
-            .and_then(Commander::object)
-            .unwrap_or_else(|| panic!("no commander"))
-    }
-
-    fn casts_of(g: &Game, p: PlayerId) -> u32 {
-        g.state()
-            .commanders()
-            .list()
-            .iter()
-            .find(|c| c.owner() == p)
-            .map_or(0, Commander::casts)
-    }
-
-    fn offered(g: &Game, label: &str) -> bool {
-        g.option_labels().iter().any(|l| l == label)
-    }
-
-    /// Moves `p`'s commander to `zone` under `controller` and asks again.
-    fn move_commander(g: &mut Game, p: PlayerId, zone: ZoneId, controller: PlayerId) {
-        let id = commander_of(g, p);
-        g.move_object(MoveRequest::new(id, zone).controller(controller))
-            .moved()
-            .unwrap_or_else(|| panic!("no move"));
-        g.ask_again();
-    }
-
-    #[test] // CR 903.8, CR 601.2f
-    fn the_tax_is_two_for_each_earlier_cast() {
-        let mut g = commander_main([&["Test Commander"], &[]]);
-        g.state_mut().commanders_mut().set_casts(0, 1);
-        for _ in 0..3 {
-            put(&mut g, FOREST, P1, ZoneId::Battlefield);
-        }
-        assert!(
-            !offered(&g, "Cast Test Commander"),
-            "{:?}",
-            g.option_labels()
-        );
-        put(&mut g, FOREST, P1, ZoneId::Battlefield);
-        // After the hand's cards (CR 903.8).
-        put(&mut g, FOREST, P1, ZoneId::Hand(P1));
-        assert_eq!(
-            g.option_labels()[..3],
-            ["Pass", "Play Test Forest", "Cast Test Commander"]
-        );
-        choose(&mut g, "Cast Test Commander");
-        let spell = g.state().zone(ZoneId::Stack)[0];
-        let shape = g
-            .spell_shape(spell, CastCost::Normal, false)
-            .unwrap_or_else(|| panic!("no cost"));
-        assert_eq!(
-            shape.mana.as_slice(),
-            [
-                ManaSym::Generic(1),
-                ManaSym::Colored(ManaType::Green),
-                ManaSym::Generic(2)
-            ]
-        );
-        assert_eq!(casts_of(&g, P1), 2);
-        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
-        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
-        pass_until_resolved(&mut g);
-        assert_eq!(
-            g.state().zone_of(commander_of(&g, P1)),
-            Some(ZoneId::Battlefield)
-        );
-        // The tax went with the spell.
-        assert_eq!(g.state().commanders().tax(spell), 0);
-        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
-    }
-
-    #[test] // CR 903.8: the cast counts, whatever becomes of the spell
-    fn a_countered_commander_still_counts_its_cast() {
-        let mut g = commander_main([&["Test Commander"], &[]]);
-        for _ in 0..2 {
-            put(&mut g, FOREST, P1, ZoneId::Battlefield);
-            put(&mut g, ISLAND, P2, ZoneId::Battlefield);
-        }
-        put(&mut g, def_cmd("Test Counterspell"), P2, ZoneId::Hand(P2));
-        cast(&mut g, "Test Commander", &[]);
-        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
-        cast(&mut g, "Test Counterspell", &["Target Test Commander"]);
-        pass_until_resolved(&mut g);
-        assert_eq!(
-            g.state().zone_of(commander_of(&g, P1)),
-            Some(ZoneId::Graveyard(P1))
-        );
-        assert_eq!(casts_of(&g, P1), 1);
-    }
-
-    #[test] // CR 903.8: only a cast from the command zone is taxed and counted
-    fn a_commander_from_hand_pays_no_tax() {
-        let mut g = commander_main([&["Test Commander"], &[]]);
-        g.state_mut().commanders_mut().set_casts(0, 1);
-        move_commander(&mut g, P1, ZoneId::Hand(P1), P1);
-        for _ in 0..2 {
-            put(&mut g, FOREST, P1, ZoneId::Battlefield);
-        }
-        cast(&mut g, "Test Commander", &[]);
-        let spell = g.state().zone(ZoneId::Stack)[0];
-        assert_eq!(g.state().commanders().tax(spell), 0);
-        assert_eq!(casts_of(&g, P1), 1);
-    }
-
-    #[test] // CR 733.1: a reversed cast is no cast
-    fn a_reversed_cast_from_the_command_zone_is_not_counted() {
-        let mut g = commander_main([&["Test Commander"], &[]]);
-        let card = commander_of(&g, P1);
-        g.begin_cast(P1, card, 0);
-        assert_eq!(casts_of(&g, P1), 1);
-        let spell = g.state().zone(ZoneId::Stack)[0];
-        g.rewind_cast(spell, P1);
-        assert_eq!(casts_of(&g, P1), 0);
-        assert_eq!(
-            g.state().zone_of(commander_of(&g, P1)),
-            Some(ZoneId::Command)
-        );
-        assert_eq!(g.state().commanders().tax(spell), 0);
-    }
-
-    /// P2 casts Test Flare at P2 during P1's turn and passes: P1 has priority
-    /// with Test Guardianship in hand and no untapped land.
-    fn flare_then_p1(g: &mut Game) {
-        put(g, MOUNTAIN, P2, ZoneId::Battlefield);
-        put(g, def_cmd("Test Flare"), P2, ZoneId::Hand(P2));
-        put(g, def_cmd("Test Guardianship"), P1, ZoneId::Hand(P1));
-        choose(g, "Pass");
-        cast(g, "Test Flare", &["Target P2"]);
-        choose(g, "Pass");
-        assert_eq!(g.pending().map(|d| d.player), Some(P1));
-    }
-
-    #[test] // CR 903.3d, CR 118.9
-    fn guardianship_is_free_while_you_control_a_commander() {
-        let mut g = commander_main([&["Test Commander"], &[]]);
-        move_commander(&mut g, P1, ZoneId::Battlefield, P1);
-        flare_then_p1(&mut g);
-        choose(&mut g, "Cast Test Guardianship");
-        // One payable cost: not asked, and there is nothing to pay.
-        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("ChooseTarget"));
-        choose(&mut g, "Target Test Flare");
-        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
-        pass_until_resolved(&mut g);
-        assert_eq!(zone_names(&g, ZoneId::Graveyard(P2)), ["Test Flare"]);
-        assert_eq!(g.state().player(P2).map(PlayerState::life), Some(20));
-    }
-
-    #[test] // CR 903.3d
-    fn guardianship_needs_the_commander_on_the_battlefield() {
-        let mut g = commander_main([&["Test Commander"], &[]]);
-        flare_then_p1(&mut g);
-        assert!(
-            !offered(&g, "Cast Test Guardianship"),
-            "{:?}",
-            g.option_labels()
-        );
-    }
-
-    #[test] // CR 903.3d: anyone's commander
-    fn control_of_an_opponents_commander_counts() {
-        let mut g = commander_main([&[], &["Test Commander"]]);
-        move_commander(&mut g, P2, ZoneId::Battlefield, P1);
-        flare_then_p1(&mut g);
-        assert!(
-            offered(&g, "Cast Test Guardianship"),
-            "{:?}",
-            g.option_labels()
-        );
-    }
-
-    #[test] // CR 702.26b
-    fn a_phased_out_commander_is_not_controlled() {
-        let mut g = commander_main([&["Test Commander"], &[]]);
-        move_commander(&mut g, P1, ZoneId::Battlefield, P1);
-        assert!(g.controls_commander(P1));
-        put(&mut g, PLAINS, P1, ZoneId::Battlefield);
-        put(&mut g, def_cmd("Test Shelter"), P1, ZoneId::Hand(P1));
-        cast(&mut g, "Test Shelter", &[]);
-        pass_until_resolved(&mut g);
-        let id = commander_of(&g, P1);
-        assert_eq!(g.state().zone_of(id), Some(ZoneId::Battlefield));
-        assert!(!g.on_battlefield(id) && !g.controls_commander(P1));
-        flare_then_p1(&mut g);
-        assert!(
-            !offered(&g, "Cast Test Guardianship"),
-            "{:?}",
-            g.option_labels()
-        );
-    }
-
-    #[test] // CR 903.4, CR 601.2g: the identity's mana pays costs
-    fn the_tower_pays_with_a_color_of_the_identity() {
-        let mut g = commander_main([&["Test Partner Red", "Test Partner Blue"], &[]]);
-        let tower = put(&mut g, def_cmd("Test Tower"), P1, ZoneId::Battlefield);
-        // Sorted and without repeats, as the old engine's: {R} before {U}.
-        let sources = g.mana_sources(P1);
-        assert_eq!(sources[0].object, tower);
-        assert_eq!(
-            sources[0].abilities[0].1.as_slice(),
-            [[0, 0, 0, 1, 0, 0], [0, 1, 0, 0, 0, 0]]
-        );
-        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
-        cast(&mut g, "Test Bolt", &["Target P2"]);
-        assert!(g.state().object(tower).is_some_and(GameObject::tapped));
-        assert_eq!(zone_names(&g, ZoneId::Stack), ["Test Bolt"]);
-    }
-
-    #[test] // CR 903.4f
-    fn a_tower_without_a_commander_is_no_payment_source() {
-        let mut g = commander_main([&[], &[]]);
-        put(&mut g, def_cmd("Test Tower"), P1, ZoneId::Battlefield);
-        assert!(g.mana_sources(P1).is_empty());
-        assert!(offered(&g, "Tap Test Tower for mana"));
     }
 }

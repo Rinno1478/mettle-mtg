@@ -135,7 +135,10 @@ impl Game {
                 if self.in_game(active) && !skip {
                     // CR 504.1. Through a draw task whenever the game's
                     // cards have a draw replacement (CR 614.11, M7).
-                    if self.runtime().cards().static_kinds().has(StaticKinds::DRAW) {
+                    // A commander drawn is asked about there too (CR 903.9b).
+                    if self.runtime().cards().static_kinds().has(StaticKinds::DRAW)
+                        || self.draw_question(active).is_some()
+                    {
                         self.push_task(Task::Draw(DrawTask {
                             player: active,
                             applied: Applied::new(),

@@ -17,6 +17,7 @@
 use smallvec::SmallVec;
 
 use crate::card::{CardDef, TriggerKinds};
+use crate::decision::DecisionKind;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId, PlayerSet};
@@ -408,7 +409,10 @@ impl Game {
             .map(|(id, _)| id)
             .collect();
         for id in owned {
-            self.remove_object(id);
+            // CR 903.3: the table keeps the entry, its commander damage too.
+            if let Some(from) = self.remove_object(id) {
+                self.state_mut().commanders_mut().moved(id, None, from);
+            }
         }
     }
 
@@ -466,6 +470,7 @@ impl Game {
             return MoveOutcome::Gone;
         };
         let (card, owner, old_knowledge) = (old.card(), old.owner(), old.knowledge());
+        let old_controller = old.controller();
         let was_face_down = old.face().face_down;
         let copy = old.is_copy();
         // CR 702.26b: a phased-out permanent can't be affected by anything
@@ -493,8 +498,23 @@ impl Game {
         {
             return MoveOutcome::Refused;
         }
+        // CR 903.9b: its owner may have chosen the command zone instead of
+        // their hand or library; the answer is used up here.
+        let to = match to {
+            ZoneId::Hand(p) | ZoneId::Library(p)
+                if p == owner
+                    && self.state().commanders().has_answers()
+                    && self.state_mut().commanders_mut().take_answer(id) == Some(true) =>
+            {
+                ZoneId::Command
+            }
+            to => to,
+        };
         let new_controller = match to {
             ZoneId::Battlefield | ZoneId::Stack => controller.unwrap_or(owner),
+            // A commander put into the command zone keeps its controller, as
+            // the old engine's (plan E4f, S5); only what is shown sees it.
+            ZoneId::Command => old_controller,
             _ => owner,
         };
         let cast_face = match cause {
@@ -592,6 +612,25 @@ impl Game {
             self.attach(new, host);
         }
         MoveOutcome::Moved(new)
+    }
+
+    /// CR 903.9b: the question to ask before `id` moves to `to`: it is a
+    /// commander on its way into its owner's hand or library, and its owner
+    /// has not answered yet.
+    pub(crate) fn commander_question(
+        &self,
+        id: ObjectId,
+        to: ZoneId,
+    ) -> Option<(PlayerId, DecisionKind)> {
+        if self.state().commanders().is_empty() {
+            return None;
+        }
+        let owner = self.state().object(id)?.owner();
+        let from = self.state().zone_of(id)?;
+        self.state()
+            .commanders()
+            .choice_needed(id, from, to, owner)
+            .then_some((owner, DecisionKind::CommanderZone { commander: id, to }))
     }
 
     /// Whether `card` is a token's definition (CR 111.1).

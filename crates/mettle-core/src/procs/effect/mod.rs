@@ -22,7 +22,7 @@ use smallvec::{SmallVec, smallvec};
 
 pub(crate) use pick::{AfterPick, Pick};
 
-use crate::card::effect::{Eff, Path};
+use crate::card::effect::{Dest, Eff, Path};
 use crate::card::{AbilityRef, AbilitySlot, CardPool, EngineAbility, Keywords, ManaBag};
 use crate::cost::{CostReq, CostShape};
 use crate::cr;
@@ -244,6 +244,16 @@ pub(crate) enum Frame {
     /// a sequence of draws, after a draw a replacement effect changed
     /// (CR 614.11a, decided 9).
     Draws { who: PlayerId, left: u32 },
+    /// Puts `ids` at `to` (`who` controls what enters), once the owner of
+    /// each commander among them has said whether it goes to the command
+    /// zone instead (CR 903.9b), asked in `ids` order; nothing moves before
+    /// the last answer. The "as it enters" choices (CR 614.12) and an Aura's
+    /// host (CR 303.4f) go after that question, in this frame.
+    Place {
+        ids: SmallVec<[ObjectId; 2]>,
+        to: Dest,
+        who: PlayerId,
+    },
     /// CR 707.10c: `chooser` keeps or changes target number `index` of the
     /// copy `copy` (decided 12). Asked, or passed over, one target at a
     /// time; the answer pushes the frame of the next.
@@ -379,6 +389,7 @@ impl Game {
             }
             Frame::Escape(f) => (escapes::procedure(f.id).step)(self, t, f),
             Frame::Draws { who, left } => self.draws(t, who, left),
+            Frame::Place { ids, to, who } => self.place_frame(t, ids, to, who),
             Frame::ChangeTargets {
                 copy,
                 index,
@@ -726,6 +737,13 @@ impl Game {
             (Some(Frame::Pick(p)), DecisionKind::ChooseCard { cards, .. }) => {
                 self.pick_answer(&mut t, p, cards[option]);
             }
+            // CR 903.9b: recorded, then the frame runs again.
+            (Some(frame @ Frame::Place { .. }), DecisionKind::CommanderZone { commander, .. }) => {
+                self.state_mut()
+                    .commanders_mut()
+                    .answer(*commander, option == 1);
+                t.frames.push(frame);
+            }
             (Some(Frame::ChooseName { who, store }), DecisionKind::ChooseName { names, .. }) => {
                 self.name_chosen(&mut t, who, store, names[option]);
             }
@@ -812,10 +830,10 @@ mod tests {
     use crate::game::Game;
     use crate::ids::{DefId, ObjectId, PlayerId};
     use crate::procs::MoveRequest;
-    use crate::state::{GameObject, PlayerState, Step, ZoneId};
+    use crate::state::{Commander, GameObject, PlayerState, Step, ZoneId};
     use crate::testing::{
-        BOLT, FOREST, ISLAND, MOUNTAIN, MURDER, SWAMP, WALL, cast, choose, def, extra, extra_def,
-        main_phase_in, pass_until, pass_until_resolved, put, zone_names,
+        BOLT, FOREST, ISLAND, MOUNTAIN, MURDER, SWAMP, WALL, cast, choose, commander_table, def,
+        def_cmd, extra, extra_def, main_phase_in, pass_until, pass_until_resolved, put, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -1167,5 +1185,89 @@ mod tests {
             ),
             "{events:?}"
         );
+    }
+
+    /// Test Recall ("return all creatures to their owners' hands"), cast by
+    /// P1 with two commanders on the battlefield, resolving: the first
+    /// question is pending.
+    fn recall(commanders: &[&[&str]], names: &[(PlayerId, &str)]) -> (Game, Vec<ObjectId>) {
+        let mut g = commander_table(commanders);
+        let ids: Vec<ObjectId> = names
+            .iter()
+            .map(|&(owner, name)| {
+                let card = g
+                    .state()
+                    .commanders()
+                    .list()
+                    .iter()
+                    .find(|c| c.owner() == owner && c.def() == def_cmd(name))
+                    .and_then(Commander::object)
+                    .unwrap_or_else(|| panic!("no {name}"));
+                g.move_object(MoveRequest::new(card, ZoneId::Battlefield).controller(owner))
+                    .moved()
+                    .unwrap_or_else(|| panic!("no move"))
+            })
+            .collect();
+        put(&mut g, ISLAND, P1, ZoneId::Battlefield);
+        put(&mut g, def_cmd("Test Recall"), P1, ZoneId::Hand(P1));
+        cast(&mut g, "Test Recall", &[]);
+        pass_until_resolved(&mut g);
+        (g, ids)
+    }
+
+    fn commander_asked(g: &Game) -> Option<(PlayerId, ObjectId)> {
+        let d = g.pending()?;
+        match d.kind {
+            DecisionKind::CommanderZone { commander, .. } => Some((d.player, commander)),
+            _ => None,
+        }
+    }
+
+    #[test] // CR 903.9b, decided 7 of plan E4f
+    fn place_asks_each_commander_before_anything_moves() {
+        let (mut g, ids) = recall(
+            &[&["Test Partner Red", "Test Partner Blue"], &[]],
+            &[(P1, "Test Partner Red"), (P1, "Test Partner Blue")],
+        );
+        assert_eq!(commander_asked(&g), Some((P1, ids[0])));
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let from = g.events().len();
+        choose(&mut g, "Put Test Partner Red into hand");
+        assert_eq!(commander_asked(&g), Some((P1, ids[1])));
+        for &id in &ids {
+            assert_eq!(g.state().zone_of(id), Some(ZoneId::Battlefield));
+        }
+        assert_eq!(g.events().len(), from);
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        choose(&mut g, "Put Test Partner Blue into the command zone");
+        let moves: Vec<ZoneId> = g.events()[from..]
+            .iter()
+            .filter_map(|e| match e {
+                Event::ZoneChange {
+                    old,
+                    to,
+                    from: ZoneId::Battlefield,
+                    ..
+                } if ids.contains(old) => Some(*to),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moves, [ZoneId::Hand(P1), ZoneId::Command]);
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 903.9b, CR 800.4a: the others are still asked and moved
+    fn a_leaver_does_not_end_the_other_commanders_move() {
+        let (mut g, ids) = recall(
+            &[&[], &["Test Commander"], &["Test Titan"]],
+            &[(P2, "Test Commander"), (P3, "Test Titan")],
+        );
+        assert_eq!(commander_asked(&g), Some((P2, ids[0])));
+        assert!(g.concede(P2));
+        assert_eq!(commander_asked(&g), Some((P3, ids[1])));
+        choose(&mut g, "Put Test Titan into hand");
+        assert!(zone_names(&g, ZoneId::Hand(P3)).contains(&"Test Titan".to_owned()));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

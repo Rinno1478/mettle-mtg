@@ -169,6 +169,10 @@ impl Game {
             self.shortcut_step(t);
             return;
         }
+        // CR 903.9b: an answer no move used is forgotten.
+        if self.state().commanders().has_answers() {
+            self.state_mut().commanders_mut().clear_answers();
+        }
         let actions = self.priority_actions(holder);
         self.decide(
             holder,

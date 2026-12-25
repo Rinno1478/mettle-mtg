@@ -202,9 +202,8 @@ impl Game {
             return;
         }
         let who = t.ctx.each.unwrap_or(t.ctx.controller);
-        for id in self.set_now(&t.ctx, what) {
-            self.place(&mut t.ctx, id, to, who);
-        }
+        let ids = self.set_now(&t.ctx, what).into_iter().collect();
+        self.place_all(t, ids, to, who);
     }
 
     /// H9: `who` sacrifices (CR 701.21a). Chosen permanents come from those

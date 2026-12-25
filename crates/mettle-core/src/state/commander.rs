@@ -155,6 +155,92 @@ impl Commanders {
         self.commanders[i].casts = casts;
     }
 
+    /// CR 903.9b: whether the move of object `id`, owned by `owner`, from
+    /// `zone` to `to` needs that owner's answer first: it is a commander,
+    /// `to` is another zone, its owner's hand or library, and no answer has
+    /// been recorded.
+    pub(crate) fn choice_needed(
+        &self,
+        id: ObjectId,
+        zone: ZoneId,
+        to: ZoneId,
+        owner: PlayerId,
+    ) -> bool {
+        zone != to
+            && matches!(to, ZoneId::Hand(p) | ZoneId::Library(p) if p == owner)
+            && self.is_commander(id)
+            && !self.answers.iter().any(|(x, _)| *x == id)
+    }
+
+    /// Records the owner's CR 903.9b answer for the coming move of `id`.
+    pub(crate) fn answer(&mut self, id: ObjectId, command_zone: bool) {
+        self.answers.push((id, command_zone));
+    }
+
+    /// The answer for the move of `id` now being made, used up by it.
+    pub(crate) fn take_answer(&mut self, id: ObjectId) -> Option<bool> {
+        let i = self.answers.iter().position(|(x, _)| *x == id)?;
+        Some(self.answers.remove(i).1)
+    }
+
+    /// Whether an answer no move has consumed is recorded.
+    pub(crate) fn has_answers(&self) -> bool {
+        !self.answers.is_empty()
+    }
+
+    /// Forgets the answers no move consumed (the move didn't happen).
+    pub(crate) fn clear_answers(&mut self) {
+        self.answers.clear();
+    }
+
+    /// Whether no commander waits to be offered or moved (CR 903.9a).
+    pub(crate) fn offers_idle(&self) -> bool {
+        self.since_sba.is_empty() && self.offers.is_empty() && self.accepted.is_empty()
+    }
+
+    /// CR 903.9a: a check of state-based actions starts. The commanders put
+    /// into a graveyard or exile since the last check that are `still_there`
+    /// get an offer, in the order they were put there. An offer left over
+    /// from a check that a concession ended before it was asked (the leaver
+    /// had a legend-rule choice) is kept, ahead of the new ones.
+    pub(crate) fn begin_offers(&mut self, still_there: impl Fn(ObjectId) -> bool) {
+        let since = std::mem::take(&mut self.since_sba);
+        self.offers.extend(since);
+        self.offers.retain(|id| still_there(*id));
+    }
+
+    /// The commander offered next.
+    pub(crate) fn next_offer(&self) -> Option<ObjectId> {
+        self.offers.first().copied()
+    }
+
+    /// Drops the offers whose commander is gone: its owner left the game
+    /// (CR 800.4a). The other owners are still asked (CR 903.9a).
+    pub(crate) fn skip_gone_offers(&mut self, exists: impl Fn(ObjectId) -> bool) {
+        self.offers.retain(|id| exists(*id));
+    }
+
+    /// The owner's answer to the offer [`Commanders::next_offer`].
+    pub(crate) fn offer_answer(&mut self, yes: bool) {
+        if self.offers.is_empty() {
+            return;
+        }
+        let id = self.offers.remove(0);
+        if yes {
+            self.accepted.push(id);
+        }
+    }
+
+    /// The accepted offers' commanders, moved with the check's other actions.
+    pub(crate) fn take_accepted(&mut self) -> Vec<ObjectId> {
+        std::mem::take(&mut self.accepted)
+    }
+
+    /// Whether the next check of state-based actions would make an offer.
+    pub(crate) fn offer_pending(&self, in_gy_or_exile: impl Fn(ObjectId) -> bool) -> bool {
+        self.since_sba.iter().any(|id| in_gy_or_exile(*id))
+    }
+
     /// The commanders `p` owns that are still in the game.
     pub(crate) fn owned(&self, p: PlayerId) -> usize {
         self.commanders
@@ -208,6 +294,43 @@ mod tests {
         assert_eq!(c.list()[0].object(), None);
         assert_eq!((c.owned(P1), c.owned(P2), c.list().len()), (0, 1, 2));
         assert!(c.since_sba.is_empty());
+    }
+
+    #[test] // CR 903.9b
+    fn only_a_move_into_the_owners_hand_or_library_needs_an_answer() {
+        let mut c = table();
+        let (field, hand, lib) = (ZoneId::Battlefield, ZoneId::Hand(P1), ZoneId::Library(P1));
+        assert!(c.choice_needed(id(0), field, hand, P1));
+        assert!(c.choice_needed(id(0), ZoneId::Exile, lib, P1));
+        // Within a zone, to a public zone, or no commander: no question.
+        assert!(!c.choice_needed(id(0), lib, lib, P1));
+        assert!(!c.choice_needed(id(0), field, ZoneId::Graveyard(P1), P1));
+        assert!(!c.choice_needed(id(9), field, hand, P1));
+        c.answer(id(0), true);
+        assert!(!c.choice_needed(id(0), field, hand, P1) && c.has_answers());
+        assert_eq!(c.take_answer(id(1)), None);
+        assert_eq!(c.take_answer(id(0)), Some(true));
+        assert!(!c.has_answers());
+        c.answer(id(0), false);
+        c.clear_answers();
+        assert_eq!(c.take_answer(id(0)), None);
+    }
+
+    #[test] // CR 903.9a, CR 800.4a
+    fn offers_go_in_move_order_and_a_gone_one_drops_alone() {
+        let mut c = table();
+        c.moved(id(1), Some(id(5)), ZoneId::Exile);
+        c.moved(id(0), Some(id(6)), ZoneId::Graveyard(P1));
+        assert!(c.offer_pending(|x| x == id(6)));
+        c.begin_offers(|_| true);
+        assert!(!c.offer_pending(|_| true));
+        assert_eq!(c.next_offer(), Some(id(5)));
+        c.skip_gone_offers(|x| x != id(5));
+        assert_eq!(c.next_offer(), Some(id(6)));
+        c.offer_answer(true);
+        assert_eq!(c.next_offer(), None);
+        assert_eq!(c.take_accepted(), [id(6)]);
+        assert!(c.take_accepted().is_empty());
     }
 
     #[test]

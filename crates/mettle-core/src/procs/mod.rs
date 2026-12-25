@@ -9,6 +9,8 @@ mod attach;
 mod cast;
 mod cleanup;
 mod combat;
+#[cfg(test)]
+mod commander_tests;
 mod continuous;
 mod copy;
 mod costs;

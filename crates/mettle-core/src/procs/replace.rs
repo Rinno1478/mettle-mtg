@@ -216,17 +216,25 @@ impl Game {
 
     /// Decided 9, M7: `t.player` draws a card, unless they left the game.
     /// With no replacement that applies, they draw (an empty library flags
-    /// them, CR 704.5b); one is applied; of two or more, they choose which
-    /// first (CR 616.1, CR 616.1e).
+    /// them, CR 704.5b), a commander's owner asked first (CR 903.9b); one is
+    /// applied; of two or more, they choose which first (CR 616.1,
+    /// CR 616.1e).
     pub(crate) fn draw_task_step(&mut self, t: DrawTask) {
         if !self.in_game(t.player) {
             return;
         }
         let found = self.draw_replacements(t.player, &t.applied);
         match found.as_slice() {
-            [] => {
-                self.draw(t.player);
-            }
+            // CR 903.9b: a commander drawn may go to the command zone; a
+            // replaced draw draws nothing and asks nothing.
+            [] => match self.draw_question(t.player) {
+                Some((owner, kind)) => {
+                    self.decide(owner, kind, cr::COMMANDER_INSTEAD, Task::Draw(t));
+                }
+                None => {
+                    self.draw(t.player);
+                }
+            },
             [r] => self.apply_draw_replacement(&t, *r),
             _ => {
                 let options = found
@@ -247,10 +255,28 @@ impl Game {
         }
     }
 
-    /// The answer to `ChooseReplacement`: the replacements are found again
-    /// and the chosen one is applied (M7). Its effect is a new event, to
-    /// which the others may apply (CR 616.1f).
-    pub(crate) fn draw_answer(&mut self, t: &DrawTask, option: usize) {
+    /// CR 903.9b for `p`'s next draw: their top card is a commander.
+    pub(crate) fn draw_question(&self, p: PlayerId) -> Option<(PlayerId, DecisionKind)> {
+        if self.state().commanders().is_empty() {
+            return None;
+        }
+        let &top = self.state().zone(ZoneId::Library(p)).last()?;
+        self.commander_question(top, ZoneId::Hand(p))
+    }
+
+    /// The answer to a draw task's question. `CommanderZone` (CR 903.9b):
+    /// recorded, then the task runs again and draws. `ChooseReplacement`:
+    /// the replacements are found again and the chosen one is applied (M7).
+    /// Its effect is a new event, to which the others may apply
+    /// (CR 616.1f).
+    pub(crate) fn draw_answer(&mut self, t: &DrawTask, kind: &DecisionKind, option: usize) {
+        if let DecisionKind::CommanderZone { commander, .. } = kind {
+            self.state_mut()
+                .commanders_mut()
+                .answer(*commander, option == 1);
+            self.push_task(Task::Draw(t.clone()));
+            return;
+        }
         let found = self.draw_replacements(t.player, &t.applied);
         if let Some(r) = found.get(option) {
             self.apply_draw_replacement(t, *r);

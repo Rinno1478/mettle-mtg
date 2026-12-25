@@ -234,8 +234,28 @@ pub(crate) const COMMANDER: DefId = DefId(13);
 pub(crate) const PARTNER_RED: DefId = DefId(14);
 pub(crate) const PARTNER_BLUE: DefId = DefId(15);
 
+/// Made-up cards only the commander tests use: an instant with an
+/// alternative cost, and "return all creatures to their owners' hands".
+const COMMANDER_TEST_CARDS: &str = r#"
+- name: Test Usurper
+  cost: "{2}{G}"
+  types: Legendary Instant
+  abilities:
+    - spell:
+        alternative_costs: [{ cost: [] }]
+        effect: { gain_life: { who: you, amount: 1 } }
+
+- name: Test Recall
+  cost: "{U}"
+  types: Instant
+  abilities:
+    - spell:
+        effect: { move: { what: { all: { types: [creature] } }, to: hand } }
+"#;
+
 /// [`spells`], then Test Commander, the two Test Partners, the cards of the
-/// commander tests and Test Warlord, a legendary instant with kicker.
+/// commander tests, Test Warlord, a legendary instant with kicker, and the
+/// cards of [`COMMANDER_TEST_CARDS`].
 pub(crate) fn commander_pool() -> Arc<CardPool> {
     let mut cards = [
         "Test Commander",
@@ -246,9 +266,16 @@ pub(crate) fn commander_pool() -> Arc<CardPool> {
         "Test Flare",
         "Test Shelter",
         "Test Counterspell",
+        "Test Titan",
+        "Test Reckoning",
+        "Test Tuck",
+        "Test Thief",
+        "Test Split Second",
     ]
     .map(synthetic)
     .to_vec();
+    let made_up = parse_synthetic(COMMANDER_TEST_CARDS, "the commander tests' cards")
+        .unwrap_or_else(|e| panic!("{e}"));
     // A legendary instant: lowering has no kicker on a permanent spell (plan
     // E4), and a commander's tax does not look at its types.
     cards.push(card(
@@ -261,6 +288,8 @@ pub(crate) fn commander_pool() -> Arc<CardPool> {
             gain_life(1),
         ],
     ));
+    cards.extend(made_up.iter().map(synthetic_input));
+    cards.push(champion());
     spells_with(cards)
 }
 
@@ -274,7 +303,13 @@ pub(crate) fn def_cmd(name: &str) -> DefId {
 /// Two players over [`commander_pool`] with these commanders, at P1's first
 /// priority in turn 1's precombat main phase.
 pub(crate) fn commander_main(commanders: [&[&str]; 2]) -> Game {
-    let mut s = setup(vec![vec![MURDER; 20]; 2], Some(PlayerId(0)));
+    commander_table(&commanders)
+}
+
+/// [`commander_main`] for as many players as `commanders` has seats.
+pub(crate) fn commander_table(commanders: &[&[&str]]) -> Game {
+    let seats = commanders.len();
+    let mut s = setup(vec![vec![MURDER; 20]; seats], Some(PlayerId(0)));
     s.commanders = commanders
         .iter()
         .map(|c| c.iter().map(|name| def_cmd(name)).collect())
@@ -806,14 +841,19 @@ fn e4a_creatures() -> Vec<CardInput> {
         Some((1, 1)),
         vec![tap_for("{G}")],
     ));
-    inputs.push(card(
+    inputs.push(champion());
+    inputs
+}
+
+/// Test Champion, a legendary creature for the legend rule.
+fn champion() -> CardInput {
+    card(
         "Test Champion",
         "{2}{W}",
         "Legendary Creature — Human Soldier",
         Some((3, 3)),
         Vec::new(),
-    ));
-    inputs
+    )
 }
 
 /// Decided 2: the synthetic IR cards of the E4a pool (DefId 76 on), in the

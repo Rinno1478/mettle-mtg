@@ -1,10 +1,12 @@
 //! State-based actions (CR 704), in the old engine's order (G7, K9). A check
-//! asks the legend rule's choices first (CR 704.5j), then finds the losers
+//! asks the legend rule's choices first (CR 704.5j), then offers the command
+//! zone to the owner of each commander put into a graveyard or exile since
+//! the last check, one at a time (CR 903.9a), then finds the losers
 //! and the dying creatures from the state at that moment, and does
 //! everything at once (CR 704.3): what is attached wrongly is unattached
-//! (CR 704.5n, CR 704.5p), the empty-library draws are forgotten, the
-//! tokens off the battlefield and the copies off the stack and the
-//! battlefield cease to exist (CR 704.5d, CR 704.5e; the zone-change
+//! (CR 704.5n, CR 704.5p), the accepted commanders move, the empty-library
+//! draws are forgotten, the tokens off the battlefield and the copies off
+//! the stack and the battlefield cease to exist (CR 704.5d, CR 704.5e; the zone-change
 //! pipeline caches them, so no check scans every object), +1/+1 and -1/-1 counters cancel (CR
 //! 704.5q), the dying creatures move, the legend rule's losers move
 //! (leaving together, so a dies ability of one that went first still sees
@@ -21,12 +23,13 @@ use mettle_types::{CardType, Supertype};
 
 use crate::card::{Keywords, supertype_bit};
 use crate::counters::CounterKind;
+use crate::cr;
 use crate::decision::DecisionKind;
 use crate::engine::{SbaTask, Task};
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
-use crate::state::{GameObject, LossReason, ZoneId};
+use crate::state::{Commander, GameObject, LossReason, ZoneId};
 
 /// What a check finds to perform, apart from the legend rule's groups: the
 /// pure half of a check (CR 704.3), which `sba` performs and `sba_would_act`
@@ -82,15 +85,30 @@ impl Game {
     /// applicable is performed at once, and the check is made again if any
     /// action was performed and the game goes on.
     pub(crate) fn sba(&mut self, mut t: SbaTask) {
+        // Nothing is touched while no commander waits for an offer.
+        let commanders = !self.state().commanders().offers_idle();
+        if commanders && t.groups.is_none() {
+            self.begin_commander_offers();
+        }
         let groups = t.groups.get_or_insert_with(|| self.legend_groups());
         if let Some((p, candidates)) = groups.get(t.kept.len()).cloned() {
             self.decide(
                 p,
                 DecisionKind::LegendRule { candidates },
-                crate::cr::LEGEND_RULE,
+                cr::LEGEND_RULE,
                 Task::Sba(t),
             );
             return;
+        }
+        // CR 903.9a: then each commander's owner is offered the command
+        // zone, one at a time, in the order they were put away.
+        let mut to_command = Vec::new();
+        if commanders {
+            if let Some((owner, kind)) = self.next_commander_offer() {
+                self.decide(owner, kind, cr::COMMANDER_FROM_PUBLIC, Task::Sba(t));
+                return;
+            }
+            to_command = self.state_mut().commanders_mut().take_accepted();
         }
         let checks = self.sba_checks();
         let acting = checks.any();
@@ -119,6 +137,10 @@ impl Game {
             .flat_map(|(_, group)| group.iter().copied())
             .filter(|id| !t.kept.contains(id))
             .collect();
+        // CR 903.9a: the commanders whose owners accepted.
+        for &id in &to_command {
+            self.move_object(MoveRequest::new(id, ZoneId::Command));
+        }
         // CR 704.5b looks at the draws since the last check.
         for p in self.state().seats().collect::<Vec<_>>() {
             self.state_mut().player_mut(p).clear_empty_draw();
@@ -166,7 +188,7 @@ impl Game {
         if !losers.is_empty() {
             self.players_lose(&losers);
         }
-        let performed = acting || !legend_out.is_empty();
+        let performed = acting || !legend_out.is_empty() || !to_command.is_empty();
         if performed && self.result().is_none() {
             self.push_task(Task::Sba(SbaTask::default()));
         }
@@ -213,21 +235,77 @@ impl Game {
     /// counters to cancel, an attachment to put right or a legend-rule group
     /// to put right. The same judge `sba` performs from.
     pub(crate) fn sba_would_act(&self) -> bool {
-        self.sba_checks().any() || !self.legend_groups().is_empty()
+        self.sba_checks().any()
+            || !self.legend_groups().is_empty()
+            || self.commander_offer_pending()
     }
 
-    /// The answer to a legend-rule question: the chosen permanent stays.
+    /// CR 903.9a: whether object `id` is in a graveyard or exile.
+    fn in_graveyard_or_exile(&self, id: ObjectId) -> bool {
+        matches!(
+            self.state().zone_of(id),
+            Some(ZoneId::Graveyard(_) | ZoneId::Exile)
+        )
+    }
+
+    /// Whether the next check would make a CR 903.9a offer.
+    fn commander_offer_pending(&self) -> bool {
+        self.state()
+            .commanders()
+            .offer_pending(|id| self.in_graveyard_or_exile(id))
+    }
+
+    /// The commanders put away since the last check that are still there get
+    /// an offer at this one.
+    fn begin_commander_offers(&mut self) {
+        let there: Vec<ObjectId> = self
+            .commander_objects()
+            .filter(|&id| self.in_graveyard_or_exile(id))
+            .collect();
+        self.state_mut()
+            .commanders_mut()
+            .begin_offers(|id| there.contains(&id));
+    }
+
+    /// The commanders still in the game, as objects.
+    fn commander_objects(&self) -> impl Iterator<Item = ObjectId> {
+        self.state()
+            .commanders()
+            .list()
+            .iter()
+            .filter_map(Commander::object)
+    }
+
+    /// The next CR 903.9a offer: its owner, and the question about where the
+    /// commander is. One whose commander left the game is dropped alone (plan
+    /// E4f, decided 6).
+    fn next_commander_offer(&mut self) -> Option<(PlayerId, DecisionKind)> {
+        let present: Vec<ObjectId> = self.commander_objects().collect();
+        self.state_mut()
+            .commanders_mut()
+            .skip_gone_offers(|id| present.contains(&id));
+        let commander = self.state().commanders().next_offer()?;
+        let object = self.state().object(commander)?;
+        let (owner, to) = (object.owner(), self.state().zone_of(commander)?);
+        Some((owner, DecisionKind::CommanderZone { commander, to }))
+    }
+
+    /// The answer to a legend-rule question (the chosen permanent stays) or
+    /// to a CR 903.9a offer (option 1 accepts).
     pub(crate) fn sba_answer(
         &mut self,
         mut t: SbaTask,
         decision: crate::decision::PendingDecision,
         option: usize,
     ) {
-        let DecisionKind::LegendRule { candidates } = decision.kind else {
-            unreachable!("state-based actions asked {:?}", decision.kind);
-        };
-        // The answer to the group `t.kept.len()`; the next is asked next.
-        t.kept.push(candidates[option]);
+        match decision.kind {
+            // The answer to the group `t.kept.len()`; the next is asked next.
+            DecisionKind::LegendRule { candidates } => t.kept.push(candidates[option]),
+            DecisionKind::CommanderZone { .. } => {
+                self.state_mut().commanders_mut().offer_answer(option == 1);
+            }
+            kind => unreachable!("state-based actions asked {kind:?}"),
+        }
         self.push_task(Task::Sba(t));
     }
 
