@@ -51,6 +51,10 @@ pub struct CastInfo {
     pays: SmallVec<[SymbolPay; 2]>,
     /// CR 609.4b: mana of any color can be spent to cast it.
     any_color: bool,
+    /// The card's id while it was in exile, if it was cast from there: a
+    /// reversed cast makes it a new object (CR 733.1, 400.7), and what
+    /// remembers the old one must follow.
+    exiled_as: Option<ObjectId>,
 }
 
 impl CastInfo {
@@ -67,6 +71,7 @@ impl CastInfo {
             x: 0,
             pays: SmallVec::new(),
             any_color: false,
+            exiled_as: None,
         }
     }
 
@@ -143,6 +148,15 @@ impl CastInfo {
 
     pub(crate) fn set_any_color(&mut self) {
         self.any_color = true;
+    }
+
+    /// The card's id in the exile it was cast from, if it was (CR 406.1).
+    pub(crate) fn exiled_as(&self) -> Option<ObjectId> {
+        self.exiled_as
+    }
+
+    pub(crate) fn set_exiled_as(&mut self, id: ObjectId) {
+        self.exiled_as = Some(id);
     }
 
     /// The chosen modes, ascending (CR 700.2a).

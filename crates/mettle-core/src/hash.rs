@@ -4,7 +4,7 @@
 use std::hash::{Hash, Hasher};
 
 /// Bumped whenever the hashed byte layout changes.
-pub const STATE_HASH_VERSION: u32 = 9;
+pub const STATE_HASH_VERSION: u32 = 10;
 
 /// FNV-1a 64-bit hasher, identical across platforms and Rust versions.
 #[derive(Debug, Clone, Copy)]
@@ -71,9 +71,9 @@ pub fn stable_hash<T: Hash + ?Sized>(value: &T) -> u64 {
 mod tests {
     use super::*;
 
-    #[test] // plan E4e's version (decided 13): the state keeps player rules, phased-out permanents, links, this turn's spells, copies of cards and a source's last known information (plan E4d's 8 kept the continuous effects, attachments and spell copies)
-    fn the_state_hash_version_is_nine() {
-        assert_eq!(STATE_HASH_VERSION, 9);
+    #[test] // a spell cast from exile keeps its card's exile id (CR 733.1); plan E4e's 9 (decided 13) kept player rules, phased-out permanents, links, this turn's spells, copies of cards and a source's last known information (plan E4d's 8 kept the continuous effects, attachments and spell copies)
+    fn the_state_hash_version_is_ten() {
+        assert_eq!(STATE_HASH_VERSION, 10);
     }
 
     #[test]

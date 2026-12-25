@@ -163,6 +163,57 @@ fn a_rewound_cast_is_explained() {
     );
 }
 
+/// The shape of a rewound cast from exile: P1's Test Bolt, cast with a Test
+/// Overseer's permission, on the old stack; in the new state it is the last
+/// card in exile again.
+fn rewound_from_exile_pair() -> (PublicSummary, PublicSummary) {
+    let mut new = summary(4, 0, [true, true, false]);
+    new.battlefield = vec![permanent("Test Overseer", 0)];
+    new.exile = vec!["Test Wastes".into()];
+    let mut old = new.clone();
+    old.stack = vec![StackSummary {
+        name: "Test Bolt".into(),
+        controller: 0,
+        targets: vec![],
+        ability: None,
+        triggered: false,
+        modes: Vec::new(),
+    }];
+    new.exile.push("Test Bolt".into());
+    (old, new)
+}
+
+#[test] // CR 733.1
+fn kd_2_explains_a_cast_from_exile_rewound_into_exile() {
+    for kind in [DivergenceKind::Decision, DivergenceKind::Summary] {
+        let (old, new) = rewound_from_exile_pair();
+        assert_eq!(explain(&divergence(kind, old, new)), Some("KD-2"));
+    }
+    let refused = |change: &dyn Fn(&mut PublicSummary)| {
+        let (old, mut new) = rewound_from_exile_pair();
+        change(&mut new);
+        assert_eq!(
+            explain(&divergence(DivergenceKind::Decision, old, new)),
+            None
+        );
+    };
+    // The card is in exile but not last, another card is, or something else differs.
+    refused(&|new| new.exile.reverse());
+    refused(&|new| new.exile[1] = "Test Murder".into());
+    refused(&|new| new.players[1].life = 19);
+}
+
+#[test] // CR 733.1
+fn kd_2_not_into_exile_without_an_overseer() {
+    let (mut old, mut new) = rewound_from_exile_pair();
+    old.battlefield.clear();
+    new.battlefield.clear();
+    assert_eq!(
+        explain(&divergence(DivergenceKind::Decision, old, new)),
+        None
+    );
+}
+
 /// The rewound shape of `a_rewound_cast_is_explained`, with one thing changed.
 fn rewound_pair() -> (PublicSummary, PublicSummary) {
     let mut old = summary(4, 0, [true, true, false]);

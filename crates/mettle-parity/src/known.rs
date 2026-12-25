@@ -64,13 +64,16 @@ fn kd_1(d: &Divergence) -> bool {
 /// KD-2. A cast that becomes illegal while it is being made must be rewound
 /// (CR 733.1), for example when the only target's player concedes after the
 /// spell was put on the stack. The old engine leaves the spell on the stack;
-/// mettle-core returns the card to the end of its owner's hand. The same for
+/// mettle-core returns the card to the zone it was cast from (the end of its
+/// owner's hand, or the end of exile). The same for
 /// an activation (CR 602.2b): when its only target leaves, the old engine
 /// goes on with the ability on the stack, and mettle-core rewinds it, which
 /// leaves the source where it was. Recognised only as that: the item on top
 /// of the old stack is not on the new stack, and removing it from the old
 /// state gives the new state exactly, except that a spell's card is the last
-/// card of its controller's hand. For an activated ability's item (named by
+/// card of its controller's hand, or the last card of exile when the old
+/// battlefield has a Test Overseer (the pool's one permission to cast from
+/// exile). For an activated ability's item (named by
 /// its source's definition) more is required, since no card can
 /// legitimately rewind one outside this shape: the last input is a
 /// concession, given at the `ChooseTarget` of that source on the battlefield
@@ -91,6 +94,10 @@ const KD_2: KnownDifference = KnownDifference {
     matches: kd_2,
 };
 
+/// The permanent that lets its controller cast the cards it found from exile
+/// (CR 607.2a).
+const OVERSEER: &str = "Test Overseer";
+
 fn kd_2(d: &Divergence) -> bool {
     let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
         return false;
@@ -98,15 +105,23 @@ fn kd_2(d: &Divergence) -> bool {
     if !matches!(d.kind, DivergenceKind::Decision | DivergenceKind::Summary) {
         return false;
     }
-    // Take the old top item off the stack and put the card last in its
-    // controller's hand: that must be the new state exactly.
+    // Take the old top item off the stack and put the card back where it was
+    // cast from: that must be the new state exactly.
     let mut rewound = old.clone();
     let Some(top) = rewound.stack.pop() else {
         return false;
     };
     match top.ability {
-        // A spell is cast (CR 601.2): its card goes back to the hand.
+        // A spell is cast (CR 601.2): its card goes back to the hand, or to
+        // exile if something let it be cast from there.
         None => {
+            if old.battlefield.iter().any(|p| p.name == OVERSEER) {
+                let mut exiled = rewound.clone();
+                exiled.exile.push(top.name.clone());
+                if exiled == *new {
+                    return true;
+                }
+            }
             let Some(player) = rewound.players.get_mut(usize::from(top.controller)) else {
                 return false;
             };

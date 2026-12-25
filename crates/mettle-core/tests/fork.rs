@@ -54,7 +54,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 15_302_007_532_446_237_612);
+    assert_eq!(g.state_hash(), 14_224_507_487_706_452_095);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -551,17 +551,17 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
 // Task 8 re-pins it: the turn's spells are now recorded in a game whose
 // cards can trigger, so the Scepter cast is in the hashed TurnState (same
 // layout, version 9).
-const PINNED_AFTER_IMPRINT: u64 = 5_433_924_609_602_553_409;
-const PINNED_AFTER_SHELTER: u64 = 10_915_840_913_357_764_834;
-const PINNED_WITH_EFFECTS: u64 = 5_080_958_376_329_497_418;
-const PINNED_AT_DIAMOND: u64 = 8_469_607_364_420_602_731;
-const PINNED_AT_MAY: u64 = 17_114_143_864_612_004_958;
-const PINNED_WITH_ACTIONS: u64 = 2_630_845_403_791_328_132;
-const PINNED_WITH_STACK: u64 = 5_691_161_424_425_990_232;
-const PINNED_MID_PAYMENT: u64 = 14_587_678_171_786_602_548;
-const PINNED_AFTER_CONCESSION: u64 = 8_065_355_340_470_973_346;
-const PINNED_AT_DISCARD: u64 = 6_230_543_935_160_224_001;
-const PINNED_WITH_MANA: u64 = 13_585_037_760_182_453_058;
+const PINNED_AFTER_IMPRINT: u64 = 3_361_587_322_033_901_566;
+const PINNED_AFTER_SHELTER: u64 = 7_427_321_759_212_157_519;
+const PINNED_WITH_EFFECTS: u64 = 8_179_692_433_268_706_107;
+const PINNED_AT_DIAMOND: u64 = 1_198_560_938_948_592_114;
+const PINNED_AT_MAY: u64 = 4_683_520_774_516_637_583;
+const PINNED_WITH_ACTIONS: u64 = 10_009_887_506_691_257_713;
+const PINNED_WITH_STACK: u64 = 11_427_245_666_298_781_861;
+const PINNED_MID_PAYMENT: u64 = 6_744_370_764_545_864_355;
+const PINNED_AFTER_CONCESSION: u64 = 16_218_366_822_130_820_963;
+const PINNED_AT_DISCARD: u64 = 15_730_512_883_014_683_930;
+const PINNED_WITH_MANA: u64 = 15_219_502_762_565_278_483;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {
