@@ -39,22 +39,28 @@ impl Game {
         // CR 608.2b: each target is checked again by the one judge; the
         // effect gets the legal ones, with their slots.
         let chosen = item.cast().targets().iter().zip(item.cast().slots());
-        let (permanent, ability, legal) = {
+        let (permanent, ability, legal, aura) = {
             let c = self.chars(spell);
             let def = c.and_then(|c| c.spell());
+            // CR 303.4a: an Aura spell's target is what it will enchant.
+            let specs = c.map(|c| c.spell_targets());
             let legal: SmallVec<[(u8, Target); 2]> = chosen
                 .filter(|&(&t, &slot)| {
-                    def.and_then(|d| d.targets.get(usize::from(slot)))
+                    specs
+                        .as_ref()
+                        .and_then(|s| s.get(usize::from(slot)))
                         .is_some_and(|spec| self.target_ok(spec, t, you, card))
                 })
                 .map(|(&t, &slot)| (slot, t))
                 .collect();
             let ability = c.and_then(|c| def.map(|d| c.ability(d.slot)));
-            (c.is_some_and(|c| c.is_permanent()), ability, legal)
+            let aura = c.is_some_and(|c| c.enchant().is_some());
+            (c.is_some_and(|c| c.is_permanent()), ability, legal, aura)
         };
         if !item.cast().targets().is_empty() && legal.is_empty() {
-            // CR 608.2b: every target is illegal; it doesn't resolve and goes
-            // to its owner's graveyard.
+            // CR 608.2b, CR 608.3b: every target is illegal; it doesn't
+            // resolve (an Aura spell doesn't enter) and goes to its owner's
+            // graveyard.
             self.log(Event::DidNotResolve {
                 object: spell,
                 card,
@@ -72,11 +78,15 @@ impl Game {
             // "instead" replaces that, it stays on the stack with its item
             // while the replacement's effect runs (M3).
             let x = item.cast().x();
-            self.move_object(
-                MoveRequest::new(spell, ZoneId::Battlefield)
-                    .controller(you)
-                    .x(x),
-            );
+            let mut enter = MoveRequest::new(spell, ZoneId::Battlefield)
+                .controller(you)
+                .x(x);
+            // CR 303.4f, CR 608.3b: an Aura spell enters attached to what it
+            // targeted, which is still legal.
+            if aura && let Some(&(_, Target::Object(host))) = legal.first() {
+                enter = enter.host(host);
+            }
+            self.move_object(enter);
             return;
         }
         // Decided 5: the spell goes to the graveyard last, after its effect,

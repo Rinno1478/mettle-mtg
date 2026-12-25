@@ -130,6 +130,19 @@ pub(crate) fn army_token(subtype: &str) -> ir::TokenSpec {
     }
 }
 
+/// CR 707.2, CR 111.2, N14: the pool's one container for the tokens that are
+/// copies: a colorless 0/0 creature token with no abilities, "Copy token",
+/// whose characteristics a copy effect then replaces (plan E4d, decided 7).
+pub(crate) fn copy_token_input() -> CardInput {
+    token_input(
+        "Copy token",
+        "Creature",
+        Colors::COLORLESS,
+        Some((0, 0)),
+        Vec::new(),
+    )
+}
+
 /// The input of any token spec; `None` for a predefined token the engine
 /// doesn't define.
 pub(crate) fn token_def_input(spec: &ir::TokenSpec) -> Option<CardInput> {

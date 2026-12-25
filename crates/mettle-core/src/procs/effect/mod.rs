@@ -17,13 +17,13 @@ mod refs;
 
 use std::sync::Arc;
 
-use mettle_types::CrRef;
+use mettle_types::{Colors, CrRef};
 use smallvec::{SmallVec, smallvec};
 
 pub(crate) use pick::{AfterPick, Pick};
 
 use crate::card::effect::{Eff, Path};
-use crate::card::{AbilityRef, CardPool, ManaBag};
+use crate::card::{AbilityRef, AbilitySlot, CardPool, EngineAbility, ManaBag};
 use crate::cost::{CostReq, CostShape};
 use crate::cr;
 use crate::decision::{DecisionKind, OptionalKind, PendingDecision};
@@ -32,7 +32,7 @@ use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::escapes::{self, EscapeFrame};
 use crate::procs::replace::Applied;
-use crate::state::{Target, TriggerInfo};
+use crate::state::{Duration, Target, TriggerInfo, ZoneId};
 
 /// A resumable effect: its context and its frames, the last on top.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -171,6 +171,14 @@ pub(crate) struct Known {
     /// Its mana value when this was known: a spell on the stack counts the
     /// X chosen for it (CR 202.3e).
     pub(crate) mana_value: u32,
+    /// What it last was, for a look back (CR 603.10a; decided 14): the
+    /// definition it had after layer 1, and its types, supertypes and
+    /// colors and whether it had its abilities, after the layers.
+    pub(crate) copiable: DefId,
+    pub(crate) types: u16,
+    pub(crate) supertypes: u8,
+    pub(crate) colors: Colors,
+    pub(crate) abilities: bool,
 }
 
 /// One step of an effect. A `path` names the effect node the step is about.
@@ -230,6 +238,14 @@ pub(crate) enum Frame {
     /// a sequence of draws, after a draw a replacement effect changed
     /// (CR 614.11a, decided 9).
     Draws { who: PlayerId, left: u32 },
+    /// CR 707.10c: `chooser` keeps or changes target number `index` of the
+    /// copy `copy` (decided 12). Asked, or passed over, one target at a
+    /// time; the answer pushes the frame of the next.
+    ChangeTargets {
+        copy: ObjectId,
+        index: u8,
+        chooser: PlayerId,
+    },
 }
 
 /// What running one frame did. `Asked`: the frame pushed itself back and
@@ -252,6 +268,13 @@ fn child(path: &Path, i: u8) -> Path {
 
 /// The effect node at `path` of `ability`'s effect, if there is one.
 fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p Eff> {
+    // CR 305.6: the mana ability a basic land type gave a land is the pool's,
+    // whatever the land's own definition (decided 7).
+    if let AbilitySlot::Engine(EngineAbility::BasicLandMana(t)) = ability.slot {
+        return path
+            .iter()
+            .try_fold(&pool.intrinsic(t).effect, |e, &i| e.child(i));
+    }
     let face = pool
         .get(ability.card)
         .faces()
@@ -350,6 +373,11 @@ impl Game {
             }
             Frame::Escape(f) => (escapes::procedure(f.id).step)(self, t, f),
             Frame::Draws { who, left } => self.draws(t, who, left),
+            Frame::ChangeTargets {
+                copy,
+                index,
+                chooser,
+            } => self.change_target_step(t, copy, index, chooser),
         }
     }
 
@@ -539,6 +567,85 @@ impl Game {
                 store: *store,
             }),
             Eff::Escape(id) => (escapes::procedure(*id).start)(self, t),
+            // CR 611.2c, CR 611.2d: the set is fixed as the effect resolves
+            // and the amounts are worked out once (N9).
+            Eff::Pump {
+                what,
+                power,
+                toughness,
+            } => {
+                let set = self.set_now(&t.ctx, what).into_iter().collect();
+                let clamp =
+                    |v: i64| i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX });
+                let (power, toughness) = (
+                    clamp(self.quantity(&t.ctx, power)),
+                    clamp(self.quantity(&t.ctx, toughness)),
+                );
+                self.pump(set, power, toughness);
+            }
+            Eff::GainKeywords { what, keywords } => {
+                let set = self.set_now(&t.ctx, what).into_iter().collect();
+                self.grant_keywords(set, *keywords);
+            }
+            // CR 613.1b: the controller of the effect gains control.
+            Eff::GainControl {
+                what,
+                until_end_of_turn,
+            } => {
+                let duration = if *until_end_of_turn {
+                    Duration::EndOfTurn
+                } else {
+                    Duration::Permanent
+                };
+                let to = t.ctx.controller;
+                for id in self.set_now(&t.ctx, what) {
+                    if self.state().zone_of(id) == Some(ZoneId::Battlefield) {
+                        self.gain_control(id, to, duration);
+                    }
+                }
+            }
+            // CR 701.3a, CR 702.6a: the source attaches to the chosen target,
+            // if the target is still legal as it resolves; nothing else
+            // happens (N12).
+            Eff::Attach => {
+                let host = t
+                    .ctx
+                    .targets
+                    .iter()
+                    .find_map(|&(slot, target)| match target {
+                        Target::Object(h) if slot == 0 => Some(h),
+                        _ => None,
+                    });
+                if let Some(host) = host {
+                    self.attach(t.ctx.source, host);
+                }
+            }
+            // CR 707.2, CR 111.2: a token that is a copy of each object (decided
+            // 11), with the exception's keywords (CR 707.9a).
+            Eff::CreateTokenCopy { of, keywords } => {
+                let you = t.ctx.controller;
+                for id in self.set_now(&t.ctx, of) {
+                    self.create_token_copy(id, you, *keywords);
+                }
+            }
+            // CR 707.10: a copy of each spell, on top of the stack (decided
+            // 12). With new targets, its controller then chooses them, copy
+            // by copy (CR 707.10c, N15): the frames go the other way, the
+            // last copy's first, as the old engine's do.
+            Eff::CopySpell { what, new_targets } => {
+                let you = t.ctx.controller;
+                for id in self.set_now(&t.ctx, what) {
+                    if let Some(copy) = self.copy_spell(id, you)
+                        && *new_targets
+                    {
+                        t.frames.push(Frame::ChangeTargets {
+                            copy,
+                            index: 0,
+                            chooser: you,
+                        });
+                    }
+                }
+            }
         }
         Flow::Continue
     }
@@ -605,6 +712,24 @@ impl Game {
                     except,
                 };
                 return self.pay_mana_answer(plans, option, pay);
+            }
+            // CR 707.10c: option 0 keeps the target; then the next target.
+            (
+                Some(Frame::ChangeTargets {
+                    copy,
+                    index,
+                    chooser,
+                }),
+                DecisionKind::ChangeTarget { options, .. },
+            ) => {
+                if let Some(&new) = option.checked_sub(1).and_then(|i| options.get(i)) {
+                    self.change_target(copy, index, new);
+                }
+                t.frames.push(Frame::ChangeTargets {
+                    copy,
+                    index: index.saturating_add(1),
+                    chooser,
+                });
             }
             // A card-specific procedure answers its own questions (decided 13).
             (Some(Frame::Escape(f)), _) => {

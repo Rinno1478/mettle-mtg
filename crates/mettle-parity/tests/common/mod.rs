@@ -8,7 +8,9 @@
 )]
 
 use mettle_parity::cards::CardSets;
-use mettle_parity::decks::{e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck};
+use mettle_parity::decks::{
+    e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck,
+};
 use mettle_parity::run::{
     DEFAULT_MAX_DECISIONS, DeckKind, Divergence, DivergenceKind, GameSpec, Input, Pilots,
 };
@@ -90,6 +92,8 @@ pub fn divergence(kind: DivergenceKind, old: PublicSummary, new: PublicSummary) 
         new_unpaired_first_strikers: 0,
         new_declared_attackers: false,
         new_next_defender: None,
+        new_kicked_copies_resolved: 0,
+        old_trigger_leavers: Vec::new(),
     }
 }
 
@@ -170,7 +174,13 @@ pub fn spec_decks(spec: &GameSpec) -> Vec<Vec<u32>> {
             DeckKind::E4b { land_permille } => {
                 e4b_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
-            _ => panic!("an E3a, E3b, E4a or E4b game"),
+            DeckKind::E4c { land_permille } => {
+                e4c_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
+            DeckKind::E4d { land_permille } => {
+                e4d_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
+            _ => panic!("an E3a, E3b, E4a, E4b, E4c or E4d game"),
         })
         .collect()
 }

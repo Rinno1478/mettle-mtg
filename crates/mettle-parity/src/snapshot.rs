@@ -162,6 +162,15 @@ pub enum DecisionDetail {
     ChooseReplacement {
         options: Vec<(ObjRef, u8)>,
     },
+    /// Whether to change target `index` of the copy of a spell, `spell`,
+    /// from `current` (option 0 keeps it) to one of `options` (CR 115.7d,
+    /// 707.10c; plan E4d, decided 12).
+    ChangeTarget {
+        spell: ObjRef,
+        index: u8,
+        current: TargetRef,
+        options: Vec<TargetRef>,
+    },
     /// An old-engine kind mettle-core does not have (the tag says which).
     Other,
 }
@@ -323,6 +332,7 @@ impl DecisionSnapshot {
                 source: old_ref(g, *source),
                 names: names
                     .iter()
+                    .filter(|n| !old_name_is_hidden(g, **n))
                     .map(|n| n.map(|d| g.card_pool().get(d).name.clone()))
                     .collect(),
             },
@@ -405,6 +415,17 @@ impl DecisionSnapshot {
                     .map(|&(source, _, ability)| (old_ref(g, source), ability.saturating_add(1)))
                     .collect(),
             },
+            K::ChangeTarget {
+                spell,
+                index,
+                current,
+                options,
+            } => DecisionDetail::ChangeTarget {
+                spell: old_ref(g, *spell),
+                index: *index,
+                current: old_target(g, *current),
+                options: options.iter().map(|t| old_target(g, *t)).collect(),
+            },
             _ => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
@@ -414,6 +435,7 @@ impl DecisionSnapshot {
             decider: g.decider().unwrap_or(d.player).0,
             cr: d.cr.to_string(),
             labels: (0..d.option_count())
+                .filter(|i| !old_option_is_hidden_name(g, u32::try_from(*i).unwrap_or(u32::MAX)))
                 .map(|i| g.option_label(i).unwrap_or_default())
                 .collect(),
             detail,
@@ -603,6 +625,17 @@ impl DecisionSnapshot {
                     })
                     .collect(),
             },
+            K::ChangeTarget {
+                spell,
+                index,
+                current,
+                options,
+            } => DecisionDetail::ChangeTarget {
+                spell: new_ref(g, *spell),
+                index: *index,
+                current: new_target(g, *current),
+                options: options.iter().map(|t| new_target(g, *t)).collect(),
+            },
         };
         Some(DecisionSnapshot {
             id: d.id.0,
@@ -621,11 +654,12 @@ fn old_name(g: &kiln_engine::Game, id: mettle_types::ObjectId) -> String {
     g.object_name(id).unwrap_or("?").to_owned()
 }
 
-/// An object's card name in mettle-core; `?` if it is gone.
+/// An object's name in mettle-core: its copiable definition's, which is what
+/// a copy copies (CR 707.2; plan E4d, decided 18), as the old engine's name
+/// is; `?` if it is gone.
 fn new_name(g: &mettle_core::Game, id: mettle_core::ObjectId) -> String {
-    g.state()
-        .object(id)
-        .map_or("?", |o| g.pool().card_name(o.card()))
+    g.copiable_def(id)
+        .map_or("?", |def| g.pool().card_name(def))
         .to_owned()
 }
 
@@ -678,6 +712,44 @@ fn gone(name: String) -> ObjRef {
 fn place_index<T: PartialEq>(order: &[T], id: &T, library: bool) -> Option<usize> {
     let i = order.iter().position(|x| x == id)?;
     Some(if library { order.len() - 1 - i } else { i })
+}
+
+/// Whether a name the old engine offers is one of its hidden definitions of a
+/// basic land type a card gives (CR 305.6, "Mountain (intrinsic)"), which no
+/// card is called; mettle-core has none, so the parity view leaves them out
+/// of a name choice (plan E4d, Task 9).
+fn old_name_is_hidden(g: &kiln_engine::Game, name: Option<kiln_engine::DefId>) -> bool {
+    name.is_some_and(|d| g.card_pool().get(d).name.ends_with("(intrinsic)"))
+}
+
+/// Whether option `i` of the old engine's pending decision names a hidden
+/// definition ([`old_name_is_hidden`]).
+fn old_option_is_hidden_name(g: &kiln_engine::Game, i: u32) -> bool {
+    match g.pending().map(|d| &d.kind) {
+        Some(kiln_engine::DecisionKind::ChooseName { names, .. }) => names
+            .get(i as usize)
+            .is_some_and(|n| old_name_is_hidden(g, *n)),
+        _ => false,
+    }
+}
+
+/// The option of mettle-core's decision that answers the old engine's
+/// `option`: the same, but in a name choice, minus the hidden definitions
+/// before it, and naming a hidden definition is naming a name not in this
+/// game (the last option) (plan E4d, Task 9).
+pub fn new_option_for_old(g: &kiln_engine::Game, option: u32) -> u32 {
+    let Some(kiln_engine::DecisionKind::ChooseName { names, .. }) = g.pending().map(|d| &d.kind)
+    else {
+        return option;
+    };
+    let hidden = |i: usize| names.get(i).is_some_and(|n| old_name_is_hidden(g, *n));
+    let before = (0..option as usize).filter(|i| hidden(*i)).count() as u32;
+    if hidden(option as usize) {
+        // The visible options, then the name not in this game.
+        let visible = names.len() - (0..names.len()).filter(|i| hidden(*i)).count();
+        return u32::try_from(visible).unwrap_or(u32::MAX).saturating_sub(1);
+    }
+    option - before
 }
 
 /// An old-engine object by name and place.
@@ -943,7 +1015,10 @@ impl PublicSummary {
                             .iter()
                             .map(|(k, n)| (old_counter_name(*k), *n)),
                     ),
-                    token: seen.token,
+                    // A token copy is a token though what it copies is a card
+                    // (CR 707.2, 111.1): the object's own definition says, as
+                    // in mettle-core, not the view's copied one.
+                    token: g.object_def(id).map_or(seen.token, |def| def.token),
                     attacking: seen.attacking.map(|p| p.0),
                     blocking: seen.blocking.map(|a| old_ref(g, a)),
                 })
@@ -1024,14 +1099,20 @@ impl PublicSummary {
             .iter()
             .filter_map(|id| {
                 let seen = view.object(*id)?;
+                // The old engine's view shows a power and toughness only for
+                // a definition that prints them (decided 18): an enchantment
+                // an effect made a creature shows none.
+                let prints_pt = g
+                    .copiable_def(*id)
+                    .is_some_and(|def| g.pool().get(def).front().power().is_some());
                 Some(PermanentSummary {
-                    name: g.pool().card_name(seen.card).to_owned(),
+                    name: new_name(g, *id),
                     owner: seen.owner.0,
                     controller: seen.controller.0,
                     tapped: seen.tapped,
                     damage: seen.damage,
-                    power: seen.power,
-                    toughness: seen.toughness,
+                    power: seen.power.filter(|_| prints_pt),
+                    toughness: seen.toughness.filter(|_| prints_pt),
                     counters: sorted_counters(
                         seen.counters.iter().map(|(k, n)| (k.name().to_owned(), *n)),
                     ),
@@ -1213,20 +1294,19 @@ impl EndSnapshot {
     }
 }
 
-/// The old engine names a mana ability by its position among the face's mana
-/// abilities; the new core names it by reference (Q50). `u8::MAX` if the
-/// reference is not to the definition and face `source` has now (Q55), so
-/// it matches no old index.
+/// The old engine names a mana ability by its position among the mana
+/// abilities the object has after the layers (N1); the new core names it by
+/// reference (Q50), whose position in `Game::mana_abilities_of` is that
+/// (plan E4d, decided 18). `u8::MAX` if the reference is not to one of them
+/// (Q55), so it matches no old index.
 fn new_ability_index(
     g: &mettle_core::Game,
     source: mettle_core::ObjectId,
     r: mettle_core::AbilityRef,
 ) -> u8 {
-    g.state()
-        .object(source)
-        .filter(|o| o.card() == r.card && o.face().face == r.face)
-        .and_then(|o| g.pool().get(o.card()).faces().get(usize::from(r.face)))
-        .and_then(|f| f.mana_abilities().iter().position(|m| m.slot == r.slot))
+    g.mana_abilities_of(source)
+        .iter()
+        .position(|m| *m == r)
         .map_or(u8::MAX, |i| u8::try_from(i).unwrap_or(u8::MAX))
 }
 
@@ -1251,6 +1331,7 @@ mod tests {
     use super::*;
     use crate::cards::{
         CardSets, E3_CARDS, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b,
+        card_sets_e4d,
     };
 
     /// A two-player game in both engines with these decks (new DefIds).
@@ -1310,8 +1391,10 @@ mod tests {
     }
 
     fn apply(old: &mut kiln_engine::Game, new: &mut mettle_core::Game, option: u32) {
+        let new_option = new_option_for_old(old, option);
         old.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
-        new.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
+        new.apply_option(new_option)
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// The first option whose label starts with `prefix`.
@@ -1480,6 +1563,82 @@ mod tests {
                 names,
             }
         );
+    }
+
+    /// The old engine's name choice lists the hidden definitions of the basic
+    /// land types a card gives (Test Moon, Test Crypt); the parity view
+    /// leaves them out, and an option of the old engine maps to the same
+    /// name in mettle-core's, a hidden one to the name not in this game
+    /// (plan E4d, Task 9).
+    #[test] // CR 201.4
+    fn name_choices_leave_out_the_old_engines_hidden_land_types() {
+        let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+        let cycle =
+            ["Test Swamp", "Test Island", "Test Swamp", "Test Consult"].map(|n| def(&cards, n));
+        let deck: Vec<u32> = (0..40).map(|i| cycle[i % cycle.len()]).collect();
+        let (mut old, mut new) = games(&cards, &[deck.clone(), deck], 7);
+        let hidden = |old: &kiln_engine::Game| match old.pending().map(|d| &d.kind) {
+            Some(kiln_engine::DecisionKind::ChooseName { names, .. }) => names
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| {
+                    n.is_some_and(|d| old.card_pool().get(d).name.ends_with("(intrinsic)"))
+                })
+                .map(|(i, _)| i as u32)
+                .collect::<Vec<u32>>(),
+            _ => Vec::new(),
+        };
+        let mut checked = false;
+        for _ in 0..4000 {
+            if new.result().is_some() {
+                break;
+            }
+            let d = snapshot(&old, &new);
+            let choice = match d.tag.as_str() {
+                "Priority" if new.state().stack().is_empty() => option(&d, "Cast Test Consult")
+                    .or_else(|| option(&d, "Play "))
+                    .unwrap_or(0),
+                "ChooseTarget" => {
+                    option(&d, &format!("Target {}", PlayerId(1 - d.player))).unwrap_or(0)
+                }
+                "ChooseName" => {
+                    // Two hidden definitions (Mountain, Swamp) in the old list.
+                    let hid = hidden(&old);
+                    assert_eq!(hid.len(), 2, "{d:?}");
+                    let DecisionDetail::ChooseName { names, .. } = &d.detail else {
+                        panic!("{d:?}")
+                    };
+                    assert_eq!(
+                        names.len() + 2,
+                        old.pending()
+                            .map_or(0, kiln_engine::PendingDecision::option_count)
+                    );
+                    // A hidden definition is the name not in this game.
+                    let last = u32::try_from(names.len() - 1).expect("a few names");
+                    assert_eq!(new_option_for_old(&old, hid[0]), last);
+                    assert_eq!(new_option_for_old(&old, hid[1]), last);
+                    // Visible options keep their place minus the hidden ones before.
+                    let swamp = option(&d, "Name Test Swamp").expect("Test Swamp");
+                    let old_swamp = (0..old
+                        .pending()
+                        .map_or(0, kiln_engine::PendingDecision::option_count))
+                        .find(|i| old.option_label(*i).as_deref() == Some("Name Test Swamp"))
+                        .and_then(|i| u32::try_from(i).ok())
+                        .expect("Test Swamp in the old list");
+                    assert_eq!(new_option_for_old(&old, old_swamp), swamp);
+                    checked = true;
+                    old_swamp
+                }
+                _ => 0,
+            };
+            apply(&mut old, &mut new, choice);
+            if checked {
+                // Both go on from the same name.
+                snapshot(&old, &new);
+                break;
+            }
+        }
+        assert!(checked, "no name was chosen");
     }
 
     /// Q55: an ability reference names its definition and face; one of

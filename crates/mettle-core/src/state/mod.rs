@@ -4,7 +4,7 @@
 
 mod combat;
 mod commander;
-mod continuous;
+pub(crate) mod continuous;
 mod objects;
 mod players;
 mod procedure;
@@ -14,6 +14,8 @@ mod turn;
 mod zones;
 
 use std::hash::{Hash, Hasher};
+
+use smallvec::SmallVec;
 
 use crate::card::AbilityRef;
 use crate::counters::CounterKind;
@@ -25,7 +27,7 @@ use crate::rng::GameRng;
 
 pub use combat::{Attacker, Combat};
 pub(crate) use commander::Commanders;
-pub(crate) use continuous::Continuous;
+pub(crate) use continuous::{Continuous, ContinuousEffect, CopyValues, Duration, LayerEffect};
 pub(crate) use objects::Objects;
 pub use objects::{FaceState, GameObject, Knowledge};
 pub(crate) use players::Players;
@@ -80,8 +82,9 @@ impl GameState {
 
     /// Decided 18: hashes a loop's key, the state as the state hash has it
     /// without what a loop may change or renumber: the life totals, the
-    /// mana pools and the number of each kind of counter; the timestamps;
-    /// the decision ids; the loop tracker. Hashed inside
+    /// mana pools and the number of each kind of counter; the timestamps
+    /// (the effects' too, but not what they do); the decision ids; the loop
+    /// tracker. Hashed inside
     /// `hash_ids_by_slot`, ids leave out their generation. Each part is
     /// read in place: nothing is copied.
     pub(crate) fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
@@ -93,8 +96,7 @@ impl GameState {
             turn,
             combat,
             players,
-            // Only the timestamp counter.
-            continuous: _,
+            continuous,
             triggers,
             commander,
             procedure,
@@ -103,6 +105,8 @@ impl GameState {
         objects.hash_loop_key(h);
         (zones, stack, turn, combat).hash(h);
         players.hash_loop_key(h);
+        // Decided 17 (N16): the effects without their timestamps.
+        continuous.hash_loop_key(h);
         (triggers, commander).hash(h);
         procedure.hash_loop_key(h);
     }
@@ -351,6 +355,91 @@ impl GameState {
             .map_or(0, |o| o.remove_counters(k, n))
     }
 
+    /// The saved continuous effects (decided 6).
+    pub(crate) fn continuous(&self) -> &Continuous {
+        &self.continuous
+    }
+
+    /// CR 613.7b: saves an effect a spell or ability made; its timestamp is
+    /// taken here.
+    pub(crate) fn add_effect(
+        &mut self,
+        affected: SmallVec<[ObjectId; 1]>,
+        effect: LayerEffect,
+        duration: Duration,
+    ) {
+        self.continuous.add(affected, effect, duration);
+    }
+
+    /// Ends the effects `ending` picks and drops those with no affected
+    /// object left (N8); then reverts control (CR 613.1b, decided 9): an
+    /// object whose change of control ended goes to the `to` of the newest
+    /// one still saved, or else to the `from` of the oldest one that ended.
+    pub(crate) fn end_effects(&mut self, ending: impl Fn(&ContinuousEffect) -> bool, turn: u32) {
+        let objects = &self.objects;
+        let ended = self.continuous.end(ending, |id| objects.get(id).is_some());
+        self.continuous.keep_base_controller(&ended);
+        let mut reverted: SmallVec<[ObjectId; 2]> = SmallVec::new();
+        for e in &ended {
+            let LayerEffect::Control { from, .. } = e.effect else {
+                continue;
+            };
+            for &id in &e.affected {
+                if reverted.contains(&id) {
+                    continue;
+                }
+                reverted.push(id);
+                // `ended` is in the order made: the first is the oldest.
+                let back = self.continuous.latest_controller(id).unwrap_or(from);
+                self.set_controller(id, back, turn);
+            }
+        }
+    }
+
+    /// CR 302.6, CR 506.4: a permanent that changes controller is new to
+    /// its new controller this `turn` and leaves combat; nothing changes if
+    /// `p` already controls it.
+    pub(crate) fn set_controller(&mut self, id: ObjectId, p: PlayerId, turn: u32) {
+        let Some(o) = self.objects.get_mut(id) else {
+            return;
+        };
+        if o.controller() == p {
+            return;
+        }
+        o.set_controller(p);
+        o.set_control_since(turn);
+        if let Some(c) = &mut self.combat {
+            c.remove(id);
+        }
+    }
+
+    /// CR 701.3b, CR 701.3c, CR 613.7e: an Aura or Equipment attached to
+    /// another object gets a new timestamp; attaching it to the object it is
+    /// attached to does nothing. `None` unattaches it.
+    pub(crate) fn set_attached(&mut self, id: ObjectId, host: Option<ObjectId>) {
+        let Some(o) = self.objects.get(id) else {
+            return;
+        };
+        if o.attached_to() == host {
+            return;
+        }
+        let timestamp = host.map(|_| self.continuous.next_timestamp());
+        if let Some(o) = self.objects.get_mut(id) {
+            o.set_attached_to(host);
+            if let Some(t) = timestamp {
+                o.set_timestamp(t);
+            }
+        }
+    }
+
+    /// CR 707.10: marks an object as a copy of a spell. Only the zone-change
+    /// pipeline does, as it makes or moves one.
+    pub(crate) fn set_spell_copy(&mut self, _: Pipeline, id: ObjectId) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.set_spell_copy(true);
+        }
+    }
+
     /// Sets the turn an object came under its controller's control (CR 302.6).
     #[cfg(test)]
     pub(crate) fn set_control_since(&mut self, id: ObjectId, turn: u32) {
@@ -543,6 +632,8 @@ mod tests {
     use crate::testing;
 
     const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
 
     fn fresh() -> GameState {
         GameState::new(GameRules::default(), 3, GameRng::new(1))
@@ -597,7 +688,31 @@ mod tests {
         s.goad(id, PlayerId(1));
         changed(&s, "object goad mark");
         s.continuous.next_timestamp();
-        changed(&s, "continuous");
+        changed(&s, "continuous (the timestamp counter)");
+        s.add_effect(
+            SmallVec::from_elem(id, 1),
+            LayerEffect::ModifyPt {
+                power: 1,
+                toughness: 1,
+            },
+            Duration::EndOfTurn,
+        );
+        changed(&s, "continuous (an effect)");
+        let host = s.objects.alloc(GameObject::new(
+            DefId(0),
+            P1,
+            P1,
+            0,
+            Knowledge::default(),
+            0,
+        ));
+        changed(&s, "a second object");
+        s.set_attached(id, Some(host));
+        changed(&s, "object attached_to");
+        if let Some(o) = s.objects.get_mut(id) {
+            o.set_spell_copy(true);
+        }
+        changed(&s, "object spell_copy");
         s.procedure.rng_mut().next_u64();
         changed(&s, "procedure rng");
         s.procedure.push_task(Task::BeginTurn);
@@ -633,5 +748,163 @@ mod tests {
         assert!(rt.options().log_events);
         assert_eq!(rt.events(), &[Event::GameOver]);
         assert_eq!(game.state_hash(), before);
+    }
+
+    /// A state with one permanent per entry of `controllers`, on the battlefield.
+    fn with_permanents(controllers: &[PlayerId]) -> (GameState, Vec<ObjectId>) {
+        let mut s = fresh();
+        let ids = controllers
+            .iter()
+            .map(|&p| {
+                let id =
+                    s.objects
+                        .alloc(GameObject::new(DefId(0), p, p, 0, Knowledge::default(), 0));
+                s.zones.insert(id, ZoneId::Battlefield, Place::Top);
+                id
+            })
+            .collect();
+        (s, ids)
+    }
+
+    fn controller_of(s: &GameState, id: ObjectId) -> Option<PlayerId> {
+        s.object(id).map(GameObject::controller)
+    }
+
+    #[test] // CR 302.6, CR 506.4
+    fn set_controller_starts_control_and_leaves_combat() {
+        let (mut s, ids) = with_permanents(&[P1]);
+        let id = ids[0];
+        s.begin_combat();
+        s.declare_attacker(id, P3);
+        s.set_controller(id, P2, 5);
+        assert_eq!(controller_of(&s, id), Some(P2));
+        assert_eq!(s.object(id).map(GameObject::control_since), Some(5));
+        assert!(s.combat().is_some_and(|c| c.attacker(id).is_none()));
+
+        // The same player again changes neither the turn nor the combat.
+        s.declare_attacker(id, P3);
+        let before = stable_hash(&s);
+        s.set_controller(id, P2, 9);
+        assert_eq!(s.object(id).map(GameObject::control_since), Some(5));
+        assert!(s.combat().is_some_and(|c| c.attacker(id).is_some()));
+        assert_eq!(stable_hash(&s), before);
+    }
+
+    #[test] // CR 613.7e, CR 701.3b, CR 701.3c
+    fn attaching_gives_a_new_timestamp_once() {
+        let (mut s, ids) = with_permanents(&[P1, P1, P1]);
+        let (aura, a, b) = (ids[0], ids[1], ids[2]);
+        let stamp = |s: &GameState| s.object(aura).map(GameObject::timestamp);
+        let first = stamp(&s);
+
+        s.set_attached(aura, Some(a));
+        let on_a = stamp(&s);
+        assert!(on_a > first);
+        assert_eq!(s.object(aura).and_then(GameObject::attached_to), Some(a));
+
+        // Attached again to the same object: nothing changes, not even the
+        // counter.
+        let before = stable_hash(&s);
+        s.set_attached(aura, Some(a));
+        assert_eq!(stable_hash(&s), before);
+
+        // Another object: a later timestamp.
+        s.set_attached(aura, Some(b));
+        assert!(stamp(&s) > on_a);
+        assert_eq!(s.object(aura).and_then(GameObject::attached_to), Some(b));
+
+        // Unattached: no new timestamp.
+        let on_b = stamp(&s);
+        s.set_attached(aura, None);
+        assert_eq!(stamp(&s), on_b);
+        assert_eq!(s.object(aura).and_then(GameObject::attached_to), None);
+    }
+
+    /// `to` takes control of `id` from its controller until `duration` ends.
+    fn gain(s: &mut GameState, id: ObjectId, to: PlayerId, duration: Duration) {
+        let Some(from) = controller_of(s, id) else {
+            return;
+        };
+        s.add_effect(
+            SmallVec::from_elem(id, 1),
+            LayerEffect::Control { to, from },
+            duration,
+        );
+        s.set_controller(id, to, 1);
+    }
+
+    #[test] // CR 613.1b
+    fn ending_control_returns_to_the_controller_before() {
+        let end_of_turn = |e: &ContinuousEffect| e.duration == Duration::EndOfTurn;
+
+        // One effect ends: back to its `from`.
+        let (mut s, ids) = with_permanents(&[P1]);
+        gain(&mut s, ids[0], P2, Duration::EndOfTurn);
+        assert_eq!(controller_of(&s, ids[0]), Some(P2));
+        s.end_effects(end_of_turn, 2);
+        assert_eq!(controller_of(&s, ids[0]), Some(P1));
+        assert_eq!(s.object(ids[0]).map(GameObject::control_since), Some(2));
+        assert!(s.continuous().effects().is_empty());
+
+        // Two on the same object end together (P1 -> P2, P2 -> P3): back to
+        // the first controller, not the one before the second effect.
+        let (mut s, ids) = with_permanents(&[P1]);
+        gain(&mut s, ids[0], P2, Duration::EndOfTurn);
+        gain(&mut s, ids[0], P3, Duration::EndOfTurn);
+        assert_eq!(controller_of(&s, ids[0]), Some(P3));
+        s.end_effects(end_of_turn, 2);
+        assert_eq!(controller_of(&s, ids[0]), Some(P1));
+
+        // An older permanent effect stays (P1 -> P2) when only the newer
+        // one ends (P2 -> P3): back to P2.
+        let (mut s, ids) = with_permanents(&[P1]);
+        gain(&mut s, ids[0], P2, Duration::Permanent);
+        gain(&mut s, ids[0], P3, Duration::EndOfTurn);
+        s.end_effects(end_of_turn, 2);
+        assert_eq!(controller_of(&s, ids[0]), Some(P2));
+        assert_eq!(s.continuous().effects().len(), 1);
+    }
+
+    #[test] // CR 613.1b: the controller with no effect is the oldest one's `from`
+    fn an_older_control_ending_under_a_newer_one_keeps_the_base_controller() {
+        let end_of_turn = |e: &ContinuousEffect| e.duration == Duration::EndOfTurn;
+        let permanent = |e: &ContinuousEffect| e.duration == Duration::Permanent;
+        // P3's object: P1 takes it until end of turn, then P2 for good.
+        let (mut s, ids) = with_permanents(&[P3]);
+        gain(&mut s, ids[0], P1, Duration::EndOfTurn);
+        gain(&mut s, ids[0], P2, Duration::Permanent);
+        s.end_effects(end_of_turn, 2);
+        assert_eq!(controller_of(&s, ids[0]), Some(P2));
+        // The effect left remembers P3, not P1, who is gone.
+        s.end_effects(permanent, 3);
+        assert_eq!(controller_of(&s, ids[0]), Some(P3));
+        assert!(s.continuous().effects().is_empty());
+    }
+
+    #[test] // N8
+    fn effects_of_gone_objects_stay_until_ended() {
+        let (mut s, ids) = with_permanents(&[P1, P1]);
+        let bear = SmallVec::from_elem(ids[0], 1);
+        let both: SmallVec<[ObjectId; 1]> = ids.iter().copied().collect();
+        let boost = LayerEffect::ModifyPt {
+            power: 2,
+            toughness: 2,
+        };
+        s.add_effect(bear, boost, Duration::Permanent);
+        s.add_effect(both, boost, Duration::Permanent);
+        let with_both_there = stable_hash(&s);
+        s.zones.remove(ids[0]);
+        s.objects.free(ids[0]);
+        assert_eq!(s.continuous().effects().len(), 2);
+        assert_ne!(stable_hash(&s), with_both_there);
+        // Nothing ends, but the effect with no object left goes; the other
+        // still has one.
+        s.end_effects(|_| false, 3);
+        assert_eq!(s.continuous().effects().len(), 1);
+        s.zones.remove(ids[1]);
+        s.objects.free(ids[1]);
+        assert_eq!(s.continuous().effects().len(), 1);
+        s.end_effects(|_| false, 3);
+        assert!(s.continuous().effects().is_empty());
     }
 }

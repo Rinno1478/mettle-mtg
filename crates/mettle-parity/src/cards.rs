@@ -314,6 +314,46 @@ pub const E4C_CARDS: [&str; 119] = {
     cards
 };
 
+/// The E4d cards after the E4c ones (plan E4d, decided 2): 12 cards of
+/// `tests/fixtures/synthetic-ir-cards.yaml` in the file's order (119 to 130),
+/// with continuous effects, layers, attachments and copies. Test Reflection
+/// is the one that makes a token, a copy of a creature (the shared "Copy
+/// token" definition, decided 2).
+const E4D_ADDED: [&str; 12] = [
+    "Test Growth",
+    "Test Moon",
+    "Test Crypt",
+    "Test Humbler",
+    "Test Opal",
+    "Test Anthem",
+    "Test Reflection",
+    "Test Echo Mage",
+    "Test Usurper",
+    "Test Blessing",
+    "Test Sword",
+    "Test Rally",
+];
+
+/// Decided 2: new DefId i is E4D_CARDS[i] (E4C_CARDS, then 12 synthetic
+/// cards). The token definitions follow them in each pool: mettle-core's
+/// Treasure, Clue, Beast Token, Zombie Army Token and Copy token after the
+/// 131 cards, the old engine's each right after the first card that makes
+/// it (K8, N14), the Copy token after Test Reflection.
+pub const E4D_CARDS: [&str; 131] = {
+    let mut cards = [""; 131];
+    let mut i = 0;
+    while i < E4C_CARDS.len() {
+        cards[i] = E4C_CARDS[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < E4D_ADDED.len() {
+        cards[E4C_CARDS.len() + j] = E4D_ADDED[j];
+        j += 1;
+    }
+    cards
+};
+
 /// [`E3B_CARDS`] and Test Rod (DefId 59), the one card only a parity test
 /// uses ([`card_sets_e3b_with_rod`]).
 const E3B_CARDS_WITH_ROD: [&str; 60] = {
@@ -375,6 +415,15 @@ pub fn card_sets_e4b() -> Result<CardSets, String> {
 /// each right after the first card that creates it (K8).
 pub fn card_sets_e4c() -> Result<CardSets, String> {
     sets_of(&E4C_CARDS)
+}
+
+/// Decided 2: the E4c sets, then 12 synthetic cards, built as
+/// [`card_sets_e4c`] is. Each pool then has the five tokens its cards make
+/// (Treasure, Clue, Beast Token, Zombie Army Token and the Copy token):
+/// mettle-core's after the 131 cards, the old engine's each right after the
+/// first card that makes it (K8, N14).
+pub fn card_sets_e4d() -> Result<CardSets, String> {
+    sets_of(&E4D_CARDS)
 }
 
 /// Both pools of `names`; new DefId i is `names[i]`, and its old DefId is
@@ -1106,6 +1155,100 @@ mod tests {
             assert_eq!(def.hidden_from, None, "{}", def.name);
         }
         assert_eq!(appended, [("Test Hoarder", 1), ("Test Warden", 1)]);
+    }
+
+    #[test] // plan E4d, decided 2
+    fn e4d_cards_extend_e4c() {
+        assert_eq!(&E4D_CARDS[..119], &E4C_CARDS[..]);
+        assert_eq!(
+            &E4D_CARDS[119..],
+            &[
+                "Test Growth",
+                "Test Moon",
+                "Test Crypt",
+                "Test Humbler",
+                "Test Opal",
+                "Test Anthem",
+                "Test Reflection",
+                "Test Echo Mage",
+                "Test Usurper",
+                "Test Blessing",
+                "Test Sword",
+                "Test Rally",
+            ]
+        );
+        // The 12 are in the synthetic YAML's order.
+        let yaml = parse_synthetic(
+            include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
+            "synthetic-ir-cards.yaml",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let at = |name: &str| {
+            yaml.iter()
+                .position(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no {name:?} in the YAML"))
+        };
+        let places: Vec<usize> = E4D_CARDS[119..].iter().map(|n| at(n)).collect();
+        assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
+    }
+
+    /// The E4d pools line up by name: the old pool has the 131 cards in
+    /// order and, besides, its tokens (the Copy token right after Test
+    /// Reflection, N14) and the hidden definitions of the basic land types a
+    /// card gives (CR 305.6); mettle-core's tokens follow the 131 cards in
+    /// decided 2's order, the Copy token last.
+    #[test] // plan E4d, decided 2, N14
+    fn e4d_pools_line_up() {
+        let c = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((c.new.len(), c.old_ids.len()), (136, 131));
+        for (i, name) in E4D_CARDS.iter().enumerate() {
+            let new = mettle_core::DefId(def_id(i));
+            assert!(!c.new.get(new).is_token(), "{name}");
+            assert_eq!(c.new.card_name(new), *name);
+            let old = c.old.get(c.old_ids[i]);
+            assert_eq!((&old.name, old.token), (&name.to_string(), false));
+        }
+        let new_tokens: Vec<&str> = (131..136)
+            .map(|i| c.new.card_name(mettle_core::DefId(i)))
+            .collect();
+        assert_eq!(
+            new_tokens,
+            [
+                "Treasure",
+                "Clue",
+                "Beast Token",
+                "Zombie Army Token",
+                "Copy token"
+            ]
+        );
+        assert!((131..136).all(|i| c.new.get(mettle_core::DefId(i)).is_token()));
+        assert_eq!(c.new.card_name(mettle_core::DefId(135)), "Copy token");
+        // The old pool: the same 131 names in order, the tokens, and two
+        // definitions the engine adds itself for Test Moon and Test Crypt.
+        let old_names: Vec<&str> = (0..c.old.len())
+            .map(|i| c.old.get(kiln_engine::DefId(i as u32)))
+            .filter(|d| !d.token && !d.name.ends_with("(intrinsic)"))
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(old_names, E4D_CARDS);
+        let old_tokens: Vec<&str> = (0..c.old.len())
+            .map(|i| c.old.get(kiln_engine::DefId(i as u32)))
+            .filter(|d| d.token)
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(
+            old_tokens,
+            [
+                "Treasure",
+                "Clue",
+                "Beast Token",
+                "Zombie Army Token",
+                "Copy token"
+            ]
+        );
+        let reflection = c.old_ids[125];
+        let copy = c.old.get(kiln_engine::DefId(reflection.0 + 1));
+        assert_eq!((copy.name.as_str(), copy.token), ("Copy token", true));
     }
 
     #[test] // task 9: the one parity-only card after the 59

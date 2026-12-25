@@ -19,7 +19,9 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::MoveRequest;
-use crate::state::{GameObject, GameResult, LossReason, PlayerStatus, ZoneId};
+use crate::state::{
+    Duration, GameObject, GameResult, LayerEffect, LossReason, PlayerStatus, ZoneId,
+};
 
 impl Game {
     /// G6: the source is the spell (CR 120.2).
@@ -168,9 +170,8 @@ impl Game {
     /// (`effects.rs` 3553-3583). The controller puts that many +1/+1
     /// counters on an Army creature they control. With none, they first
     /// create the 0/0 black [subtype] Army token; with several, they choose
-    /// one (`Purpose::PutCounters`). An Army without the subtype would
-    /// become that subtype too, which needs layers (plan E4d); no E4b card
-    /// makes such an Army, as Test Muster's Zombie Army is the only one.
+    /// one (`Purpose::PutCounters`). An Army without the subtype becomes
+    /// that subtype too (`amass_onto`).
     pub(super) fn amass(&mut self, t: &mut EffectTask, subtype: u32, count: &Qty) {
         let Some((army, token)) = self.pool().army(subtype) else {
             return;
@@ -189,14 +190,31 @@ impl Game {
         }
         match candidates.as_slice() {
             [] => {}
-            [one] => self.put_counters(*one, CounterKind::PLUS_ONE, n),
+            [one] => self.amass_onto(*one, n, subtype),
             _ => t.frames.push(Frame::Pick(Pick::exact(
                 who,
                 Purpose::PutCounters,
                 candidates,
                 1,
-                AfterPick::Amass(n),
+                AfterPick::Amass { count: n, subtype },
             ))),
+        }
+    }
+
+    /// CR 701.47a: `n` +1/+1 counters on the Army, and if it isn't the
+    /// subtype it becomes that subtype in addition (layer 4, for as long as
+    /// it exists; N9).
+    pub(super) fn amass_onto(&mut self, army: ObjectId, n: u32, subtype: u32) {
+        self.put_counters(army, CounterKind::PLUS_ONE, n);
+        let has = self
+            .chars(army)
+            .is_some_and(|c| c.subtypes().contains(&subtype));
+        if !has && self.state().zone_of(army) == Some(ZoneId::Battlefield) {
+            self.state_mut().add_effect(
+                SmallVec::from_elem(army, 1),
+                LayerEffect::AddSubtype(subtype),
+                Duration::Permanent,
+            );
         }
     }
 

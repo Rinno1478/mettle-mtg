@@ -478,7 +478,9 @@ mod tests {
                 controller: Some(under),
                 ..MoveRequest::new(bear, ZoneId::Battlefield)
             });
-            let new = entered(&g, start).pop().expect("the Bear entered");
+            let new = entered(&g, start)
+                .pop()
+                .unwrap_or_else(|| panic!("the Bear entered"));
             assert_eq!(
                 tapped(&g, new),
                 Some(taps),

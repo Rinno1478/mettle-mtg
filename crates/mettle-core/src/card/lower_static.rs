@@ -1,18 +1,24 @@
 //! Compiles static abilities and replacement effects (decided 4): the kinds
-//! the E4c cards use. What else the IR can say is refused, naming the plan
-//! that brings it (E4, until its last part). `lower` routes `Ability::Static`
-//! and `Ability::Replacement` here.
+//! the E4c cards use, and the layer static abilities of plan E4d (decided 7).
+//! What else the IR can say is refused, naming the plan that brings it (E4,
+//! until its last part). `lower` routes `Ability::Static` and
+//! `Ability::Replacement` here.
 
 use mettle_cards::ir::{
-    Condition, Effect, ObjectFilter, ReplaceEvent, ReplacementAbility, RuleMod, StaticAbility,
-    StaticEffect,
+    BasePt as IrBasePt, Condition, Effect, ObjectFilter, ReplaceEvent, ReplacementAbility, RuleMod,
+    StaticAbility, StaticEffect,
 };
+use mettle_types::types::BASIC_LAND_TYPES;
 
 use super::lower::{Plan, words};
 use super::lower_effect::{
-    rel, replacement_cond, replacement_effect, replacement_qty, static_filter,
+    card_type_bits, layer_filter, rel, replacement_cond, replacement_effect, replacement_qty,
+    static_filter,
 };
-use super::{AbilitySlot, EnterFilter, Names, Replacement, ReplacementDef, RuleStatic, StaticDef};
+use super::{
+    AbilitySlot, BasePt, EnterFilter, LAND_TYPES, LayerChange, LayerPart, LayerStaticDef, ManaType,
+    Names, Replacement, ReplacementDef, RuleStatic, StaticDef,
+};
 use crate::counters::CounterKind;
 
 fn slot(ability: usize) -> AbilitySlot {
@@ -45,13 +51,153 @@ fn enter_filter(
     Ok(EnterFilter::Other(static_filter(ability, f, names)?))
 }
 
+/// A static ability, compiled: one that changes the rules, or one that
+/// changes characteristics (CR 613, plan E4d).
+#[derive(Debug)]
+pub(super) enum StaticLowered {
+    Rule(StaticDef),
+    Layer(LayerStaticDef),
+}
+
+/// Whether `e` changes characteristics rather than the rules (CR 613.1), the
+/// ones E4d doesn't run included, so they are refused as layers.
+fn is_layer(e: &StaticEffect) -> bool {
+    matches!(
+        e,
+        StaticEffect::Pump { .. }
+            | StaticEffect::Grant { .. }
+            | StaticEffect::AddTypes { .. }
+            | StaticEffect::RemoveTypes { .. }
+            | StaticEffect::LoseAllAbilities { .. }
+            | StaticEffect::SetBasePt { .. }
+            | StaticEffect::Multi(_)
+            | StaticEffect::LandType { .. }
+    )
+}
+
 /// Compiles static ability `ability` (its index on the face), or says why it
-/// can't yet (CR 604.1, decided 4).
+/// can't yet (CR 604.1, CR 613, decided 4).
 pub(super) fn static_def(
     ability: usize,
     s: &StaticAbility,
     names: &mut Names,
-) -> Result<StaticDef, String> {
+) -> Result<StaticLowered, String> {
+    if is_layer(&s.effect) {
+        return layer_def(ability, s, names).map(StaticLowered::Layer);
+    }
+    rule_def(ability, s, names).map(StaticLowered::Rule)
+}
+
+/// A layer static ability (plan E4d, decided 7): its parts in the order
+/// written. It has no condition: a condition is judged against the printed
+/// characteristics by the old engine (N3), which the layers don't repeat.
+fn layer_def(
+    ability: usize,
+    s: &StaticAbility,
+    names: &mut Names,
+) -> Result<LayerStaticDef, String> {
+    if s.condition.is_some() {
+        return refuse(ability, "a layer static ability with a condition");
+    }
+    let parts = match &s.effect {
+        StaticEffect::Multi(parts) => parts
+            .iter()
+            .map(|p| layer_part(ability, p, names))
+            .collect::<Result<Vec<_>, _>>()?,
+        one => vec![layer_part(ability, one, names)?],
+    };
+    // Ruling R-k: the layers fix one affected set per static ability and
+    // reuse it (plan N3), so parts that affect different sets can't be run.
+    if parts.windows(2).any(|w| w[0].affected != w[1].affected) {
+        return refuse(
+            ability,
+            "a layer static ability whose parts affect different objects",
+        );
+    }
+    Ok(LayerStaticDef {
+        slot: slot(ability),
+        parts,
+    })
+}
+
+/// One part of a layer static ability: what it affects and what it changes
+/// there (CR 613.1d, CR 613.1f, CR 613.4b, CR 613.4c).
+fn layer_part(ability: usize, e: &StaticEffect, names: &mut Names) -> Result<LayerPart, String> {
+    let base = |b: &IrBasePt| match b {
+        IrBasePt::Fixed(n) => BasePt::Fixed(*n),
+        IrBasePt::ManaValue => BasePt::ManaValue,
+    };
+    let (affected, change) = match e {
+        StaticEffect::Pump {
+            affected,
+            power,
+            toughness,
+        } => (
+            affected,
+            LayerChange::Pump {
+                power: *power,
+                toughness: *toughness,
+            },
+        ),
+        StaticEffect::AddTypes {
+            affected,
+            types,
+            subtypes,
+        } if subtypes.is_empty() => (
+            affected,
+            LayerChange::AddTypes(card_type_bits(ability, types, names)?),
+        ),
+        StaticEffect::AddTypes { .. } => {
+            return refuse(ability, "a layer static ability adding subtypes");
+        }
+        StaticEffect::LoseAllAbilities { affected } => (affected, LayerChange::LoseAllAbilities),
+        StaticEffect::SetBasePt {
+            affected,
+            power,
+            toughness,
+        } => (
+            affected,
+            LayerChange::SetBasePt {
+                power: base(power),
+                toughness: base(toughness),
+            },
+        ),
+        StaticEffect::LandType {
+            affected,
+            land_type,
+            replace,
+        } => {
+            if !LAND_TYPES.contains(&land_type.as_str()) {
+                return refuse(
+                    ability,
+                    "a layer static ability with a land type that isn't one",
+                );
+            }
+            // CR 305.6: a basic land type carries its mana ability.
+            let mana = BASIC_LAND_TYPES
+                .iter()
+                .find(|(name, _)| *name == land_type)
+                .map(|(_, color)| ManaType::of_color(*color));
+            (
+                affected,
+                LayerChange::LandType {
+                    subtype: names.subtype(land_type),
+                    mana,
+                    replace: *replace,
+                },
+            )
+        }
+        other => return refuse(ability, &format!("static ability {}", words(other))),
+    };
+    Ok(LayerPart {
+        affected: layer_filter(ability, affected, names)?,
+        change,
+    })
+}
+
+/// Compiles the rule-changing static ability `ability` (its index on the
+/// face), or says why it can't yet (CR 604.1, decided 4).
+fn rule_def(ability: usize, s: &StaticAbility, names: &mut Names) -> Result<StaticDef, String> {
     let StaticAbility { effect, condition } = s;
     // Only a rule about casting or activating works on "your turn" alone;
     // the others are unconditional (plan E4c, decided 4).
@@ -197,13 +343,13 @@ fn enter_replacement(
 #[cfg(test)]
 mod tests {
     use mettle_cards::ir::{self, Ability, Condition, Effect, ObjectFilter, ReplaceEvent};
-    use mettle_types::CardType;
+    use mettle_types::{CardType, Supertype};
 
     use crate::card::effect::{Cond, Eff, ObjRef, ObjSet, PlayerSel, Qty};
-    use crate::card::filter::{Filter, Rel};
+    use crate::card::filter::{Filter, Rel, TargetKind, TargetSpec};
     use crate::card::{
-        AbilitySlot, CardInput, CardPool, EnterFilter, Replacement, RuleStatic, StaticDef,
-        StaticKinds, type_bit,
+        AbilitySlot, CardInput, CardPool, EnterFilter, Keywords, Replacement, RuleStatic,
+        StaticDef, StaticKinds, supertype_bit, type_bit,
     };
     use crate::counters::CounterKind;
     use crate::ids::DefId;
@@ -564,19 +710,18 @@ mod tests {
                 "ability 0: skipping a step other than the draw step (plan E4)",
             ),
             (
-                "a layer",
+                "a layer E4d doesn't run",
                 only(
                     "Enchantment",
                     static_with(
-                        ir::StaticEffect::Pump {
+                        ir::StaticEffect::Grant {
                             affected: ObjectFilter::default(),
-                            power: 1,
-                            toughness: 1,
+                            keyword: ir::Keyword::Flying,
                         },
                         None,
                     ),
                 ),
-                "ability 0: static ability pump (plan E4)",
+                "ability 0: static ability grant (plan E4)",
             ),
             (
                 "as this enters, choose",
@@ -665,5 +810,574 @@ mod tests {
             crate::card::GameCards::from_decks(&b, &[deck]).static_kinds(),
             StaticKinds::default()
         );
+    }
+    use crate::card::effect::ObjSet as Set;
+    use crate::card::{BasePt, LayerChange, LayerPart, LayerStaticDef, ManaType};
+    use crate::cost::{CostShape, ManaShape, ManaSym};
+    use crate::testing::{def_e4d, e4d, e4d_with};
+
+    /// The pool of the one card `name`, lowered alone, with its definition.
+    fn alone_pool(name: &str) -> CardPool {
+        CardPool::from_inputs(&[synthetic(name)]).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    fn creatures() -> Filter {
+        Filter {
+            types: type_bit(CardType::Creature),
+            ..Filter::default()
+        }
+    }
+
+    fn layer_def(pool: &CardPool) -> LayerStaticDef {
+        let layers = pool.get(DefId(0)).front().layers().to_vec();
+        let [only] = layers
+            .try_into()
+            .unwrap_or_else(|l: Vec<_>| panic!("{} layer static abilities", l.len()));
+        only
+    }
+
+    #[test] // decided 2, decided 7: the twelve E4d cards, each lowered alone
+    fn the_twelve_e4d_cards_lower() {
+        // CR 305.7, CR 613.1d: Blood Moon's land type, in layer 4.
+        let moon = alone_pool("Test Moon");
+        let mountain = moon
+            .subtype_id("Mountain")
+            .unwrap_or_else(|| panic!("Mountain is interned"));
+        assert_eq!(
+            layer_def(&moon),
+            LayerStaticDef {
+                slot: AbilitySlot::Printed(0),
+                parts: vec![LayerPart {
+                    affected: Filter {
+                        types: type_bit(CardType::Land),
+                        not_supertypes: supertype_bit(Supertype::Basic),
+                        ..Filter::default()
+                    },
+                    change: LayerChange::LandType {
+                        subtype: mountain,
+                        mana: Some(ManaType::Red),
+                        replace: true,
+                    },
+                }],
+            }
+        );
+        // CR 305.6: Test Crypt adds a Swamp and its mana ability.
+        let crypt = alone_pool("Test Crypt");
+        let swamp = crypt
+            .subtype_id("Swamp")
+            .unwrap_or_else(|| panic!("Swamp is interned"));
+        assert_eq!(
+            layer_def(&crypt).parts,
+            [LayerPart {
+                affected: Filter {
+                    types: type_bit(CardType::Land),
+                    ..Filter::default()
+                },
+                change: LayerChange::LandType {
+                    subtype: swamp,
+                    mana: Some(ManaType::Black),
+                    replace: false,
+                },
+            }]
+        );
+        // CR 613.1f, CR 613.4b: abilities lost and a base 1/1, one ability.
+        let humbler = layer_def(&alone_pool("Test Humbler"));
+        assert_eq!(humbler.slot, AbilitySlot::Printed(0));
+        assert_eq!(
+            humbler.parts,
+            [
+                LayerPart {
+                    affected: creatures(),
+                    change: LayerChange::LoseAllAbilities,
+                },
+                LayerPart {
+                    affected: creatures(),
+                    change: LayerChange::SetBasePt {
+                        power: BasePt::Fixed(1),
+                        toughness: BasePt::Fixed(1),
+                    },
+                },
+            ]
+        );
+        // CR 613.1d, CR 613.4b: Opalescence's "other", not-Aura filter.
+        let opal = alone_pool("Test Opal");
+        let aura = opal
+            .subtype_id("Aura")
+            .unwrap_or_else(|| panic!("Aura is interned"));
+        let enchantments = Filter {
+            types: type_bit(CardType::Enchantment),
+            not_subtypes: [aura].into_iter().collect(),
+            other: true,
+            ..Filter::default()
+        };
+        assert_eq!(
+            layer_def(&opal).parts,
+            [
+                LayerPart {
+                    affected: enchantments.clone(),
+                    change: LayerChange::AddTypes(type_bit(CardType::Creature)),
+                },
+                LayerPart {
+                    affected: enchantments,
+                    change: LayerChange::SetBasePt {
+                        power: BasePt::ManaValue,
+                        toughness: BasePt::ManaValue,
+                    },
+                },
+            ]
+        );
+        // CR 613.4c
+        let anthem = layer_def(&alone_pool("Test Anthem"));
+        assert_eq!(
+            anthem.parts,
+            [LayerPart {
+                affected: Filter {
+                    controller: Some(Rel::You),
+                    ..creatures()
+                },
+                change: LayerChange::Pump {
+                    power: 1,
+                    toughness: 1,
+                },
+            }]
+        );
+        // CR 702.5a, CR 303.4a, CR 303.4b: the Aura's target and its bonus.
+        let blessing = alone_pool("Test Blessing");
+        let face = blessing.get(DefId(0)).front();
+        assert_eq!(face.enchant(), Some(&TargetKind::Object(creatures())));
+        assert_eq!(
+            layer_def(&blessing).parts,
+            [LayerPart {
+                affected: Filter {
+                    attached: true,
+                    ..Filter::default()
+                },
+                change: LayerChange::Pump {
+                    power: 1,
+                    toughness: 1,
+                },
+            }]
+        );
+        assert!(face.activated.is_empty() && face.spell.is_none());
+        // CR 301.5a, CR 702.6a: the Equipment's bonus is ability 0, its equip
+        // the third ability number (a keyword ability, after the printed).
+        let sword = alone_pool("Test Sword");
+        let face = sword.get(DefId(0)).front();
+        assert_eq!(face.enchant(), None);
+        assert_eq!(
+            layer_def(&sword).parts[0].change,
+            LayerChange::Pump {
+                power: 2,
+                toughness: 0,
+            }
+        );
+        let [equip] = face.activated.as_slice() else {
+            panic!(
+                "Test Sword has {} activated abilities",
+                face.activated.len()
+            );
+        };
+        assert_eq!(equip.slot, AbilitySlot::Keyword(2));
+        assert_eq!(
+            equip.cost,
+            CostShape {
+                mana: ManaShape::from_slice(&[ManaSym::Generic(1)]),
+                mana_times: None,
+                parts: Default::default(),
+            }
+        );
+        assert!(equip.sorcery && !equip.once_per_turn && equip.condition.is_none());
+        assert_eq!(
+            equip.targets,
+            [TargetSpec {
+                kind: TargetKind::Object(Filter {
+                    controller: Some(Rel::You),
+                    ..creatures()
+                }),
+                up_to: None,
+            }]
+        );
+        assert_eq!(equip.effect, Eff::Attach);
+        // CR 611.2c: the effects that make continuous effects.
+        let target = || Set::One(ObjRef::Target(0));
+        let spell = |name: &str| {
+            alone_pool(name)
+                .get(DefId(0))
+                .front()
+                .spell
+                .clone()
+                .map(|s| s.effect)
+        };
+        assert_eq!(
+            spell("Test Growth"),
+            Some(Eff::Pump {
+                what: target(),
+                power: Qty::Fixed(3),
+                toughness: Qty::Fixed(3),
+            })
+        );
+        assert_eq!(
+            spell("Test Rally"),
+            Some(Eff::GainKeywords {
+                what: Set::All(Filter {
+                    controller: Some(Rel::You),
+                    ..creatures()
+                }),
+                keywords: Keywords::HASTE,
+            })
+        );
+        // CR 707.2, CR 707.9a: the copy's exception is a keyword.
+        assert_eq!(
+            spell("Test Reflection"),
+            Some(Eff::CreateTokenCopy {
+                of: target(),
+                keywords: Keywords::HASTE,
+            })
+        );
+        let triggers = |name: &str| alone_pool(name).get(DefId(0)).front().triggered.clone();
+        // CR 707.10, CR 707.10c
+        let [echo] = triggers("Test Echo Mage")
+            .try_into()
+            .unwrap_or_else(|t: Vec<_>| panic!("{} triggers", t.len()));
+        assert_eq!(
+            echo.effect,
+            Eff::CopySpell {
+                what: target(),
+                new_targets: true,
+            }
+        );
+        // CR 613.1b: control until end of turn, untap, haste.
+        let [usurper] = triggers("Test Usurper")
+            .try_into()
+            .unwrap_or_else(|t: Vec<_>| panic!("{} triggers", t.len()));
+        assert_eq!(
+            usurper.effect,
+            Eff::Seq(Box::new([
+                Eff::GainControl {
+                    what: target(),
+                    until_end_of_turn: true,
+                },
+                Eff::Untap(target()),
+                Eff::GainKeywords {
+                    what: target(),
+                    keywords: Keywords::HASTE,
+                },
+            ]))
+        );
+    }
+
+    /// A sorcery whose one ability is the effect `effect`, aimed at nothing.
+    fn effect_card(effect: Effect) -> CardInput {
+        only(
+            "Sorcery",
+            Ability::Spell(ir::SpellAbility {
+                targets: Vec::new(),
+                effect,
+                alternative_costs: Vec::new(),
+                additional_costs: Vec::new(),
+                per_extra_target: Vec::new(),
+                cost_reduction: None,
+            }),
+        )
+    }
+
+    fn this_set() -> ir::ObjectSet {
+        ir::ObjectSet::One(ir::ObjectRef::This)
+    }
+
+    fn copy_of(except: ir::CopyExcept, remember: Option<String>) -> Effect {
+        Effect::CreateTokenCopy {
+            of: this_set(),
+            except,
+            remember,
+        }
+    }
+
+    #[test] // decided 7: what the layers don't run yet is refused, naming plan E4
+    fn layer_refusals_name_the_missing_feature() {
+        let layer = |effect| only("Enchantment", static_with(effect, None));
+        let pump = |affected| ir::StaticEffect::Pump {
+            affected,
+            power: 1,
+            toughness: 1,
+        };
+        let filter_on = |f: ObjectFilter| layer(pump(f));
+        let opponents = ObjectFilter {
+            owner: ir::PlayerRel::Opponent,
+            ..ObjectFilter::default()
+        };
+        let in_graveyards = ObjectFilter {
+            zone: Some(ir::ZoneName::Graveyard),
+            ..ObjectFilter::default()
+        };
+        let named = ObjectFilter {
+            named: Some("chosen".into()),
+            ..ObjectFilter::default()
+        };
+        let keyword_copy = ir::CopyExcept {
+            abilities: vec![Ability::Keyword(ir::Keyword::Haste)],
+            ..ir::CopyExcept::default()
+        };
+        for (what, input, reason) in [
+            (
+                "a layer with a condition",
+                only(
+                    "Enchantment",
+                    static_with(pump(ObjectFilter::default()), Some(Condition::YourTurn)),
+                ),
+                "ability 0: a layer static ability with a condition (plan E4)",
+            ),
+            (
+                "a layer filter on owner",
+                filter_on(opponents),
+                "ability 0: a layer filter on owner (plan E4)",
+            ),
+            (
+                "a layer filter on zone",
+                filter_on(in_graveyards),
+                "ability 0: a layer filter on zone (plan E4)",
+            ),
+            (
+                "a layer filter on named",
+                filter_on(named),
+                "ability 0: a layer filter on named (plan E4)",
+            ),
+            (
+                "grant",
+                layer(ir::StaticEffect::Grant {
+                    affected: ObjectFilter::default(),
+                    keyword: ir::Keyword::Flying,
+                }),
+                "ability 0: static ability grant (plan E4)",
+            ),
+            (
+                "remove types",
+                layer(ir::StaticEffect::RemoveTypes {
+                    affected: ObjectFilter::default(),
+                    types: vec!["creature".into()],
+                }),
+                "ability 0: static ability remove types (plan E4)",
+            ),
+            (
+                "add types with subtypes",
+                layer(ir::StaticEffect::AddTypes {
+                    affected: ObjectFilter::default(),
+                    types: Vec::new(),
+                    subtypes: vec!["Zombie".into()],
+                }),
+                "ability 0: a layer static ability adding subtypes (plan E4)",
+            ),
+            (
+                "something that isn't a land type",
+                layer(ir::StaticEffect::LandType {
+                    affected: ObjectFilter::default(),
+                    land_type: "Elf".into(),
+                    replace: true,
+                }),
+                "ability 0: a layer static ability with a land type that isn't one (plan E4)",
+            ),
+            (
+                "a multi whose parts affect different sets",
+                layer(ir::StaticEffect::Multi(vec![
+                    pump(ObjectFilter::default()),
+                    pump(ObjectFilter {
+                        types: vec!["creature".into()],
+                        ..ObjectFilter::default()
+                    }),
+                ])),
+                "ability 0: a layer static ability whose parts affect different objects (plan E4)",
+            ),
+            (
+                "a multi with a rule inside",
+                layer(ir::StaticEffect::Multi(vec![
+                    pump(ObjectFilter::default()),
+                    ir::StaticEffect::Rule(ir::RuleMod::CantBeCountered),
+                ])),
+                "ability 0: static ability rule (plan E4)",
+            ),
+            (
+                "a copy exception with types",
+                effect_card(copy_of(
+                    ir::CopyExcept {
+                        types: vec!["artifact".into()],
+                        ..ir::CopyExcept::default()
+                    },
+                    None,
+                )),
+                "ability 0: a token copy exception with types (plan E4)",
+            ),
+            (
+                "a copy exception with subtypes",
+                effect_card(copy_of(
+                    ir::CopyExcept {
+                        subtypes: vec!["Illusion".into()],
+                        ..ir::CopyExcept::default()
+                    },
+                    None,
+                )),
+                "ability 0: a token copy exception with subtypes (plan E4)",
+            ),
+            (
+                "a copy that isn't legendary",
+                effect_card(copy_of(
+                    ir::CopyExcept {
+                        not_legendary: true,
+                        ..ir::CopyExcept::default()
+                    },
+                    None,
+                )),
+                "ability 0: a token copy that isn't legendary (plan E4)",
+            ),
+            (
+                "a copy exception with counters",
+                effect_card(copy_of(
+                    ir::CopyExcept {
+                        counters: vec![ir::TypedCounter {
+                            if_type: "creature".into(),
+                            counter: ir::CounterKind::Charge,
+                        }],
+                        ..ir::CopyExcept::default()
+                    },
+                    None,
+                )),
+                "ability 0: a token copy exception with counters (plan E4)",
+            ),
+            (
+                "a copy exception that isn't a keyword",
+                effect_card(copy_of(
+                    ir::CopyExcept {
+                        abilities: vec![Ability::Static(ir::StaticAbility {
+                            effect: ir::StaticEffect::Rule(ir::RuleMod::CantBeCountered),
+                            condition: None,
+                        })],
+                        ..ir::CopyExcept::default()
+                    },
+                    None,
+                )),
+                "ability 0: a token copy exception that isn't a keyword (plan E4)",
+            ),
+            (
+                "a copy that is remembered",
+                effect_card(copy_of(keyword_copy, Some("copy".into()))),
+                "ability 0: remembering a token copy (plan E4)",
+            ),
+            (
+                "gain control for another player",
+                effect_card(Effect::GainControl {
+                    what: this_set(),
+                    until_end_of_turn: true,
+                    to: Some(ir::PlayerRef::You),
+                }),
+                "ability 0: gaining control for another player (plan E4)",
+            ),
+            (
+                "several copies of a spell",
+                effect_card(Effect::CopySpell {
+                    what: this_set(),
+                    new_targets: false,
+                    count: Some(ir::Quantity::Fixed(2)),
+                    controller: None,
+                }),
+                "ability 0: a spell copy with a count (plan E4)",
+            ),
+            (
+                "copies under another player",
+                effect_card(Effect::CopySpell {
+                    what: this_set(),
+                    new_targets: false,
+                    count: None,
+                    controller: Some(ir::PlayerRef::You),
+                }),
+                "ability 0: a spell copy under another player (plan E4)",
+            ),
+            (
+                "exchange control",
+                effect_card(Effect::ExchangeControl {
+                    a: ir::ObjectRef::This,
+                    b: ir::ObjectRef::This,
+                    otherwise: None,
+                }),
+                "ability 0: effect exchange control (plan E4)",
+            ),
+        ] {
+            assert_eq!(refusal(input), reason, "{what}");
+        }
+    }
+
+    #[test] // ruling R-k: a multi layer static ability with equal filters still lowers
+    fn a_multi_with_equal_filters_lowers() {
+        let pump = |power| ir::StaticEffect::Pump {
+            affected: ObjectFilter::default(),
+            power,
+            toughness: 0,
+        };
+        let input = only(
+            "Enchantment",
+            static_with(ir::StaticEffect::Multi(vec![pump(1), pump(2)]), None),
+        );
+        CardPool::from_inputs(&[input]).unwrap_or_else(|e| panic!("it was refused: {}", e.reason));
+    }
+
+    #[test] // decided 7: the keyword a pump or a copy gives must be one the engine marks
+    fn a_granted_keyword_needs_a_mark() {
+        let gain = |keyword| {
+            effect_card(Effect::GainKeyword {
+                what: this_set(),
+                keyword,
+            })
+        };
+        assert_eq!(
+            refusal(gain(ir::Keyword::Partner)),
+            "ability 0: gaining keyword partner (plan E4)"
+        );
+        let copy = copy_of(
+            ir::CopyExcept {
+                abilities: vec![Ability::Keyword(ir::Keyword::Partner)],
+                ..ir::CopyExcept::default()
+            },
+            None,
+        );
+        assert_eq!(
+            refusal(effect_card(copy)),
+            "ability 0: a token copy exception with keyword partner (plan E4)"
+        );
+    }
+
+    #[test] // decided 7: LAYERS marks a game whose cards hold a layer static ability
+    fn static_kinds_mark_layers() {
+        let kinds = |pool: &CardPool, defs: Vec<DefId>| {
+            crate::card::GameCards::from_decks(pool, &[defs]).static_kinds()
+        };
+        let pool = e4d();
+        let names = |names: &[&str]| -> Vec<DefId> { names.iter().map(|n| def_e4d(n)).collect() };
+        for name in [
+            "Test Moon",
+            "Test Crypt",
+            "Test Humbler",
+            "Test Opal",
+            "Test Anthem",
+            "Test Blessing",
+            "Test Sword",
+        ] {
+            assert_eq!(kinds(&pool, names(&[name])), StaticKinds::LAYERS, "{name}");
+        }
+        // The other E4d cards hold none (their effects make the continuous
+        // effects), and a layer is no E4c kind.
+        let others = names(&[
+            "Test Growth",
+            "Test Reflection",
+            "Test Echo Mage",
+            "Test Usurper",
+            "Test Rally",
+        ]);
+        assert_eq!(kinds(&pool, others), StaticKinds::default());
+        let all: Vec<DefId> = pool.nameable().collect();
+        assert!(kinds(&pool, all).has(StaticKinds::LAYERS));
+        let c = e4c();
+        let all_c: Vec<DefId> = c.nameable().collect();
+        assert!(!kinds(&c, all_c).has(StaticKinds::LAYERS));
+        // An extra card of the E4d pool lowers beside the twelve.
+        let more = e4d_with("- name: Test Extra\n  cost: \"{1}\"\n  types: Artifact\n");
+        assert_eq!(more.len(), pool.len() + 1);
     }
 }

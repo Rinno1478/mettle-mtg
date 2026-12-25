@@ -360,6 +360,8 @@ mod tests {
                 triggers_stacked: 0,
                 entered_tapped: 0,
                 replaced: 0,
+                attached: 0,
+                copies: 0,
                 end: None,
                 divergence: explained.map(|explained| Divergence {
                     kind: DivergenceKind::Decision,
@@ -381,6 +383,8 @@ mod tests {
                     new_unpaired_first_strikers: 0,
                     new_declared_attackers: false,
                     new_next_defender: None,
+                    new_kicked_copies_resolved: 0,
+                    old_trigger_leavers: Vec::new(),
                 }),
             },
         };
@@ -437,6 +441,8 @@ mod tests {
                 triggers_stacked: 0,
                 entered_tapped: 0,
                 replaced: 0,
+                attached: 0,
+                copies: 0,
                 end: Some(EndSnapshot {
                     result: result.to_owned(),
                     eliminations: Vec::new(),

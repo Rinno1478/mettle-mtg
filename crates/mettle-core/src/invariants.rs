@@ -6,7 +6,7 @@ use crate::decision::DecisionKind;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
 use crate::procs::loops::{HISTORY, LOOP_MIN_DECISIONS};
-use crate::state::{PlayerState, PlayerStatus, StackItem, Step, ZoneId};
+use crate::state::{GameObject, PlayerState, PlayerStatus, StackItem, Step, ZoneId};
 
 impl Game {
     /// Every zone of this game, per-player zones in seat order.
@@ -47,6 +47,9 @@ impl Game {
         let mut owned_all = vec![0usize; seats];
         // The tokens off the battlefield, in arena order (for 11).
         let mut tokens_off: Vec<ObjectId> = Vec::new();
+        // The copies of spells in a zone other than the stack or the
+        // battlefield, in arena order (for 11b).
+        let mut copies_off: Vec<ObjectId> = Vec::new();
         for (id, o) in state.objects() {
             let Some(zone) = listed.get(&id) else {
                 return Err(format!("{id} is alive but in no zone"));
@@ -94,15 +97,28 @@ impl Game {
                     "{id} has counters outside the battlefield, in {zone:?}"
                 ));
             }
+            // (4c) Only a permanent on the battlefield is attached to
+            // another object (CR 303.4, CR 301.5, decided 10): a move takes
+            // an object off what it was attached to (CR 400.7).
+            if o.attached_to().is_some() && *zone != ZoneId::Battlefield {
+                return Err(format!(
+                    "{id} is attached to something outside the battlefield, in {zone:?}"
+                ));
+            }
             // (7a) A token is no card of its owner's deck (CR 111.1).
             let token = self.is_token_card(o.card());
             if token && *zone != ZoneId::Battlefield {
                 tokens_off.push(id);
             }
+            if o.is_spell_copy() && !matches!(zone, ZoneId::Stack | ZoneId::Battlefield) {
+                copies_off.push(id);
+            }
             let seat = usize::from(o.owner().0);
             match (owned.get_mut(seat), owned_all.get_mut(seat)) {
                 (Some(n), Some(all)) => {
-                    *n += usize::from(!token);
+                    // (7b) A copy of a spell is no card of the deck either
+                    // (CR 707.10, CR 704.5e).
+                    *n += usize::from(!token && !o.is_spell_copy());
                     *all += 1;
                 }
                 _ => return Err(format!("{id} has the unknown owner {}", o.owner())),
@@ -138,8 +154,9 @@ impl Game {
             }
         }
 
-        // (7) a player in the game owns all their deck (the objects that are no
-        // tokens), (8) one who left owns nothing, tokens included (CR 800.4a).
+        // (7) a player in the game owns all their deck (the objects that are
+        // no tokens or copies of spells), (8) one who left owns nothing,
+        // tokens included (CR 800.4a).
         for p in state.seats() {
             let count = owned[usize::from(p.0)];
             if matches!(
@@ -205,6 +222,23 @@ impl Game {
             ));
         }
 
+        // (11b) The copies of spells off the stack are the cache's objects
+        // that still exist (CR 704.5e), as the tokens are (11).
+        let mut cached: Vec<ObjectId> = self
+            .runtime()
+            .caches()
+            .copies_left()
+            .iter()
+            .copied()
+            .filter(|id| state.object(*id).is_some())
+            .collect();
+        cached.sort_unstable();
+        if cached != copies_off {
+            return Err(format!(
+                "the copies of spells off the stack are {copies_off:?}, but the cache holds {cached:?}"
+            ));
+        }
+
         // (12) Each pending or delayed triggered ability's controller has not
         // left the game (CR 800.4a, L8); as with (6), the winner's may still
         // wait.
@@ -263,6 +297,33 @@ impl Game {
                 "the look-back group holds {:?} while a decision waits",
                 self.runtime().leaving()
             ));
+        }
+
+        // (16) The layer cache, if filled, is what a fresh computation gives
+        // (decided 5, design 5.6): every change of the state empties it.
+        if let Some(cached) = self.runtime().caches().cached_layers() {
+            let fresh = self.compute_layers();
+            if *cached != fresh {
+                return Err(format!(
+                    "the layer cache holds {cached:?}, but the layers give {fresh:?}"
+                ));
+            }
+        }
+
+        // (17) No permanent is controlled by a player who left the game
+        // (CR 800.4a, decided 9); as with (6), the winner has not left.
+        for &id in state.zone(ZoneId::Battlefield) {
+            let Some(who) = state.object(id).map(GameObject::controller) else {
+                continue;
+            };
+            let left = state
+                .player(who)
+                .is_none_or(|s| matches!(s.status(), PlayerStatus::Lost(_)));
+            if left {
+                return Err(format!(
+                    "{id} is controlled by {who}, who has left the game"
+                ));
+            }
         }
 
         // (9) The game is over or waiting for a player who is in it.
@@ -930,6 +991,55 @@ mod tests {
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(
             e.contains("look-back group") && e.contains("while a decision waits"),
+            "{e}"
+        );
+    }
+
+    #[test] // decided 5, design 5.6
+    fn a_stale_layer_cache_is_caught() {
+        use crate::layers::LayerState;
+        use crate::testing::{MURDER, def_e4d, e4d, main_phase_in};
+        let mut g = main_phase_in(e4d(), 2, vec![MURDER; 20]);
+        put(&mut g, def_e4d("Test Anthem"), P1, ZoneId::Battlefield);
+        let bear = put(&mut g, def_e4d("Test Bear"), P1, ZoneId::Battlefield);
+        assert_eq!(g.chars(bear).and_then(|c| c.power()), Some(3));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // A result that is not what the state gives breaks (16).
+        g.runtime_mut()
+            .caches_mut()
+            .set_layers(LayerState::default());
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("layer cache"), "{e}");
+    }
+
+    #[test] // CR 800.4a, decided 9
+    fn no_permanent_is_controlled_by_one_who_left() {
+        use crate::testing::{def_e4d, e4d, main_phase_in};
+        let mut g = main_phase_in(e4d(), 3, vec![MURDER; 20]);
+        let bear = put(&mut g, def_e4d("Test Bear"), P1, ZoneId::Battlefield);
+        assert!(g.concede(P2));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        g.state_mut().set_controller(bear, P2, 1);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(
+            e.contains("is controlled by P2, who has left the game"),
+            "{e}"
+        );
+    }
+
+    #[test] // CR 400.7, decided 10: only what is on the battlefield is attached
+    fn an_attachment_is_on_the_battlefield() {
+        use crate::testing::{def_e4d, e4d, main_phase_in};
+        let mut g = main_phase_in(e4d(), 2, vec![MURDER; 20]);
+        let host = put(&mut g, def_e4d("Test Bear"), P1, ZoneId::Battlefield);
+        let sword = put(&mut g, def_e4d("Test Sword"), P1, ZoneId::Battlefield);
+        g.attach(sword, host);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        let card = put(&mut g, def_e4d("Test Sword"), P1, ZoneId::Hand(P1));
+        g.state_mut().set_attached(card, Some(host));
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(
+            e.contains("is attached to something outside the battlefield"),
             "{e}"
         );
     }

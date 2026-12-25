@@ -219,6 +219,23 @@ impl Game {
                     ability.slot.number()
                 )
             }
+            // CR 707.10c: option 0 keeps the target, written as a target
+            // choice is.
+            DecisionKind::ChangeTarget {
+                current, options, ..
+            } => {
+                let (verb, target) = if i == 0 {
+                    ("Keep", *current)
+                } else {
+                    ("New", options[i - 1])
+                };
+                match target {
+                    Target::Player(p) => format!("{verb} target {p}"),
+                    Target::Object(id) => {
+                        format!("{verb} target {}", self.name_and_controller(id))
+                    }
+                }
+            }
         }
     }
 
@@ -552,7 +569,12 @@ mod tests {
         let [m, s] = [MOUNTAIN, SWAMP].map(|c| put(&mut g, c, P1, ZoneId::Battlefield));
         let tap = |id: ObjectId| {
             let c = g.chars(id).unwrap_or_else(|| panic!("no chars"));
-            c.ability(c.mana_abilities()[0].slot)
+            c.ability(
+                c.mana_abilities()
+                    .next()
+                    .map(|m| m.slot)
+                    .unwrap_or_else(|| panic!("no mana ability")),
+            )
         };
         let (tap_m, tap_s) = (tap(m), tap(s));
         // No more targets; a card off the battlefield has no controller shown.

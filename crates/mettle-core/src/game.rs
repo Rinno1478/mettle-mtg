@@ -179,7 +179,10 @@ impl Game {
         self.rt.events()
     }
 
+    /// The one way to change the state: it empties the layer cache (decided
+    /// 5), since a change may alter what the layers give.
     pub(crate) fn state_mut(&mut self) -> &mut GameState {
+        self.rt.caches_mut().drop_layers();
         &mut self.state
     }
 

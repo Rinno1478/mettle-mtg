@@ -262,6 +262,15 @@ pub enum DecisionKind {
     /// two or more apply, even when they are the same ability; there is no
     /// decline.
     ChooseReplacement { options: Vec<ReplacementOption> },
+    /// CR 707.10c, CR 115.7d: target `index` of the copy `spell`: option 0
+    /// keeps `current`, option k picks `options[k - 1]`. Asked only while
+    /// some other target is legal; there is no decline.
+    ChangeTarget {
+        spell: ObjectId,
+        index: u8,
+        current: Target,
+        options: Vec<Target>,
+    },
 }
 
 impl DecisionKind {
@@ -291,6 +300,7 @@ impl DecisionKind {
             DecisionKind::ProposeShortcut { .. } => "ProposeShortcut",
             DecisionKind::RespondShortcut { .. } => "RespondShortcut",
             DecisionKind::ChooseReplacement { .. } => "ChooseReplacement",
+            DecisionKind::ChangeTarget { .. } => "ChangeTarget",
         }
     }
 }
@@ -335,6 +345,8 @@ impl PendingDecision {
             DecisionKind::ProposeShortcut { counts } => counts.len() + 1,
             DecisionKind::RespondShortcut { stops, .. } => stops.len() + 1,
             DecisionKind::ChooseReplacement { options } => options.len(),
+            // Option 0 keeps the target.
+            DecisionKind::ChangeTarget { options, .. } => options.len() + 1,
         }
     }
 
@@ -365,7 +377,10 @@ impl PendingDecision {
             | DecisionKind::AssignDamage { .. }
             | DecisionKind::OrderTriggers { .. }
             | DecisionKind::RespondShortcut { .. }
-            | DecisionKind::ChooseReplacement { .. } => false,
+            | DecisionKind::ChooseReplacement { .. }
+            // Option 0 keeps the target; it declines nothing (the old
+            // engine's `has_decline` is false for it too).
+            | DecisionKind::ChangeTarget { .. } => false,
         }
     }
 }
@@ -619,6 +634,17 @@ mod tests {
                 },
                 "ChooseReplacement",
                 2,
+                false,
+            ),
+            (
+                DecisionKind::ChangeTarget {
+                    spell: id,
+                    index: 0,
+                    current: Target::Player(PlayerId(1)),
+                    options: vec![Target::Player(PlayerId(0)), Target::Object(id)],
+                },
+                "ChangeTarget",
+                3,
                 false,
             ),
         ];

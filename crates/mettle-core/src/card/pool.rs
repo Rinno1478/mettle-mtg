@@ -4,8 +4,13 @@ use std::collections::BTreeMap;
 
 use mettle_cards::ir::TokenSpec;
 
-use super::tokens::{army_token, token_def_input};
-use super::{CardDef, CardInput, Unsupported, lower};
+use super::effect::Eff;
+use super::lower::basic_land_mana;
+use super::tokens::{army_token, copy_token_input, token_def_input};
+use super::{
+    AbilitySlot, CardDef, CardInput, EngineAbility, LAND_TYPES, ManaAbilityDef, ManaType,
+    Unsupported, lower,
+};
 use crate::ids::{DefId, NameId};
 
 /// An interning table: card names and subtypes each get one.
@@ -46,6 +51,14 @@ pub(crate) struct Names {
     /// (subtype, Army token): the token each subtype amassed makes, in
     /// first-use order (L10).
     army_tokens: Vec<(u32, DefId)>,
+    /// The ids of the land types (CR 205.3i) some card or token names, sorted
+    /// (plan E4d); found by name once, as the pool is built.
+    land_types: Vec<u32>,
+    /// The ids of the Aura and Equipment subtypes (CR 303.4, CR 301.5), if
+    /// some card or token names them; found by name once, as the pool is
+    /// built (plan E4d, decided 10).
+    aura: Option<u32>,
+    equipment: Option<u32>,
 }
 
 impl Names {
@@ -105,6 +118,17 @@ pub struct CardPool {
     defs: Vec<CardDef>,
     names: Names,
     by_name: BTreeMap<String, DefId>,
+    /// CR 305.6: the mana ability each basic land type gives, indexed by
+    /// `ManaType::index` (plan E4d, decided 7); slot
+    /// `Engine(BasicLandMana(t))`, the shape a basic land bakes in.
+    intrinsic: [ManaAbilityDef; 6],
+    /// The container of the tokens that are copies (CR 707.2), made only when
+    /// a card of the pool makes one (plan E4d, decided 7).
+    copy_token: Option<DefId>,
+    /// Whether a card of the pool is an Aura, one that enchants something
+    /// (CR 303.4a): without one and with nothing attached, the attachment
+    /// checks have nothing to look at.
+    has_auras: bool,
 }
 
 impl CardPool {
@@ -146,11 +170,84 @@ impl CardPool {
             by_name.entry(name.to_owned()).or_insert(id);
             defs.push(def);
         }
+        // Decided 7: the Copy token comes last, when a card makes a token
+        // copy; each such card can create it (decided 7, GameCards).
+        let copy_token = if defs.iter().any(|d| d.faces().iter().any(copies_a_token)) {
+            let input = copy_token_input();
+            let mut def = lower(&input, &mut names)?;
+            def.token = true;
+            let id = DefId(u32::try_from(defs.len()).unwrap_or(u32::MAX));
+            by_name.entry("Copy token".to_owned()).or_insert(id);
+            for d in defs
+                .iter_mut()
+                .filter(|d| d.faces().iter().any(copies_a_token))
+            {
+                d.creates.push(id);
+            }
+            defs.push(def);
+            Some(id)
+        } else {
+            None
+        };
+        // CR 205.3i: the subtypes that are land types, by name, here only.
+        names.land_types = LAND_TYPES
+            .iter()
+            .filter_map(|name| names.subtypes.index.get(*name).copied())
+            .collect();
+        names.land_types.sort_unstable();
+        names.aura = names.subtypes.index.get("Aura").copied();
+        names.equipment = names.subtypes.index.get("Equipment").copied();
+        let has_auras = defs
+            .iter()
+            .any(|d| d.faces().iter().any(|f| f.enchant().is_some()));
         Ok(CardPool {
             defs,
             names,
             by_name,
+            intrinsic: ManaType::ALL
+                .map(|t| basic_land_mana(AbilitySlot::Engine(EngineAbility::BasicLandMana(t)), t)),
+            copy_token,
+            has_auras,
         })
+    }
+
+    /// CR 305.6: the mana ability a basic land type gives its land (plan
+    /// E4d); `{T}: Add {t}`.
+    pub(crate) fn intrinsic(&self, t: ManaType) -> &ManaAbilityDef {
+        &self.intrinsic[t.index()]
+    }
+
+    /// CR 707.2: the definition of the tokens that are copies, if a card of
+    /// the pool makes one (plan E4d, decided 7).
+    pub(crate) fn copy_token(&self) -> Option<DefId> {
+        self.copy_token
+    }
+
+    /// CR 205.3i: whether `subtype` (an id of the pool's table) is one of the
+    /// 17 land types.
+    pub(crate) fn is_land_type(&self, subtype: u32) -> bool {
+        self.names.land_types.binary_search(&subtype).is_ok()
+    }
+
+    /// CR 303.4: the id of the Aura subtype, if a card of the pool has it.
+    pub(crate) fn aura_type(&self) -> Option<u32> {
+        self.names.aura
+    }
+
+    /// CR 301.5: the id of the Equipment subtype, if a card of the pool has it.
+    pub(crate) fn equipment_type(&self) -> Option<u32> {
+        self.names.equipment
+    }
+
+    /// Whether a card of the pool enchants something (CR 303.4a).
+    pub(crate) fn has_auras(&self) -> bool {
+        self.has_auras
+    }
+
+    /// Test only: the id of the subtype `name`, if a card of the pool has it.
+    #[cfg(test)]
+    pub(crate) fn subtype_id(&self, name: &str) -> Option<u32> {
+        self.names.subtypes.index.get(name).copied()
     }
 
     pub fn get(&self, def: DefId) -> &CardDef {
@@ -198,6 +295,11 @@ impl CardPool {
             .filter(|(_, def)| !def.is_token())
             .map(|(i, _)| DefId(u32::try_from(i).unwrap_or(u32::MAX)))
     }
+}
+
+/// Whether an ability of `face` makes a token that is a copy (CR 707.2).
+fn copies_a_token(face: &super::FaceDef) -> bool {
+    face.effects().any(Eff::makes_token_copy)
 }
 
 #[cfg(test)]

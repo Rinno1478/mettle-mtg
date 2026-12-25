@@ -9,6 +9,7 @@ use crate::card::filter::{TargetKind, TargetSpec};
 use crate::card::type_bit;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
+use crate::procs::creatures::Quality;
 use crate::state::{StackItem, Target, ZoneId};
 
 /// Whether a mode with target mask `mask` (`SpellDef::mode_masks`) uses
@@ -151,7 +152,7 @@ impl Game {
         let Some(kw) = self.chars(id).map(|c| c.keywords()) else {
             return false;
         };
-        if kw.has(Keywords::SHROUD) || self.protected_from(id, source, you) {
+        if kw.has(Keywords::SHROUD) || self.protected_from(id, Quality::Def(source), you) {
             return false;
         }
         let opponent = self

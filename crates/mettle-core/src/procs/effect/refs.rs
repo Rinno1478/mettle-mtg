@@ -10,7 +10,7 @@ use crate::card::filter::{Filter, FilterZone};
 use crate::chars::Chars;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
-use crate::state::{PlayerState, Target, ZoneId};
+use crate::state::{GameObject, PlayerState, Target, ZoneId};
 
 impl Game {
     /// A number (CR 107.1). It can be below 0; [`Game::amount`] clamps.
@@ -209,6 +209,7 @@ impl Game {
                 .map_or(0, |i| i.cast().x()),
             _ => 0,
         };
+        let now = c.unwrap_or_else(|| Chars::printed(self.pool(), o.card()));
         Some(Known {
             power: c.and_then(|c| c.power()).unwrap_or(0),
             toughness: c.and_then(|c| c.toughness()).unwrap_or(0),
@@ -216,6 +217,11 @@ impl Game {
             owner: o.owner(),
             card: o.card(),
             mana_value: c.map_or(0, |c| c.mana_value(x)),
+            copiable: now.def_id(),
+            types: now.types(),
+            supertypes: now.supertypes(),
+            colors: now.colors(),
+            abilities: now.has_abilities(),
         })
     }
 
@@ -251,14 +257,13 @@ impl Game {
             (Some(o), Some(c)) => (c, o.controller(), o.owner(), o.card(), false),
             _ => match ctx.and_then(|ctx| ctx.looked_back_at(id)) {
                 Some(k) => {
-                    let printed = Chars::printed(self.pool(), k.card);
+                    let printed = Chars::looked_back(self.pool(), &k);
                     (printed, k.controller, k.owner, k.card, true)
                 }
                 None => return false,
             },
         };
-        let source = ctx.map(|ctx| ctx.source);
-        if (f.this && source != Some(id)) || (f.other && source == Some(id)) {
+        if !self.relation_fits(f, id, ctx.map(|ctx| ctx.source)) {
             return false;
         }
         // The characteristics and the controller (CR 109.5).
@@ -283,6 +288,25 @@ impl Game {
                 .and_then(|ctx| ctx.names.iter().find(|(s, _)| *s == store))
                 .and_then(|&(_, name)| name);
             if chosen != Some(card) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The part of the one filter judge that is about the source (decided 4,
+    /// 10): "this", "other" and "attached" (CR 301.5a, CR 303.4b). With no
+    /// source, "this" and "attached" match nothing and "other" excludes
+    /// nothing. Layer filters call it too.
+    pub(crate) fn relation_fits(&self, f: &Filter, id: ObjectId, source: Option<ObjectId>) -> bool {
+        if (f.this && source != Some(id)) || (f.other && source == Some(id)) {
+            return false;
+        }
+        if f.attached {
+            let host = source
+                .and_then(|s| self.state().object(s))
+                .and_then(GameObject::attached_to);
+            if host != Some(id) {
                 return false;
             }
         }
@@ -598,6 +622,7 @@ mod tests {
         let mut g = main_phase(2, vec![MURDER; 20]);
         let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
         let mut c = ctx(&g, P1);
+        let printed = crate::chars::Chars::printed(g.pool(), WALL);
         let now = Known {
             power: 0,
             toughness: 4,
@@ -605,6 +630,11 @@ mod tests {
             owner: P2,
             card: WALL,
             mana_value: 2,
+            copiable: WALL,
+            types: printed.types(),
+            supertypes: printed.supertypes(),
+            colors: printed.colors(),
+            abilities: true,
         };
         assert_eq!(g.known(&c, wall), Some(now));
         g.record_known(&mut c, wall);

@@ -10,6 +10,7 @@ use mettle_types::CardType;
 use crate::card::Keywords;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
+use crate::procs::creatures::Quality;
 use crate::state::ZoneId;
 
 /// Why one attack of a declaration is illegal (decided 10, CR 508.1).
@@ -163,7 +164,7 @@ impl Game {
         {
             refusals.push(BlockRefusal::Flying);
         }
-        if self.protected_from(attacker, o.card(), o.controller()) {
+        if self.protected_from(attacker, Quality::Object(blocker), o.controller()) {
             refusals.push(BlockRefusal::Protection);
         }
     }

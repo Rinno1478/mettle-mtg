@@ -4,7 +4,9 @@
 //! `remove_object` are the only callers of `GameState::attach`,
 //! `GameState::detach` and `GameState::push_stack_item`, which take a
 //! [`Pipeline`] that only this module can make. So a stack item is made only
-//! by a cast move, and goes with its object (Q50).
+//! by a cast move or by the creation of a copy of a spell (`create_spell_copy`,
+//! CR 707.10; no object is created on the stack without its item, Q55), and
+//! goes with its object (Q50).
 //!
 //! Every event is logged through `log` (or `log_left`, for a move from the
 //! battlefield or a source sacrificed for mana), which finds the triggered abilities it triggers first
@@ -20,7 +22,9 @@ use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId, PlayerSet};
 use crate::procs::effect::Known;
 use crate::procs::replace::ReplacementRef;
-use crate::state::{CastInfo, Knowledge, Place, StackItem, ZoneId};
+use crate::state::{
+    CastInfo, CopyValues, Duration, Knowledge, LayerEffect, Place, StackItem, ZoneId,
+};
 
 /// Proof that the caller is the zone-change pipeline. Its field is private
 /// to this module, so no other module can make one, and `GameState::attach`
@@ -79,6 +83,8 @@ pub(crate) struct MoveRequest {
     pub(crate) x: u32,
     /// CR 406.3: exiled face down, so that nobody knows what it is.
     pub(crate) face_down: bool,
+    /// CR 303.4f: the object an Aura enters the battlefield attached to.
+    pub(crate) host: Option<ObjectId>,
 }
 
 impl MoveRequest {
@@ -92,6 +98,7 @@ impl MoveRequest {
             cause: MoveCause::Rule,
             x: 0,
             face_down: false,
+            host: None,
         }
     }
 
@@ -106,6 +113,14 @@ impl MoveRequest {
     /// CR 107.3m: a permanent spell enters with the X it was cast with.
     pub(crate) fn x(self, x: u32) -> MoveRequest {
         MoveRequest { x, ..self }
+    }
+
+    /// CR 303.4f: an Aura enters attached to `host`.
+    pub(crate) fn host(self, host: ObjectId) -> MoveRequest {
+        MoveRequest {
+            host: Some(host),
+            ..self
+        }
     }
 
     pub(crate) fn place(self, place: Place) -> MoveRequest {
@@ -185,9 +200,12 @@ fn moved_knowledge(
 
 impl Game {
     /// How a card comes into being: the libraries at setup (CR 103.3). (A
-    /// token comes through `create_tokens`, CR 111.2.) It enters `zone` under its
+    /// token comes through `create_tokens`, CR 111.2; a copy of a spell
+    /// through `create_spell_copy`, CR 707.10.) It enters `zone` under its
     /// owner's control with the next timestamp (CR 613.7d), known as
-    /// [`created_knowledge`] says.
+    /// [`created_knowledge`] says. An object created on the stack needs its
+    /// stack item, which only `create_spell_copy` gives it (Q55): asking for
+    /// one here is a bug.
     pub(crate) fn create_object(
         &mut self,
         card: DefId,
@@ -195,13 +213,80 @@ impl Game {
         zone: ZoneId,
         place: Place,
     ) -> ObjectId {
+        self.create_object_with(card, owner, owner, zone, place, None)
+            .unwrap_or_else(|| panic!("an object created on the stack needs its stack item"))
+    }
+
+    /// The one way an object is made but a token or a move: in `zone` under
+    /// `controller`'s control. On the stack it is made with its item `cast`,
+    /// pushed in the same step (Q55, CR 405.1); anywhere else `cast` must be
+    /// `None`. A stack object with no item, or an item for another zone, is
+    /// refused (`None`, nothing created).
+    ///
+    /// Nothing is logged, triggered or replaced: setup puts the cards into
+    /// the libraries before the game starts (CR 103.3), and nothing enters
+    /// the battlefield. (Tests that create a card elsewhere build a state
+    /// this way, unseen by replacement effects.)
+    pub(crate) fn create_object_with(
+        &mut self,
+        card: DefId,
+        owner: PlayerId,
+        controller: PlayerId,
+        zone: ZoneId,
+        place: Place,
+        cast: Option<CastInfo>,
+    ) -> Option<ObjectId> {
+        if (zone == ZoneId::Stack) != cast.is_some() {
+            return None;
+        }
         let knowledge = created_knowledge(zone, self.state().player_count());
-        // Nothing to log, trigger or replace: setup puts the cards into the
-        // libraries before the game starts (CR 103.3), and nothing enters
-        // the battlefield. (Tests that create a card elsewhere build a
-        // state this way, unseen by replacement effects.)
-        self.state_mut()
-            .attach(Pipeline(()), card, owner, owner, knowledge, zone, place)
+        let id = self.state_mut().attach(
+            Pipeline(()),
+            card,
+            owner,
+            controller,
+            knowledge,
+            zone,
+            place,
+        );
+        if let Some(cast) = cast {
+            let item = StackItem::new(id, controller, cast);
+            self.state_mut().push_stack_item(Pipeline(()), item);
+        }
+        Some(id)
+    }
+
+    /// CR 707.10: a copy of the spell `of`, which is on the stack: a new
+    /// object of the same definition, owned and controlled by `controller`,
+    /// on top of the stack with every choice the spell was cast with (its
+    /// targets, modes, X, cost, kicker, how its symbols were paid; CR
+    /// 707.2). It was not cast. It is marked as a copy of a spell, which
+    /// ceases to exist off the stack (CR 704.5e). `None` if `of` is no spell
+    /// on the stack.
+    pub(crate) fn create_spell_copy(
+        &mut self,
+        of: ObjectId,
+        controller: PlayerId,
+    ) -> Option<ObjectId> {
+        let card = self.state().object(of)?.card();
+        let cast = self
+            .state()
+            .stack()
+            .iter()
+            .rev()
+            .find(|i| i.is_spell() && i.object() == of)?
+            .cast()
+            .clone();
+        let id = self.create_object_with(
+            card,
+            controller,
+            controller,
+            ZoneId::Stack,
+            Place::Top,
+            Some(cast),
+        )?;
+        self.state_mut().set_spell_copy(Pipeline(()), id);
+        Some(id)
     }
 
     /// K8: `n` tokens of `def` for `p` (CR 111.2); none for a player who left
@@ -212,37 +297,58 @@ impl Game {
         p: PlayerId,
         n: u32,
     ) -> SmallVec<[ObjectId; 2]> {
-        let mut made = SmallVec::new();
+        (0..n)
+            .filter_map(|_| self.create_token(def, p, None))
+            .collect()
+    }
+
+    /// One token of `def` for `p` (CR 111.2), none for a player who left
+    /// (CR 800.4d). A token that is a copy (CR 707.2) takes the copy effect
+    /// `copy` as it is created, before it enters: what it is, is judged
+    /// after the layers (CR 614.12), and what triggers on it enters sees
+    /// the copied abilities (plan E4d, decided 11).
+    pub(crate) fn create_token(
+        &mut self,
+        def: DefId,
+        p: PlayerId,
+        copy: Option<CopyValues>,
+    ) -> Option<ObjectId> {
         if !self.in_game(p) {
-            return made;
+            return None;
         }
         let knowledge = created_knowledge(ZoneId::Battlefield, self.state().player_count());
-        for _ in 0..n {
-            // CR 111.2: its owner and controller are the player who creates
-            // it, and it enters the battlefield (with no zone change, so
-            // `TokenCreated` is logged, not `ZoneChange`).
-            let id = self.state_mut().attach(
-                Pipeline(()),
-                def,
-                p,
-                p,
-                knowledge,
-                ZoneId::Battlefield,
-                Place::Top,
+        // CR 111.2: its owner and controller are the player who creates
+        // it, and it enters the battlefield (with no zone change, so
+        // `TokenCreated` is logged, not `ZoneChange`).
+        let id = self.state_mut().attach(
+            Pipeline(()),
+            def,
+            p,
+            p,
+            knowledge,
+            ZoneId::Battlefield,
+            Place::Top,
+        );
+        if let Some(cv) = copy {
+            self.state_mut().add_effect(
+                smallvec::smallvec![id],
+                LayerEffect::Copy(cv),
+                Duration::Permanent,
             );
-            // Decided 6: as it enters, "[objects] enter tapped" applies to
-            // it (CR 614.1d, CR 614.12; the old engine's tokens enter
-            // untapped, KD-11). A token's definition has no replacement
-            // effect of its own: no counters, no "instead".
-            self.enter_tapped(id);
-            self.log(Event::TokenCreated {
-                player: p,
-                object: id,
-                card: def,
-            });
-            made.push(id);
         }
-        made
+        // Decided 6: as it enters, "[objects] enter tapped" applies to
+        // it (CR 614.1d, CR 614.12; the old engine's tokens enter
+        // untapped, KD-11), judged on what the layers made of it, so a copy
+        // takes the "enters tapped" it copies. A token's definition has no
+        // other replacement effect of its own: no counters, no "instead";
+        // those of a copied definition are not applied either (N14).
+        self.enter_tapped(id);
+        self.log(Event::TokenCreated {
+            player: p,
+            object: id,
+            card: def,
+        });
+        Some(id)
     }
 
     /// CR 800.4a: an object leaves the game with its owner. It goes to no
@@ -305,6 +411,7 @@ impl Game {
             cause,
             x,
             face_down,
+            host,
         } = req;
         // CR 406.3: only a card put into exile can be face down.
         let face_down = face_down && to == ZoneId::Exile;
@@ -313,10 +420,25 @@ impl Game {
             return MoveOutcome::Gone;
         };
         let (card, owner, old_knowledge) = (old.card(), old.owner(), old.knowledge());
+        let spell_copy = old.is_spell_copy();
         let token = self.is_token_card(card);
         // CR 111.8: a token that has left the battlefield stays where it is
         // until it ceases to exist (CR 704.5d).
         if token && self.state().zone_of(id) != Some(ZoneId::Battlefield) {
+            return MoveOutcome::Refused;
+        }
+        // CR 303.4f, CR 303.4g (plan E4d, decided 10): an Aura enters
+        // attached to what its spell targeted. One put onto the battlefield
+        // with no host chosen is refused; plan E4e gives it the choice of one.
+        if to == ZoneId::Battlefield
+            && host.is_none()
+            && self
+                .pool()
+                .get(card)
+                .faces()
+                .get(usize::from(old.face().face))
+                .is_some_and(|f| f.enchant().is_some())
+        {
             return MoveOutcome::Refused;
         }
         let new_controller = match to {
@@ -372,6 +494,15 @@ impl Game {
             let item = StackItem::new(new, new_controller, CastInfo::new(from, face));
             self.state_mut().push_stack_item(Pipeline(()), item);
         }
+        // A copy of a spell stays one as it moves, and off the stack and the
+        // battlefield it ceases to exist at the next check of state-based
+        // actions (CR 704.5e), found as a token is (below).
+        if spell_copy {
+            self.state_mut().set_spell_copy(Pipeline(()), new);
+            if !matches!(to, ZoneId::Stack | ZoneId::Battlefield) {
+                self.runtime_mut().caches_mut().copy_left(new);
+            }
+        }
         // K9: the next check of state-based actions finds it here and it
         // ceases to exist (CR 704.5d), without a scan of every object.
         if token && from == ZoneId::Battlefield && to != ZoneId::Battlefield {
@@ -393,6 +524,11 @@ impl Game {
         match left {
             Some(left) => self.log_left(moved, left),
             None => self.log(moved),
+        }
+        // CR 303.4f, CR 701.3a: the Aura is attached after it enters, so what
+        // triggers on its entering was judged before (N11).
+        if let (ZoneId::Battlefield, Some(host)) = (to, host) {
+            self.attach(new, host);
         }
         MoveOutcome::Moved(new)
     }

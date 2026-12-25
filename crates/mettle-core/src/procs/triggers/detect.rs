@@ -93,7 +93,7 @@ impl Game {
         }
         // CR 603.10a, L3: the dies abilities of the object that died, then
         // of those of its group already gone, judged on what each last was
-        // (its printed abilities, its last controller).
+        // (its last abilities and types, its last controller).
         if let (Event::ZoneChange { old, .. }, Some(left)) = (e, left)
             && kind == TriggerKinds::DIES
         {
@@ -104,7 +104,7 @@ impl Game {
                 .iter()
                 .filter(|(id, _)| id != old && self.state().object(*id).is_none());
             for &(source, k) in std::iter::once(&died).chain(gone) {
-                let c = Chars::printed(self.pool(), k.card);
+                let c = Chars::looked_back(self.pool(), &k);
                 self.triggered_by(&mut found, c, source, k.controller, kind, e, info);
             }
         }
@@ -305,7 +305,8 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
-    use crate::card::{AbilitySlot, CardDef};
+    use crate::card::{AbilitySlot, CardDef, Keywords, type_bit};
+    use crate::chars::Chars;
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::{DefId, ObjectId, PlayerId};
@@ -313,8 +314,8 @@ mod tests {
     use crate::procs::effect::Known;
     use crate::state::{LossReason, PendingTrigger, Step, TriggerInfo, ZoneId};
     use crate::testing::{
-        BOLT, INSIGHT, ISLAND, MOUNTAIN, PLAINS, RENEWAL, cast, def_e4b, e4a, e4b, main_phase_in,
-        mixed, pass_until_resolved, put, setup,
+        BOLT, INSIGHT, ISLAND, MOUNTAIN, PLAINS, RENEWAL, cast, def_e4b, def_e4d, e4a, e4b, e4d,
+        main_phase_in, mixed, pass_until_resolved, put, setup,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -391,13 +392,21 @@ mod tests {
 
     /// What a Test Bear of `p`'s with no counters is (CR 608.2h).
     fn bear_known(p: PlayerId) -> Known {
+        let bear = def_e4b("Test Bear");
+        let pool = e4b();
+        let printed = Chars::printed(&pool, bear);
         Known {
             power: 2,
             toughness: 2,
             controller: p,
             owner: p,
-            card: def_e4b("Test Bear"),
+            card: bear,
             mana_value: 2,
+            copiable: bear,
+            types: printed.types(),
+            supertypes: printed.supertypes(),
+            colors: printed.colors(),
+            abilities: true,
         }
     }
 
@@ -744,5 +753,86 @@ mod tests {
         assert_eq!((source, controller), (entered, P1));
         assert!(g.events().is_empty());
         checked(&g);
+    }
+
+    /// P1's first main phase in an E4d game of two decks of Plains.
+    fn game_d() -> Game {
+        main_phase_in(e4d(), 2, vec![PLAINS; 20])
+    }
+
+    fn permanent_d(g: &mut Game, name: &str, owner: PlayerId) -> ObjectId {
+        put(g, def_e4d(name), owner, ZoneId::Battlefield)
+    }
+
+    #[test] // CR 603.10a, CR 613.1f: what it last was has no abilities
+    fn a_humbled_martyr_dying_draws_nothing() {
+        let mut g = game_d();
+        permanent_d(&mut g, "Test Humbler", P1);
+        let martyr = permanent_d(&mut g, "Test Martyr", P1);
+        kill(&mut g, martyr);
+        assert!(
+            g.pending_triggers().is_empty(),
+            "{:?}",
+            g.pending_triggers()
+        );
+        settle(&mut g);
+        assert!(on_stack(&g).is_empty());
+    }
+
+    #[test] // CR 603.10a, CR 700.4: what it last was is a creature
+    fn an_animated_enchantment_dying_triggers_the_mourner() {
+        let mut g = game_d();
+        permanent_d(&mut g, "Test Opal", P1);
+        let mourner = permanent_d(&mut g, "Test Mourner", P1);
+        let anthem = permanent_d(&mut g, "Test Anthem", P1);
+        kill(&mut g, anthem);
+        let [t] = g.pending_triggers() else {
+            panic!("{:?}", g.pending_triggers());
+        };
+        assert_eq!((t.source, t.controller), (mourner, P1));
+        assert_eq!(t.info.object, Some(anthem));
+    }
+
+    #[test] // CR 603.10a, CR 707.2: a copy has the abilities it copies
+    fn a_token_copy_of_the_martyr_dying_draws() {
+        let mut g = game_d();
+        let martyr = permanent_d(&mut g, "Test Martyr", P1);
+        let token = g
+            .create_token_copy(martyr, P1, Keywords::default())
+            .unwrap_or_else(|| panic!("no token copy"));
+        kill(&mut g, token);
+        let [t] = g.pending_triggers() else {
+            panic!("{:?}", g.pending_triggers());
+        };
+        assert_eq!((t.source, t.controller), (token, P1));
+        assert_eq!(named(&g, t), "Test Martyr");
+    }
+
+    #[test] // CR 603.10a: the last known information holds what it was
+    fn known_holds_what_it_was() {
+        let creature = type_bit(mettle_types::CardType::Creature);
+        let enchantment = type_bit(mettle_types::CardType::Enchantment);
+        // A Martyr under the Humbler: a creature without abilities.
+        let mut g = game_d();
+        let humbler = permanent_d(&mut g, "Test Humbler", P1);
+        let martyr = permanent_d(&mut g, "Test Martyr", P1);
+        let k = g.known_of(martyr).unwrap_or_else(|| panic!("no known"));
+        assert_eq!((k.types, k.abilities), (creature, false));
+        assert_eq!(k.copiable, def_e4d("Test Martyr"));
+        // The same once the Humbler is gone: it has them again.
+        kill(&mut g, humbler);
+        let k = g.known_of(martyr).unwrap_or_else(|| panic!("no known"));
+        assert_eq!((k.types, k.abilities), (creature, true));
+        // An Anthem under the Opal: an enchantment creature.
+        let mut g = game_d();
+        permanent_d(&mut g, "Test Opal", P1);
+        let anthem = permanent_d(&mut g, "Test Anthem", P1);
+        let k = g.known_of(anthem).unwrap_or_else(|| panic!("no known"));
+        assert_eq!((k.types, k.abilities), (creature | enchantment, true));
+        let back = Chars::looked_back(g.pool(), &k);
+        assert_eq!(back.types(), creature | enchantment);
+        // Mana value 3, and the Anthem pumps itself.
+        assert_eq!(back.power(), Some(4));
+        assert!(back.has_abilities());
     }
 }

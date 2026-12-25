@@ -2,11 +2,12 @@
 //! card pool, per-game card set, caches, the event log and the options.
 //! None of it is hashed.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::card::{CardPool, GameCards};
 use crate::events::Event;
 use crate::ids::ObjectId;
+use crate::layers::LayerState;
 use crate::options::GameOptions;
 use crate::procs::effect::Known;
 
@@ -19,6 +20,18 @@ pub(crate) struct Caches {
     /// 111.8), so each one still here is a token off the battlefield; one
     /// that left the game with its owner (CR 800.4a) is gone and skipped.
     tokens_left: Vec<ObjectId>,
+    /// CR 704.5e, plan E4d (decided 12): the copies of spells moved off the
+    /// stack since the last check of state-based actions, as they left (the
+    /// new objects), in the shape of `tokens_left`. A copy that is on the
+    /// battlefield is no copy of a spell any more (CR 707.10a). A copy of a
+    /// permanent spell is not yet made a token as it resolves (CR 707.10a,
+    /// CR 111.13): no E4d card copies a permanent spell.
+    copies_left: Vec<ObjectId>,
+    /// Decided 5, design 5.6: what the layers made of the battlefield, filled
+    /// by `Game::chars` and emptied by `Game::state_mut`, so it is always
+    /// what a fresh computation gives (invariant (16)). A `OnceLock`, so a
+    /// game stays `Send + Sync`; empty while no layer can change anything.
+    layers: OnceLock<Arc<LayerState>>,
 }
 
 impl Caches {
@@ -27,9 +40,47 @@ impl Caches {
         self.tokens_left.push(id);
     }
 
+    /// A copy of a spell is in a zone other than the stack and the
+    /// battlefield: `id` is the object it is now.
+    pub(crate) fn copy_left(&mut self, id: ObjectId) {
+        self.copies_left.push(id);
+    }
+
+    /// The copies that left since the last check, which empties the cache.
+    pub(crate) fn take_copies_left(&mut self) -> Vec<ObjectId> {
+        std::mem::take(&mut self.copies_left)
+    }
+
+    /// The copies that left since the last check (invariant (11b)).
+    pub(crate) fn copies_left(&self) -> &[ObjectId] {
+        &self.copies_left
+    }
+
     /// The tokens that left since the last check, which empties the cache.
     pub(crate) fn take_tokens_left(&mut self) -> Vec<ObjectId> {
         std::mem::take(&mut self.tokens_left)
+    }
+
+    /// The layers' result, computed by `compute` the first time it is read
+    /// since the state last changed.
+    pub(crate) fn layer_state(&self, compute: impl FnOnce() -> LayerState) -> &LayerState {
+        self.layers.get_or_init(|| Arc::new(compute()))
+    }
+
+    /// The layers' result, if one is cached (invariant (16)).
+    pub(crate) fn cached_layers(&self) -> Option<&LayerState> {
+        self.layers.get().map(|s| &**s)
+    }
+
+    /// The state changed: the layers' result may be stale (decided 5).
+    pub(crate) fn drop_layers(&mut self) {
+        self.layers.take();
+    }
+
+    /// Test only: caches `state` as the layers' result.
+    #[cfg(test)]
+    pub(crate) fn set_layers(&mut self, state: LayerState) {
+        self.layers = OnceLock::from(Arc::new(state));
     }
 
     /// The tokens that left since the last check (invariant (11)).

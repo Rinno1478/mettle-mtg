@@ -9,6 +9,17 @@ use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use mettle_types::CardType;
 
+/// What protection judges a source by (decided 13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Quality {
+    /// A permanent: the blocking creature, the source of damage, an Aura or
+    /// Equipment attached. Its characteristics after the layers.
+    Object(ObjectId),
+    /// The definition of a spell or ability that targets. Its printed
+    /// characteristics.
+    Def(DefId),
+}
+
 impl Game {
     /// CR 302.6 (K5): it has not been under its controller's control
     /// continuously since their most recent turn began. An object that is
@@ -32,34 +43,49 @@ impl Game {
             && !c.keywords().has(Keywords::HASTE)
     }
 
-    /// CR 702.16 (K6): `id` has protection from a source with `source`'s
-    /// printed characteristics controlled by `source_controller`. The
+    /// CR 702.16a (decided 13): `id` has protection from a source with
+    /// `source`'s characteristics controlled by `source_controller`. The
     /// controller is judged from `id`'s controller, who the protection
-    /// belongs to. The one judge of protection: targets, damage and
-    /// blocking use it.
+    /// belongs to. The one judge of protection: targets, damage, blocking
+    /// and attachment use it. A permanent source is read by what it is after
+    /// the layers (CR 613.1; one that is gone is no source), a definition by
+    /// what it prints (CR 702.16b: a spell or ability).
     pub(crate) fn protected_from(
         &self,
         id: ObjectId,
-        source: DefId,
+        source: Quality,
         source_controller: PlayerId,
     ) -> bool {
         let (Some(o), Some(c)) = (self.state().object(id), self.chars(id)) else {
             return false;
         };
         // A zone, an owner or a name play no part (the old `card_matches`).
-        let printed = Chars::printed(self.pool(), source);
+        let source = match source {
+            Quality::Object(s) => match self.chars(s) {
+                Some(s) => s,
+                None => return false,
+            },
+            Quality::Def(d) => Chars::printed(self.pool(), d),
+        };
         c.protection()
             .iter()
-            .any(|f| printed.fits(f, source_controller, o.controller()))
+            .any(|f| source.fits(f, source_controller, o.controller()))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::ids::PlayerId;
+    use crate::card::Keywords;
+    use crate::card::filter::{TargetKind, TargetSpec};
+    use crate::events::Event;
+    use crate::game::Game;
+    use crate::ids::{ObjectId, PlayerId};
     use crate::procs::MoveRequest;
-    use crate::state::ZoneId;
-    use crate::testing::{MURDER, def_a, e4a, main_phase_in, pass_until, put};
+    use crate::procs::combat::BlockRefusal;
+    use crate::state::{Target, ZoneId};
+    use crate::testing::{
+        MURDER, choose, def_a, def_e4d, e4a, e4d, main_phase_in, pass_until, put, ready,
+    };
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
@@ -98,5 +124,101 @@ mod tests {
         assert!(!g.tap_sick(raider));
         assert!(!g.tap_sick(rock));
         assert!(g.tap_sick(pinger));
+    }
+
+    /// A token that is a copy of `of`, under `controller` (CR 707.2).
+    fn copy_of(g: &mut Game, of: ObjectId, controller: PlayerId) -> ObjectId {
+        g.create_token_copy(of, controller, Keywords::default())
+            .unwrap_or_else(|| panic!("no token copy"))
+    }
+
+    /// P1's Test Paladin (protection from red), ready, and P2's Test Ogre
+    /// (red) and Test Bear (green), with a token copy of each of P2's.
+    fn paladin_and_copies() -> (Game, ObjectId, ObjectId, ObjectId) {
+        let mut g = main_phase_in(e4d(), 2, vec![MURDER; 20]);
+        let paladin = put(&mut g, def_e4d("Test Paladin"), P1, ZoneId::Battlefield);
+        ready(&mut g, paladin);
+        let ogre = put(&mut g, def_e4d("Test Ogre"), P2, ZoneId::Battlefield);
+        let bear = put(&mut g, def_e4d("Test Bear"), P2, ZoneId::Battlefield);
+        let red = copy_of(&mut g, ogre, P2);
+        let green = copy_of(&mut g, bear, P2);
+        (g, paladin, red, green)
+    }
+
+    #[test] // CR 702.16f, CR 707.2: a token copy is as red as what it copies
+    fn a_red_token_copy_cannot_block_the_paladin() {
+        let (mut g, paladin, red, green) = paladin_and_copies();
+        assert!(
+            g.block_refusals(P2, &[(red, paladin)])
+                .contains(&BlockRefusal::Protection)
+        );
+        assert!(
+            !g.block_refusals(P2, &[(green, paladin)])
+                .contains(&BlockRefusal::Protection)
+        );
+        // The decision offers what is legal: the Bear's copy blocks, the
+        // Ogre's copy doesn't.
+        pass_until(&mut g, |g| {
+            g.pending()
+                .is_some_and(|d| d.kind.tag() == "DeclareAttacker")
+        });
+        choose(&mut g, "Test Paladin attacks P2");
+        pass_until(&mut g, |g| {
+            g.pending()
+                .is_some_and(|d| d.kind.tag() == "DeclareBlocker")
+        });
+        let labels = g.option_labels();
+        assert!(
+            labels
+                .iter()
+                .any(|l| l == "Test Bear blocks Test Paladin (P1)"),
+            "{labels:?}"
+        );
+        assert!(
+            !labels.iter().any(|l| l.starts_with("Test Ogre blocks")),
+            "{labels:?}"
+        );
+    }
+
+    #[test] // CR 702.16e, CR 707.2
+    fn damage_from_a_red_token_copy_to_the_paladin_is_prevented() {
+        let (mut g, paladin, red, green) = paladin_and_copies();
+        let from = g.events().len();
+        g.deal_damage(red, Target::Object(paladin), 3, true);
+        assert!(
+            g.events()[from..]
+                .iter()
+                .any(|e| matches!(e, Event::DamagePrevented { source, .. } if *source == red)),
+            "{:?}",
+            &g.events()[from..]
+        );
+        assert_eq!(
+            g.state()
+                .object(paladin)
+                .map(crate::state::GameObject::damage),
+            Some(0)
+        );
+        // A green copy hurts it.
+        g.deal_damage(green, Target::Object(paladin), 1, true);
+        assert_eq!(
+            g.state()
+                .object(paladin)
+                .map(crate::state::GameObject::damage),
+            Some(1)
+        );
+    }
+
+    #[test] // CR 702.16b: a spell or ability is judged by its definition
+    fn spells_and_abilities_still_judge_by_their_definition() {
+        let (g, paladin, _, _) = paladin_and_copies();
+        let any = TargetSpec {
+            kind: TargetKind::Any,
+            up_to: None,
+        };
+        let bolt = g.legal_targets(&any, P1, None, def_e4d("Test Bolt"));
+        assert!(!bolt.contains(&Target::Object(paladin)), "{bolt:?}");
+        // A white spell may target it.
+        let insight = g.legal_targets(&any, P2, None, def_e4d("Test Insight"));
+        assert!(insight.contains(&Target::Object(paladin)), "{insight:?}");
     }
 }

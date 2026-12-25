@@ -5,9 +5,9 @@
 //! brings it.
 
 use mettle_cards::ir::{
-    self, ActivatedAbility, ChoiceSpec, Condition, CostPart, Destination, DiscardSpec, Effect,
-    ManaSpec, ObjectFilter, ObjectRef, ObjectSet, PlayerRef, PlayerRel, Quantity, QuantityExpr,
-    SpellAbility, TakeSpec, Timing, Trigger, TriggeredAbility, ZoneName,
+    self, Ability, ActivatedAbility, ChoiceSpec, Condition, CostPart, Destination, DiscardSpec,
+    Effect, ManaSpec, ObjectFilter, ObjectRef, ObjectSet, PlayerRef, PlayerRel, Quantity,
+    QuantityExpr, SpellAbility, TakeSpec, Timing, Trigger, TriggeredAbility, ZoneName,
 };
 use mettle_types::{CardType, Color, Colors, ManaCost, ManaSymbol, Supertype};
 use smallvec::SmallVec;
@@ -17,11 +17,11 @@ use super::effect::{
     Take,
 };
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
-use super::lower::{Plan, cost_req, lower, mana_shape, words};
+use super::lower::{Plan, cost_req, keyword_bit, lower, mana_shape, words};
 use super::tokens::{army_token, token_def_input};
 use super::{
-    ANY_COLOR, AbilitySlot, ActivatedDef, AltCostDef, ManaAbilityDef, ManaBag, ManaType, Names,
-    SpellDef, StepName, TriggerWhen, TriggeredDef, expand_bags, supertype_bit, type_bit,
+    ANY_COLOR, AbilitySlot, ActivatedDef, AltCostDef, Keywords, ManaAbilityDef, ManaBag, ManaType,
+    Names, SpellDef, StepName, TriggerWhen, TriggeredDef, expand_bags, supertype_bit, type_bit,
 };
 use crate::cost::{CostPart as Part, CostShape, ManaSym, symbol_options};
 use crate::counters::CounterKind;
@@ -89,7 +89,94 @@ pub(super) fn static_filter(
     f: &ObjectFilter,
     names: &mut Names,
 ) -> Result<Filter, String> {
-    Lowering::new(ability, names).filter(f)
+    let mut lowering = Lowering::new(ability, names);
+    // "This" alone is the rule's own source filter (`enter_filter`); with
+    // other fields it is judged as the old engine does not.
+    if f.this {
+        return lowering.refuse("filter this", Plan::E4);
+    }
+    // Plan E4d: "other" names the source, as in an object set.
+    lowering.source_filter(f)
+}
+
+/// Compiles the filter of a part of a layer static ability (plan E4d,
+/// decided 7) of ability `ability`: the old engine's layers look at "this",
+/// "other", the controller, types, supertypes, "attached", subtypes and
+/// colors, and not at the owner, the zone, a name or a mana value range
+/// (N3; the last of them is refused by the filter lowering).
+pub(super) fn layer_filter(
+    ability: usize,
+    f: &ObjectFilter,
+    names: &mut Names,
+) -> Result<Filter, String> {
+    let mut lowering = Lowering::new(ability, names);
+    for (unread, what) in [
+        (f.owner != PlayerRel::Any, "owner"),
+        (f.zone.is_some(), "zone"),
+        (f.named.is_some(), "named"),
+    ] {
+        if unread {
+            return lowering.refuse(&format!("a layer filter on {what}"), Plan::E4);
+        }
+    }
+    lowering.source_filter(f)
+}
+
+/// The card types `words` name, as type bits (an add-types layer's, plan
+/// E4d), for ability `ability`.
+pub(super) fn card_type_bits(
+    ability: usize,
+    words: &[String],
+    names: &mut Names,
+) -> Result<u16, String> {
+    Lowering::new(ability, names).card_types(words)
+}
+
+/// Compiles what an Aura can enchant (CR 702.5a, CR 303.4a), the target of
+/// the keyword of ability `ability`: an object, as a spell's target is.
+pub(super) fn enchant_kind(
+    ability: usize,
+    what: &ir::TargetKind,
+    names: &mut Names,
+) -> Result<TargetKind, String> {
+    let spec = ir::TargetSpec {
+        what: what.clone(),
+        up_to: None,
+    };
+    Lowering::new(ability, names)
+        .target(0, &spec)
+        .map(|t| t.kind)
+}
+
+/// Compiles the equip keyword of ability `ability` (CR 702.6a, N12): "[cost]:
+/// attach to target creature you control. Activate only as a sorcery." The
+/// caller gives it its place (L1); the old engine's equip has one cost.
+pub(super) fn equip_def(
+    ability: usize,
+    cost: &[CostPart],
+    names: &mut Names,
+) -> Result<ActivatedDef, String> {
+    let mut lowering = Lowering::new(ability, names);
+    if cost.len() != 1 {
+        return lowering.refuse("equip with other than one cost part", Plan::E4);
+    }
+    Ok(ActivatedDef {
+        slot: lowering.slot(),
+        cost: lowering.cost(cost)?,
+        targets: vec![TargetSpec {
+            kind: TargetKind::Object(Filter {
+                types: type_bit(CardType::Creature),
+                controller: Some(Rel::You),
+                ..Filter::default()
+            }),
+            up_to: None,
+        }],
+        effect: Eff::Attach,
+        mode_masks: Vec::new(),
+        sorcery: true,
+        once_per_turn: false,
+        condition: None,
+    })
 }
 
 /// Compiles the condition of a replacement effect of ability `ability` (its
@@ -939,7 +1026,103 @@ impl<'a> Lowering<'a> {
                 who: self.player(who)?,
                 cost: self.effect_cost(cost)?,
             },
+            // CR 611.2c, CR 611.2d, CR 613.4c: plan E4d.
+            Effect::Pump {
+                what,
+                power,
+                toughness,
+            } => Eff::Pump {
+                what: self.set(what)?,
+                power: self.qty(power)?,
+                toughness: self.qty(toughness)?,
+            },
+            // CR 613.1f: only a keyword the engine marks.
+            Effect::GainKeyword { what, keyword } => Eff::GainKeywords {
+                what: self.set(what)?,
+                keywords: self.marked(keyword, "gaining keyword")?,
+            },
+            Effect::GainControl { to: Some(_), .. } => {
+                return self.refuse("gaining control for another player", Plan::E4);
+            }
+            // CR 613.1b
+            Effect::GainControl {
+                what,
+                until_end_of_turn,
+                to: None,
+            } => Eff::GainControl {
+                what: self.set(what)?,
+                until_end_of_turn: *until_end_of_turn,
+            },
+            Effect::CreateTokenCopy {
+                remember: Some(_), ..
+            } => return self.refuse("remembering a token copy", Plan::E4),
+            // CR 707.2, CR 707.9a
+            Effect::CreateTokenCopy {
+                of,
+                except,
+                remember: None,
+            } => Eff::CreateTokenCopy {
+                of: self.set(of)?,
+                keywords: self.copy_exception(except)?,
+            },
+            Effect::CopySpell { count: Some(_), .. } => {
+                return self.refuse("a spell copy with a count", Plan::E4);
+            }
+            Effect::CopySpell {
+                controller: Some(_),
+                ..
+            } => return self.refuse("a spell copy under another player", Plan::E4),
+            // CR 707.10, CR 707.10c. A copy of a permanent spell is not yet
+            // made a token as it resolves (CR 707.10a, CR 111.13); no E4d card
+            // copies a permanent spell.
+            Effect::CopySpell {
+                what,
+                new_targets,
+                count: None,
+                controller: None,
+            } => Eff::CopySpell {
+                what: self.set(what)?,
+                new_targets: *new_targets,
+            },
             other => return self.refuse(&format!("effect {}", words(other)), Plan::E4),
+        })
+    }
+
+    /// The mark of keyword `k` (CR 702), or the refusal `what` names: only a
+    /// keyword the engine runs as a mark can be given.
+    fn marked(&self, k: &ir::Keyword, what: &str) -> Lowered<Keywords> {
+        match keyword_bit(k) {
+            Some(bit) => Ok(bit),
+            None => self.refuse(&format!("{what} {}", words(k)), Plan::E4),
+        }
+    }
+
+    /// What a token copy's exception gives it (CR 707.9a): keyword abilities
+    /// the engine marks. A card type, a subtype, "isn't legendary" or counters
+    /// are plan E4's.
+    fn copy_exception(&self, except: &ir::CopyExcept) -> Lowered<Keywords> {
+        let ir::CopyExcept {
+            types,
+            subtypes,
+            abilities,
+            not_legendary,
+            counters,
+        } = except;
+        for (given, what) in [
+            (!types.is_empty(), "a token copy exception with types"),
+            (!subtypes.is_empty(), "a token copy exception with subtypes"),
+            (*not_legendary, "a token copy that isn't legendary"),
+            (!counters.is_empty(), "a token copy exception with counters"),
+        ] {
+            if given {
+                return self.refuse(what, Plan::E4);
+            }
+        }
+        abilities.iter().try_fold(Keywords::default(), |k, a| {
+            let Ability::Keyword(keyword) = a else {
+                return self.refuse("a token copy exception that isn't a keyword", Plan::E4);
+            };
+            Ok(k.with(self.marked(keyword, "a token copy exception with keyword")?))
         })
     }
 
@@ -1229,9 +1412,7 @@ impl<'a> Lowering<'a> {
         } = f;
         for (unused, what) in [
             (*this && !source, "this"),
-            (*attached, "attached"),
             (*other && !source, "other"),
-            (!not_subtypes.is_empty(), "not_subtypes"),
             (token.is_some(), "token"),
             (not_color.is_some(), "not_color"),
             (number_is.is_some(), "number_is"),
@@ -1249,12 +1430,18 @@ impl<'a> Lowering<'a> {
             subtypes.iter().map(|s| self.names.subtype(s)).collect();
         subtypes.sort_unstable();
         subtypes.dedup();
+        let mut not_subtypes: SmallVec<[u32; 2]> =
+            not_subtypes.iter().map(|s| self.names.subtype(s)).collect();
+        not_subtypes.sort_unstable();
+        not_subtypes.dedup();
         Ok(Filter {
             types: self.card_types(types)?,
             not_types: self.card_types(not_types)?,
             supertypes: self.supertypes(supertypes)?,
             not_supertypes: self.supertypes(not_supertypes)?,
             subtypes,
+            not_subtypes,
+            attached: *attached,
             color: color.as_deref().map(colors_of),
             controller: filter_rel(*controller),
             owner: filter_rel(*owner),
@@ -1525,10 +1712,11 @@ mod tests {
         let attacking = reason(maker_of(create(beast, true)));
         assert!(attacking.ends_with("(plan E4)"), "{attacking}");
         assert!(attacking.contains("attacking"), "{attacking}");
+        // A copy lowers (plan E4d); one whose token is remembered doesn't.
         let copy = reason(maker_of(ir::Effect::CreateTokenCopy {
             of: ObjectSet::One(ObjectRef::This),
             except: ir::CopyExcept::default(),
-            remember: None,
+            remember: Some("copy".into()),
         }));
         assert!(copy.ends_with("(plan E4)"), "{copy}");
     }

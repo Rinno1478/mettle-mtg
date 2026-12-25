@@ -3,8 +3,9 @@
 use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
-use crate::ids::PlayerId;
-use crate::state::{DrawReason, GameResult, LossReason, PlayerStatus};
+use crate::ids::{ObjectId, PlayerId};
+use crate::procs::MoveRequest;
+use crate::state::{DrawReason, GameResult, LossReason, PlayerStatus, StackItem, ZoneId};
 
 impl Game {
     /// CR 104.3a: `p` concedes; they leave the game at once and lose. The
@@ -69,13 +70,35 @@ impl Game {
         self.check_game_over();
     }
 
-    /// CR 800.4a: a player who left has every object they own removed. They
-    /// hold no mana and no priority.
+    /// CR 800.4a: a player who left has every object they own removed, in
+    /// the old engine's order (N10). The effects that gave them control of
+    /// anything end, whatever their duration: those objects go back to the
+    /// control the effects left (CR 613.1b). Their abilities cease to exist.
+    /// Anything they still control is exiled. They hold no mana and no
+    /// priority.
     pub(crate) fn remove_from_game(&mut self, p: PlayerId) {
         self.remove_objects_owned_by(p);
+        self.end_control_of(p);
         // CR 800.4a: the abilities they control on the stack, waiting to go
         // on it and delayed cease to exist (L8, L11).
         self.state_mut().forget_abilities_of(p);
+        let controlled: Vec<ObjectId> = self
+            .state()
+            .zone(ZoneId::Battlefield)
+            .iter()
+            .copied()
+            .chain(
+                self.state()
+                    .stack()
+                    .iter()
+                    .filter(|i| i.is_spell())
+                    .map(StackItem::object),
+            )
+            .filter(|&id| self.state().object(id).is_some_and(|o| o.controller() == p))
+            .collect();
+        for id in controlled {
+            self.move_object(MoveRequest::new(id, ZoneId::Exile));
+        }
         self.state_mut().player_mut(p).empty_pool();
         self.state_mut().turn_mut().reset_passes();
         if self.state().turn().priority() == Some(p) {

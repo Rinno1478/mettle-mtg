@@ -2,7 +2,7 @@
 //! be targeted, counted, searched for, acted on or seen by a trigger, with
 //! every string compiled away at lowering. `Game::matches` is its one judge.
 
-use mettle_types::Colors;
+use mettle_types::{Color, Colors};
 use smallvec::SmallVec;
 
 use crate::ids::PlayerId;
@@ -41,6 +41,8 @@ pub(crate) struct Filter {
     pub(crate) not_supertypes: u8,
     /// Any of these subtypes, ids from the pool's subtype table.
     pub(crate) subtypes: SmallVec<[u32; 2]>,
+    /// None of these subtypes ("non-Aura").
+    pub(crate) not_subtypes: SmallVec<[u32; 2]>,
     /// Any of these colors (CR 105.2); an empty set matches nothing, as in
     /// the old engine.
     pub(crate) color: Option<Colors>,
@@ -57,6 +59,52 @@ pub(crate) struct Filter {
     /// Any object but the source ("other", "another"); with no context, it
     /// excludes nothing (the old `matches_filter`).
     pub(crate) other: bool,
+    /// Only the object the context's source is attached to ("enchanted
+    /// creature", "equipped creature"; CR 303.4b, CR 301.5a); with no
+    /// context, nothing matches.
+    pub(crate) attached: bool,
+}
+
+impl Filter {
+    /// The characteristics part of the one filter judge (decided 4, 19): card
+    /// types, supertypes, subtypes, color and the controller's relation (CR
+    /// 109.5), for an object controlled by `controller` and a filter read from
+    /// `you`. Types, supertypes and subtypes match any one listed, "not"
+    /// fields none. `subtypes` is sorted. `Chars::fits` and the layers'
+    /// `Characteristics::fits` both call this: there is no second body.
+    pub(crate) fn fits_chars(
+        &self,
+        types: u16,
+        supertypes: u8,
+        subtypes: &[u32],
+        colors: Colors,
+        controller: PlayerId,
+        you: PlayerId,
+    ) -> bool {
+        if (self.types != 0 && types & self.types == 0) || types & self.not_types != 0 {
+            return false;
+        }
+        if (self.supertypes != 0 && supertypes & self.supertypes == 0)
+            || supertypes & self.not_supertypes != 0
+        {
+            return false;
+        }
+        let has = |s: &u32| subtypes.binary_search(s).is_ok();
+        if !self.subtypes.is_empty() && !self.subtypes.iter().any(has) {
+            return false;
+        }
+        if self.not_subtypes.iter().any(has) {
+            return false;
+        }
+        if self.color.is_some_and(|wanted| {
+            !Color::ALL
+                .into_iter()
+                .any(|c| wanted.contains(c) && colors.contains(c))
+        }) {
+            return false;
+        }
+        self.controller.is_none_or(|r| r.holds(you, controller))
+    }
 }
 
 /// The zones a filter can look in.
