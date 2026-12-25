@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::card::{AbilityRef, ManaBag};
 use crate::counters::CounterKind;
 use crate::ids::{DefId, ObjectId, PlayerId};
-use crate::state::{LossReason, Step, Target, ZoneId};
+use crate::state::{LossReason, ManaPool, Step, Target, ZoneId};
 
 /// One thing that happened. Logging never changes the game's value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,9 +38,14 @@ pub enum Event {
         old: ObjectId,
         new: ObjectId,
     },
+    /// CR 121.1: `player` drew the card that is now `object`;
+    /// `first_in_draw_step` marks the first card the active player drew in
+    /// their draw step (CR 504.1), the one "except the first one they draw
+    /// in each of their draw steps" leaves out (L2).
     Drew {
         player: PlayerId,
         object: ObjectId,
+        first_in_draw_step: bool,
     },
     Shuffled {
         player: PlayerId,
@@ -154,7 +159,8 @@ pub enum Event {
         object: ObjectId,
     },
     /// CR 701.6a: the spell `object` was countered (logged before it moves
-    /// to its owner's graveyard, H9).
+    /// to its owner's graveyard, H9), or an ability whose source is
+    /// `object` was (logged once it has left the stack, L10).
     Countered {
         object: ObjectId,
     },
@@ -200,4 +206,72 @@ pub enum Event {
         source: ObjectId,
         ability: AbilityRef,
     },
+    /// CR 603.2: the triggered ability `ability` of `source` triggered,
+    /// controlled by `controller` (CR 603.3a). It is logged before the event
+    /// that triggered it (L2); `source` may be gone (CR 603.10a).
+    Triggered {
+        source: ObjectId,
+        ability: AbilityRef,
+        controller: PlayerId,
+    },
+    /// The triggered ability `ability` of `source` was removed and did
+    /// nothing: as it was to be put on the stack, a target slot had no legal
+    /// target (CR 603.3d); or as it resolved, its intervening "if" condition
+    /// was false (CR 603.4).
+    TriggerRemoved {
+        source: ObjectId,
+        ability: AbilityRef,
+    },
+    /// CR 614.1a, CR 614.6: the replacement effect `ability` of `source`
+    /// replaced an event, which never happens; the replacement's effect is
+    /// pushed as an effect task. Logged for a replacement that runs an
+    /// effect (a permanent's own "if this would enter, … instead", and a draw
+    /// replacement, CR 614.11), not for one that only changes how a
+    /// permanent enters (tapped, with counters: M4, M5). A replaced draw's
+    /// effect runs next, before the rest of the effect that drew. When the
+    /// replaced event is an effect putting the card onto the battlefield, the
+    /// replacement's effect runs after that effect finishes, as in the old
+    /// engine; CR 614.6 has it happen in the event's place (plan E4c, Q55).
+    Replaced {
+        source: ObjectId,
+        ability: AbilityRef,
+    },
+    /// CR 106.12a: `player` tapped `source` for mana, a mana ability with
+    /// {T} in its cost (CR 106.12), and it added `produced`. Logged after
+    /// that mana, each time the ability adds mana, and only in a game whose
+    /// cards have a "taps for mana" trigger (`GameCards::trigger_kinds`,
+    /// decided 5). The old engine logs it whenever its card pool has any
+    /// triggered ability or ward (its pool-wide `has_triggers`, L9), so its
+    /// event log can hold it where this one does not (Q54 (k)).
+    TappedForMana {
+        player: PlayerId,
+        source: ObjectId,
+        produced: ManaPool,
+    },
+    /// CR 115.1, CR 702.21a: the permanent `target` became a target of a
+    /// spell or ability `controller` controls: the spell `source`
+    /// (`ability` is `None`), or the ability `ability` of `source`. Logged
+    /// once per permanent it targets, as the spell becomes cast or the
+    /// ability activated or put on the stack, and only in a game whose
+    /// cards have a "becomes the target" trigger, ward included
+    /// (`GameCards::trigger_kinds`, decided 5). The old engine logs it
+    /// whenever its card pool has any triggered ability or ward (its
+    /// pool-wide `has_triggers`, L5), so its event log can hold it where
+    /// this one does not (Q54 (k)).
+    BecameTarget {
+        target: ObjectId,
+        source: ObjectId,
+        ability: Option<AbilityRef>,
+        controller: PlayerId,
+    },
+    /// CR 732.2c: a shortcut repeated a loop `iterations` times at once;
+    /// `proposer` is `None` for a mandatory loop (CR 732.4). The life totals
+    /// and mana pools it changed log no event of their own (L13).
+    ShortcutTaken {
+        proposer: Option<PlayerId>,
+        iterations: u64,
+    },
+    /// CR 104.4b, CR 732.4: a loop of mandatory actions that never ends and
+    /// nobody stopped; the game is a draw (logged before it ends).
+    LoopDraw,
 }

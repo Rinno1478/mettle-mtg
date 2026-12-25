@@ -10,6 +10,7 @@ use smallvec::SmallVec;
 
 use super::{EffectCtx, EffectTask, Flow, Frame};
 use crate::card::effect::{Dest, RestOrder};
+use crate::counters::CounterKind;
 use crate::cr;
 use crate::decision::{DecisionKind, Purpose};
 use crate::game::Game;
@@ -43,9 +44,14 @@ pub(crate) enum AfterPick {
     ScryBottom,
     Discard,
     Sacrifice,
-    Exile,
+    /// Exiling (CR 701.13a), face down if `face_down` (CR 406.3a).
+    Exile {
+        face_down: bool,
+    },
     /// Tapping (CR 701.26a), as a cost is paid.
     Tap,
+    /// Amassing (CR 701.47a): this many +1/+1 counters on the Army chosen.
+    Amass(u32),
     /// Searching (CR 701.23): the cards found go to `to`, revealed if `reveal`.
     Search {
         to: Dest,
@@ -198,8 +204,13 @@ impl Game {
             AfterPick::ScryBottom => self.scry_rest_on_top(t, who, p.candidates),
             AfterPick::Discard => self.discard_all(&mut t.ctx, who, &p.picked),
             AfterPick::Sacrifice => self.sacrifice_all(&mut t.ctx, &p.picked),
-            AfterPick::Exile => self.exile_all(&mut t.ctx, &p.picked),
+            AfterPick::Exile { face_down } => self.exile_all(&mut t.ctx, &p.picked, face_down),
             AfterPick::Tap => self.tap_all(&p.picked),
+            AfterPick::Amass(n) => {
+                for &id in &p.picked {
+                    self.put_counters(id, CounterKind::PLUS_ONE, n);
+                }
+            }
             AfterPick::Search { to, reveal } => self.found(t, who, &p.picked, to, reveal),
             AfterPick::Take { to, rest, looked } => {
                 self.took(t, who, &p.picked, to, rest, looked);
@@ -212,15 +223,30 @@ impl Game {
     /// Puts `id` at `to` (H9): into its owner's hand, graveyard or library
     /// (top or bottom), into exile, or onto the battlefield under `who`'s
     /// control (CR 110.2). A card already in that library only takes its
-    /// new place there; any other move is recorded first (CR 608.2h).
-    /// Returns the object's id afterwards (a new one if it changed zones,
-    /// CR 400.7), or `None` if it is gone.
+    /// new place there; any other move is recorded first (CR 608.2h). The
+    /// move carries the replacement effects that have applied to this
+    /// effect (CR 614.5, decided 8). Returns the object's id afterwards (a
+    /// new one if it changed zones, CR 400.7), or `None` if it is gone or a
+    /// replacement effect replaced the move.
     pub(crate) fn place(
         &mut self,
         ctx: &mut EffectCtx,
         id: ObjectId,
         to: Dest,
         who: PlayerId,
+    ) -> Option<ObjectId> {
+        self.place_as(ctx, id, to, who, false)
+    }
+
+    /// [`Game::place`], the card going to exile face down (CR 406.3a) if
+    /// `face_down`.
+    pub(super) fn place_as(
+        &mut self,
+        ctx: &mut EffectCtx,
+        id: ObjectId,
+        to: Dest,
+        who: PlayerId,
+        face_down: bool,
     ) -> Option<ObjectId> {
         let owner = self.state().object(id).map(GameObject::owner)?;
         let (zone, place) = match to {
@@ -235,7 +261,11 @@ impl Game {
         if !reorder {
             self.record_known(ctx, id);
         }
-        self.move_object(MoveRequest::new(id, zone).place(place).controller(who))
+        let mut req = MoveRequest::new(id, zone).place(place).controller(who);
+        if face_down {
+            req = req.face_down();
+        }
+        self.move_object_with(req, &ctx.applied).moved()
     }
 }
 

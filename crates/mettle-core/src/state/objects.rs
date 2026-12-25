@@ -1,5 +1,7 @@
 //! Game objects (CR 109) in a generational arena (CR 400.7).
 
+use std::hash::{Hash, Hasher};
+
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -20,7 +22,9 @@ pub struct FaceState {
     pub face_down: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// A game object. `Clone` is written out (below) for speed; the other
+/// traits are derived.
+#[derive(Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct GameObject {
     card: DefId,
     owner: PlayerId,
@@ -40,6 +44,44 @@ pub struct GameObject {
     /// CR 701.15a: the players who goad it, sorted, without repeats. A mark
     /// stays until the goader's next turn begins (decided 9).
     goaded_by: SmallVec<[PlayerId; 2]>,
+}
+
+/// Every fork clones every object (look-ahead, `check_rerun`, the view
+/// audit), so this is hot. The counters and the goad marks are copied as
+/// slices (their items are `Copy`), which the derived clone does item by
+/// item through an iterator even when they are empty, as they mostly are.
+/// The pattern names every field, so a new one cannot be forgotten.
+impl Clone for GameObject {
+    fn clone(&self) -> GameObject {
+        let GameObject {
+            card,
+            owner,
+            controller,
+            tapped,
+            timestamp,
+            face,
+            knowledge,
+            damage,
+            control_since,
+            deathtouched,
+            counters,
+            goaded_by,
+        } = self;
+        GameObject {
+            card: *card,
+            owner: *owner,
+            controller: *controller,
+            tapped: *tapped,
+            timestamp: *timestamp,
+            face: *face,
+            knowledge: *knowledge,
+            damage: *damage,
+            control_since: *control_since,
+            deathtouched: *deathtouched,
+            counters: SmallVec::from_slice(counters),
+            goaded_by: SmallVec::from_slice(goaded_by),
+        }
+    }
 }
 
 impl GameObject {
@@ -138,6 +180,12 @@ impl GameObject {
         self.tapped = tapped;
     }
 
+    /// CR 406.3a: turns it face down (a card put into exile); a zone change
+    /// makes a new object, face up (CR 400.7).
+    pub(crate) fn set_face_down(&mut self, face_down: bool) {
+        self.face.face_down = face_down;
+    }
+
     pub(crate) fn set_knowledge(&mut self, knowledge: Knowledge) {
         self.knowledge = knowledge;
     }
@@ -197,6 +245,47 @@ impl GameObject {
     /// CR 701.15a: it is no longer goaded by any of `players`.
     pub(crate) fn drop_goad(&mut self, players: &[PlayerId]) {
         self.goaded_by.retain(|p| !players.contains(p));
+    }
+
+    /// Decided 18: hashes what a loop's key takes of the object: all but its
+    /// timestamp (a loop makes objects again with later ones, CR 613.7d),
+    /// who knows it, and the number of each kind of counter on it (which
+    /// kinds it has count; a kind with none is never kept).
+    fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
+        let GameObject {
+            card,
+            owner,
+            controller,
+            tapped,
+            timestamp: _,
+            face,
+            // Not who knows it: the old engine's key has no knowledge (kiln
+            // loops.rs 141-154), and decided 18 keeps its equivalence. A card
+            // that goes from a public zone back to a hand is known to all
+            // after the first iteration; the loop is found as kiln finds it.
+            knowledge: _,
+            damage,
+            control_since,
+            deathtouched,
+            counters,
+            goaded_by,
+        } = self;
+        (
+            card,
+            owner,
+            controller,
+            tapped,
+            face,
+            damage,
+            control_since,
+            deathtouched,
+        )
+            .hash(h);
+        counters.len().hash(h);
+        for (kind, _) in counters {
+            kind.hash(h);
+        }
+        goaded_by.hash(h);
     }
 }
 
@@ -270,6 +359,22 @@ impl Objects {
                 f(o);
             }
         }
+    }
+
+    /// Decided 18: hashes what a loop's key takes of the arena: each live
+    /// object, in slot order, with its id; not the free slots. Inside
+    /// `hash_ids_by_slot` an id hashes its slot only, so an object made
+    /// again in the same slot is the same to a loop.
+    pub(crate) fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
+        // Every field named: a new one must be decided here.
+        let Objects { slots: _, free: _ } = self;
+        let mut live = 0usize;
+        for (id, o) in self.iter() {
+            id.hash(h);
+            o.hash_loop_key(h);
+            live += 1;
+        }
+        live.hash(h);
     }
 
     /// Live objects in slot order.
@@ -353,6 +458,34 @@ mod tests {
         assert_eq!(o.counter(CounterKind::PLUS_ONE), 0);
     }
 
+    #[test] // the written-out Clone copies every field
+    fn a_clone_is_equal_and_hashes_alike() {
+        use crate::hash::stable_hash;
+        let mut o = obj();
+        let clean = o.clone();
+        assert_eq!(clean, o);
+        o.set_tapped(true);
+        o.add_damage(2);
+        o.set_deathtouched(true);
+        o.set_knowledge(Knowledge {
+            identity: PlayerSet::all(3),
+            position: PlayerSet::empty(),
+        });
+        // Three kinds of counters: more than the inline room.
+        for k in [
+            CounterKind::PLUS_ONE,
+            CounterKind::MINUS_ONE,
+            CounterKind::CHARGE,
+        ] {
+            o.add_counters(k, 1);
+        }
+        o.goad(PlayerId(2));
+        let copy = o.clone();
+        assert_eq!(copy, o);
+        assert_eq!(stable_hash(&copy), stable_hash(&o));
+        assert_ne!(copy, clean);
+    }
+
     #[test]
     fn setters_change_the_object() {
         let mut o = obj();
@@ -379,10 +512,12 @@ mod tests {
         // A new object each time it changes zone: the turn it came back.
         let dead = g
             .move_object(MoveRequest::new(bear, ZoneId::Graveyard(PlayerId(0))))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         pass_until(&mut g, |g| g.state().turn().number() == 4);
         let back = g
             .move_object(MoveRequest::new(dead, ZoneId::Battlefield))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert_eq!(since(&g, back), Some(4));
     }

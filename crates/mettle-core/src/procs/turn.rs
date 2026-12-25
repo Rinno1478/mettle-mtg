@@ -1,9 +1,11 @@
 //! Turns and steps (CR 500 to 514).
 
+use crate::card::StaticKinds;
 use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
+use crate::procs::replace::{Applied, DrawTask};
 use crate::state::{AbortReason, Combat, GameResult, Step, ZoneId};
 
 impl Game {
@@ -96,15 +98,19 @@ impl Game {
                 // CR 502.3: the active player untaps their permanents. No
                 // player receives priority (CR 502.4).
                 if self.in_game(active) {
+                    // CR 502.3: but not those a rule says don't (M8).
+                    let exempt = self.untap_exempt();
                     let tapped: Vec<ObjectId> = self
                         .state()
                         .zone(ZoneId::Battlefield)
                         .iter()
                         .copied()
                         .filter(|id| {
-                            self.state()
-                                .object(*id)
-                                .is_some_and(|o| o.tapped() && o.controller() == active)
+                            !exempt.contains(id)
+                                && self
+                                    .state()
+                                    .object(*id)
+                                    .is_some_and(|o| o.tapped() && o.controller() == active)
                         })
                         .collect();
                     for id in tapped {
@@ -123,8 +129,16 @@ impl Game {
                     && turn.number() == 1
                     && active == turn.starting_player();
                 if self.in_game(active) && !skip {
-                    // CR 504.1
-                    self.draw(active);
+                    // CR 504.1. Through a draw task whenever the game's
+                    // cards have a draw replacement (CR 614.11, M7).
+                    if self.runtime().cards().static_kinds().has(StaticKinds::DRAW) {
+                        self.push_task(Task::Draw(DrawTask {
+                            player: active,
+                            applied: Applied::new(),
+                        }));
+                    } else {
+                        self.draw(active);
+                    }
                 }
             }
             // No priority in the cleanup step (CR 514.3).
@@ -195,6 +209,13 @@ impl Game {
                         .add_step_next(Step::FirstStrikeDamage);
                 }
             }
+            // CR 614.10: a skipped draw step is gone with its draw and its
+            // priority (decided 10, M8).
+            Step::Upkeep => {
+                if self.skips_draw(self.state().turn().active()) {
+                    self.state_mut().turn_mut().skip_steps(&[Step::Draw]);
+                }
+            }
             // CR 511.3: the combat is over, with no event (K1).
             Step::EndCombat => self.state_mut().end_combat(),
             _ => {}
@@ -234,6 +255,7 @@ mod tests {
             let id = g.draw(p).unwrap_or_else(|| panic!("no card"));
             let id = g
                 .move_object(MoveRequest::new(id, ZoneId::Battlefield))
+                .moved()
                 .unwrap_or_else(|| panic!("no move"));
             g.state_mut().set_tapped(id, true);
             tapped.push(id);

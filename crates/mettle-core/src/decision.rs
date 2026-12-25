@@ -102,6 +102,16 @@ pub enum Purpose {
     ReturnToHand,
     PutOntoBattlefield,
     PutIntoGraveyard,
+    /// Put counters on it: the Army that amasses (CR 701.47a).
+    PutCounters,
+}
+
+/// One replacement effect that would apply to an event (CR 616.1): the
+/// object whose ability it is and the ability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ReplacementOption {
+    pub source: ObjectId,
+    pub ability: AbilityRef,
 }
 
 /// What is being decided, with the legal options.
@@ -227,6 +237,31 @@ pub enum DecisionKind {
         remaining: u32,
         recipients: Vec<Target>,
     },
+    /// CR 603.3b: which of the player's pending triggered abilities goes on
+    /// the stack next, as (source, ability), in the order they triggered.
+    /// The first chosen ends up lowest and resolves last. Asked while two
+    /// or more wait, even when they are the same ability (L4); there is no
+    /// decline.
+    OrderTriggers {
+        triggers: Vec<(ObjectId, AbilityRef)>,
+    },
+    /// CR 732.2a: the player holding priority found a loop only they made
+    /// choices in (L13). Option 0 declines and plays on; option `i` repeats
+    /// it `counts[i - 1]` times.
+    ProposeShortcut { counts: Vec<u64> },
+    /// CR 732.2b: accept the shortcut with option 0 (`proposed` iterations;
+    /// `None` for a mandatory loop that never ends, CR 732.4), or shorten
+    /// it to `stops[i - 1]` iterations and act there (CR 732.2b).
+    RespondShortcut {
+        proposed: Option<u64>,
+        stops: Vec<u64>,
+    },
+    /// CR 616.1, CR 616.1e: which of the replacement effects that would
+    /// apply to a card the player draws applies first, in battlefield
+    /// order and, within a permanent, printed order (M7). Asked only while
+    /// two or more apply, even when they are the same ability; there is no
+    /// decline.
+    ChooseReplacement { options: Vec<ReplacementOption> },
 }
 
 impl DecisionKind {
@@ -252,6 +287,10 @@ impl DecisionKind {
             DecisionKind::DeclareAttacker { .. } => "DeclareAttacker",
             DecisionKind::DeclareBlocker { .. } => "DeclareBlocker",
             DecisionKind::AssignDamage { .. } => "AssignDamage",
+            DecisionKind::OrderTriggers { .. } => "OrderTriggers",
+            DecisionKind::ProposeShortcut { .. } => "ProposeShortcut",
+            DecisionKind::RespondShortcut { .. } => "RespondShortcut",
+            DecisionKind::ChooseReplacement { .. } => "ChooseReplacement",
         }
     }
 }
@@ -292,16 +331,22 @@ impl PendingDecision {
             DecisionKind::DeclareAttacker { targets, .. } => targets.len(),
             DecisionKind::DeclareBlocker { attackers, .. } => attackers.len(),
             DecisionKind::AssignDamage { recipients, .. } => recipients.len(),
+            DecisionKind::OrderTriggers { triggers } => triggers.len(),
+            DecisionKind::ProposeShortcut { counts } => counts.len() + 1,
+            DecisionKind::RespondShortcut { stops, .. } => stops.len() + 1,
+            DecisionKind::ChooseReplacement { options } => options.len(),
         }
     }
 
     /// Whether option 0 declines: keeping a hand, passing priority, choosing
-    /// no more modes, targets or cards, or saying no.
+    /// no more modes, targets or cards, taking no shortcut, or saying no.
+    /// Accepting a shortcut is no decline.
     pub fn has_decline(&self) -> bool {
         match &self.kind {
             DecisionKind::Mulligan { .. }
             | DecisionKind::Priority { .. }
-            | DecisionKind::Optional { .. } => true,
+            | DecisionKind::Optional { .. }
+            | DecisionKind::ProposeShortcut { .. } => true,
             DecisionKind::ChooseMode { modes, .. } => modes.first() == Some(&None),
             DecisionKind::ChooseTarget { targets, .. } => targets.first() == Some(&None),
             DecisionKind::DeclareAttacker { targets, .. } => targets.first() == Some(&None),
@@ -317,7 +362,10 @@ impl PendingDecision {
             | DecisionKind::ChooseName { .. }
             | DecisionKind::ChooseMana { .. }
             | DecisionKind::LegendRule { .. }
-            | DecisionKind::AssignDamage { .. } => false,
+            | DecisionKind::AssignDamage { .. }
+            | DecisionKind::OrderTriggers { .. }
+            | DecisionKind::RespondShortcut { .. }
+            | DecisionKind::ChooseReplacement { .. } => false,
         }
     }
 }
@@ -517,6 +565,59 @@ mod tests {
                     options: vec![[1, 0, 0, 0, 0, 0], [0, 0, 0, 0, 1, 0]],
                 },
                 "ChooseMana",
+                2,
+                false,
+            ),
+            (
+                DecisionKind::OrderTriggers {
+                    triggers: vec![
+                        (
+                            id,
+                            AbilityRef {
+                                card: DefId(0),
+                                face: 0,
+                                slot: crate::card::AbilitySlot::Printed(0),
+                            },
+                        );
+                        2
+                    ],
+                },
+                "OrderTriggers",
+                2,
+                false,
+            ),
+            (
+                DecisionKind::ProposeShortcut {
+                    counts: vec![10, 34],
+                },
+                "ProposeShortcut",
+                3,
+                true,
+            ),
+            (
+                DecisionKind::RespondShortcut {
+                    proposed: None,
+                    stops: vec![0, 10, 100, 1000, 1_000_000, 1_000_000_000],
+                },
+                "RespondShortcut",
+                7,
+                false,
+            ),
+            (
+                DecisionKind::ChooseReplacement {
+                    options: vec![
+                        ReplacementOption {
+                            source: id,
+                            ability: AbilityRef {
+                                card: DefId(0),
+                                face: 0,
+                                slot: crate::card::AbilitySlot::Printed(0),
+                            },
+                        };
+                        2
+                    ],
+                },
+                "ChooseReplacement",
                 2,
                 false,
             ),

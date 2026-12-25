@@ -402,6 +402,7 @@ mod tests {
         let attackers = |g: &Game| g.state().combat().map_or(0, |c| c.attackers().len());
         assert_eq!(attackers(&g), 1);
         g.move_object(MoveRequest::new(bear, ZoneId::Graveyard(P1)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert_eq!(attackers(&g), 0);
         // CR 508.8 counts the declaration, not who still attacks.

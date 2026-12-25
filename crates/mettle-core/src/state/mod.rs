@@ -13,6 +13,8 @@ mod triggers;
 mod turn;
 mod zones;
 
+use std::hash::{Hash, Hasher};
+
 use crate::card::AbilityRef;
 use crate::counters::CounterKind;
 use crate::decision::PendingDecision;
@@ -28,11 +30,11 @@ pub(crate) use objects::Objects;
 pub use objects::{FaceState, GameObject, Knowledge};
 pub(crate) use players::Players;
 pub use players::{Elimination, LossReason, ManaPool, PlayerState, PlayerStatus};
-pub(crate) use procedure::Procedure;
 pub use procedure::{AbortReason, DrawReason, GameResult};
+pub(crate) use procedure::{LoopTracker, Procedure};
 pub(crate) use stack::Stack;
 pub use stack::{CastCost, CastInfo, StackItem, StackItemKind, Target};
-pub(crate) use triggers::Triggers;
+pub(crate) use triggers::{DelayedTrigger, PendingTrigger, TriggerInfo, Triggers};
 pub use turn::{Step, TurnState};
 pub use zones::ZoneId;
 pub(crate) use zones::{Place, Zones};
@@ -76,6 +78,40 @@ impl GameState {
             .collect()
     }
 
+    /// Decided 18: hashes a loop's key, the state as the state hash has it
+    /// without what a loop may change or renumber: the life totals, the
+    /// mana pools and the number of each kind of counter; the timestamps;
+    /// the decision ids; the loop tracker. Hashed inside
+    /// `hash_ids_by_slot`, ids leave out their generation. Each part is
+    /// read in place: nothing is copied.
+    pub(crate) fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
+        let GameState {
+            rules,
+            objects,
+            zones,
+            stack,
+            turn,
+            combat,
+            players,
+            // Only the timestamp counter.
+            continuous: _,
+            triggers,
+            commander,
+            procedure,
+        } = self;
+        rules.hash(h);
+        objects.hash_loop_key(h);
+        (zones, stack, turn, combat).hash(h);
+        players.hash_loop_key(h);
+        (triggers, commander).hash(h);
+        procedure.hash_loop_key(h);
+    }
+
+    /// Loop detection's memory (CR 732, decided 18).
+    pub(crate) fn loop_tracker(&self) -> &LoopTracker {
+        self.procedure.loops()
+    }
+
     /// The only constructor: an empty game for `seats` players.
     pub(crate) fn new(rules: GameRules, seats: usize, rng: GameRng) -> GameState {
         let players = Players::new(seats, rules.starting_life);
@@ -88,7 +124,7 @@ impl GameState {
             combat: None,
             players,
             continuous: Continuous::default(),
-            triggers: Triggers,
+            triggers: Triggers::default(),
             commander: Commanders,
             procedure: Procedure::new(rng),
         }
@@ -232,9 +268,46 @@ impl GameState {
         self.stack.remove_ability(source, ability)
     }
 
-    /// CR 800.4a: the abilities `player` controls cease to exist.
+    /// CR 800.4a: the abilities `player` controls cease to exist, on the
+    /// stack, waiting to go on it and delayed (L8).
     pub(crate) fn forget_abilities_of(&mut self, player: PlayerId) {
         self.stack.forget_abilities_of(player);
+        self.triggers.forget_controlled_by(player);
+    }
+
+    /// CR 603.2: a triggered ability triggered; it waits to be put on the
+    /// stack (CR 603.3) after those that triggered before it.
+    pub(crate) fn push_pending_trigger(&mut self, t: PendingTrigger) {
+        self.triggers.push(t);
+    }
+
+    /// The triggered abilities waiting to be put on the stack, in the order
+    /// they triggered.
+    pub(crate) fn pending_triggers(&self) -> &[PendingTrigger] {
+        self.triggers.pending()
+    }
+
+    /// CR 603.3b: the `i`-th waiting triggered ability leaves the queue, to
+    /// be put on the stack or removed (CR 603.3d).
+    pub(crate) fn take_pending_trigger(&mut self, i: usize) -> Option<PendingTrigger> {
+        self.triggers.take(i)
+    }
+
+    /// CR 603.7a: an effect made a delayed triggered ability.
+    pub(crate) fn push_delayed_trigger(&mut self, d: DelayedTrigger) {
+        self.triggers.push_delayed(d);
+    }
+
+    /// The delayed triggered abilities not yet triggered, in the order they
+    /// were made.
+    pub(crate) fn delayed_triggers(&self) -> &[DelayedTrigger] {
+        self.triggers.delayed()
+    }
+
+    /// CR 603.7b: the `i`-th delayed triggered ability triggered and ceases
+    /// to wait for its event.
+    pub(crate) fn take_delayed_trigger(&mut self, i: usize) -> Option<DelayedTrigger> {
+        self.triggers.take_delayed(i)
     }
 
     /// CR 120.3e: marks damage on an object.
@@ -252,10 +325,13 @@ impl GameState {
     }
 
     /// CR 704.5h: every permanent's deathtouch mark is forgotten (each check
-    /// of state-based actions looks at the damage since the last one).
+    /// of state-based actions looks at the damage since the last one). Only
+    /// a marked permanent is written.
     pub(crate) fn clear_deathtouch(&mut self) {
         for &id in self.zones.list(ZoneId::Battlefield) {
-            if let Some(o) = self.objects.get_mut(id) {
+            if let Some(o) = self.objects.get_mut(id)
+                && o.deathtouched()
+            {
                 o.set_deathtouched(false);
             }
         }
@@ -311,6 +387,12 @@ impl GameState {
 
     pub(crate) fn procedure_mut(&mut self) -> &mut Procedure {
         &mut self.procedure
+    }
+
+    /// The task on top of the procedure stack: the one that asked the
+    /// pending decision, if any.
+    pub(crate) fn top_task(&self) -> Option<&crate::engine::Task> {
+        self.procedure.top_task()
     }
 
     pub(crate) fn player_mut(&mut self, p: PlayerId) -> &mut PlayerState {
@@ -402,6 +484,13 @@ impl GameState {
         }
         if let Some(o) = self.objects.get_mut(b) {
             o.set_card(ca);
+        }
+    }
+
+    /// CR 406.3a: turns an object face down or up.
+    pub(crate) fn set_face_down(&mut self, id: ObjectId, face_down: bool) {
+        if let Some(o) = self.objects.get_mut(id) {
+            o.set_face_down(face_down);
         }
     }
 

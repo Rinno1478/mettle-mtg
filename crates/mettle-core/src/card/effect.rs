@@ -4,8 +4,8 @@
 
 use smallvec::SmallVec;
 
-use super::ManaBag;
 use super::filter::{Filter, FilterZone, Rel};
+use super::{ManaBag, Names, TriggerKinds, TriggerWhen};
 use crate::cost::CostShape;
 use crate::counters::CounterKind;
 use crate::ids::DefId;
@@ -61,7 +61,11 @@ pub(crate) enum Eff {
         amount: Qty,
     },
     Destroy(ObjSet),
-    Exile(ObjSet),
+    /// CR 406.3: exile the objects, face down if `face_down` (CR 406.3a).
+    Exile {
+        what: ObjSet,
+        face_down: bool,
+    },
     Untap(ObjSet),
     Counter(ObjSet),
     /// CR 122.1: put `amount` counters of kind `counter` on each object.
@@ -82,6 +86,13 @@ pub(crate) enum Eff {
         token: DefId,
         count: Qty,
         controller: PlayerSel,
+    },
+    /// CR 701.47a: amass [subtype] `count` (L10). The subtype is an id of
+    /// the pool's subtype table; the pool knows its Army token
+    /// (`CardPool::army`).
+    Amass {
+        subtype: u32,
+        count: Qty,
     },
     Move {
         what: ObjSet,
@@ -112,12 +123,20 @@ pub(crate) enum Eff {
         to: Option<PlayerSel>,
         bags: SmallVec<[ManaBag; 1]>,
     },
-    /// CR 106.3, CR 107.3: mana whose amount is X, worked out as the effect
-    /// runs (the old engine's dynamic mana, `effects.rs` `dynamic_mana_bags`).
+    /// CR 106.3, CR 107.3: mana whose amount (X, a mana value) is worked out
+    /// as the effect runs (the old engine's dynamic mana, `effects.rs`
+    /// `dynamic_mana_bags`).
     AddManaX {
         to: Option<PlayerSel>,
         kind: ManaCount,
         amount: Qty,
+    },
+    /// CR 106.3, CR 605.1b: one mana of a type the mana ability that
+    /// triggered this one produced (the old engine's "type produced by
+    /// trigger", `effects.rs` 1446-1461, L9): an outcome per type, in
+    /// W U B R G C order, worked out as the effect runs.
+    AddManaProduced {
+        to: Option<PlayerSel>,
     },
     /// CR 701.23
     Search {
@@ -159,6 +178,15 @@ pub(crate) enum Eff {
     },
     /// CR 104.2b
     WinGame(PlayerSel),
+    /// CR 104.3e
+    LoseGame(PlayerSel),
+    /// CR 603.7: makes a delayed triggered ability that runs `effect` (child
+    /// 0) when `when` next happens. It has no target of its own (L14 (15)):
+    /// a target its effect refers to is one of the ability that made it.
+    Delayed {
+        when: TriggerWhen,
+        effect: Box<Eff>,
+    },
     /// A card-specific procedure (decided 13).
     Escape(EscapeId),
 }
@@ -186,7 +214,19 @@ pub(crate) enum Qty {
     /// The most cards a player discarded this way.
     MostDiscarded,
     LifeOf(PlayerSel),
+    /// The cards in a player's library (CR 401.3).
+    CardsInLibrary(PlayerSel),
     HalfRoundedUp(Box<Qty>),
+    /// "That much": the life gained or lost that triggered the ability
+    /// (CR 603.2); only in a triggered ability (lowering refuses it
+    /// elsewhere, as the old `support.rs` does).
+    TriggeringAmount,
+    /// The object's mana value (CR 202.3), from what the effect knows of it
+    /// (CR 608.2h).
+    ManaValueOf(ObjRef),
+    /// The number of counters of a kind on the object (CR 122.1); 0 once it
+    /// has left the battlefield (CR 122.2).
+    CountersOn(ObjRef, CounterKind),
 }
 
 /// A player an effect refers to.
@@ -199,6 +239,9 @@ pub(crate) enum PlayerSel {
     /// The player chosen for target slot n.
     Target(u8),
     ControllerOf(ObjRef),
+    /// "That player": the player of the event that triggered the ability
+    /// (CR 603.2); only in a triggered ability.
+    Triggering,
 }
 
 /// One object an effect refers to.
@@ -208,6 +251,9 @@ pub(crate) enum ObjRef {
     This,
     /// The object chosen for target slot n.
     Target(u8),
+    /// "That card", "that spell": the object of the event that triggered
+    /// the ability (CR 603.2); only in a triggered ability.
+    Triggering,
 }
 
 /// The objects an effect acts on.
@@ -284,19 +330,29 @@ pub(crate) enum Cond {
     AtLeast(Qty, Qty),
     /// CR 702.33d: the spell was kicked.
     Kicked,
+    /// "If you haven't added mana with this ability this turn" (decided
+    /// 17, L9): the ability's source and slot are not in the turn's record.
+    UnusedThisTurn,
+    /// "If this permanent is on the battlefield": the intervening "if" of
+    /// cumulative upkeep (CR 702.24a, decided 15), which the old engine
+    /// leaves out (L14 (9b)).
+    OnBattlefield(ObjRef),
+    /// "If not [condition]".
+    Not(Box<Cond>),
 }
 
 impl Eff {
     /// Child `i` by the old engine's numbering (decided 3): Seq's i-th
-    /// effect, Modal's mode i, 0 for May, Unless and ForEachPlayer; IfDoes
-    /// 0 action, 1 then, 2 otherwise; If 0 then, 1 otherwise.
+    /// effect, Modal's mode i, 0 for May, Unless, ForEachPlayer and Delayed;
+    /// IfDoes 0 action, 1 then, 2 otherwise; If 0 then, 1 otherwise.
     pub(crate) fn child(&self, i: u8) -> Option<&Eff> {
         let i = usize::from(i);
         match self {
             Eff::Seq(v) | Eff::Modal { modes: v, .. } => v.get(i),
-            Eff::May(x) | Eff::Unless { effect: x, .. } | Eff::ForEachPlayer { effect: x, .. } => {
-                (i == 0).then_some(&**x)
-            }
+            Eff::May(x)
+            | Eff::Unless { effect: x, .. }
+            | Eff::ForEachPlayer { effect: x, .. }
+            | Eff::Delayed { effect: x, .. } => (i == 0).then_some(&**x),
             Eff::IfDoes {
                 action,
                 then,
@@ -319,14 +375,30 @@ impl Eff {
         }
     }
 
-    /// The token definitions this effect and its children create.
-    pub(crate) fn tokens_created(&self, out: &mut Vec<DefId>) {
-        if let Eff::CreateToken { token, .. } = self {
-            out.push(*token);
+    /// The token definitions this effect and its children create: the
+    /// tokens made, and the Army token of each amass (as the old engine's
+    /// `tokens_created`, `card.rs` 1100-1105), which `names` knows.
+    pub(crate) fn tokens_created(&self, names: &Names, out: &mut Vec<DefId>) {
+        match self {
+            Eff::CreateToken { token, .. } => out.push(*token),
+            Eff::Amass { subtype, .. } => out.extend(names.army(*subtype).map(|(_, token)| token)),
+            _ => {}
         }
         for child in (0..=u8::MAX).map_while(|i| self.child(i)) {
-            child.tokens_created(out);
+            child.tokens_created(names, out);
         }
+    }
+
+    /// The kinds of trigger of the delayed triggered abilities this effect
+    /// and its children make (decided 5, 12).
+    pub(crate) fn delayed_kinds(&self) -> TriggerKinds {
+        let own = match self {
+            Eff::Delayed { when, .. } => when.kind(),
+            _ => TriggerKinds::default(),
+        };
+        (0..=u8::MAX)
+            .map_while(|i| self.child(i))
+            .fold(own, |k, c| k.with(c.delayed_kinds()))
     }
 
     /// The target slots this effect and its children refer to, as a bit
@@ -334,22 +406,26 @@ impl Eff {
     /// have no bit.
     pub(crate) fn target_mask(&self) -> u32 {
         let own = match self {
-            Eff::Seq(_) | Eff::May(_) | Eff::Modal { .. } | Eff::ForEachPlayer { .. } => 0,
-            Eff::If { cond, .. } => match cond {
-                Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
-                Cond::Kicked => 0,
-            },
+            Eff::Seq(_)
+            | Eff::May(_)
+            | Eff::Modal { .. }
+            | Eff::ForEachPlayer { .. }
+            | Eff::Delayed { .. } => 0,
+            Eff::If { cond, .. } => cond.target_mask(),
             Eff::IfDoes { who, .. } => who.target_mask(),
             Eff::Unless { payer, .. } => payer.target_mask(),
             Eff::Pay { who, .. } => who.target_mask(),
             Eff::DealDamage { to, amount } => to.target_mask() | amount.target_mask(),
-            Eff::Destroy(s) | Eff::Exile(s) | Eff::Untap(s) | Eff::Counter(s) => s.target_mask(),
+            Eff::Destroy(s) | Eff::Exile { what: s, .. } | Eff::Untap(s) | Eff::Counter(s) => {
+                s.target_mask()
+            }
             Eff::PutCounters { what, amount, .. } | Eff::RemoveCounters { what, amount, .. } => {
                 what.target_mask() | amount.target_mask()
             }
             Eff::CreateToken {
                 count, controller, ..
             } => count.target_mask() | controller.target_mask(),
+            Eff::Amass { count, .. } => count.target_mask(),
             Eff::Move { what, .. } => what.target_mask(),
             Eff::Sacrifice { who, what } => who.target_mask() | what.target_mask(),
             Eff::Draw { who, amount }
@@ -371,13 +447,17 @@ impl Eff {
                         }
                     }
             }
-            Eff::AddMana { to, .. } | Eff::AddManaX { to, .. } => {
+            Eff::AddMana { to, .. } | Eff::AddManaProduced { to } => {
                 to.as_ref().map_or(0, PlayerSel::target_mask)
+            }
+            Eff::AddManaX { to, amount, .. } => {
+                to.as_ref().map_or(0, PlayerSel::target_mask) | amount.target_mask()
             }
             Eff::Search { who, .. }
             | Eff::Shuffle(who)
             | Eff::RevealUntil { who, .. }
-            | Eff::WinGame(who) => who.target_mask(),
+            | Eff::WinGame(who)
+            | Eff::LoseGame(who) => who.target_mask(),
             Eff::ChooseName { .. } | Eff::Escape(_) => 0,
         };
         (0..=u8::MAX)
@@ -391,12 +471,25 @@ fn slot(n: u8) -> u32 {
     1u32.checked_shl(u32::from(n)).unwrap_or(0)
 }
 
+impl Cond {
+    fn target_mask(&self) -> u32 {
+        match self {
+            Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
+            Cond::OnBattlefield(r) => r.target_mask(),
+            Cond::Not(c) => c.target_mask(),
+            Cond::Kicked | Cond::UnusedThisTurn => 0,
+        }
+    }
+}
+
 impl Qty {
     fn target_mask(&self) -> u32 {
         match self {
-            Qty::Fixed(_) | Qty::X | Qty::Count(_) | Qty::MostDiscarded => 0,
-            Qty::PowerOf(r) => r.target_mask(),
-            Qty::LifeOf(p) => p.target_mask(),
+            Qty::Fixed(_) | Qty::X | Qty::Count(_) | Qty::MostDiscarded | Qty::TriggeringAmount => {
+                0
+            }
+            Qty::PowerOf(r) | Qty::ManaValueOf(r) | Qty::CountersOn(r, _) => r.target_mask(),
+            Qty::LifeOf(p) | Qty::CardsInLibrary(p) => p.target_mask(),
             Qty::HalfRoundedUp(q) => q.target_mask(),
         }
     }
@@ -405,7 +498,7 @@ impl Qty {
 impl PlayerSel {
     fn target_mask(&self) -> u32 {
         match self {
-            PlayerSel::You | PlayerSel::Each => 0,
+            PlayerSel::You | PlayerSel::Each | PlayerSel::Triggering => 0,
             PlayerSel::Target(n) => slot(*n),
             PlayerSel::ControllerOf(r) => r.target_mask(),
         }
@@ -415,7 +508,7 @@ impl PlayerSel {
 impl ObjRef {
     fn target_mask(&self) -> u32 {
         match self {
-            ObjRef::This => 0,
+            ObjRef::This | ObjRef::Triggering => 0,
             ObjRef::Target(n) => slot(*n),
         }
     }

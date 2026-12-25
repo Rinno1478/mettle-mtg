@@ -3,10 +3,10 @@
 
 use crate::cr;
 use crate::decision::{Action, DecisionKind, PendingDecision};
-use crate::engine::{SbaTask, Task};
+use crate::engine::{PutTriggersTask, SbaTask, Task};
 use crate::events::Event;
 use crate::game::Game;
-use crate::ids::PlayerId;
+use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
 use crate::state::{GameObject, ZoneId};
 
@@ -63,6 +63,12 @@ pub(crate) enum Refusal {
     /// its controller's control since their turn began (and has no haste,
     /// CR 702.10c).
     SummoningSick,
+    /// CR 101.2, CR 601.3: a static ability of `source` says the player
+    /// can't cast this spell.
+    CantCast { source: ObjectId },
+    /// CR 101.2: a static ability of `source` says the player can't
+    /// activate abilities of this permanent.
+    CantActivate { source: ObjectId },
 }
 
 impl Game {
@@ -127,8 +133,11 @@ impl Game {
     pub(crate) fn priority(&mut self, checked: bool) {
         if !checked {
             // CR 117.5, CR 704.3: state-based actions are performed before a
-            // player would receive priority.
+            // player would receive priority, then the triggered abilities
+            // waiting are put on the stack (CR 603.3b; decided 8). Pushed in
+            // reverse: the last runs first.
             self.push_task(Task::Priority { checked: true });
+            self.push_task(Task::PutTriggers(PutTriggersTask::default()));
             self.push_task(Task::Sba(SbaTask::default()));
             return;
         }
@@ -143,6 +152,13 @@ impl Game {
             None => self.next_in_game(active),
         };
         self.state_mut().turn_mut().set_priority(Some(holder));
+        // CR 732, L13: a state that repeats is a loop; its shortcut comes
+        // first, then this priority again.
+        if let Some(t) = self.loop_check(holder) {
+            self.push_task(Task::Priority { checked: true });
+            self.shortcut_step(t);
+            return;
+        }
         let actions = self.priority_actions(holder);
         self.decide(
             holder,
@@ -241,8 +257,9 @@ impl Game {
                 self.push_task(Task::Priority { checked: false });
                 self.state_mut().player_mut(p).play_land();
                 // CR 305.1: the player who plays it controls it.
-                if let Some(new) =
-                    self.move_object(MoveRequest::new(id, ZoneId::Battlefield).controller(p))
+                if let Some(new) = self
+                    .move_object(MoveRequest::new(id, ZoneId::Battlefield).controller(p))
+                    .moved()
                 {
                     self.log(Event::LandPlayed {
                         player: p,

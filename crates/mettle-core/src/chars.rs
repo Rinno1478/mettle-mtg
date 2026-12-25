@@ -3,16 +3,17 @@
 //! `FaceState` names (CR 712.8); E4 replaces the body with the layers
 //! (CR 613.1) and keeps the methods.
 
-use mettle_types::{CardType, Color, Colors};
+use mettle_types::{CardType, Color, Colors, ManaSymbol};
 
 use crate::card::filter::Filter;
 use crate::card::{
-    AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef, SpellDef,
+    AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef,
+    ReplacementDef, SpellDef, StaticDef, TriggeredDef,
 };
 use crate::cost::ManaShape;
 use crate::counters::CounterKind;
 use crate::game::Game;
-use crate::ids::{DefId, ObjectId, PlayerId};
+use crate::ids::{DefId, NameId, ObjectId, PlayerId};
 
 /// An object's characteristics as rule code reads them (CR 109.3).
 #[derive(Debug, Clone, Copy)]
@@ -89,6 +90,12 @@ impl<'g> Chars<'g> {
         self.pool.name(self.def.name())
     }
 
+    /// The name's id in the pool's table (rule code compares names by
+    /// `GameCards::name_rank`, not as strings: design 5.3).
+    pub(crate) fn name_id(&self) -> NameId {
+        self.def.name()
+    }
+
     pub(crate) fn is_land(&self) -> bool {
         self.has_type(CardType::Land)
     }
@@ -122,6 +129,20 @@ impl<'g> Chars<'g> {
     /// The mana cost's symbols, if the face has a cost (CR 202.1a).
     pub(crate) fn cost(&self) -> Option<&'g ManaShape> {
         self.def.cost.as_ref()
+    }
+
+    /// The mana value (CR 202.3), with each X in the mana cost counted as
+    /// `x` (CR 202.3e); 0 with no mana cost (CR 202.3a).
+    pub(crate) fn mana_value(&self, x: u32) -> u32 {
+        self.def.mana_cost.as_ref().map_or(0, |cost| {
+            let xs = cost
+                .symbols()
+                .iter()
+                .filter(|s| matches!(s, ManaSymbol::Variable(_)))
+                .count();
+            let xs = u32::try_from(xs).unwrap_or(u32::MAX);
+            cost.mana_value().saturating_add(x.saturating_mul(xs))
+        })
     }
 
     /// The printed power and the counters' change (CR 613.4c; layers come in
@@ -180,6 +201,23 @@ impl<'g> Chars<'g> {
     /// The activated abilities that use the stack, in printed order (J10).
     pub(crate) fn activated(&self) -> &'g [ActivatedDef] {
         &self.def.activated
+    }
+
+    /// The triggered abilities (CR 603.1): the printed ones in printed order,
+    /// then the ones keywords make (L1).
+    pub(crate) fn triggered(&self) -> &'g [TriggeredDef] {
+        &self.def.triggered
+    }
+
+    /// The static abilities that change the rules (CR 604.1), in printed
+    /// order.
+    pub(crate) fn statics(&self) -> &'g [StaticDef] {
+        self.def.statics()
+    }
+
+    /// The replacement effects (CR 614.1), in printed order.
+    pub(crate) fn replacements(&self) -> &'g [ReplacementDef] {
+        self.def.replacements()
     }
 
     /// The activated ability `r` names (one that uses the stack), if the
@@ -244,6 +282,7 @@ mod tests {
         assert!(c.mana_ability(other).is_none());
         let moved = g
             .move_object(MoveRequest::new(forest, ZoneId::Graveyard(P1)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert!(g.chars(forest).is_none() && g.chars(moved).is_some());
     }

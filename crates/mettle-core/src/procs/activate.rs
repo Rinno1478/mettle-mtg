@@ -4,7 +4,7 @@
 //! (J10, `begin_activate`): the ability goes on the stack at once and the
 //! casting procedure's stages choose and pay (CR 602.2a, CR 602.2b).
 
-use crate::card::{AbilityRef, ActivatedDef, Keywords};
+use crate::card::{AbilityRef, ActivatedDef, Keywords, TriggeredDef};
 use crate::engine::{CastStage, CastTask, Task};
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
@@ -40,6 +40,11 @@ impl Game {
             refusals.push(Refusal::NoSuchAbility);
             return;
         };
+        // CR 101.2: a static ability says its permanent's abilities can't be
+        // activated.
+        if let Some(blocker) = self.activation_blocker(p, source) {
+            refusals.push(Refusal::CantActivate { source: blocker });
+        }
         // CR 702.61a
         if self.split_second_on_stack() {
             refusals.push(Refusal::SplitSecond);
@@ -110,6 +115,18 @@ impl Game {
             .activated
             .iter()
             .find(|a| a.slot == ability.slot)
+    }
+
+    /// The triggered ability `ability` names, from the pool: it is there
+    /// whether or not its source still is (CR 113.7a).
+    pub(crate) fn triggered_def(&self, ability: AbilityRef) -> Option<&TriggeredDef> {
+        self.pool()
+            .get(ability.card)
+            .faces()
+            .get(usize::from(ability.face))?
+            .triggered
+            .iter()
+            .find(|t| t.slot == ability.slot)
     }
 
     /// J10, CR 602.2a: `p` activates `ability` of `source`: priority stays
@@ -564,6 +581,39 @@ mod tests {
         assert!(g.state().object(pinger).is_some_and(GameObject::tapped));
     }
 
+    #[test] // decided 4, CR 113.7a: an ability's definition outlives its source
+    fn a_triggered_definition_is_read_from_the_pool() {
+        use crate::card::TriggerWhen;
+        use crate::testing::{def_e4b, e4b};
+        let mut g = main_phase_in(e4b(), 2, vec![MURDER; 20]);
+        let martyr = put(&mut g, def_e4b("Test Martyr"), P1, ZoneId::Battlefield);
+        let c = g.chars(martyr).unwrap_or_else(|| panic!("no chars"));
+        let [t] = c.triggered() else {
+            panic!("Test Martyr has one triggered ability");
+        };
+        assert_eq!(t.slot, AbilitySlot::Printed(0));
+        let ability = c.ability(t.slot);
+        assert!(c.activated().is_empty());
+        // Gone to the graveyard, its ability is still the pool's.
+        g.move_object(crate::procs::MoveRequest::new(
+            martyr,
+            ZoneId::Graveyard(P1),
+        ));
+        assert!(g.chars(martyr).is_none());
+        let def = g
+            .triggered_def(ability)
+            .unwrap_or_else(|| panic!("no trigger"));
+        assert!(matches!(&def.when, TriggerWhen::Dies(f) if f.this));
+        // It names no activated ability, and an activated ability no trigger.
+        assert!(g.activated_def(ability).is_none());
+        let totem = AbilityRef {
+            card: def_e4b("Test Totem"),
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        assert!(g.activated_def(totem).is_some() && g.triggered_def(totem).is_none());
+    }
+
     #[test] // K7, CR 122.1, CR 118.1, CR 602.2b
     fn battery_charges_and_spends_counters() {
         use crate::counters::CounterKind;
@@ -602,6 +652,55 @@ mod tests {
         assert_eq!(g.state().player(P1).map(PlayerState::life), Some(20));
         pass_until_resolved(&mut g);
         assert_eq!(g.state().player(P1).map(PlayerState::life), Some(22));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // Q55, CR 702.16b, CR 702.11b, CR 702.18a, CR 115.1
+    fn abilities_cannot_target_protected_or_hexproof_creatures() {
+        use crate::testing::{def_a, e4a, ready};
+        let mut g = main_phase_in(e4a(), 2, vec![MURDER; 20]);
+        let pinger = put(&mut g, def_a("Test Pinger"), P1, ZoneId::Battlefield);
+        ready(&mut g, pinger);
+        for (name, p) in [
+            ("Test Paladin", P2),
+            ("Test Hexproof Bear", P2),
+            ("Test Shroud Bear", P2),
+            ("Test Shroud Bear", P1),
+            ("Test Bear", P2),
+            ("Test Hexproof Bear", P1),
+        ] {
+            put(&mut g, def_a(name), p, ZoneId::Battlefield);
+        }
+        choose(&mut g, "Activate Test Pinger ability 1");
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("ChooseTarget"));
+        let labels = g.option_labels();
+        // The Pinger is red: the source of an ability is its permanent, so
+        // protection from red stops it (CR 702.16b); hexproof stops an
+        // opponent's ability (CR 702.11b), shroud every one (CR 702.18a).
+        for refused in [
+            "Target Test Paladin (P2)",
+            "Target Test Hexproof Bear (P2)",
+            "Target Test Shroud Bear (P2)",
+            "Target Test Shroud Bear (P1)",
+        ] {
+            assert!(
+                !labels.contains(&refused.to_owned()),
+                "{refused} in {labels:?}"
+            );
+        }
+        for offered in [
+            "Target Test Bear (P2)",
+            "Target Test Hexproof Bear (P1)",
+            "Target Test Pinger (P1)",
+            "Target P1",
+            "Target P2",
+        ] {
+            assert!(
+                labels.contains(&offered.to_owned()),
+                "{offered} not in {labels:?}"
+            );
+        }
+        assert_eq!(labels.len(), 5, "{labels:?}");
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

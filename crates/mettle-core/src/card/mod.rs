@@ -5,6 +5,7 @@ pub(crate) mod filter;
 mod input;
 mod lower;
 mod lower_effect;
+mod lower_static;
 mod pool;
 pub(crate) mod tokens;
 
@@ -15,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 use crate::cost::{CostShape, ManaShape};
+use crate::counters::CounterKind;
 use crate::ids::{DefId, NameId};
-use effect::{Cond, Eff};
+use effect::{Cond, Eff, Qty};
 
 /// A unit of mana any of the five colors can fill (CR 106.1a): bit i is
 /// `ManaType::ALL[i]`.
@@ -52,7 +54,7 @@ pub(crate) fn expand_bags(alternatives: &[Vec<u8>]) -> SmallVec<[ManaBag; 1]> {
     out.dedup();
     out.into_iter().collect()
 }
-use filter::{Filter, TargetSpec};
+use filter::{Filter, Rel, TargetSpec};
 
 pub use input::{CardInput, FaceInput, Layout, Unsupported};
 pub(crate) use lower::lower;
@@ -120,11 +122,25 @@ pub enum EngineAbility {
 /// Where an ability comes from on its face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum AbilitySlot {
-    /// The i-th printed ability.
+    /// The i-th printed ability (keywords count).
     Printed(u16),
-    /// The i-th keyword ability.
+    /// A triggered ability a keyword makes (ward, cumulative upkeep): the
+    /// old engine's index, the number of printed abilities plus the order
+    /// it was made in (L1).
     Keyword(u16),
     Engine(EngineAbility),
+}
+
+impl AbilitySlot {
+    /// The ability's number as labels and summaries show it ("ability n"):
+    /// the old engine's index plus one (L1). An ability the engine adds
+    /// itself has no number, 0.
+    pub fn number(self) -> u16 {
+        match self {
+            AbilitySlot::Printed(i) | AbilitySlot::Keyword(i) => i.saturating_add(1),
+            AbilitySlot::Engine(_) => 0,
+        }
+    }
 }
 
 /// A reference to one ability of one face of one definition.
@@ -179,9 +195,103 @@ pub struct FaceDef {
     /// The activated abilities that use the stack (CR 602), in printed order;
     /// the mana abilities are in `mana_abilities` (CR 605.1a).
     pub(crate) activated: Vec<ActivatedDef>,
+    /// The triggered abilities (CR 603), printed ones in printed order, then
+    /// the ones keywords make (L1).
+    pub(crate) triggered: Vec<TriggeredDef>,
+    /// The static abilities that change the rules (CR 604.1), in printed
+    /// order (decided 4).
+    pub(crate) statics: Vec<StaticDef>,
+    /// The replacement effects (CR 614.1), in printed order (decided 4).
+    pub(crate) replacements: Vec<ReplacementDef>,
+}
+
+/// A static ability (CR 604.1) of the kinds the E4c cards use (decided 4),
+/// compiled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StaticDef {
+    /// `Printed(i)` for the face's i-th ability: the old engine's index (M1).
+    pub(crate) slot: AbilitySlot,
+    pub(crate) rule: RuleStatic,
+    /// "During your turn": it counts only while its source's controller is
+    /// the active player (decided 5).
+    pub(crate) your_turn: bool,
+}
+
+/// What a static ability changes (decided 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RuleStatic {
+    /// "This spell can't be countered" (CR 113.6g).
+    CantBeCountered,
+    /// "Skip your draw step" (CR 614.10).
+    SkipDraw { who: Rel },
+    /// "This doesn't untap during your untap step" or the same of the
+    /// permanents a filter names (CR 502.3).
+    DoesntUntap(EnterFilter),
+    /// "Creatures entering don't cause abilities to trigger" (CR 604.1).
+    CreaturesEnteringDontTrigger,
+    /// "[who] can't cast [spells]" (CR 101.2, CR 601.3).
+    CantCast { who: Rel, spells: Filter },
+    /// "[who] can't activate abilities of [sources]" (CR 101.2).
+    CantActivate { who: Rel, sources: Filter },
+}
+
+/// The objects a rule names: the source itself, or the objects of a filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EnterFilter {
+    This,
+    Other(Filter),
+}
+
+/// A replacement effect (CR 614.1) of the kinds the E4c cards use (decided
+/// 4), compiled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReplacementDef {
+    /// `Printed(i)` for the face's i-th ability: the old engine's index (M1).
+    pub(crate) slot: AbilitySlot,
+    pub(crate) kind: Replacement,
+}
+
+/// What a replacement effect replaces, and with what (decided 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Replacement {
+    /// "[Objects] enter tapped" (CR 614.1d).
+    EntersTapped(EnterFilter),
+    /// "This enters with [amount] [counter] counters on it" (CR 614.1c,
+    /// CR 107.3m).
+    EntersWithCounters { counter: CounterKind, amount: Qty },
+    /// "If this would enter, [effect] instead" (CR 614.1a, CR 614.12).
+    EnterInstead(Eff),
+    /// "If [player] would draw a card, [effect] instead" (CR 614.11).
+    Draw {
+        by: Rel,
+        except_first_in_draw_step: bool,
+        condition: Option<Cond>,
+        instead: Eff,
+    },
+}
+
+impl Replacement {
+    /// What happens instead, if the replacement runs an effect.
+    pub(crate) fn effect(&self) -> Option<&Eff> {
+        match self {
+            Replacement::EnterInstead(e) | Replacement::Draw { instead: e, .. } => Some(e),
+            Replacement::EntersTapped(_) | Replacement::EntersWithCounters { .. } => None,
+        }
+    }
 }
 
 impl FaceDef {
+    /// The static abilities that change the rules (CR 604.1), in printed
+    /// order.
+    pub(crate) fn statics(&self) -> &[StaticDef] {
+        &self.statics
+    }
+
+    /// The replacement effects (CR 614.1), in printed order.
+    pub(crate) fn replacements(&self) -> &[ReplacementDef] {
+        &self.replacements
+    }
+
     pub fn name(&self) -> NameId {
         self.name
     }
@@ -313,6 +423,177 @@ pub(crate) struct AltCostDef {
     pub(crate) condition: Option<Cond>,
 }
 
+/// A triggered ability (CR 603.1), compiled: what it triggers on, its
+/// intervening "if" (CR 603.4), its targets and its effect (decided 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggeredDef {
+    /// `Printed(i)` for the face's i-th ability, `Keyword(n)` for one a
+    /// keyword makes (L1).
+    pub(crate) slot: AbilitySlot,
+    pub(crate) when: TriggerWhen,
+    /// CR 603.4: checked as it triggers and again as it resolves.
+    pub(crate) cond: Option<Cond>,
+    /// The target slots, in order (CR 603.3d, CR 601.2c).
+    pub(crate) targets: Vec<TargetSpec>,
+    pub(crate) effect: Eff,
+    /// "It still resolves if its target becomes illegal" (an exception to
+    /// CR 608.2b).
+    pub(crate) resolves_anyway: bool,
+}
+
+/// What a triggered ability triggers on (CR 603.2): the kinds the E4b cards
+/// use, read as the old engine reads them (decided 4, L2). A player relation
+/// is to the ability's controller.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum TriggerWhen {
+    /// An object matching the filter enters the battlefield (CR 603.6a).
+    Enters(Filter),
+    /// An object matching the filter dies (CR 700.4); it looks back in time
+    /// (CR 603.10a), so the filter holds only what a departed object still
+    /// has (decided 6).
+    Dies(Filter),
+    /// A player casts a spell matching `spell` (CR 601.2i).
+    Cast { by: Rel, spell: Filter },
+    /// A player draws a card (CR 121.1), maybe not the first one of their
+    /// draw step (CR 504.1).
+    Draws {
+        by: Rel,
+        except_first_in_draw_step: bool,
+    },
+    /// A player gains life (CR 119.9).
+    GainsLife(Rel),
+    /// A player loses life (CR 119.3).
+    LosesLife(Rel),
+    /// A player taps an object matching `what` for mana (CR 605.1b).
+    TapsForMana { by: Rel, what: Filter },
+    /// A step of a player's turn begins (CR 603.2b).
+    BeginningOf { step: StepName, whose: Rel },
+    /// An object matching `what` becomes the target of a spell or ability a
+    /// player controls (CR 702.21a).
+    BecomesTarget { by: Rel, what: Filter },
+}
+
+impl TriggerWhen {
+    /// The kind's bit (decided 5).
+    pub(crate) fn kind(&self) -> TriggerKinds {
+        match self {
+            TriggerWhen::Enters(_) => TriggerKinds::ENTERS,
+            TriggerWhen::Dies(_) => TriggerKinds::DIES,
+            TriggerWhen::Cast { .. } => TriggerKinds::CAST,
+            TriggerWhen::Draws { .. } => TriggerKinds::DRAWS,
+            TriggerWhen::GainsLife(_) => TriggerKinds::GAINS_LIFE,
+            TriggerWhen::LosesLife(_) => TriggerKinds::LOSES_LIFE,
+            TriggerWhen::TapsForMana { .. } => TriggerKinds::TAPS_FOR_MANA,
+            TriggerWhen::BeginningOf { .. } => TriggerKinds::BEGINNING_OF,
+            TriggerWhen::BecomesTarget { .. } => TriggerKinds::BECOMES_TARGET,
+        }
+    }
+}
+
+/// The step a "beginning of" trigger names (CR 603.2b). `Main` is either
+/// main phase, as in the old engine's `step_is`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum StepName {
+    Upkeep,
+    Draw,
+    PrecombatMain,
+    PostcombatMain,
+    Main,
+    BeginningOfCombat,
+    End,
+}
+
+/// One bit per [`TriggerWhen`] kind: the kinds of trigger a definition, or
+/// a game's cards, have (decided 5). An event of a kind no card of the game
+/// has triggers nothing, so detection skips it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct TriggerKinds(u16);
+
+impl TriggerKinds {
+    pub(crate) const ENTERS: TriggerKinds = TriggerKinds(1);
+    pub(crate) const DIES: TriggerKinds = TriggerKinds(1 << 1);
+    pub(crate) const CAST: TriggerKinds = TriggerKinds(1 << 2);
+    pub(crate) const DRAWS: TriggerKinds = TriggerKinds(1 << 3);
+    pub(crate) const GAINS_LIFE: TriggerKinds = TriggerKinds(1 << 4);
+    pub(crate) const LOSES_LIFE: TriggerKinds = TriggerKinds(1 << 5);
+    pub(crate) const TAPS_FOR_MANA: TriggerKinds = TriggerKinds(1 << 6);
+    pub(crate) const BEGINNING_OF: TriggerKinds = TriggerKinds(1 << 7);
+    pub(crate) const BECOMES_TARGET: TriggerKinds = TriggerKinds(1 << 8);
+
+    /// Whether every kind of `k` is here.
+    pub(crate) fn has(self, k: TriggerKinds) -> bool {
+        self.0 & k.0 == k.0
+    }
+
+    pub(crate) fn with(self, k: TriggerKinds) -> TriggerKinds {
+        TriggerKinds(self.0 | k.0)
+    }
+}
+
+/// One bit per kind of static ability or replacement effect a game's cards
+/// can hold (decided 5): the rule-changing ones a game reads from the
+/// battlefield or the library's draws. A game whose cards hold none of a kind
+/// skips the check for it. What only the entering card's own definition
+/// says (it enters tapped, with counters, or "instead", and "can't be
+/// countered") has no bit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct StaticKinds(u8);
+
+impl StaticKinds {
+    /// "Creatures [of a kind] enter tapped" (CR 614.1d): a permanent's
+    /// replacement of other objects entering.
+    pub(crate) const ENTERS_TAPPED_OTHER: StaticKinds = StaticKinds(1);
+    /// "If [player] would draw a card" (CR 614.11).
+    pub(crate) const DRAW: StaticKinds = StaticKinds(1 << 1);
+    /// "Skip your draw step" (CR 614.10).
+    pub(crate) const SKIP_DRAW: StaticKinds = StaticKinds(1 << 2);
+    /// "Doesn't untap during your untap step" (CR 502.3).
+    pub(crate) const DOESNT_UNTAP: StaticKinds = StaticKinds(1 << 3);
+    /// "Creatures entering don't cause abilities to trigger" (CR 604.1).
+    pub(crate) const NO_ENTER_TRIGGERS: StaticKinds = StaticKinds(1 << 4);
+    /// "[Player] can't cast spells" (CR 101.2).
+    pub(crate) const CANT_CAST: StaticKinds = StaticKinds(1 << 5);
+    /// "[Player] can't activate abilities" (CR 101.2).
+    pub(crate) const CANT_ACTIVATE: StaticKinds = StaticKinds(1 << 6);
+
+    /// Whether every kind of `k` is here.
+    pub(crate) fn has(self, k: StaticKinds) -> bool {
+        self.0 & k.0 == k.0
+    }
+
+    pub(crate) fn with(self, k: StaticKinds) -> StaticKinds {
+        StaticKinds(self.0 | k.0)
+    }
+}
+
+impl StaticDef {
+    /// The kind's bit, if the kind has one.
+    fn kind(&self) -> StaticKinds {
+        match self.rule {
+            RuleStatic::CantBeCountered => StaticKinds::default(),
+            RuleStatic::SkipDraw { .. } => StaticKinds::SKIP_DRAW,
+            RuleStatic::DoesntUntap(_) => StaticKinds::DOESNT_UNTAP,
+            RuleStatic::CreaturesEnteringDontTrigger => StaticKinds::NO_ENTER_TRIGGERS,
+            RuleStatic::CantCast { .. } => StaticKinds::CANT_CAST,
+            RuleStatic::CantActivate { .. } => StaticKinds::CANT_ACTIVATE,
+        }
+    }
+}
+
+impl ReplacementDef {
+    /// The kind's bit, if the kind has one: a replacement of other objects
+    /// entering (a permanent's, read from the battlefield) or of a draw.
+    fn kind(&self) -> StaticKinds {
+        match &self.kind {
+            Replacement::EntersTapped(EnterFilter::Other(_)) => StaticKinds::ENTERS_TAPPED_OTHER,
+            Replacement::Draw { .. } => StaticKinds::DRAW,
+            Replacement::EntersTapped(EnterFilter::This)
+            | Replacement::EntersWithCounters { .. }
+            | Replacement::EnterInstead(_) => StaticKinds::default(),
+        }
+    }
+}
+
 /// A compiled card: its layout and faces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardDef {
@@ -347,14 +628,99 @@ impl CardDef {
     pub fn creates(&self) -> &[DefId] {
         &self.creates
     }
+
+    /// The kinds of trigger its faces have, the ones keywords make included
+    /// (decided 5).
+    pub(crate) fn trigger_kinds(&self) -> TriggerKinds {
+        self.faces
+            .iter()
+            .flat_map(|f| &f.triggered)
+            .fold(TriggerKinds::default(), |k, t| k.with(t.when.kind()))
+    }
+
+    /// The kinds of static ability and replacement effect its faces have
+    /// (decided 5).
+    pub(crate) fn static_kinds(&self) -> StaticKinds {
+        self.faces.iter().fold(StaticKinds::default(), |k, f| {
+            let k = f.statics.iter().fold(k, |k, s| k.with(s.kind()));
+            f.replacements.iter().fold(k, |k, r| k.with(r.kind()))
+        })
+    }
+
+    /// The kinds of trigger of the delayed triggered abilities its effects
+    /// can make (decided 5, 12).
+    pub(crate) fn delayed_trigger_kinds(&self) -> TriggerKinds {
+        self.faces
+            .iter()
+            .flat_map(|f| {
+                f.spell
+                    .iter()
+                    .map(|s| &s.effect)
+                    .chain(f.activated.iter().map(|a| &a.effect))
+                    .chain(f.mana_abilities.iter().map(|m| &m.effect))
+                    .chain(f.triggered.iter().map(|t| &t.effect))
+                    .chain(f.replacements.iter().filter_map(|r| r.kind.effect()))
+            })
+            .fold(TriggerKinds::default(), |k, e| k.with(e.delayed_kinds()))
+    }
 }
 
 /// The definitions in play in one game: the decks' cards (sorted, no
-/// duplicates) and each seat's deck size.
+/// duplicates), each seat's deck size, the order of their names and the
+/// kinds of trigger they have.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GameCards {
     defs: BTreeSet<DefId>,
     deck_sizes: Vec<usize>,
+    /// Every name of a face of `defs`, with its place among them in the
+    /// order of the names as strings; sorted by `NameId` (design 5.3: no
+    /// string is compared while the game runs).
+    name_ranks: Vec<(NameId, u32)>,
+    /// The kinds of trigger of `defs` together, with those of the delayed
+    /// triggers their effects make (decided 5, 12).
+    trigger_kinds: TriggerKinds,
+    /// The kinds of static ability and replacement effect of `defs` together
+    /// (decided 5).
+    static_kinds: StaticKinds,
+}
+
+/// The kinds of static ability and replacement effect of `defs` together
+/// (decided 5).
+fn static_kinds_of(pool: &CardPool, defs: &BTreeSet<DefId>) -> StaticKinds {
+    defs.iter()
+        .filter_map(|d| pool.find(*d))
+        .fold(StaticKinds::default(), |k, d| k.with(d.static_kinds()))
+}
+
+/// The kinds of trigger of `defs` together, delayed ones included (decided
+/// 5, 12).
+fn kinds_of(pool: &CardPool, defs: &BTreeSet<DefId>) -> TriggerKinds {
+    defs.iter()
+        .filter_map(|d| pool.find(*d))
+        .fold(TriggerKinds::default(), |k, d| {
+            k.with(d.trigger_kinds()).with(d.delayed_trigger_kinds())
+        })
+}
+
+/// The names of the faces of `defs` with their places in string order,
+/// sorted by `NameId`.
+fn rank_names(pool: &CardPool, defs: &BTreeSet<DefId>) -> Vec<(NameId, u32)> {
+    let mut names: Vec<NameId> = defs
+        .iter()
+        .filter_map(|d| pool.find(*d))
+        .flat_map(|d| d.faces().iter().map(FaceDef::name))
+        .collect();
+    // One string per NameId (the pool interns them), so equal names are
+    // equal ids and sit side by side.
+    names.sort_unstable_by(|a, b| pool.name(*a).cmp(pool.name(*b)));
+    names.dedup();
+    let mut ranks: Vec<(NameId, u32)> = names
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| (name, u32::try_from(i).unwrap_or(u32::MAX)))
+        .collect();
+    ranks.sort_unstable();
+    ranks
 }
 
 impl GameCards {
@@ -370,6 +736,9 @@ impl GameCards {
             .collect();
         defs.extend(made);
         GameCards {
+            name_ranks: rank_names(pool, &defs),
+            trigger_kinds: kinds_of(pool, &defs),
+            static_kinds: static_kinds_of(pool, &defs),
             defs,
             deck_sizes: decks.iter().map(Vec::len).collect(),
         }
@@ -377,6 +746,30 @@ impl GameCards {
 
     pub(crate) fn contains(&self, def: DefId) -> bool {
         self.defs.contains(&def)
+    }
+
+    /// The kinds of trigger the game's cards have, tokens and the delayed
+    /// triggers their effects make included (decided 5, 12): an event of
+    /// another kind triggers nothing.
+    pub(crate) fn trigger_kinds(&self) -> TriggerKinds {
+        self.trigger_kinds
+    }
+
+    /// The kinds of static ability and replacement effect the game's cards
+    /// have, tokens included (decided 5): a game with none of a kind skips
+    /// the check for it.
+    pub(crate) fn static_kinds(&self) -> StaticKinds {
+        self.static_kinds
+    }
+
+    /// The place of `name` among the names of the game's definitions in
+    /// the order of the strings, so ranks compare as the names do. Every
+    /// object's card is in the game (invariant (2)), so every name an
+    /// object has is ranked; any other name is `u32::MAX`.
+    pub(crate) fn name_rank(&self, name: NameId) -> u32 {
+        let found = self.name_ranks.binary_search_by_key(&name, |(n, _)| *n);
+        debug_assert!(found.is_ok(), "{name:?} is no name of the game's cards");
+        found.map_or(u32::MAX, |i| self.name_ranks[i].1)
     }
 
     pub(crate) fn deck_size(&self, seat: PlayerId) -> usize {
@@ -389,17 +782,85 @@ impl GameCards {
     /// Test only: the tokens a card put into a game by `testing::put` can
     /// create.
     #[cfg(test)]
-    pub(crate) fn add_creates(&mut self, tokens: &[DefId]) {
+    pub(crate) fn add_creates(&mut self, pool: &CardPool, tokens: &[DefId]) {
         self.defs.extend(tokens.iter().copied());
+        self.name_ranks = rank_names(pool, &self.defs);
+        self.trigger_kinds = kinds_of(pool, &self.defs);
+        self.static_kinds = static_kinds_of(pool, &self.defs);
     }
 
     /// Test only: one more `def` in `seat`'s deck, for an object a test
     /// creates in the middle of a game (`testing::put`).
     #[cfg(test)]
-    pub(crate) fn add(&mut self, def: DefId, seat: PlayerId) {
+    pub(crate) fn add(&mut self, pool: &CardPool, def: DefId, seat: PlayerId) {
         self.defs.insert(def);
         if let Some(n) = self.deck_sizes.get_mut(usize::from(seat.0)) {
             *n += 1;
         }
+        self.name_ranks = rank_names(pool, &self.defs);
+        self.trigger_kinds = kinds_of(pool, &self.defs);
+        self.static_kinds = static_kinds_of(pool, &self.defs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FaceDef, TriggerKinds};
+    use crate::game::Game;
+    use crate::ids::{DefId, NameId, PlayerId};
+    use crate::testing::{PLAINS, def_a, def_e4b, e4a, e4b, setup};
+
+    #[test] // decided 5
+    fn game_cards_know_their_trigger_kinds() {
+        let pool = e4b();
+        let (herald, bond) = (def_e4b("Test Herald"), def_e4b("Test Bond"));
+        assert_eq!(pool.get(herald).trigger_kinds(), TriggerKinds::ENTERS);
+        assert_eq!(pool.get(bond).trigger_kinds(), TriggerKinds::GAINS_LIFE);
+        assert_eq!(
+            pool.get(def_e4b("Test Bear")).trigger_kinds(),
+            TriggerKinds::default()
+        );
+        let deck = vec![herald, bond, PLAINS, PLAINS];
+        let g = Game::setup(e4b(), &setup(vec![deck.clone(), deck], Some(PlayerId(0))))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let kinds = g.runtime().cards().trigger_kinds();
+        assert_eq!(kinds, TriggerKinds::ENTERS.with(TriggerKinds::GAINS_LIFE));
+        assert!(kinds.has(TriggerKinds::ENTERS) && !kinds.has(TriggerKinds::DIES));
+        // No E4a card has a triggered ability, its tokens included.
+        let all: Vec<DefId> = e4a().nameable().collect();
+        assert!(all.contains(&def_a("Test Treasure Maker")));
+        let g = Game::setup(e4a(), &setup(vec![all; 2], Some(PlayerId(0))))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(g.runtime().cards().trigger_kinds(), TriggerKinds::default());
+    }
+
+    #[test] // design 5.3
+    fn name_rank_orders_like_the_names() {
+        let pool = e4a();
+        let deck: Vec<DefId> = pool.nameable().collect();
+        let g = Game::setup(e4a(), &setup(vec![deck; 2], Some(PlayerId(0))))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let cards = g.runtime().cards();
+        // Every name of the game's definitions, the tokens' too.
+        let mut names: Vec<NameId> = (0..pool.len())
+            .map(|i| DefId(u32::try_from(i).unwrap_or_else(|e| panic!("{e}"))))
+            .filter(|d| cards.contains(*d))
+            .flat_map(|d| pool.get(d).faces().iter().map(FaceDef::name))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert!(names.iter().any(|n| pool.name(*n) == "Treasure"));
+        let mut by_string = names.clone();
+        by_string.sort_by(|a, b| pool.name(*a).cmp(pool.name(*b)));
+        // The ids alone are in another order, so the ranks are not the ids.
+        assert_ne!(names, by_string);
+        let mut by_rank = names.clone();
+        by_rank.sort_by_key(|n| cards.name_rank(*n));
+        assert_eq!(by_rank, by_string);
+        // One rank per name, from 0 on.
+        let mut ranks: Vec<u32> = names.iter().map(|n| cards.name_rank(*n)).collect();
+        ranks.sort_unstable();
+        let count = u32::try_from(names.len()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(ranks, (0..count).collect::<Vec<_>>());
     }
 }

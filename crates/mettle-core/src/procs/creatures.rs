@@ -77,13 +77,14 @@ mod tests {
         let card = put(&mut g, def_a("Test Ogre"), P2, ZoneId::Hand(P2));
         let ogre = g
             .move_object(MoveRequest::new(card, ZoneId::Battlefield).controller(P1))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert!(g.is_summoning_sick(ogre));
         pass_until(&mut g, |g| g.state().turn().number() == 3);
         assert!(!g.is_summoning_sick(bear) && !g.is_summoning_sick(ogre));
         // An object that is not there counts as sick.
         let moved = g.move_object(MoveRequest::new(bear, ZoneId::Graveyard(P1)));
-        assert!(moved.is_some() && g.is_summoning_sick(bear));
+        assert!(moved.moved().is_some() && g.is_summoning_sick(bear));
         assert!(!g.is_summoning_sick(ogre));
     }
 

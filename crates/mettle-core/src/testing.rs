@@ -1,6 +1,7 @@
 //! Test fixtures: the six synthetic lands and the E2 spells (the old engine's
 //! `test_set`), the E3a pool (`e3`, decided 2), the E3b pool (`e3b`, 59
-//! cards) and the same with test-only cards after it (`extra`), ways to reach a game position (`main_phase`,
+//! cards) and the same with test-only cards after it (`extra`), the E4a and
+//! E4b pools (`e4a`, `e4b`), ways to reach a game position (`main_phase`,
 //! `put`, `stack_library`), and ways to play by option label (`choose`,
 //! `cast`, `pass_until_resolved`, `pass_until`, `zone_names`).
 
@@ -753,6 +754,135 @@ pub(crate) fn def_a(name: &str) -> DefId {
         .unwrap_or_else(|| panic!("no {name:?} in the E4a pool"))
 }
 
+/// Decided 2, R1: the 17 synthetic IR cards of the E4b pool (DefId 89 to
+/// 105), in the order of `tests/fixtures/synthetic-ir-cards.yaml`; Parity
+/// Bloom comes after them (DefId 106). The token definitions follow the
+/// inputs (decided 7): Treasure, Clue, Beast Token and Zombie Army Token,
+/// DefId 107 on.
+const E4B_SYNTHETIC: [&str; 17] = [
+    "Test Watcher",
+    "Test Leech",
+    "Test Herald",
+    "Test Breaker",
+    "Test Martyr",
+    "Test Mourner",
+    "Test Tactician",
+    "Test Archer Lord",
+    "Test Pact",
+    "Test Drain",
+    "Test Bonder",
+    "Test Hoarder",
+    "Test Muster",
+    "Test Warden",
+    "Test Mirror",
+    "Test Bond",
+    "Test Blood",
+];
+
+/// Decided 2, 17: the card only parity uses in the E4b pool, which no
+/// synthetic card replaces: "unused this turn" (L9), shaped after
+/// `cards/defs/carpet-of-flowers.yaml` with no target, so it uses the stack.
+/// A copy of `crates/mettle-parity/cards/bloom.yaml` (plan E4b's Task 9),
+/// which both engines read in parity; the two must stay equal.
+const PARITY_BLOOM_YAML: &str = r#"
+- name: Parity Bloom
+  cost: "{1}{G}"
+  types: Enchantment
+  abilities:
+    - triggered:
+        trigger: { beginning_of: { step: main, whose: you } }
+        condition: unused_this_turn
+        effect: { may: { add_mana: { mana: { fixed: "{G}" } } } }
+"#;
+
+/// The inputs of the E4b pool (decided 2): the E4a pool, the E4b cards,
+/// then Parity Bloom.
+fn e4b_inputs() -> Vec<CardInput> {
+    let mut inputs = e4a_inputs();
+    inputs.extend(E4B_SYNTHETIC.iter().map(|name| synthetic(name)));
+    let bloom = parse_synthetic(PARITY_BLOOM_YAML, "testing.rs (parity bloom)")
+        .unwrap_or_else(|e| panic!("{e}"));
+    inputs.extend(bloom.iter().map(synthetic_input));
+    inputs
+}
+
+/// The E4b pool (decided 2, R1), built once.
+pub(crate) fn e4b() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e4b_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// [`e4b`]'s cards, then the cards of the synthetic YAML `extra` (DefId 107
+/// on): a test's own made-up cards. Built each time, not cached.
+pub(crate) fn e4b_with(extra: &str) -> Arc<CardPool> {
+    let mut inputs = e4b_inputs();
+    let cards = parse_synthetic(extra, "a test's cards").unwrap_or_else(|e| panic!("{e}"));
+    inputs.extend(cards.iter().map(synthetic_input));
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// The DefId of `name` in [`e4b`]; panics if absent.
+pub(crate) fn def_e4b(name: &str) -> DefId {
+    e4b()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E4b pool"))
+}
+
+/// Decided 2 (plan E4c): the 12 synthetic IR cards of the E4c pool (DefId 107
+/// to 118), in the order of `tests/fixtures/synthetic-ir-cards.yaml`. The
+/// token definitions follow the inputs (decided 7): Treasure, Clue, Beast
+/// Token and Zombie Army Token, DefId 119 on.
+const E4C_SYNTHETIC: [&str; 12] = [
+    "Test Decay",
+    "Test Tapland",
+    "Test Frost Orb",
+    "Test Thief",
+    "Test Maniac",
+    "Test Abstainer",
+    "Test Vault",
+    "Test Diamond",
+    "Test Hoard Seer",
+    "Test Orb",
+    "Test Abolisher",
+    "Test Ballista",
+];
+
+/// The inputs of the E4c pool (decided 2): the E4b pool, then the E4c cards.
+fn e4c_inputs() -> Vec<CardInput> {
+    let mut inputs = e4b_inputs();
+    inputs.extend(E4C_SYNTHETIC.iter().map(|name| synthetic(name)));
+    inputs
+}
+
+/// The E4c pool (decided 2): used by plan E4c's tests and its parity gate
+/// only; built once.
+pub(crate) fn e4c() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e4c_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// [`e4c`]'s cards, then the cards of the synthetic YAML `extra` (DefId 119
+/// on): a test's own made-up cards. Built each time, not cached.
+pub(crate) fn e4c_with(extra: &str) -> Arc<CardPool> {
+    let mut inputs = e4c_inputs();
+    let cards = parse_synthetic(extra, "a test's cards").unwrap_or_else(|e| panic!("{e}"));
+    inputs.extend(cards.iter().map(synthetic_input));
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// The DefId of `name` in [`e4c`]; panics if absent.
+pub(crate) fn def_e4c(name: &str) -> DefId {
+    e4c()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E4c pool"))
+}
+
 /// Makes `id` not summoning sick (CR 302.6): it came under its controller's
 /// control on turn 0. A player who has had no turn yet has last turn 0, so a
 /// creature of theirs stays sick whatever it is given (K5): start from a turn
@@ -833,8 +963,8 @@ pub(crate) fn main_phase_in(pool: Arc<CardPool>, players: usize, deck: Vec<DefId
 pub(crate) fn put(g: &mut Game, card: DefId, owner: PlayerId, zone: ZoneId) -> ObjectId {
     // The card joins its owner's deck, so the invariants still hold.
     let creates = g.pool().get(card).creates().to_vec();
-    g.runtime_mut().cards_mut().add(card, owner);
-    g.runtime_mut().cards_mut().add_creates(&creates);
+    g.runtime_mut().add_card(card, owner);
+    g.runtime_mut().add_creates(&creates);
     let id = if zone == ZoneId::Stack {
         let in_hand = g.create_object(card, owner, ZoneId::Hand(owner), Place::Top);
         let cast = MoveCause::Cast {
@@ -846,6 +976,7 @@ pub(crate) fn put(g: &mut Game, card: DefId, owner: PlayerId, zone: ZoneId) -> O
                 .controller(owner)
                 .cause(cast),
         )
+        .moved()
         .unwrap_or_else(|| panic!("{card:?} could not be cast"))
     } else {
         g.create_object(card, owner, zone, Place::Top)
@@ -980,6 +1111,24 @@ mod tests {
                 .collect()
         };
         assert_eq!(tail(PARITY), tail(TEST_ONLY_YAML));
+    }
+
+    /// Parity Bloom is mettle-parity's `cards/bloom.yaml` (plan E4b, Task 9),
+    /// which both engines read in parity: the two copies stay equal.
+    #[test]
+    fn parity_bloom_matches_the_parity_copy() {
+        const PARITY: &str = include_str!("../../mettle-parity/cards/bloom.yaml");
+        let tail = |s: &'static str| -> Vec<&'static str> {
+            let at = s
+                .find("- name: Parity Bloom")
+                .unwrap_or_else(|| panic!("no Parity Bloom"));
+            s[at..]
+                .lines()
+                .map(str::trim_end)
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+        assert_eq!(tail(PARITY), tail(PARITY_BLOOM_YAML));
     }
 
     #[test]

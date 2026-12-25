@@ -1,20 +1,25 @@
 //! The one zone-change pipeline (CR 400.7), drawing and shuffling. Every
 //! object is created, moved and removed here: `create_object`,
-//! `create_tokens`, `move_object` and `remove_object` are the only callers
-//! of `GameState::attach`,
+//! `create_tokens`, `move_object_with` (`move_object` goes through it) and
+//! `remove_object` are the only callers of `GameState::attach`,
 //! `GameState::detach` and `GameState::push_stack_item`, which take a
 //! [`Pipeline`] that only this module can make. So a stack item is made only
 //! by a cast move, and goes with its object (Q50).
 //!
-//! Later milestones add replacement effects, last-known information and
-//! triggers at the marked places in `move_object`.
+//! Every event is logged through `log` (or `log_left`, for a move from the
+//! battlefield or a source sacrificed for mana), which finds the triggered abilities it triggers first
+//! (decided 6). The replacement effects of entering the battlefield apply in
+//! `move_object_with` and `create_tokens` (plan E4c, decided 6), judged in
+//! `replace.rs`.
 
 use smallvec::SmallVec;
 
-use crate::card::CardDef;
+use crate::card::{CardDef, TriggerKinds};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId, PlayerSet};
+use crate::procs::effect::Known;
+use crate::procs::replace::ReplacementRef;
 use crate::state::{CastInfo, Knowledge, Place, StackItem, ZoneId};
 
 /// Proof that the caller is the zone-change pipeline. Its field is private
@@ -33,7 +38,35 @@ pub(crate) enum MoveCause {
     Cast { caster: PlayerId, face: u8 },
 }
 
-/// One zone change (design §5.4, Q47). Plan E4 makes it a resumable task.
+/// What [`Game::move_object`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveOutcome {
+    /// The object moved (or took its new place in the library it is in):
+    /// this is the object it is now (CR 400.7).
+    Moved(ObjectId),
+    /// A replacement effect replaced the move (CR 614.1a, CR 614.6): its
+    /// effect was pushed as an effect task and the object stays where it is
+    /// (a spell keeps its stack item, M3).
+    Replaced,
+    /// The object no longer exists, so nothing moved.
+    Gone,
+    /// The rules make no such move (a move to the stack that is not a cast,
+    /// a cast that is not under its caster's control, a token that has
+    /// left the battlefield): the object stays where it is.
+    Refused,
+}
+
+impl MoveOutcome {
+    /// The object it is now, if it moved.
+    pub(crate) fn moved(self) -> Option<ObjectId> {
+        match self {
+            MoveOutcome::Moved(id) => Some(id),
+            MoveOutcome::Replaced | MoveOutcome::Gone | MoveOutcome::Refused => None,
+        }
+    }
+}
+
+/// One zone change (design §5.4, Q47). Plan E4d makes it a resumable task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MoveRequest {
     pub(crate) object: ObjectId,
@@ -41,6 +74,11 @@ pub(crate) struct MoveRequest {
     pub(crate) place: Place,
     pub(crate) controller: Option<PlayerId>,
     pub(crate) cause: MoveCause,
+    /// The X of "enters with X counters" (CR 107.3m): the resolving
+    /// spell's X; 0 for any other move.
+    pub(crate) x: u32,
+    /// CR 406.3: exiled face down, so that nobody knows what it is.
+    pub(crate) face_down: bool,
 }
 
 impl MoveRequest {
@@ -52,7 +90,22 @@ impl MoveRequest {
             place: Place::Top,
             controller: None,
             cause: MoveCause::Rule,
+            x: 0,
+            face_down: false,
         }
+    }
+
+    /// CR 406.3a: the move to exile puts the card there face down.
+    pub(crate) fn face_down(self) -> MoveRequest {
+        MoveRequest {
+            face_down: true,
+            ..self
+        }
+    }
+
+    /// CR 107.3m: a permanent spell enters with the X it was cast with.
+    pub(crate) fn x(self, x: u32) -> MoveRequest {
+        MoveRequest { x, ..self }
     }
 
     pub(crate) fn place(self, place: Place) -> MoveRequest {
@@ -85,8 +138,23 @@ fn created_knowledge(zone: ZoneId, seats: usize) -> Knowledge {
     }
 }
 
-/// Who knows what a moved object is and where it is (CR 400.2, CR 401.2).
-fn moved_knowledge(old: Knowledge, from: ZoneId, to: ZoneId, seats: usize) -> Knowledge {
+/// Who knows what a moved object is and where it is (CR 400.2, CR 401.2);
+/// `face_down` if it goes to exile face down (CR 406.3).
+fn moved_knowledge(
+    old: Knowledge,
+    from: ZoneId,
+    to: ZoneId,
+    seats: usize,
+    face_down: bool,
+) -> Knowledge {
+    // CR 406.3: a card exiled face down is known to nobody; where it is, is
+    // public (CR 400.2).
+    if face_down {
+        return Knowledge {
+            identity: PlayerSet::empty(),
+            position: PlayerSet::empty(),
+        };
+    }
     // Public zones show their contents to everybody: playing a land
     // (CR 305.1), discarding (CR 701.9a), and so on.
     if from.is_public() || to.is_public() {
@@ -128,7 +196,10 @@ impl Game {
         place: Place,
     ) -> ObjectId {
         let knowledge = created_knowledge(zone, self.state().player_count());
-        // (E2+: the created-object event and triggers go here.)
+        // Nothing to log, trigger or replace: setup puts the cards into the
+        // libraries before the game starts (CR 103.3), and nothing enters
+        // the battlefield. (Tests that create a card elsewhere build a
+        // state this way, unseen by replacement effects.)
         self.state_mut()
             .attach(Pipeline(()), card, owner, owner, knowledge, zone, place)
     }
@@ -148,8 +219,8 @@ impl Game {
         let knowledge = created_knowledge(ZoneId::Battlefield, self.state().player_count());
         for _ in 0..n {
             // CR 111.2: its owner and controller are the player who creates
-            // it. CR 111.1: it enters with no zone change, so replacement
-            // effects of entering don't see it (K8; CR 614.1c is plan E4c).
+            // it, and it enters the battlefield (with no zone change, so
+            // `TokenCreated` is logged, not `ZoneChange`).
             let id = self.state_mut().attach(
                 Pipeline(()),
                 def,
@@ -159,6 +230,11 @@ impl Game {
                 ZoneId::Battlefield,
                 Place::Top,
             );
+            // Decided 6: as it enters, "[objects] enter tapped" applies to
+            // it (CR 614.1d, CR 614.12; the old engine's tokens enter
+            // untapped, KD-11). A token's definition has no replacement
+            // effect of its own: no counters, no "instead".
+            self.enter_tapped(id);
             self.log(Event::TokenCreated {
                 player: p,
                 object: id,
@@ -194,25 +270,54 @@ impl Game {
     /// only takes its new place there (H9). Entering the battlefield or the
     /// stack, it is controlled by `controller` (else its owner); entering the
     /// stack it gets its stack item, which only `MoveCause::Cast` may do
-    /// (CR 601.2a). `None` if the object is gone, or if the request is not a
-    /// move the rules make: a move to the stack that is not a cast, or a cast
-    /// that does not go to the top of the stack under its caster's control
-    /// (CR 601.2a).
-    pub(crate) fn move_object(&mut self, req: MoveRequest) -> Option<ObjectId> {
+    /// (CR 601.2a). [`MoveOutcome::Gone`] if the object is gone,
+    /// [`MoveOutcome::Refused`] if the request is not a move the rules make:
+    /// a move to the stack that is not a cast, or a cast that does not go to
+    /// the top of the stack under its caster's control (CR 601.2a). No
+    /// replacement effect has applied to it yet: see
+    /// [`Game::move_object_with`].
+    pub(crate) fn move_object(&mut self, req: MoveRequest) -> MoveOutcome {
+        self.move_object_with(req, &[])
+    }
+
+    /// [`Game::move_object`] for a move that replacement effects in
+    /// `applied` have already applied to (CR 614.5): an effect's moves carry
+    /// its context's (decided 8). Entering the battlefield takes the steps
+    /// of decided 6 in order:
+    ///
+    /// 1. the object's own "instead", unless applied, replaces the move
+    ///    ([`MoveOutcome::Replaced`]; CR 614.1a, CR 614.6);
+    /// 2. the object moves, under the control it enters under;
+    /// 3. it enters tapped, if a replacement says so (CR 614.1d);
+    /// 4. it enters with its counters, X being `req.x` (CR 614.1c,
+    ///    CR 107.3m);
+    /// 5. the zone change is logged, and abilities trigger on it.
+    pub(crate) fn move_object_with(
+        &mut self,
+        req: MoveRequest,
+        applied: &[ReplacementRef],
+    ) -> MoveOutcome {
         let MoveRequest {
             object: id,
             to,
             place,
             controller,
             cause,
+            x,
+            face_down,
         } = req;
+        // CR 406.3: only a card put into exile can be face down.
+        let face_down = face_down && to == ZoneId::Exile;
         let seats = self.state().player_count();
-        let old = self.state().object(id)?;
+        let Some(old) = self.state().object(id) else {
+            return MoveOutcome::Gone;
+        };
         let (card, owner, old_knowledge) = (old.card(), old.owner(), old.knowledge());
+        let token = self.is_token_card(card);
         // CR 111.8: a token that has left the battlefield stays where it is
         // until it ceases to exist (CR 704.5d).
-        if self.is_token_card(card) && self.state().zone_of(id) != Some(ZoneId::Battlefield) {
-            return None;
+        if token && self.state().zone_of(id) != Some(ZoneId::Battlefield) {
+            return MoveOutcome::Refused;
         }
         let new_controller = match to {
             ZoneId::Battlefield | ZoneId::Stack => controller.unwrap_or(owner),
@@ -225,19 +330,31 @@ impl Game {
                 Some(face)
             }
             MoveCause::Rule if to != ZoneId::Stack => None,
-            _ => return None,
+            _ => return MoveOutcome::Refused,
         };
         // H9: a card put on top or bottom of the library it is in only takes
         // its new place. It doesn't move from one zone to another, so it
         // stays the same object (CR 400.7), and no zone change is logged.
         if matches!(to, ZoneId::Library(_)) && self.state().zone_of(id) == Some(to) {
             self.state_mut().reorder(Pipeline(()), id, place);
-            return Some(id);
+            return MoveOutcome::Moved(id);
         }
-        // (E4: replacement effects go here, CR 614.1.)
-        let (_, from) = self.state_mut().detach(Pipeline(()), id)?;
-        // (E4: last-known information goes here.)
-        let knowledge = moved_knowledge(old_knowledge, from, to, seats);
+        // Decided 6 (1), CR 614.1a: the object's own "instead" replaces the
+        // move; it stays where it is, a spell with its stack item (M3).
+        if to == ZoneId::Battlefield && self.replace_entering(id, new_controller, applied) {
+            return MoveOutcome::Replaced;
+        }
+        // CR 603.10a: what a permanent last was on the battlefield, for the
+        // abilities that look back as it leaves (decided 6).
+        let left = if self.state().zone_of(id) == Some(ZoneId::Battlefield) {
+            self.known_of(id)
+        } else {
+            None
+        };
+        let Some((_, from)) = self.state_mut().detach(Pipeline(()), id) else {
+            return MoveOutcome::Gone;
+        };
+        let knowledge = moved_knowledge(old_knowledge, from, to, seats, face_down);
         let new = self.state_mut().attach(
             Pipeline(()),
             card,
@@ -247,21 +364,37 @@ impl Game {
             to,
             place,
         );
+        if face_down {
+            self.state_mut().set_face_down(new, true);
+        }
         if let Some(face) = cast_face {
             // CR 601.2a: the spell's controller is its caster.
             let item = StackItem::new(new, new_controller, CastInfo::new(from, face));
             self.state_mut().push_stack_item(Pipeline(()), item);
         }
-        self.log(Event::ZoneChange {
+        // K9: the next check of state-based actions finds it here and it
+        // ceases to exist (CR 704.5d), without a scan of every object.
+        if token && from == ZoneId::Battlefield && to != ZoneId::Battlefield {
+            self.runtime_mut().caches_mut().token_left(new);
+        }
+        if to == ZoneId::Battlefield {
+            // Decided 6 (3), (4): how it enters (CR 614.12).
+            self.enter_tapped(new);
+            self.enter_with_counters(new, x);
+        }
+        let moved = Event::ZoneChange {
             card,
             owner,
             from,
             to,
             old: id,
             new,
-        });
-        // (E4: zone-change triggers go here.)
-        Some(new)
+        };
+        match left {
+            Some(left) => self.log_left(moved, left),
+            None => self.log(moved),
+        }
+        MoveOutcome::Moved(new)
     }
 
     /// Whether `card` is a token's definition (CR 111.1).
@@ -271,16 +404,26 @@ impl Game {
 
     /// CR 121.1: the top card of the library goes to the end of the hand.
     /// CR 121.4: drawing from an empty library flags the player (checked as
-    /// a state-based action, CR 704.5b).
+    /// a state-based action, CR 704.5b). L2: the first card the active
+    /// player draws in their draw step is marked as such: the one of the
+    /// turn-based action (CR 504.1), or, when that draw was skipped (CR
+    /// 103.8a), the first other one, as in the old engine. Only a card
+    /// drawn uses the mark up (M7). A draw a replacement effect changed
+    /// never comes here (CR 614.6), so it neither uses the mark nor flags
+    /// the player.
     pub(crate) fn draw(&mut self, p: PlayerId) -> Option<ObjectId> {
         let Some(&top) = self.state().zone(ZoneId::Library(p)).last() else {
             self.state_mut().player_mut(p).flag_empty_draw();
             return None;
         };
-        let new = self.move_object(MoveRequest::new(top, ZoneId::Hand(p)))?;
+        let first_in_draw_step = self.state_mut().turn_mut().first_draw_in_draw_step(p);
+        let new = self
+            .move_object(MoveRequest::new(top, ZoneId::Hand(p)))
+            .moved()?;
         self.log(Event::Drew {
             player: p,
             object: new,
+            first_in_draw_step,
         });
         Some(new)
     }
@@ -291,9 +434,51 @@ impl Game {
         self.log(Event::Shuffled { player: p });
     }
 
-    /// Records an event when logging is on.
+    /// Records an event when logging is on, once the triggered abilities it
+    /// triggers are found: so their `Triggered` events come before it
+    /// (decided 6, L2). An event triggers abilities whether or not it is
+    /// logged (CR 603.2).
     pub(crate) fn log(&mut self, e: Event) {
+        self.detect_triggers(&e, None);
         self.runtime_mut().emit(e);
+    }
+
+    /// [`Game::log`] for a zone change from the battlefield, or for a
+    /// permanent tapped for mana that its cost took away: `left` is what the
+    /// object last was there, which the abilities that look back see
+    /// (CR 603.10a), and a trigger on tapping for mana judges (CR 113.7a,
+    /// CR 608.2h).
+    pub(crate) fn log_left(&mut self, e: Event, left: Known) {
+        self.detect_triggers(&e, Some(left));
+        self.runtime_mut().emit(e);
+    }
+
+    /// CR 603.10a, L3: the permanents of `ids` on the battlefield begin to
+    /// leave it together (a check of state-based actions, or an effect that
+    /// destroys or sacrifices several): until [`Game::end_leaving`], a dies
+    /// ability of one that has gone still sees the others leave after it.
+    /// Only a dies ability looks back, so a game whose cards have none
+    /// keeps no group.
+    pub(crate) fn begin_leaving(&mut self, ids: &[ObjectId]) {
+        if !self
+            .runtime()
+            .cards()
+            .trigger_kinds()
+            .has(TriggerKinds::DIES)
+        {
+            return;
+        }
+        let group: Vec<(ObjectId, Known)> = ids
+            .iter()
+            .filter(|id| self.state().zone_of(**id) == Some(ZoneId::Battlefield))
+            .filter_map(|id| Some((*id, self.known_of(*id)?)))
+            .collect();
+        self.runtime_mut().set_leaving(group);
+    }
+
+    /// The group that began with [`Game::begin_leaving`] has left.
+    pub(crate) fn end_leaving(&mut self) {
+        self.runtime_mut().clear_leaving();
     }
 
     /// Test only: an object with any knowledge, to build broken states.
@@ -342,6 +527,31 @@ mod tests {
         g.draw(P1).unwrap_or_else(|| panic!("no card"))
     }
 
+    #[test] // CR 406.3, CR 400.7
+    fn a_face_down_exile_is_known_to_nobody() {
+        let mut g = two_player_game();
+        let top = *g
+            .state()
+            .zone(ZoneId::Library(P1))
+            .last()
+            .unwrap_or_else(|| panic!("empty"));
+        let exiled = g
+            .move_object(MoveRequest::new(top, ZoneId::Exile).face_down())
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        let face = g.state().object(exiled).map(GameObject::face);
+        assert_eq!(face.map(|f| f.face_down), Some(true));
+        assert_eq!(knowledge(&g, exiled).identity, PlayerSet::empty());
+        // CR 400.7: it leaves exile as a new object, face up, known to all.
+        let dead = g
+            .move_object(MoveRequest::new(exiled, ZoneId::Graveyard(P1)))
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        let face = g.state().object(dead).map(GameObject::face);
+        assert_eq!(face.map(|f| f.face_down), Some(false));
+        assert_eq!(knowledge(&g, dead).identity, PlayerSet::all(2));
+    }
+
     #[test] // CR 121.1, CR 400.7
     fn draw_moves_the_top_card_and_tells_only_its_owner() {
         let mut g = two_player_game();
@@ -365,7 +575,8 @@ mod tests {
         );
         assert!(g.events().contains(&Event::Drew {
             player: P1,
-            object: new
+            object: new,
+            first_in_draw_step: false,
         }));
     }
 
@@ -391,6 +602,7 @@ mod tests {
         let (a, b) = (drawn(&mut g), drawn(&mut g));
         let on_bf = g
             .move_object(MoveRequest::new(a, ZoneId::Battlefield).controller(P1))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         let o = g.state().object(on_bf).unwrap_or_else(|| panic!("gone"));
         assert_eq!(o.knowledge().identity, PlayerSet::all(2));
@@ -398,6 +610,7 @@ mod tests {
         assert!(!o.tapped());
         let in_gy = g
             .move_object(MoveRequest::new(b, ZoneId::Graveyard(P1)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert_eq!(
             knowledge(&g, in_gy),
@@ -414,6 +627,7 @@ mod tests {
         let a = drawn(&mut g);
         let back = g
             .move_object(MoveRequest::new(a, ZoneId::Library(P1)).place(Place::Bottom))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert_eq!(g.state().zone(ZoneId::Library(P1))[0], back);
         let only_p1 = PlayerSet::empty().with(P1);
@@ -435,7 +649,7 @@ mod tests {
         let logged = g.events().len();
         let to_library = MoveRequest::new(bottom, ZoneId::Library(P1));
         // The same object, on top, with no zone change logged.
-        assert_eq!(g.move_object(to_library), Some(bottom));
+        assert_eq!(g.move_object(to_library), MoveOutcome::Moved(bottom));
         let after = library(&g);
         assert_eq!(
             (after.len(), after[after.len() - 1]),
@@ -444,7 +658,7 @@ mod tests {
         assert_eq!(&after[..after.len() - 1], &before[1..]);
         assert_eq!(
             g.move_object(MoveRequest::new(top, ZoneId::Library(P1)).place(Place::Bottom)),
-            Some(top)
+            MoveOutcome::Moved(top)
         );
         assert_eq!(library(&g)[0], top);
         assert_eq!(g.events().len(), logged);
@@ -452,6 +666,7 @@ mod tests {
         let a = drawn(&mut g);
         let back = g
             .move_object(MoveRequest::new(a, ZoneId::Library(P1)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert_ne!(back, a);
         assert_eq!(library(&g).last(), Some(&back));
@@ -493,6 +708,7 @@ mod tests {
                     face: 0,
                 },
             ))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         let item = &g.state().stack()[0];
         assert_eq!(
@@ -518,7 +734,7 @@ mod tests {
             MoveRequest::new(bolt, ZoneId::Graveyard(P1)).cause(cast_by(P1)),
         ];
         for req in refused {
-            assert_eq!(g.move_object(req), None, "{req:?}");
+            assert_eq!(g.move_object(req), MoveOutcome::Refused, "{req:?}");
         }
         assert_eq!(g.state().zone_of(bolt), Some(ZoneId::Hand(P1)));
         assert!(g.state().stack().is_empty());
@@ -536,6 +752,7 @@ mod tests {
         g.state_mut().add_damage(w, 1);
         let moved = g
             .move_object(MoveRequest::new(w, ZoneId::Hand(P2)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         assert_eq!(g.state().object(moved).map(GameObject::damage), Some(0));
     }
@@ -547,10 +764,12 @@ mod tests {
         let t1 = g.state().object(a).map(GameObject::timestamp).unwrap_or(0);
         let b = g
             .move_object(MoveRequest::new(a, ZoneId::Battlefield))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         let t2 = g.state().object(b).map(GameObject::timestamp).unwrap_or(0);
         let c = g
             .move_object(MoveRequest::new(b, ZoneId::Graveyard(P1)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         let t3 = g.state().object(c).map(GameObject::timestamp).unwrap_or(0);
         assert!(t1 < t2 && t2 < t3);
@@ -575,6 +794,36 @@ mod tests {
         assert_eq!((on_field(&g, P2), on_field(&g, P1)), (0, 1));
         // Nothing is created for a player who left (CR 800.4d).
         assert!(g.create_tokens(treasure, P2, 1).is_empty());
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 400.7, CR 601.2a (ledger R4)
+    fn move_outcomes_tell_gone_from_refused() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let bolt = put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        // A move the rules don't make leaves the object where it is.
+        assert_eq!(
+            g.move_object(MoveRequest::new(bolt, ZoneId::Stack).controller(P1)),
+            MoveOutcome::Refused
+        );
+        assert_eq!(g.state().zone_of(bolt), Some(ZoneId::Hand(P1)));
+        // An ordinary move gives the new object (CR 400.7).
+        let MoveOutcome::Moved(new) = g.move_object(MoveRequest::new(bolt, ZoneId::Graveyard(P1)))
+        else {
+            panic!("the move was not made");
+        };
+        assert_ne!(new, bolt);
+        assert_eq!(g.state().zone_of(new), Some(ZoneId::Graveyard(P1)));
+        assert_eq!(
+            g.move_object(MoveRequest::new(new, ZoneId::Hand(P1)))
+                .moved(),
+            g.state().zone(ZoneId::Hand(P1)).last().copied()
+        );
+        // The old object is gone: asking to move it again moves nothing.
+        assert_eq!(
+            g.move_object(MoveRequest::new(bolt, ZoneId::Hand(P1))),
+            MoveOutcome::Gone
+        );
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 329_524_919_236_457_896);
+    assert_eq!(g.state_hash(), 14_943_528_869_104_845_240);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -267,13 +267,37 @@ fn maybe() -> CardInput {
 // the combatants that dealt first strike damage and whether the step took
 // place), hashed with the combat part; these games are never in combat, so
 // their values are as at Task 5.
-const PINNED_AT_MAY: u64 = 17_901_693_765_723_911_252;
-const PINNED_WITH_ACTIONS: u64 = 1_212_892_460_352_481_528;
-const PINNED_WITH_STACK: u64 = 514_934_491_871_629_772;
-const PINNED_MID_PAYMENT: u64 = 14_930_767_360_701_141_837;
-const PINNED_AFTER_CONCESSION: u64 = 15_125_980_835_671_268_895;
-const PINNED_AT_DISCARD: u64 = 15_212_838_025_855_251_118;
-const PINNED_WITH_MANA: u64 = 9_364_423_352_154_737_923;
+// Plan E4b: version 6 hashes the pending triggers (CR 603.3, the triggered
+// abilities waiting to be put on the stack; task 3), which were an empty part
+// before, and TurnState's mark of whether the active player has drawn in the
+// draw step (CR 504.1, read by "except the first one you draw in each of your
+// draw steps"; task 3). Every value here changed, the first one's too.
+// Task 4 adds StackItem's trigger information (CR 603.2, what a triggered
+// ability on the stack saw as it triggered; `None` for a spell or an
+// activated ability), which every stack item hashes (decided 21: the version
+// stays 6). The games with an item on the stack changed: at the effect
+// question, with the Bolt on the stack and in the middle of the payment.
+// Task 5 adds Triggers.delayed (CR 603.7, the delayed triggered abilities not
+// yet triggered; L8), hashed with the pending triggers, and StackItem's
+// delayed trigger (`None` but for a delayed triggered ability), which every
+// stack item hashes (the version stays 6). Every value here changed, the
+// first one's too.
+// Task 8 adds Procedure's loop tracker (CR 732, decided 18: the grants of
+// priority counted in the step, the loop points remembered, each player's
+// choices, and whether the priority being asked was counted), which every
+// state hashes (the version stays 6). Every value here changed, the first
+// one's too.
+// Plan E4c: version 7 (decided 18). Task 5 adds EffectCtx.applied (CR 614.5,
+// the replacement effects that have applied to the event an effect replaces;
+// empty for any other effect), which every effect task hashes. The version
+// is part of every hash, so every value here changed, the first one's too.
+const PINNED_AT_MAY: u64 = 5_132_535_228_203_191_660;
+const PINNED_WITH_ACTIONS: u64 = 8_276_659_740_119_113_485;
+const PINNED_WITH_STACK: u64 = 17_941_896_973_693_489_558;
+const PINNED_MID_PAYMENT: u64 = 16_223_605_959_253_798_770;
+const PINNED_AFTER_CONCESSION: u64 = 8_454_235_533_664_760_514;
+const PINNED_AT_DISCARD: u64 = 15_153_016_986_410_773_681;
+const PINNED_WITH_MANA: u64 = 4_339_359_997_076_611_654;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

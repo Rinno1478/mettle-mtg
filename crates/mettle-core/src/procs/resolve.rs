@@ -6,6 +6,7 @@
 use smallvec::SmallVec;
 
 use crate::card::AbilityRef;
+use crate::card::filter::TargetSpec;
 use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
@@ -22,7 +23,9 @@ impl Game {
         let Some(item) = self.state().stack_top().cloned() else {
             return;
         };
-        if let StackItemKind::Ability { ability } = item.kind() {
+        if let StackItemKind::Ability { ability } | StackItemKind::Triggered { ability } =
+            item.kind()
+        {
             return self.resolve_ability(&item, ability);
         }
         let spell = item.object();
@@ -64,8 +67,16 @@ impl Game {
             card,
         });
         if permanent {
-            // CR 608.3a: it enters the battlefield under its controller's control.
-            self.move_object(MoveRequest::new(spell, ZoneId::Battlefield).controller(you));
+            // CR 608.3a: it enters the battlefield under its controller's
+            // control, with the X it was cast with (CR 107.3m). If its own
+            // "instead" replaces that, it stays on the stack with its item
+            // while the replacement's effect runs (M3).
+            let x = item.cast().x();
+            self.move_object(
+                MoveRequest::new(spell, ZoneId::Battlefield)
+                    .controller(you)
+                    .x(x),
+            );
             return;
         }
         // Decided 5: the spell goes to the graveyard last, after its effect,
@@ -82,27 +93,45 @@ impl Game {
         }
     }
 
-    /// J11, CR 608.2: an activated ability resolves, whether or not its
-    /// source is still there (CR 113.7a). Its targets are checked again
-    /// against the ability's own slots (CR 608.2b): with every one illegal it
-    /// does not resolve and is removed at once; otherwise its effect runs and
-    /// the ability ceases to exist last (CR 608.2n).
+    /// J11, CR 608.2: an activated or triggered ability resolves, whether or
+    /// not its source is still there (CR 113.7a). Its targets are checked
+    /// again against the ability's own slots (CR 608.2b): with every one
+    /// illegal it does not resolve and is removed at once, unless it
+    /// "still resolves". Then a triggered ability's intervening "if" is
+    /// checked again (CR 603.4, decided 9): if false, the ability is removed
+    /// and does nothing. Otherwise its effect runs, with what the triggered
+    /// ability saw as it triggered (L7), and the ability ceases to exist last
+    /// (CR 608.2n). A delayed triggered ability resolves its own way
+    /// (`Game::resolve_delayed`).
     fn resolve_ability(&mut self, item: &StackItem, ability: AbilityRef) {
+        if let Some(d) = item.delayed() {
+            return self.resolve_delayed(item, d.clone());
+        }
         let (source, you) = (item.object(), item.controller());
-        let legal: SmallVec<[(u8, Target); 2]> = {
-            let def = self.activated_def(ability);
-            item.cast()
+        let (legal, resolves_anyway) = {
+            let (specs, resolves_anyway): (&[TargetSpec], bool) = match item.kind() {
+                StackItemKind::Triggered { .. } => self
+                    .triggered_def(ability)
+                    .map_or((&[], false), |d| (&d.targets, d.resolves_anyway)),
+                _ => self
+                    .activated_def(ability)
+                    .map_or((&[], false), |d| (&d.targets, false)),
+            };
+            let legal: SmallVec<[(u8, Target); 2]> = item
+                .cast()
                 .targets()
                 .iter()
                 .zip(item.cast().slots())
                 .filter(|&(&t, &slot)| {
-                    def.and_then(|d| d.targets.get(usize::from(slot)))
+                    specs
+                        .get(usize::from(slot))
                         .is_some_and(|spec| self.target_ok(spec, t, you, ability.card))
                 })
                 .map(|(&t, &slot)| (slot, t))
-                .collect()
+                .collect();
+            (legal, resolves_anyway)
         };
-        if !item.cast().targets().is_empty() && legal.is_empty() {
+        if !resolves_anyway && !item.cast().targets().is_empty() && legal.is_empty() {
             // CR 608.2b
             self.log(Event::DidNotResolve {
                 object: source,
@@ -111,16 +140,30 @@ impl Game {
             self.finish_ability(source, ability);
             return;
         }
+        let mut ctx = match item.trigger() {
+            Some(info) => EffectCtx::triggered(source, you, ability, *info),
+            None => EffectCtx::new(source, you, ability),
+        };
+        ctx.targets = legal;
+        // CR 107.3a, CR 700.2a: what was announced as it was activated.
+        ctx.x = item.cast().x();
+        ctx.modes = item.cast().modes().iter().copied().collect();
+        // CR 603.4: the intervening "if" must still hold.
+        let holds = item.trigger().is_none()
+            || self
+                .triggered_def(ability)
+                .and_then(|d| d.cond.as_ref())
+                .is_none_or(|c| self.condition(&ctx, c));
+        if !holds {
+            self.log(Event::TriggerRemoved { source, ability });
+            self.finish_ability(source, ability);
+            return;
+        }
         self.log(Event::Resolved {
             object: source,
             card: ability.card,
         });
         self.push_task(Task::FinishAbility { source, ability });
-        let mut ctx = EffectCtx::new(source, you, ability);
-        ctx.targets = legal;
-        // CR 107.3a, CR 700.2a: what was announced as it was activated.
-        ctx.x = item.cast().x();
-        ctx.modes = item.cast().modes().iter().copied().collect();
         self.push_task(Task::Effect(Box::new(EffectTask::new(ctx))));
     }
 

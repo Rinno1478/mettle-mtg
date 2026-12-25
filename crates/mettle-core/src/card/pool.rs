@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use mettle_cards::ir::TokenSpec;
 
-use super::tokens::token_def_input;
+use super::tokens::{army_token, token_def_input};
 use super::{CardDef, CardInput, Unsupported, lower};
 use crate::ids::{DefId, NameId};
 
@@ -41,6 +41,11 @@ pub(crate) struct Names {
     tokens: Vec<TokenSpec>,
     /// The DefId of the first token definition: the number of inputs.
     token_base: u32,
+    /// The Army subtype, once a card amasses (CR 701.47a).
+    army: Option<u32>,
+    /// (subtype, Army token): the token each subtype amassed makes, in
+    /// first-use order (L10).
+    army_tokens: Vec<(u32, DefId)>,
 }
 
 impl Names {
@@ -50,6 +55,29 @@ impl Names {
 
     pub(crate) fn subtype(&mut self, s: &str) -> u32 {
         self.subtypes.intern(s)
+    }
+
+    /// CR 701.47a, L10: amassing `subtype` (its id and the definition of
+    /// its Army token, defined as any token form is, decided 7). The Army
+    /// subtype is interned here, so an effect finds Armies with no string.
+    pub(crate) fn amass(&mut self, subtype: &str) -> (u32, DefId) {
+        self.army = Some(self.subtype("Army"));
+        let id = self.subtype(subtype);
+        let token = self.token(&army_token(subtype));
+        if !self.army_tokens.iter().any(|(s, _)| *s == id) {
+            self.army_tokens.push((id, token));
+        }
+        (id, token)
+    }
+
+    /// The Army subtype and the Army token amassing `subtype` makes; `None`
+    /// if no card of the pool amasses it.
+    pub(crate) fn army(&self, subtype: u32) -> Option<(u32, DefId)> {
+        let army = self.army?;
+        self.army_tokens
+            .iter()
+            .find(|(s, _)| *s == subtype)
+            .map(|&(_, token)| (army, token))
     }
 
     /// The definition of the token `spec` makes (decided 7): the same form
@@ -155,6 +183,12 @@ impl CardPool {
         self.by_name.get(name).copied()
     }
 
+    /// CR 701.47a, L10: the Army subtype and the Army token amassing
+    /// `subtype` makes; `None` if no card of the pool amasses it.
+    pub(crate) fn army(&self, subtype: u32) -> Option<(u32, DefId)> {
+        self.names.army(subtype)
+    }
+
     /// Definitions a player may name (decided 11): all the cards, in DefId
     /// order; a token's name is no card name (CR 201.4, decided 7).
     pub(crate) fn nameable(&self) -> impl Iterator<Item = DefId> + '_ {
@@ -169,7 +203,7 @@ impl CardPool {
 #[cfg(test)]
 mod tests {
     use crate::ids::DefId;
-    use crate::testing::{def_a, e3, e4a};
+    use crate::testing::{def_a, def_e4b, e3, e4a, e4b};
 
     #[test] // decided 11
     fn nameable_lists_every_definition_in_order() {
@@ -195,6 +229,27 @@ mod tests {
         }
         assert!(pool.get(def_a("Test Bear")).creates().is_empty());
         assert_eq!(pool.by_name("Treasure"), Some(DefId(89)));
+    }
+
+    #[test] // decided 2, decided 7, CR 701.47a
+    fn the_army_token_follows_the_e4a_tokens_in_the_pool() {
+        let pool = e4b();
+        assert_eq!(pool.len(), 111);
+        assert_eq!(
+            [100, 101, 106].map(|i| pool.card_name(DefId(i))),
+            ["Test Hoarder", "Test Muster", "Parity Bloom"]
+        );
+        let names: Vec<&str> = (107..111).map(|i| pool.card_name(DefId(i))).collect();
+        assert_eq!(
+            names,
+            ["Treasure", "Clue", "Beast Token", "Zombie Army Token"]
+        );
+        for i in 0..111 {
+            assert_eq!(pool.get(DefId(i)).is_token(), i >= 107, "{i}");
+        }
+        assert_eq!(pool.get(def_e4b("Test Muster")).creates(), [DefId(110)]);
+        assert!(pool.get(def_e4b("Test Hoarder")).creates().is_empty());
+        assert_eq!(pool.by_name("Zombie Army Token"), Some(DefId(110)));
     }
 
     #[test] // CR 201.4

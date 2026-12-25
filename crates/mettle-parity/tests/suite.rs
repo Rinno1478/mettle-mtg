@@ -1,9 +1,36 @@
-use mettle_parity::cards::{card_sets, card_sets_e3, card_sets_e3b, card_sets_e4a};
+use mettle_parity::cards::{
+    CardSets, card_sets, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b, card_sets_e4c,
+};
 use mettle_parity::report::render_json;
 use mettle_parity::run::DeckKind;
+use mettle_parity::snapshot::EndSnapshot;
 use mettle_parity::suite::{
-    e1, e2, e2_smoke, e3_smoke, e3b_smoke, e4a_smoke, run_suite, select, smoke,
+    Config, SuiteReport, e1, e2, e2_smoke, e3_smoke, e3b_smoke, e4a_smoke, e4b_smoke, e4c_smoke,
+    run_suite, select, smoke,
 };
+
+/// Runs a smoke set on two threads and checks that it played `games` games
+/// and that no divergence is unexplained; the panic message lists the
+/// unexplained ones (plan E4b, decided 20).
+fn run_smoke(cards: &CardSets, configs: &[Config], games: usize) -> SuiteReport {
+    let r = run_suite(cards, configs, Some(2));
+    assert_eq!(r.games.len(), games);
+    let unexplained: Vec<String> = r
+        .games
+        .iter()
+        .filter_map(|g| {
+            let d = g.report.divergence.as_ref()?;
+            d.explained.is_none().then(|| {
+                format!(
+                    "{} game {}: {:?} at decision {}: old {} / new {}",
+                    g.config, g.index, d.kind, d.decision, d.old, d.new
+                )
+            })
+        })
+        .collect();
+    assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
+    r
+}
 
 #[test]
 fn e1_has_the_planned_shape() {
@@ -72,22 +99,7 @@ fn e2_smoke_matches_and_reaches_every_casting_decision() {
 #[test]
 fn e3_smoke_has_no_unexplained_divergence() {
     let cards = card_sets_e3().unwrap_or_else(|e| panic!("{e}"));
-    let r = run_suite(&cards, &e3_smoke(), Some(2));
-    assert_eq!(r.games.len(), 12);
-    let unexplained: Vec<String> = r
-        .games
-        .iter()
-        .filter_map(|g| {
-            let d = g.report.divergence.as_ref()?;
-            d.explained.is_none().then(|| {
-                format!(
-                    "{} game {}: {:?} at decision {}: old {} / new {}",
-                    g.config, g.index, d.kind, d.decision, d.old, d.new
-                )
-            })
-        })
-        .collect();
-    assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
+    let r = run_smoke(&cards, &e3_smoke(), 12);
     let tags = r.tags();
     for tag in ["ChooseCard", "Optional"] {
         assert!(tags.contains_key(tag), "{tag}: {tags:?}");
@@ -97,22 +109,7 @@ fn e3_smoke_has_no_unexplained_divergence() {
 #[test]
 fn e3b_smoke_has_no_unexplained_divergence() {
     let cards = card_sets_e3b().unwrap_or_else(|e| panic!("{e}"));
-    let r = run_suite(&cards, &e3b_smoke(), Some(2));
-    assert_eq!(r.games.len(), 120);
-    let unexplained: Vec<String> = r
-        .games
-        .iter()
-        .filter_map(|g| {
-            let d = g.report.divergence.as_ref()?;
-            d.explained.is_none().then(|| {
-                format!(
-                    "{} game {}: {:?} at decision {}: old {} / new {}",
-                    g.config, g.index, d.kind, d.decision, d.old, d.new
-                )
-            })
-        })
-        .collect();
-    assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
+    let r = run_smoke(&cards, &e3b_smoke(), 120);
     // Activation and ability resolution are Priority decisions, which the tags
     // do not tell apart; the reports count them.
     let activations: u64 = r.games.iter().map(|g| g.report.activations).sum();
@@ -134,22 +131,7 @@ fn e3b_smoke_has_no_unexplained_divergence() {
 #[test]
 fn e4a_smoke_has_no_unexplained_divergence() {
     let cards = card_sets_e4a().unwrap_or_else(|e| panic!("{e}"));
-    let r = run_suite(&cards, &e4a_smoke(), Some(2));
-    assert_eq!(r.games.len(), 120);
-    let unexplained: Vec<String> = r
-        .games
-        .iter()
-        .filter_map(|g| {
-            let d = g.report.divergence.as_ref()?;
-            d.explained.is_none().then(|| {
-                format!(
-                    "{} game {}: {:?} at decision {}: old {} / new {}",
-                    g.config, g.index, d.kind, d.decision, d.old, d.new
-                )
-            })
-        })
-        .collect();
-    assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
+    let r = run_smoke(&cards, &e4a_smoke(), 120);
     // Declared attackers and blocks are answers to DeclareAttacker and
     // DeclareBlocker; the tags count the decisions, the reports the answers.
     // AssignDamage and LegendRule are pinned by Task 8's tests, not required here.
@@ -161,4 +143,53 @@ fn e4a_smoke_has_no_unexplained_divergence() {
     for tag in ["DeclareAttacker", "DeclareBlocker"] {
         assert!(tags.contains_key(tag), "{tag}: {tags:?}");
     }
+}
+
+#[test] // plan E4b, Task 10
+fn e4b_smoke_has_no_unexplained_divergence() {
+    let cards = card_sets_e4b().unwrap_or_else(|e| panic!("{e}"));
+    let r = run_smoke(&cards, &e4b_smoke(), 120);
+    // Putting a trigger on the stack is no decision of its own when its
+    // controller has one pending trigger and it has no target (CR 603.3b);
+    // the reports count the triggered items that join the stack.
+    let stacked: u64 = r.games.iter().map(|g| g.report.triggers_stacked).sum();
+    assert!(stacked > 0, "no triggered ability was put on the stack");
+    // Exactly one game reaches the decision cap: Test Mirror's chain in
+    // p4-c40-land400-concede0-greedy game 2, whose stack grows without end
+    // in both engines (CR 104.4b; plan E4b, execution notes). A new runaway
+    // game must not hide behind the cap.
+    let capped: Vec<(&str, u64)> = r
+        .games
+        .iter()
+        .filter(|g| g.report.end.as_ref().is_some_and(EndSnapshot::is_capped))
+        .map(|g| (g.config.as_str(), g.index))
+        .collect();
+    assert_eq!(capped, vec![("p4-c40-land400-concede0-greedy", 2)]);
+    assert_eq!(r.capped(), 1);
+}
+
+#[test] // plan E4c, Task 9
+fn e4c_smoke_has_no_unexplained_divergence() {
+    let cards = card_sets_e4c().unwrap_or_else(|e| panic!("{e}"));
+    let r = run_smoke(&cards, &e4c_smoke(), 120);
+    // Entering tapped logs no `Tapped` event (M4), and a permanent's own
+    // "instead" or a draw replacement logs `Replaced` (CR 614.6); the
+    // reports count both from mettle-core's log.
+    let entered_tapped: u64 = r.games.iter().map(|g| g.report.entered_tapped).sum();
+    let replaced: u64 = r.games.iter().map(|g| g.report.replaced).sum();
+    assert!(
+        entered_tapped > 0,
+        "no permanent entered the battlefield tapped"
+    );
+    assert!(replaced > 0, "no replacement effect replaced an event");
+    // No game reaches the decision cap, as measured (plan E4c, Task 9): a
+    // new runaway game must not hide behind the cap.
+    let capped: Vec<(&str, u64)> = r
+        .games
+        .iter()
+        .filter(|g| g.report.end.as_ref().is_some_and(EndSnapshot::is_capped))
+        .map(|g| (g.config.as_str(), g.index))
+        .collect();
+    assert_eq!(capped, Vec::<(&str, u64)>::new());
+    assert_eq!(r.capped(), 0);
 }

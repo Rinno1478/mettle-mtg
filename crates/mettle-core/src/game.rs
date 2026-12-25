@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::card::{CardPool, GameCards};
-use crate::decision::{Choice, ChoiceError, PendingDecision};
+use crate::decision::{Choice, ChoiceError, DecisionKind, PendingDecision};
 use crate::engine::Task;
 use crate::events::Event;
 use crate::hash::{STATE_HASH_VERSION, stable_hash};
@@ -103,6 +103,12 @@ impl Game {
         let (Some(decision), Some(task)) = (procedure.take_pending(), procedure.pop_task()) else {
             unreachable!("a pending decision always has its task on top");
         };
+        // L13: a loop of only passes is mandatory (CR 732.4). Every other
+        // answer is a choice, but for a decision with one option.
+        let pass = matches!(decision.kind, DecisionKind::Priority { .. }) && choice.option == 0;
+        procedure
+            .loops_mut()
+            .answered(decision.player, !pass && count > 1);
         self.answer(&task, decision, choice.option as usize);
         self.run();
         self.rt.count_decision();

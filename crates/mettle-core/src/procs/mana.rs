@@ -3,7 +3,7 @@
 //! stack (CR 605.3b), and the cost's mana is paid by a nested `PayMana`
 //! (CR 601.2h). Only the {T}-only ones are payment sources (decided 7).
 
-use crate::card::{AbilityRef, ManaBag};
+use crate::card::{AbilityRef, ManaAbilityDef, ManaBag};
 use crate::engine::Task;
 use crate::game::Game;
 use crate::ids::ObjectId;
@@ -25,6 +25,10 @@ impl Game {
         let Some(m) = c.mana_ability(ability) else {
             return Some(Refusal::CannotActivate);
         };
+        // CR 101.2: no exception for mana abilities (decided 12).
+        if let Some(blocker) = self.activation_blocker(o.controller(), source) {
+            return Some(Refusal::CantActivate { source: blocker });
+        }
         // CR 302.6: a sick creature's {T} ability.
         if m.cost.taps_source() && self.tap_sick(source) {
             return Some(Refusal::SummoningSick);
@@ -65,6 +69,18 @@ impl Game {
         let mut task = EffectTask::new(ctx);
         task.push_costs(controller, cost);
         self.push_task(Task::Effect(Box::new(task)));
+    }
+
+    /// The mana ability `ability` names, from the pool: it is there whether
+    /// or not its source still is (a sacrificed Petal's, CR 113.7a).
+    pub(crate) fn mana_ability_def(&self, ability: AbilityRef) -> Option<&ManaAbilityDef> {
+        self.pool()
+            .get(ability.card)
+            .faces()
+            .get(usize::from(ability.face))?
+            .mana_abilities
+            .iter()
+            .find(|m| m.slot == ability.slot)
     }
 }
 

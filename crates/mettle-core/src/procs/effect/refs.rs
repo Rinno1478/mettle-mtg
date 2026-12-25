@@ -7,6 +7,7 @@ use smallvec::{SmallVec, smallvec};
 use super::{EffectCtx, Known};
 use crate::card::effect::{Cond, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
 use crate::card::filter::{Filter, FilterZone};
+use crate::chars::Chars;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::state::{PlayerState, Target, ZoneId};
@@ -22,6 +23,14 @@ impl Game {
                 .first()
                 .and_then(|id| self.known(ctx, *id))
                 .map_or(0, |k| i64::from(k.power)),
+            // CR 202.3e: a spell's mana value counts the X chosen for it
+            // while it is on the stack, also in what was last known of it
+            // there (KD-9: the old engine reads the printed mana value).
+            Qty::ManaValueOf(r) => self
+                .object_refs(ctx, r)
+                .first()
+                .and_then(|id| self.known(ctx, *id))
+                .map_or(0, |k| i64::from(k.mana_value)),
             Qty::Count(f) => {
                 let n = self
                     .filter_zone_objects(f.zone)
@@ -35,11 +44,24 @@ impl Game {
                 .player_ref(ctx, p)
                 .and_then(|p| self.state().player(p))
                 .map_or(0, PlayerState::life),
+            // CR 401.3
+            Qty::CardsInLibrary(p) => self.player_ref(ctx, p).map_or(0, |p| {
+                i64::try_from(self.state().zone(ZoneId::Library(p)).len()).unwrap_or(i64::MAX)
+            }),
             // The old engine's rounding, which matters only below 0.
             Qty::HalfRoundedUp(q) => {
                 let n = self.quantity(ctx, q);
                 n / 2 + n % 2
             }
+            // "That much" (CR 119.9, CR 119.3): what the trigger saw.
+            Qty::TriggeringAmount => ctx.trigger.as_ref().map_or(0, |t| i64::from(t.amount)),
+            // CR 122.1: an object that left the battlefield has none (CR
+            // 122.2); one that is gone is no object any more (CR 400.7).
+            Qty::CountersOn(r, k) => self
+                .object_refs(ctx, r)
+                .first()
+                .and_then(|id| self.state().object(*id))
+                .map_or(0, |o| i64::from(o.counter(*k))),
         }
     }
 
@@ -64,6 +86,8 @@ impl Game {
                 .first()
                 .and_then(|id| self.known(ctx, *id))
                 .map(|k| k.controller),
+            // "That player": the one the trigger saw.
+            PlayerSel::Triggering => ctx.trigger.as_ref().and_then(|t| t.player),
         };
         who.filter(|p| self.in_game(*p))
     }
@@ -79,6 +103,13 @@ impl Game {
                     Target::Object(id) if slot == *n => Some(id),
                     _ => None,
                 })
+                .collect(),
+            // "That spell", "that creature": the object the trigger saw.
+            ObjRef::Triggering => ctx
+                .trigger
+                .as_ref()
+                .and_then(|t| t.object)
+                .into_iter()
                 .collect(),
         }
     }
@@ -132,27 +163,59 @@ impl Game {
     pub(crate) fn condition(&self, ctx: &EffectCtx, c: &Cond) -> bool {
         match c {
             Cond::AtLeast(a, b) => self.quantity(ctx, a) >= self.quantity(ctx, b),
+            Cond::Not(c) => !self.condition(ctx, c),
             // CR 702.33d: the spell whose effect this is was kicked.
             Cond::Kicked => self
                 .state()
                 .stack_item(ctx.source)
                 .is_some_and(|i| i.is_spell() && i.cast().kicked()),
+            // Decided 17, L9: this ability of its source hasn't added mana
+            // this turn.
+            Cond::UnusedThisTurn => !self
+                .state()
+                .turn()
+                .activated_this_turn(ctx.source, ctx.ability.slot),
+            // CR 702.24a, decided 15: "if this permanent is on the
+            // battlefield"; one that left and came back is a new object (CR
+            // 400.7), so it is not.
+            Cond::OnBattlefield(r) => self
+                .object_refs(ctx, r)
+                .first()
+                .is_some_and(|id| self.state().zone_of(*id) == Some(ZoneId::Battlefield)),
         }
     }
 
     /// What the effect knows of `id` (CR 608.2h): its values now while it
-    /// exists, else what was recorded as the effect moved it, else nothing.
+    /// exists, else what was recorded as the effect moved it, else what its
+    /// dies trigger saw it last was (CR 603.10a), else nothing.
     pub(crate) fn known(&self, ctx: &EffectCtx, id: ObjectId) -> Option<Known> {
-        let Some(o) = self.state().object(id) else {
-            return ctx.lki.iter().find(|(k, _)| *k == id).map(|&(_, k)| k);
-        };
+        self.known_of(id)
+            .or_else(|| ctx.lki.iter().find(|(k, _)| *k == id).map(|&(_, k)| k))
+            .or_else(|| ctx.looked_back_at(id))
+    }
+
+    /// What `id` is now, while it exists: what will be its last known
+    /// information once it is gone (CR 608.2h, CR 603.10a).
+    pub(crate) fn known_of(&self, id: ObjectId) -> Option<Known> {
+        let o = self.state().object(id)?;
         let c = self.chars(id);
+        // CR 202.3e: X is the number chosen for a spell on the stack, and 0
+        // elsewhere.
+        let x = match self.state().zone_of(id) {
+            Some(ZoneId::Stack) => self
+                .state()
+                .stack_item(id)
+                .filter(|i| i.is_spell())
+                .map_or(0, |i| i.cast().x()),
+            _ => 0,
+        };
         Some(Known {
             power: c.and_then(|c| c.power()).unwrap_or(0),
             toughness: c.and_then(|c| c.toughness()).unwrap_or(0),
             controller: o.controller(),
             owner: o.owner(),
             card: o.card(),
+            mana_value: c.map_or(0, |c| c.mana_value(x)),
         })
     }
 
@@ -168,7 +231,15 @@ impl Game {
     /// subtypes match any one listed, and "not" fields none of theirs (the old
     /// `matches_filter`). The zone is checked only when the filter names one
     /// (R6). A name store needs the effect's context: without it, or with no
-    /// name in the store, nothing matches.
+    /// name in the store, nothing matches. "This" and "other" are about the
+    /// context's source (E4b decided 10): without a context there is no
+    /// source, so "this" matches nothing and "other" excludes nothing, as
+    /// the old `matches_filter` with no source. An object that is gone
+    /// matches nothing, but the one a dies trigger looks back at (CR
+    /// 603.10a) or a trigger on tapping for mana sees its cost take away
+    /// (CR 113.7a): it is judged on what it last was, its printed
+    /// characteristics and last controller (decided 6, the old
+    /// `def_matches`), on the battlefield.
     pub(crate) fn matches(
         &self,
         f: &Filter,
@@ -176,26 +247,42 @@ impl Game {
         you: PlayerId,
         ctx: Option<&EffectCtx>,
     ) -> bool {
-        let (Some(o), Some(c)) = (self.state().object(id), self.chars(id)) else {
-            return false;
+        let (c, controller, owner, card, gone) = match (self.state().object(id), self.chars(id)) {
+            (Some(o), Some(c)) => (c, o.controller(), o.owner(), o.card(), false),
+            _ => match ctx.and_then(|ctx| ctx.looked_back_at(id)) {
+                Some(k) => {
+                    let printed = Chars::printed(self.pool(), k.card);
+                    (printed, k.controller, k.owner, k.card, true)
+                }
+                None => return false,
+            },
         };
+        let source = ctx.map(|ctx| ctx.source);
+        if (f.this && source != Some(id)) || (f.other && source == Some(id)) {
+            return false;
+        }
         // The characteristics and the controller (CR 109.5).
-        if !c.fits(f, o.controller(), you) {
+        if !c.fits(f, controller, you) {
             return false;
         }
-        if f.owner.is_some_and(|r| !r.holds(you, o.owner())) {
+        if f.owner.is_some_and(|r| !r.holds(you, owner)) {
             return false;
         }
-        if let Some(z) = f.zone
-            && !in_filter_zone(z, self.state().zone_of(id))
-        {
-            return false;
+        if let Some(z) = f.zone {
+            let at = if gone {
+                Some(ZoneId::Battlefield)
+            } else {
+                self.state().zone_of(id)
+            };
+            if !in_filter_zone(z, at) {
+                return false;
+            }
         }
         if let Some(store) = f.named {
             let chosen = ctx
                 .and_then(|ctx| ctx.names.iter().find(|(s, _)| *s == store))
                 .and_then(|&(_, name)| name);
-            if chosen != Some(o.card()) {
+            if chosen != Some(card) {
                 return false;
             }
         }
@@ -517,17 +604,80 @@ mod tests {
             controller: P2,
             owner: P2,
             card: WALL,
+            mana_value: 2,
         };
         assert_eq!(g.known(&c, wall), Some(now));
         g.record_known(&mut c, wall);
         let moved = g.move_object(MoveRequest::new(wall, ZoneId::Graveyard(P2)));
-        assert!(moved.is_some_and(|m| m != wall));
+        assert!(moved.moved().is_some_and(|m| m != wall));
         assert_eq!(g.known(&c, wall), Some(now));
         c.targets = smallvec![(0, Target::Object(wall))];
         let controller = PlayerSel::ControllerOf(ObjRef::Target(0));
         assert_eq!(g.player_ref(&c, &controller), Some(P2));
         // Nothing recorded, nothing known.
         assert_eq!(g.known(&ctx(&g, P1), wall), None);
+    }
+
+    /// The context of an ability of `source`, controlled by `you`.
+    fn ctx_of(source: ObjectId, you: PlayerId) -> EffectCtx {
+        let ability = AbilityRef {
+            card: WALL,
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        EffectCtx::new(source, you, ability)
+    }
+
+    #[test] // decided 10, the old `matches_filter`'s `this` argument
+    fn this_matches_only_the_source() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let mine = put(&mut g, WALL, P1, ZoneId::Battlefield);
+        let theirs = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        let this = Filter {
+            this: true,
+            ..creatures()
+        };
+        let c = ctx_of(mine, P1);
+        assert!(g.matches(&this, mine, P1, Some(&c)));
+        assert!(!g.matches(&this, theirs, P1, Some(&c)));
+        // The rest of the filter still counts.
+        let this_land = Filter {
+            this: true,
+            types: type_bit(CardType::Land),
+            ..Filter::default()
+        };
+        assert!(!g.matches(&this_land, mine, P1, Some(&c)));
+        // With no context there is no source: "this" names nothing.
+        assert!(!g.matches(&this, mine, P1, None));
+        assert_eq!(
+            g.set_now(&c, &ObjSet::All(this)),
+            [mine],
+            "the source alone"
+        );
+    }
+
+    #[test] // decided 10: "each other creature"
+    fn other_excludes_the_source_in_an_object_set() {
+        let mut g = main_phase(2, vec![MURDER; 20]);
+        let mine = put(&mut g, WALL, P1, ZoneId::Battlefield);
+        let theirs = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        let also_mine = put(&mut g, WALL, P1, ZoneId::Battlefield);
+        let other = Filter {
+            other: true,
+            ..creatures()
+        };
+        let c = ctx_of(mine, P1);
+        assert_eq!(
+            g.set_now(&c, &ObjSet::All(other.clone())),
+            [theirs, also_mine]
+        );
+        assert_eq!(
+            g.set_now(&c, &ObjSet::All(creatures())),
+            [mine, theirs, also_mine]
+        );
+        assert_eq!(g.quantity(&c, &Qty::Count(other.clone())), 2);
+        // With no context, "other" excludes nothing.
+        assert!(g.matches(&other, mine, P1, None));
     }
 
     #[test] // CR 105.2: a color filter takes any of its colors, as the old engine's

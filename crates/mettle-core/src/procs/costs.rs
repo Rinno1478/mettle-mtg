@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 
 use crate::card::effect::{DiscardSel, Eff, ObjSet, Qty};
 use crate::card::{AbilityRef, AbilitySlot};
-use crate::cost::{CostPart, CostShape, SymbolPay, payable, requirement, symbol_options};
+use crate::cost::{CostPart, CostReq, CostShape, SymbolPay, payable, requirement, symbol_options};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::effect::EffectCtx;
@@ -96,6 +96,7 @@ impl Game {
         let mut shape = match cost {
             CastCost::Normal => CostShape {
                 mana: c.cost()?.clone(),
+                mana_times: None,
                 parts: SmallVec::new(),
             },
             CastCost::Alternative(i) => def?.alternatives.get(usize::from(i))?.cost.clone(),
@@ -217,7 +218,7 @@ impl Game {
     /// while `shape_payable` sums them (CR 119.4); the two judges merge at the
     /// switch (Q54 (i)).
     pub(crate) fn can_pay_in(&self, ctx: &EffectCtx, payer: PlayerId, shape: &CostShape) -> bool {
-        let (req, _) = requirement(&shape.mana, ctx.x, &[]);
+        let req = self.effect_mana(ctx, shape);
         // No mana to pay is always payable, so the sources are looked at only
         // for some mana, as the old engine's `can_pay` looks at them only for
         // a mana part: a land's {T} is judged without a battlefield scan.
@@ -230,6 +231,19 @@ impl Game {
             )
         };
         mana && self.can_pay_parts_in(ctx, payer, &shape.parts)
+    }
+
+    /// The mana an effect's cost `shape` asks for now (CR 202.1a): its
+    /// symbols with the effect's X, as many times over as its repeat says,
+    /// read in the effect's context (CR 702.24a; the old engine's
+    /// `part_req`). The open symbols ask for nothing: an effect's cost has
+    /// none (lowering turns them away).
+    pub(crate) fn effect_mana(&self, ctx: &EffectCtx, shape: &CostShape) -> CostReq {
+        let (req, _) = requirement(&shape.mana, ctx.x, &[]);
+        match &shape.mana_times {
+            Some(q) => req.times(self.amount(ctx, q)),
+            None => req,
+        }
     }
 
     /// J5: whether `payer` can pay `shape` for `source` with X = `x` and the
@@ -359,6 +373,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{name} has no cost"));
         CostShape {
             mana,
+            mana_times: None,
             parts: SmallVec::new(),
         }
     }
@@ -434,6 +449,7 @@ mod tests {
         let source = put(&mut g, MURDER, P1, ZoneId::Hand(P1));
         let shape = CostShape {
             mana: ManaShape::new(),
+            mana_times: None,
             parts: SmallVec::from_elem(CostPart::PayLife(Qty::X), 1),
         };
         assert_eq!(g.max_x(P1, source, &shape), 5);

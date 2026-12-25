@@ -16,12 +16,25 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::cards::CardSets;
-use crate::decks::{e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, land_deck, policy_seed, spell_deck};
+use crate::decks::{
+    e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, land_deck, policy_seed,
+    spell_deck,
+};
 use crate::known::explain;
 use crate::snapshot::{DecisionSnapshot, EndSnapshot, PublicSummary};
 
 /// How many of each engine's last events a divergence carries.
 const LAST_EVENTS: usize = 12;
+
+/// The decisions after which the harness stops a game that has not ended
+/// ([`GameSpec::max_decisions`]). It stops the games that never end in either
+/// engine, such as a mandatory chain of triggers whose stack keeps growing,
+/// so that no loop key repeats and the turn never ends (CR 104.4b). The
+/// longest suite game that ends takes 49,606 decisions (E1,
+/// `p5-x100-pass500-keep700-concede0` game 18); 30,000 capped 154 E1 and E2
+/// games, and a higher cap makes each runaway game slower, as every decision
+/// costs more with a longer stack (plan E4b, Task 10).
+pub const DEFAULT_MAX_DECISIONS: u64 = 60_000;
 
 /// What the generated decks hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -44,6 +57,12 @@ pub enum DeckKind {
     /// The nine E3b lands and the 80 other E4a cards ([`e4a_deck`]); needs
     /// [`crate::cards::card_sets_e4a`].
     E4a { land_permille: u64 },
+    /// The nine E3b lands and the 98 other E4b cards ([`e4b_deck`]); needs
+    /// [`crate::cards::card_sets_e4b`].
+    E4b { land_permille: u64 },
+    /// The ten E4c lands and the 109 other E4c cards ([`e4c_deck`]); needs
+    /// [`crate::cards::card_sets_e4c`].
+    E4c { land_permille: u64 },
 }
 
 /// Who decides for the seats on the old engine's view.
@@ -64,6 +83,11 @@ pub struct GameSpec {
     pub deck_size: usize,
     pub starting_life: i64,
     pub max_turns: u32,
+    /// The harness's own limit, not a rule of the game: after this many
+    /// decisions, all matched, the game stops with no divergence and the
+    /// result `capped at {n} decisions` ([`EndSnapshot::capped`]). A capped
+    /// game passes, as every decision up to the cap was compared.
+    pub max_decisions: u64,
     pub pass_permille: u64,
     pub keep_permille: u64,
     /// Chance per mille, before each decision not taken from the script, that
@@ -196,6 +220,12 @@ pub struct Divergence {
     /// attacker (CR 508.8: not whether one still attacks); false when there
     /// is no mettle-core game or no combat. KD-5 reads it.
     pub new_declared_attackers: bool,
+    /// When `last_input` is a concession: the defending player mettle-core
+    /// would have asked next about a block after the conceding one, read
+    /// just before the concession (`Game::defenders_after`, CR 802.4);
+    /// `None` when there was none, or for any other input. KD-6 reads it
+    /// (plan E4b, decided 20).
+    pub new_next_defender: Option<u8>,
 }
 
 /// One game's outcome. `seed`, `decks` and `inputs` replay it.
@@ -225,6 +255,25 @@ pub struct GameReport {
     /// Not in the report's bytes either.
     #[serde(skip)]
     pub blocks_declared: u64,
+    /// Triggered abilities put on the stack (CR 603.3), delayed ones included
+    /// (CR 603.7): the rise in the number of triggered items between two
+    /// decisions, so one that joined and left between them is not counted.
+    /// Not in the report's bytes; the e4b-smoke test reads it.
+    #[serde(skip)]
+    pub triggers_stacked: u64,
+    /// Permanents that entered the battlefield tapped (CR 614.1d, CR 614.12),
+    /// as mettle-core's log and state show them at the next decision: one
+    /// that entered (a zone change to the battlefield, or a token created)
+    /// and is tapped then with no `Tapped` or `Untapped` event since, as
+    /// entering tapped logs none (plan E4c, M4). Not in the report's bytes;
+    /// the e4c-smoke test reads it.
+    #[serde(skip)]
+    pub entered_tapped: u64,
+    /// Events replaced by a replacement effect that runs an effect instead
+    /// (CR 614.6): the `Replaced` events in mettle-core's log. Not in the
+    /// report's bytes either.
+    #[serde(skip)]
+    pub replaced: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -253,8 +302,27 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             DeckKind::E4a { land_permille } => {
                 e4a_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
+            DeckKind::E4b { land_permille } => {
+                e4b_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
+            DeckKind::E4c { land_permille } => {
+                e4c_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
         })
         .collect();
+    run_game_with_decks(cards, spec, &decks, script)
+}
+
+/// [`run_game`] with these decks (new DefIds, one per seat) in place of the
+/// generated ones `spec.deck` names: for the tests that reproduce a known
+/// difference in a game whose decks they choose.
+#[doc(hidden)]
+pub fn run_game_with_decks(
+    cards: &CardSets,
+    spec: &GameSpec,
+    decks: &[Vec<u32>],
+    script: &[Input],
+) -> GameReport {
     let mut report = GameReport {
         seed: spec.seed,
         decks: decks
@@ -269,21 +337,16 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
         ability_resolutions: 0,
         attackers_declared: 0,
         blocks_declared: 0,
+        triggers_stacked: 0,
+        entered_tapped: 0,
+        replaced: 0,
         end: None,
         divergence: None,
     };
     let mut played = Played::default();
     let owner = Cell::new(Owner::MettleParity);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        lockstep(
-            cards,
-            spec,
-            script,
-            &decks,
-            &mut report,
-            &mut played,
-            &owner,
-        )
+        lockstep(cards, spec, script, decks, &mut report, &mut played, &owner)
     }));
     let (old, new) = match &played.games {
         Some((o, n)) => (Some(o), Some(n)),
@@ -318,9 +381,42 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
         d.last_input = report.inputs.last().copied();
         d.previous = played.previous;
         d.previous_summary = played.previous_summary;
+        d.new_next_defender = played.next_defender;
         d.explained = explain(d);
     }
     report
+}
+
+/// Adds what mettle-core's log shows of replacement effects from event
+/// `from` on to `report` ([`GameReport::entered_tapped`],
+/// [`GameReport::replaced`]), read at a decision or at the end; returns the
+/// length of the log, where the next count starts.
+fn count_replacements(new: &mettle_core::Game, from: usize, report: &mut GameReport) -> usize {
+    use mettle_core::{Event, ZoneId};
+    let events = new.events();
+    let mut entered: Vec<mettle_core::ObjectId> = Vec::new();
+    for e in events.get(from..).unwrap_or_default() {
+        match e {
+            Event::ZoneChange {
+                to: ZoneId::Battlefield,
+                new: id,
+                ..
+            }
+            | Event::TokenCreated { object: id, .. } => entered.push(*id),
+            Event::Tapped { object } | Event::Untapped { object } => {
+                entered.retain(|id| id != object);
+            }
+            Event::Replaced { .. } => report.replaced += 1,
+            _ => {}
+        }
+    }
+    let s = new.state();
+    let tapped = entered.iter().filter(|id| {
+        s.zone_of(**id) == Some(ZoneId::Battlefield)
+            && s.object(**id).is_some_and(mettle_core::GameObject::tapped)
+    });
+    report.entered_tapped += tapped.count() as u64;
+    events.len()
 }
 
 /// What [`lockstep`] leaves for [`run_game`], even when it panics.
@@ -332,6 +428,9 @@ struct Played {
     previous: Option<DecisionSnapshot>,
     /// The old engine's state then.
     previous_summary: Option<PublicSummary>,
+    /// For a concession, mettle-core's next defender to ask after the one
+    /// who conceded, read just before it ([`Divergence::new_next_defender`]).
+    next_defender: Option<u8>,
 }
 
 /// The loop of [`run_game`]; leaves the games and the last input's decision
@@ -443,6 +542,9 @@ fn lockstep(
     // are the same as without it.
     let mut other_rng = GameRng::new(splitmix64(spec.seed ^ 0x00C0_4CEE));
     let mut ability_items = 0;
+    let mut triggered_items = 0;
+    let mut logged = 0;
+    let mut capped = false;
     loop {
         let o = calling(owner, KilnEngine, || DecisionSnapshot::of_old(old));
         let n = calling(owner, MettleCore, || DecisionSnapshot::of_new(new));
@@ -481,6 +583,18 @@ fn lockstep(
             report.ability_resolutions += 1;
         }
         ability_items = abilities;
+        let triggered = summary.stack.iter().filter(|s| s.triggered).count();
+        report.triggers_stacked += triggered.saturating_sub(triggered_items) as u64;
+        triggered_items = triggered;
+        logged = calling(owner, MettleCore, || {
+            count_replacements(new, logged, report)
+        });
+        // The decision cap: both engines' decisions and states matched up to
+        // here, and the game stops without a divergence.
+        if report.decisions >= spec.max_decisions {
+            capped = true;
+            break;
+        }
 
         let input = script.next().unwrap_or_else(|| {
             if spec.concede_permille > 0 && concede_rng.below(1000) < spec.concede_permille {
@@ -508,6 +622,7 @@ fn lockstep(
         report.inputs.push(input);
         played.previous = Some(decision.clone());
         played.previous_summary = Some(summary);
+        played.next_defender = None;
         let (ro, rn) = match input {
             Input::Choose(option) => (
                 calling(owner, KilnEngine, || old.apply_option(option)),
@@ -521,6 +636,13 @@ fn lockstep(
                     Input::ConcedeSeat(p) => p,
                     Input::Choose(_) => unreachable!("an answer is not a concession"),
                 };
+                // KD-6 reads whom mettle-core would ask next about a block,
+                // before the concession changes the game (decided 20).
+                played.next_defender = calling(owner, MettleCore, || {
+                    new.defenders_after(mettle_core::PlayerId(p))
+                        .first()
+                        .map(|d| d.0)
+                });
                 let a = calling(owner, KilnEngine, || old.concede(PlayerId(p)));
                 let b = calling(owner, MettleCore, || new.concede(mettle_core::PlayerId(p)));
                 if a != b || !a {
@@ -574,15 +696,18 @@ fn lockstep(
         report.decisions += 1;
     }
 
+    calling(owner, MettleCore, || {
+        count_replacements(new, logged, report)
+    });
     let end = calling(owner, KilnEngine, || EndSnapshot::of_old(old));
     report.end = Some(end.clone());
     if let Err(d) = compare_summaries(report.decisions, old, new, owner) {
         return Some(*d);
     }
     let new_end = calling(owner, MettleCore, || EndSnapshot::of_new(new));
-    (end != new_end).then(|| {
+    if end != new_end {
         let (a, b) = difference_text(&end, &new_end);
-        diverge(
+        return Some(diverge(
             DivergenceKind::Ending,
             report.decisions,
             Some(&*old),
@@ -590,8 +715,14 @@ fn lockstep(
             a,
             b,
             owner,
-        )
-    })
+        ));
+    }
+    // A capped game has no result in either engine; the eliminations so far
+    // are compared like an ending's.
+    if capped {
+        report.end = Some(EndSnapshot::capped(spec.max_decisions, end.eliminations));
+    }
+    None
 }
 
 /// The first violation if mettle-core's pending decision cannot be asked
@@ -753,6 +884,7 @@ fn diverge(
         new_decision,
         new_unpaired_first_strikers: new_unpaired,
         new_declared_attackers: new_declared,
+        new_next_defender: None,
     }
 }
 
@@ -930,6 +1062,7 @@ mod tests {
             deck_size: 40,
             starting_life: 20,
             max_turns: 30,
+            max_decisions: DEFAULT_MAX_DECISIONS,
             pass_permille: 300,
             keep_permille: 700,
             concede_permille: 0,

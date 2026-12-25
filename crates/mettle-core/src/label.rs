@@ -2,7 +2,7 @@
 //! and search keys use them, so they are part of the core; until the switch
 //! from the old engine they are the old engine's texts.
 
-use crate::card::{AbilitySlot, ManaBag, ManaType};
+use crate::card::{ManaBag, ManaType};
 use crate::cost::SymbolPay;
 use crate::decision::{Action, DecisionKind, ManaStep, OptionalKind, PendingDecision, Purpose};
 use crate::game::Game;
@@ -59,13 +59,11 @@ impl Game {
                 }
                 // Decided 12: the ability's number is its index on the face
                 // plus one (the old engine's labels count from 1).
-                Action::Activate { source, ability } => {
-                    let n = match ability.slot {
-                        AbilitySlot::Printed(i) | AbilitySlot::Keyword(i) => u32::from(i) + 1,
-                        AbilitySlot::Engine(_) => 0,
-                    };
-                    format!("Activate {} ability {n}", self.name_of(source))
-                }
+                Action::Activate { source, ability } => format!(
+                    "Activate {} ability {}",
+                    self.name_of(source),
+                    ability.slot.number()
+                ),
             },
             // H16: modes count from 1.
             DecisionKind::ChooseMode { modes, .. } => match modes[i] {
@@ -150,6 +148,7 @@ impl Game {
                         Purpose::ReturnToHand => "Return to hand",
                         Purpose::PutOntoBattlefield => "Put onto the battlefield",
                         Purpose::PutIntoGraveyard => "Put into graveyard",
+                        Purpose::PutCounters => "Put counters on",
                     };
                     format!("{verb} {}", self.name_and_controller(id))
                 }
@@ -188,6 +187,38 @@ impl Game {
                 Target::Object(id) => format!("1 damage to {}", self.name_and_controller(id)),
                 Target::Player(p) => format!("1 damage to {p}"),
             },
+            // L4: the definition's name, even once the source is gone, and
+            // the ability's number.
+            DecisionKind::OrderTriggers { triggers } => {
+                let ability = triggers[i].1;
+                format!(
+                    "Put {} ability {} on the stack",
+                    self.pool().card_name(ability.card),
+                    ability.slot.number()
+                )
+            }
+            // L13: option 0 declines.
+            DecisionKind::ProposeShortcut { counts } => match i {
+                0 => "Don't take a shortcut".to_owned(),
+                _ => format!("Repeat the loop {} times", counts[i - 1]),
+            },
+            // L13: option 0 accepts; a stop of 0 acts before the next iteration.
+            DecisionKind::RespondShortcut { proposed, stops } => match (i, proposed) {
+                (0, Some(n)) => format!("Accept {n} iterations"),
+                (0, None) => "Let the loop continue".to_owned(),
+                _ if stops[i - 1] == 0 => "Act before the next iteration".to_owned(),
+                _ => format!("Stop after {} iterations", stops[i - 1]),
+            },
+            // M7: the definition's name and the ability's number, so two
+            // copies of one card give the same label.
+            DecisionKind::ChooseReplacement { options } => {
+                let ability = options[i].ability;
+                format!(
+                    "Apply {} ability {}",
+                    self.pool().card_name(ability.card),
+                    ability.slot.number()
+                )
+            }
         }
     }
 
@@ -232,6 +263,7 @@ mod tests {
     fn on_battlefield(g: &mut Game, p: PlayerId) -> ObjectId {
         let id = drawn(g, p);
         g.move_object(MoveRequest::new(id, ZoneId::Battlefield))
+            .moved()
             .unwrap_or_else(|| panic!("no move"))
     }
 
@@ -485,6 +517,7 @@ mod tests {
             (Purpose::ReturnToHand, "Return to hand"),
             (Purpose::PutOntoBattlefield, "Put onto the battlefield"),
             (Purpose::PutIntoGraveyard, "Put into graveyard"),
+            (Purpose::PutCounters, "Put counters on"),
         ] {
             assert_eq!(
                 ask(purpose, vec![Some(bolt)]),

@@ -6,17 +6,54 @@ use std::sync::Arc;
 
 use crate::card::{CardPool, GameCards};
 use crate::events::Event;
+use crate::ids::ObjectId;
 use crate::options::GameOptions;
+use crate::procs::effect::Known;
 
-/// Derived data that can be rebuilt from the state. Empty in E1.
+/// Derived data that can be rebuilt from the state.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Caches;
+pub(crate) struct Caches {
+    /// K9, CR 704.5d: the tokens moved off the battlefield since the last
+    /// check of state-based actions, as they left (the new objects, CR
+    /// 400.7). A token stays where it went until it ceases to exist (CR
+    /// 111.8), so each one still here is a token off the battlefield; one
+    /// that left the game with its owner (CR 800.4a) is gone and skipped.
+    tokens_left: Vec<ObjectId>,
+}
 
+impl Caches {
+    /// A token has left the battlefield: `id` is the object it is now.
+    pub(crate) fn token_left(&mut self, id: ObjectId) {
+        self.tokens_left.push(id);
+    }
+
+    /// The tokens that left since the last check, which empties the cache.
+    pub(crate) fn take_tokens_left(&mut self) -> Vec<ObjectId> {
+        std::mem::take(&mut self.tokens_left)
+    }
+
+    /// The tokens that left since the last check (invariant (11)).
+    pub(crate) fn tokens_left(&self) -> &[ObjectId] {
+        &self.tokens_left
+    }
+}
+
+/// What a game needs to run that is not its value. The caches and work
+/// areas here are only what can be derived from the state, or what is empty
+/// whenever a decision waits (invariant (15) for the look-back group). So a
+/// fork may start from cold caches.
 #[derive(Debug, Clone)]
 pub(crate) struct Runtime {
     pool: Arc<CardPool>,
-    cards: GameCards,
+    /// Shared with forks: it does not change while the game runs.
+    cards: Arc<GameCards>,
     caches: Caches,
+    /// CR 603.10a, L3: the permanents leaving the battlefield together (in
+    /// a check of state-based actions, or as an effect destroys or
+    /// sacrifices several), each with what it last was there, while they
+    /// move. A work area: nothing is asked while they move, so it is empty
+    /// between decisions and a fork starts without it.
+    leaving: Vec<(ObjectId, Known)>,
     events: Option<Vec<Event>>,
     options: GameOptions,
     decisions_applied: u64,
@@ -26,8 +63,9 @@ impl Runtime {
     pub(crate) fn new(pool: Arc<CardPool>, cards: GameCards, options: GameOptions) -> Runtime {
         Runtime {
             pool,
-            cards,
-            caches: Caches,
+            cards: Arc::new(cards),
+            caches: Caches::default(),
+            leaving: Vec::new(),
             events: options.log_events.then(Vec::new),
             options,
             decisions_applied: 0,
@@ -39,8 +77,9 @@ impl Runtime {
     pub(crate) fn fork(&self) -> Runtime {
         Runtime {
             pool: Arc::clone(&self.pool),
-            cards: self.cards.clone(),
+            cards: Arc::clone(&self.cards),
             caches: self.caches.clone(),
+            leaving: Vec::new(),
             events: None,
             options: GameOptions {
                 log_events: false,
@@ -64,9 +103,41 @@ impl Runtime {
         &self.cards
     }
 
+    /// Test only: one more `def` in `seat`'s deck (`testing::put`).
     #[cfg(test)]
-    pub(crate) fn cards_mut(&mut self) -> &mut GameCards {
-        &mut self.cards
+    pub(crate) fn add_card(&mut self, def: crate::ids::DefId, seat: crate::ids::PlayerId) {
+        Arc::make_mut(&mut self.cards).add(&self.pool, def, seat);
+    }
+
+    /// Test only: the tokens a card put into a game by `testing::put` can
+    /// create.
+    #[cfg(test)]
+    pub(crate) fn add_creates(&mut self, tokens: &[crate::ids::DefId]) {
+        Arc::make_mut(&mut self.cards).add_creates(&self.pool, tokens);
+    }
+
+    pub(crate) fn caches(&self) -> &Caches {
+        &self.caches
+    }
+
+    pub(crate) fn caches_mut(&mut self) -> &mut Caches {
+        &mut self.caches
+    }
+
+    /// The permanents leaving the battlefield together, with what each last
+    /// was there; empty outside such a group.
+    pub(crate) fn leaving(&self) -> &[(ObjectId, Known)] {
+        &self.leaving
+    }
+
+    /// A group of permanents begins to leave the battlefield together.
+    pub(crate) fn set_leaving(&mut self, group: Vec<(ObjectId, Known)>) {
+        self.leaving = group;
+    }
+
+    /// The group has left.
+    pub(crate) fn clear_leaving(&mut self) {
+        self.leaving.clear();
     }
 
     pub(crate) fn options(&self) -> &GameOptions {
@@ -115,10 +186,16 @@ mod tests {
         let mut rt = Runtime::new(pool, cards, options);
         rt.emit(Event::GameOver);
         rt.count_decision();
+        rt.caches_mut().token_left(ObjectId {
+            index: 3,
+            generation: 1,
+        });
         let mut f = rt.fork();
         assert!(f.events.is_none() && !f.options().log_events);
         assert_eq!(f.decisions_applied(), 1);
-        assert!(Arc::ptr_eq(&f.pool, &rt.pool));
+        assert!(Arc::ptr_eq(&f.pool, &rt.pool) && Arc::ptr_eq(&f.cards, &rt.cards));
+        // Design §5.2: the caches go with the fork.
+        assert_eq!(f.caches().tokens_left(), rt.caches().tokens_left());
         f.emit(Event::GameOver);
         assert!(f.events().is_empty());
         assert_eq!(rt.events(), &[Event::GameOver]);

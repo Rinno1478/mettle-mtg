@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::pick::{AfterPick, Pick};
 use super::{EffectTask, Flow, Frame};
 use crate::card::effect::{ObjSet, PlayerSel};
-use crate::cost::{CostPart, CostReq, CostShape, enumerate_plans, requirement};
+use crate::cost::{CostPart, CostReq, CostShape, enumerate_plans};
 use crate::cr;
 use crate::decision::{DecisionKind, Purpose};
 use crate::events::Event;
@@ -65,7 +65,8 @@ impl Game {
                 shape.open_symbols().next().is_none(),
                 "a payment frame's mana has a hybrid or Phyrexian symbol"
             );
-            let (req, _) = requirement(&shape.mana, t.ctx.x, &[]);
+            // CR 702.24a: a repeated mana cost is sized now.
+            let req = self.effect_mana(&t.ctx, shape);
             let except = shape.taps_source().then_some(t.ctx.source);
             return self.ask_payment(t, who, req, except);
         };
@@ -122,7 +123,13 @@ impl Game {
                     .copied()
                     .filter(|id| *id != source && self.matches(f, *id, who, Some(&t.ctx)))
                     .collect();
-                let pick = Pick::exact(who, Purpose::Exile, candidates, 1, AfterPick::Exile);
+                let pick = Pick::exact(
+                    who,
+                    Purpose::Exile,
+                    candidates,
+                    1,
+                    AfterPick::Exile { face_down: false },
+                );
                 t.frames.push(Frame::Pick(pick));
             }
             CostPart::ExileFromGraveyard { count, other } => {
@@ -133,7 +140,13 @@ impl Game {
                     .copied()
                     .filter(|id| !*other || *id != source)
                     .collect();
-                let pick = Pick::exact(who, Purpose::Exile, candidates, *count, AfterPick::Exile);
+                let pick = Pick::exact(
+                    who,
+                    Purpose::Exile,
+                    candidates,
+                    *count,
+                    AfterPick::Exile { face_down: false },
+                );
                 t.frames.push(Frame::Pick(pick));
             }
         }
@@ -202,15 +215,17 @@ mod tests {
     use crate::card::filter::Filter;
     use crate::card::{AbilityRef, AbilitySlot};
     use crate::cost::{CostPart, CostShape, ManaShape};
+    use crate::counters::CounterKind;
     use crate::decision::{DecisionKind, OptionalKind, Purpose};
     use crate::engine::Task;
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::{DefId, ObjectId, PlayerId};
-    use crate::state::{GameObject, PlayerState, ZoneId};
+    use crate::procs::MoveRequest;
+    use crate::state::{GameObject, PlayerState, StackItemKind, Step, ZoneId};
     use crate::testing::{
-        BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, SWAMP, WALL, cast, choose, extra, extra_def,
-        main_phase_in, pass_until_resolved, put, zone_names,
+        BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, choose, def_e4b, e4b,
+        extra, extra_def, main_phase_in, pass_until_resolved, put, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -574,6 +589,7 @@ mod tests {
         put(&mut g, WALL, P1, ZoneId::Battlefield);
         let shape = CostShape {
             mana: ManaShape::new(),
+            mana_times: None,
             parts: smallvec![
                 CostPart::PayLife(Qty::Fixed(3)),
                 CostPart::Tap,
@@ -620,5 +636,162 @@ mod tests {
         let discard = CostPart::Discard(DiscardSel::Hand);
         assert!(!g.can_pay_parts(P1, source, &[sacrifice], 0));
         assert!(g.can_pay_parts(P1, source, &[discard], 0));
+    }
+
+    /// A two-player E4b game of decks of Plains in P1's first main phase,
+    /// with a Test Hoarder and `islands` Test Islands of P1's on the
+    /// battlefield.
+    fn hoarder_game(islands: usize) -> (Game, ObjectId) {
+        let mut g = main_phase_in(e4b(), 2, vec![PLAINS; 20]);
+        let hoarder = put(&mut g, def_e4b("Test Hoarder"), P1, ZoneId::Battlefield);
+        for _ in 0..islands {
+            put(&mut g, ISLAND, P1, ZoneId::Battlefield);
+        }
+        (g, hoarder)
+    }
+
+    /// The upkeep ability cumulative upkeep makes (L1): the Hoarder's one
+    /// printed ability is the keyword, so it is the old engine's ability 1.
+    fn upkeep() -> AbilityRef {
+        AbilityRef {
+            card: def_e4b("Test Hoarder"),
+            face: 0,
+            slot: AbilitySlot::Keyword(1),
+        }
+    }
+
+    /// Option 0 until `stop` holds, asking each decision again on the way;
+    /// returns the tags of the decisions answered.
+    fn pass_to(g: &mut Game, stop: impl Fn(&Game) -> bool) -> Vec<&'static str> {
+        let mut tags = Vec::new();
+        while !stop(g) {
+            let Some(d) = g.pending() else {
+                panic!("the game ended");
+            };
+            tags.push(d.kind.tag());
+            g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+            g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        }
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        tags
+    }
+
+    fn asked_to_pay(g: &Game) -> bool {
+        pending_tag(g) == Some(("Optional", P1))
+    }
+
+    fn age(g: &Game, id: ObjectId) -> u32 {
+        let age = CounterKind::of_ir(mettle_cards::ir::CounterKind::Age);
+        g.state().object(id).map_or(0, |o| o.counter(age))
+    }
+
+    #[test] // CR 702.24a, CR 118.12a, CR 608.2d, CR 601.2h, decided 15, L1, L10
+    fn hoarder_asks_for_one_then_two() {
+        let (mut g, hoarder) = hoarder_game(2);
+        for (turn, n) in [(3, 1), (5, 2)] {
+            pass_to(&mut g, asked_to_pay);
+            assert_eq!(
+                (g.state().turn().number(), g.state().turn().step()),
+                (turn, Step::Upkeep)
+            );
+            // An age counter, then the question.
+            assert_eq!(age(&g, hoarder), n);
+            let triggered = Event::Triggered {
+                source: hoarder,
+                ability: upkeep(),
+                controller: P1,
+            };
+            let times = g.events().iter().filter(|e| **e == triggered).count();
+            assert_eq!(times, usize::try_from(n).unwrap_or(0));
+            let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+            assert_eq!(d.cr.to_string(), "608.2d");
+            assert_eq!(
+                d.kind,
+                DecisionKind::Optional {
+                    source: hoarder,
+                    kind: OptionalKind::PayUnless,
+                }
+            );
+            assert_eq!(g.option_labels(), ["Don't pay", "Pay"]);
+            answer(&mut g, "Pay");
+            // {1} for each age counter.
+            let d = g.pending().cloned().unwrap_or_else(|| panic!("over"));
+            let DecisionKind::PayMana { spell, plans } = &d.kind else {
+                panic!("{d:?}");
+            };
+            assert_eq!((d.player, *spell), (P1, hoarder));
+            assert!(!plans.is_empty());
+            for plan in plans {
+                assert_eq!(plan.spend.iter().sum::<u32>(), n, "{plan:?}");
+            }
+            g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+            g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+            assert_eq!(g.state().zone_of(hoarder), Some(ZoneId::Battlefield));
+            assert!(!g.events().contains(&Event::Sacrificed { object: hoarder }));
+        }
+    }
+
+    #[test] // CR 702.24a, CR 118.12a, CR 118.3, CR 701.21a
+    fn hoarder_is_sacrificed_unless_paid() {
+        // Not paid: sacrificed.
+        let (mut g, hoarder) = hoarder_game(1);
+        pass_to(&mut g, asked_to_pay);
+        answer(&mut g, "Don't pay");
+        assert!(g.events().contains(&Event::Sacrificed { object: hoarder }));
+        assert_eq!(g.state().zone_of(hoarder), None);
+        assert!(zone_names(&g, ZoneId::Graveyard(P1)).contains(&"Test Hoarder".to_owned()));
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+        // P1 has no mana: sacrificed unasked, in P1's next upkeep.
+        let (mut g, hoarder) = hoarder_game(0);
+        let tags = pass_to(&mut g, |g| g.state().zone_of(hoarder).is_none());
+        assert!(
+            tags.iter().all(|t| !matches!(*t, "Optional" | "PayMana")),
+            "{tags:?}"
+        );
+        assert_eq!(
+            (g.state().turn().number(), g.state().turn().step()),
+            (3, Step::Upkeep)
+        );
+        assert!(g.events().contains(&Event::Sacrificed { object: hoarder }));
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+    }
+
+    #[test] // CR 702.24a, CR 603.4, CR 400.7, decided 15, L14 (9b)
+    fn a_hoarder_that_left_does_nothing() {
+        let (mut g, hoarder) = hoarder_game(1);
+        // P1's next upkeep: the ability is on the stack.
+        pass_to(&mut g, |g| !g.state().stack().is_empty());
+        assert_eq!(
+            (g.state().turn().number(), g.state().turn().step()),
+            (3, Step::Upkeep)
+        );
+        let items: Vec<(ObjectId, StackItemKind)> = g
+            .state()
+            .stack()
+            .iter()
+            .map(|i| (i.object(), i.kind()))
+            .collect();
+        assert_eq!(
+            items,
+            [(hoarder, StackItemKind::Triggered { ability: upkeep() })]
+        );
+        // Back to P1's hand: a new object (CR 400.7), so "this permanent"
+        // is no longer on the battlefield.
+        g.move_object(MoveRequest::new(hoarder, ZoneId::Hand(P1)));
+        g.ask_again();
+        let tags = pass_to(&mut g, |g| g.state().stack().is_empty());
+        assert!(tags.iter().all(|t| *t == "Priority"), "{tags:?}");
+        assert!(g.events().contains(&Event::TriggerRemoved {
+            source: hoarder,
+            ability: upkeep(),
+        }));
+        assert!(
+            !g.events()
+                .iter()
+                .any(|e| matches!(e, Event::CountersPut { .. } | Event::Sacrificed { .. }))
+        );
+        assert!(zone_names(&g, ZoneId::Hand(P1)).contains(&"Test Hoarder".to_owned()));
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
     }
 }

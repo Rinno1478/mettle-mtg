@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::known::KNOWN;
 use crate::run::{Divergence, Input};
-use crate::snapshot::{PublicSummary, TargetRef};
+use crate::snapshot::{EndSnapshot, PublicSummary, TargetRef};
 use crate::suite::{GameEntry, SuiteReport};
 
 /// One configuration's line: games, decisions, matches, explained and
@@ -44,6 +44,28 @@ fn divergent(report: &SuiteReport) -> Vec<(&GameEntry, &Divergence)> {
     out
 }
 
+/// The games stopped by the decision cap, in suite order, with their result.
+fn capped(report: &SuiteReport) -> impl Iterator<Item = (&GameEntry, &str)> {
+    report.games.iter().filter_map(|g| {
+        g.report
+            .end
+            .as_ref()
+            .filter(|e| e.is_capped())
+            .map(|e| (g, e.result.as_str()))
+    })
+}
+
+/// The game with the most decisions among those not capped, the first in
+/// suite order on a tie: how far the suite's games stay under the cap.
+fn largest_not_capped(report: &SuiteReport) -> Option<&GameEntry> {
+    report
+        .games
+        .iter()
+        .filter(|g| !g.report.end.as_ref().is_some_and(EndSnapshot::is_capped))
+        .rev()
+        .max_by_key(|g| g.report.decisions)
+}
+
 fn inputs(g: &GameEntry) -> String {
     g.report
         .inputs
@@ -58,7 +80,8 @@ fn inputs(g: &GameEntry) -> String {
 }
 
 /// A stack, bottom first: each item's name, controller and targets, an
-/// object target by name and place (`Test Bolt (P1) -> Test Wall [Battlefield 2]`).
+/// object target by name and place (`Test Bolt (P1) -> Test Wall [Battlefield 2]`);
+/// an ability with its index, a triggered one marked so.
 fn stack_text(summary: Option<&PublicSummary>) -> String {
     let Some(summary) = summary else {
         return "(no game)".to_owned();
@@ -80,7 +103,8 @@ fn stack_text(summary: Option<&PublicSummary>) -> String {
                 })
                 .collect();
             if let Some(i) = item.ability {
-                let _ = write!(s, " [ability {i}]");
+                let kind = if item.triggered { "triggered " } else { "" };
+                let _ = write!(s, " [{kind}ability {i}]");
             }
             if !targets.is_empty() {
                 let _ = write!(s, " -> {}", targets.join(", "));
@@ -138,11 +162,12 @@ pub fn render_text(report: &SuiteReport, suite: &str, show: usize) -> String {
     }
     let _ = writeln!(
         s,
-        "total: {} games, {} decisions, {} explained, {} unexplained",
+        "total: {} games, {} decisions, {} explained, {} unexplained, {} capped",
         report.games.len(),
         report.decisions(),
         report.explained(),
-        report.unexplained()
+        report.unexplained(),
+        report.capped()
     );
     let _ = write!(s, "explained by known difference:\n{}", known_text(report));
     let _ = write!(s, "decisions by kind:\n{}", counts(&report.tags()));
@@ -152,6 +177,20 @@ pub fn render_text(report: &SuiteReport, suite: &str, show: usize) -> String {
         "eliminations by reason:\n{}",
         counts(&report.eliminations())
     );
+    if let Some(g) = largest_not_capped(report) {
+        let _ = writeln!(
+            s,
+            "largest game not capped: config {}, game {}, {} decisions",
+            g.config, g.index, g.report.decisions
+        );
+    }
+    for (g, end) in capped(report) {
+        let _ = writeln!(
+            s,
+            "capped (no divergence): config {}, game {}, seed {:#018x}, {}",
+            g.config, g.index, g.report.seed, end
+        );
+    }
     let all = divergent(report);
     for (g, d) in all.iter().take(show) {
         let _ = writeln!(s);
@@ -194,7 +233,8 @@ pub fn render_text(report: &SuiteReport, suite: &str, show: usize) -> String {
     s
 }
 
-/// The report as JSON: per-configuration counts, totals and every divergence.
+/// The report as JSON: per-configuration counts, totals, the capped games and
+/// every divergence.
 pub fn render_json(report: &SuiteReport, suite: &str) -> Value {
     let configs: Vec<Value> = per_config(report)
         .into_iter()
@@ -214,12 +254,22 @@ pub fn render_json(report: &SuiteReport, suite: &str) -> Value {
             })
         })
         .collect();
+    let capped_games: Vec<Value> = capped(report)
+        .map(|(g, result)| {
+            json!({ "config": g.config, "game": g.index, "seed": g.report.seed, "result": result })
+        })
+        .collect();
     json!({
         "suite": suite,
         "games": report.games.len(),
         "decisions": report.decisions(),
         "explained": report.explained(),
         "unexplained": report.unexplained(),
+        "capped": report.capped(),
+        "capped_games": capped_games,
+        "largest_not_capped": largest_not_capped(report).map(|g| {
+            json!({ "config": g.config, "game": g.index, "decisions": g.report.decisions })
+        }),
         "configs": configs,
         "decisions_by_kind": report.tags(),
         "results": report.results(),
@@ -256,6 +306,7 @@ mod tests {
                     index: 2,
                 })],
                 ability: None,
+                triggered: false,
                 modes: Vec::new(),
             },
             StackSummary {
@@ -263,6 +314,7 @@ mod tests {
                 controller: 0,
                 targets: vec![TargetRef::Player(1)],
                 ability: None,
+                triggered: false,
                 modes: Vec::new(),
             },
             StackSummary {
@@ -270,12 +322,21 @@ mod tests {
                 controller: 0,
                 targets: Vec::new(),
                 ability: Some(0),
+                triggered: false,
+                modes: Vec::new(),
+            },
+            StackSummary {
+                name: "Test Herald".to_owned(),
+                controller: 1,
+                targets: vec![TargetRef::Player(0)],
+                ability: Some(0),
+                triggered: true,
                 modes: Vec::new(),
             },
         ];
         assert_eq!(
             stack_text(Some(&summary)),
-            "Test Murder (P2) -> Test Wall [Battlefield 2] | Test Bolt (P1) -> P2 | Test Insight (P1) [ability 0]"
+            "Test Murder (P2) -> Test Wall [Battlefield 2] | Test Bolt (P1) -> P2 | Test Insight (P1) [ability 0] | Test Herald (P2) [triggered ability 0] -> P1"
         );
     }
 
@@ -296,6 +357,9 @@ mod tests {
                 ability_resolutions: 0,
                 attackers_declared: 0,
                 blocks_declared: 0,
+                triggers_stacked: 0,
+                entered_tapped: 0,
+                replaced: 0,
                 end: None,
                 divergence: explained.map(|explained| Divergence {
                     kind: DivergenceKind::Decision,
@@ -316,6 +380,7 @@ mod tests {
                     new_decision: None,
                     new_unpaired_first_strikers: 0,
                     new_declared_attackers: false,
+                    new_next_defender: None,
                 }),
             },
         };
@@ -349,6 +414,69 @@ mod tests {
                 ("  KD-3 (CR 601.2h, 118.12a)", "0"),
                 ("  KD-4 (CR 608.2c)", "1"),
             ]
+        );
+    }
+
+    #[test] // plan E4b, Task 10: the harness's decision cap
+    fn capped_games_are_counted_and_listed_as_passes() {
+        use crate::run::GameReport;
+        let game = |index: u64, decisions: u64, result: &str| GameEntry {
+            config: "c".to_owned(),
+            index,
+            report: GameReport {
+                seed: index,
+                decks: Vec::new(),
+                inputs: Vec::new(),
+                decisions,
+                turns: 3,
+                tags: std::collections::BTreeMap::new(),
+                activations: 0,
+                ability_resolutions: 0,
+                attackers_declared: 0,
+                blocks_declared: 0,
+                triggers_stacked: 0,
+                entered_tapped: 0,
+                replaced: 0,
+                end: Some(EndSnapshot {
+                    result: result.to_owned(),
+                    eliminations: Vec::new(),
+                }),
+                divergence: None,
+            },
+        };
+        let report = SuiteReport {
+            games: vec![
+                game(0, 40, "win P1 turn 3"),
+                game(1, 50, "capped at 50 decisions"),
+                game(2, 45, "aborted TurnLimit turn 3"),
+            ],
+        };
+        assert_eq!((report.capped(), report.unexplained()), (1, 0));
+        let text = render_text(&report, "t", 10);
+        assert!(
+            text.contains("total: 3 games, 135 decisions, 0 explained, 0 unexplained, 1 capped\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "capped (no divergence): config c, game 1, seed 0x0000000000000001, capped at 50 decisions\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("results:\n  aborted TurnLimit: 1\n  capped: 1\n  win: 1\n"));
+        assert!(
+            text.contains("largest game not capped: config c, game 2, 45 decisions\n"),
+            "{text}"
+        );
+        let json = render_json(&report, "t");
+        assert_eq!(json["capped"], 1);
+        assert_eq!(
+            json["capped_games"],
+            json!([{ "config": "c", "game": 1, "seed": 1, "result": "capped at 50 decisions" }])
+        );
+        assert_eq!(
+            json["largest_not_capped"],
+            json!({ "config": "c", "game": 2, "decisions": 45 })
         );
     }
 }

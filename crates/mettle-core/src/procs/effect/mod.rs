@@ -31,7 +31,8 @@ use crate::engine::{ManualPayTask, Task};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::escapes::{self, EscapeFrame};
-use crate::state::Target;
+use crate::procs::replace::Applied;
+use crate::state::{Target, TriggerInfo};
 
 /// A resumable effect: its context and its frames, the last on top.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -105,6 +106,14 @@ pub(crate) struct EffectCtx {
     pub(crate) lki: SmallVec<[(ObjectId, Known); 2]>,
     /// The cards each seat discarded during this effect, by seat.
     pub(crate) discarded: SmallVec<[u32; 8]>,
+    /// What a triggered ability saw as it triggered (CR 603.2, L6, L7):
+    /// "that player", "that spell", "that much". Boxed: most effects are no
+    /// triggered ability's.
+    pub(crate) trigger: Option<Box<TriggerInfo>>,
+    /// The replacement effects that have applied to the event this effect
+    /// replaces, its own included (CR 614.5, decided 8): the moves this
+    /// effect makes carry them, so none of them applies again.
+    pub(crate) applied: Applied,
 }
 
 impl EffectCtx {
@@ -122,7 +131,31 @@ impl EffectCtx {
             names: SmallVec::new(),
             lki: SmallVec::new(),
             discarded: SmallVec::new(),
+            trigger: None,
+            applied: SmallVec::new(),
         }
+    }
+
+    /// The context of a triggered ability that saw `info` as it triggered
+    /// (the old engine's `trigger_ctx`), nothing chosen.
+    pub(crate) fn triggered(
+        source: ObjectId,
+        controller: PlayerId,
+        ability: AbilityRef,
+        info: TriggerInfo,
+    ) -> EffectCtx {
+        EffectCtx {
+            trigger: Some(Box::new(info)),
+            ..EffectCtx::new(source, controller, ability)
+        }
+    }
+
+    /// What `id` last was on the battlefield, when it is the object this
+    /// trigger looked back at: a dies trigger's object (CR 603.10a), or the
+    /// source of a mana ability its own cost sacrificed (CR 113.7a, 608.2h).
+    pub(crate) fn looked_back_at(&self, id: ObjectId) -> Option<Known> {
+        let (seen, known) = self.trigger.as_ref()?.lki?;
+        (seen == id).then_some(known)
     }
 }
 
@@ -135,6 +168,9 @@ pub(crate) struct Known {
     pub(crate) controller: PlayerId,
     pub(crate) owner: PlayerId,
     pub(crate) card: DefId,
+    /// Its mana value when this was known: a spell on the stack counts the
+    /// X chosen for it (CR 202.3e).
+    pub(crate) mana_value: u32,
 }
 
 /// One step of an effect. A `path` names the effect node the step is about.
@@ -190,14 +226,21 @@ pub(crate) enum Frame {
     UnlessPaid { path: Path, payer: PlayerId },
     /// A step of a card-specific procedure (decided 13).
     Escape(EscapeFrame),
+    /// `who` draws `left` more cards, one at a time (CR 121.2): the rest of
+    /// a sequence of draws, after a draw a replacement effect changed
+    /// (CR 614.11a, decided 9).
+    Draws { who: PlayerId, left: u32 },
 }
 
 /// What running one frame did. `Asked`: the frame pushed itself back and
 /// handed the task to `decide` (decided 4), so `effect_step` stops.
+/// `Yielded`: the frame put the task back under another task, a draw a
+/// replacement effect may change (CR 614.11a), so `effect_step` stops too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Flow {
     Continue,
     Asked,
+    Yielded,
 }
 
 /// The path of child `i` of the node at `path`.
@@ -213,20 +256,24 @@ fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p 
         .get(ability.card)
         .faces()
         .get(usize::from(ability.face))?;
-    // A spell's effect, an activated ability's (J11) or a mana ability's
-    // (J12): the slots of a face's abilities are all different.
-    let root = match face.spell.as_ref().filter(|s| s.slot == ability.slot) {
-        Some(spell) => &spell.effect,
-        None => match face.activated.iter().find(|a| a.slot == ability.slot) {
-            Some(a) => &a.effect,
-            None => {
-                &face
-                    .mana_abilities
-                    .iter()
-                    .find(|m| m.slot == ability.slot)?
-                    .effect
-            }
-        },
+    // A spell's effect, an activated ability's (J11), a mana ability's (J12),
+    // a triggered ability's (E4b decided 4) or what a replacement effect does
+    // instead (decided 8): the slots of a face's abilities are all different.
+    let slot = ability.slot;
+    let root = if let Some(spell) = face.spell.as_ref().filter(|s| s.slot == slot) {
+        &spell.effect
+    } else if let Some(a) = face.activated.iter().find(|a| a.slot == slot) {
+        &a.effect
+    } else if let Some(m) = face.mana_abilities.iter().find(|m| m.slot == slot) {
+        &m.effect
+    } else if let Some(t) = face.triggered.iter().find(|t| t.slot == slot) {
+        &t.effect
+    } else {
+        face.replacements()
+            .iter()
+            .find(|r| r.slot == slot)?
+            .kind
+            .effect()?
     };
     path.iter().try_fold(root, |e, &i| e.child(i))
 }
@@ -302,6 +349,7 @@ impl Game {
                 Flow::Continue
             }
             Frame::Escape(f) => (escapes::procedure(f.id).step)(self, t, f),
+            Frame::Draws { who, left } => self.draws(t, who, left),
         }
     }
 
@@ -386,7 +434,7 @@ impl Game {
             }
             Eff::DealDamage { to, amount } => self.damage_effect(&t.ctx, to, amount),
             Eff::Destroy(set) => self.destroy_set(&mut t.ctx, set),
-            Eff::Exile(set) => self.exile(t, set),
+            Eff::Exile { what, face_down } => self.exile(t, what, *face_down),
             Eff::Move { what, to } => self.move_set(t, what, *to),
             Eff::Counter(set) => self.counter(&mut t.ctx, set),
             Eff::Untap(set) => self.untap_set(&t.ctx, set),
@@ -415,7 +463,12 @@ impl Game {
                 count,
                 controller,
             } => self.create_token_effect(&t.ctx, *token, count, controller),
+            Eff::Amass { subtype, count } => self.amass(t, *subtype, count),
             Eff::WinGame(who) => self.win_game(&t.ctx, who),
+            Eff::LoseGame(who) => self.lose_game(&t.ctx, who),
+            // CR 603.7a: made now, with this effect's context; it runs its
+            // effect (child 0) when it triggers.
+            Eff::Delayed { when, .. } => self.make_delayed(&t.ctx, when, child(path, 0)),
             Eff::Unless { payer, cost, .. } => self.unless(t, path, payer, cost),
             // CR 118.12: the payer pays what they can (J7).
             Eff::Pay { who, cost } => self.pay_effect(t, who, cost),
@@ -424,13 +477,14 @@ impl Game {
                 let n = u8::try_from(self.amount(&t.ctx, amount)).unwrap_or(u8::MAX);
                 self.add_mana(t, to.as_ref(), &mana::x_mana_bags(*kind, n));
             }
+            Eff::AddManaProduced { to } => {
+                let bags = mana::produced_bags(&t.ctx);
+                self.add_mana(t, to.as_ref(), &bags);
+            }
             Eff::Draw { who, amount } => {
                 let n = self.amount(&t.ctx, amount);
                 if let Some(p) = self.player_ref(&t.ctx, who) {
-                    // CR 121.2: one card at a time.
-                    for _ in 0..n {
-                        self.draw(p);
-                    }
+                    return self.draws(t, p, n);
                 }
             }
             Eff::GainLife { who, amount } => {
@@ -534,7 +588,7 @@ impl Game {
                 self.name_chosen(&mut t, who, store, names[option]);
             }
             (Some(Frame::Mana { who, .. }), DecisionKind::ChooseMana { options, .. }) => {
-                self.mana_added(who, &options[option]);
+                self.mana_added(&t.ctx, who, &options[option]);
             }
             // The effect goes back first, so a payment by hand runs above
             // it and the effect goes on once it is done (the old engine's
@@ -883,6 +937,32 @@ mod tests {
         // With nothing left, no effect task goes back.
         g.skip_effect_step(task(vec![ask(OptionalKind::IfDoes)]));
         assert_eq!(top_frames(&mut g), None);
+    }
+
+    #[test] // decided 3, decided 4: a triggered ability's effect is found by its slot
+    fn node_finds_a_triggered_abilitys_effect() {
+        use crate::card::effect::{Eff, PlayerSel, Qty};
+        use crate::testing::{def_e4b, e4b};
+        let pool = e4b();
+        let watcher = AbilityRef {
+            card: def_e4b("Test Watcher"),
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        let draw = Eff::Draw {
+            who: PlayerSel::You,
+            amount: Qty::Fixed(1),
+        };
+        assert_eq!(
+            super::node(&pool, watcher, &[]),
+            Some(&Eff::May(Box::new(draw.clone())))
+        );
+        assert_eq!(super::node(&pool, watcher, &[0]), Some(&draw));
+        let none = AbilityRef {
+            slot: AbilitySlot::Printed(1),
+            ..watcher
+        };
+        assert_eq!(super::node(&pool, none, &[]), None);
     }
 
     #[test] // G6, CR 120.3a, Q55

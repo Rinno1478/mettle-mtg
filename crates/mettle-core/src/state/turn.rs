@@ -52,6 +52,9 @@ pub struct TurnState {
     /// (CR 602.5b): the object and which of its abilities; emptied as a turn
     /// begins (decided 14).
     activated: Vec<(ObjectId, AbilitySlot)>,
+    /// L2: the active player has drawn a card in this turn's draw step
+    /// (CR 504.1); cleared as a turn begins.
+    drew_in_draw_step: bool,
 }
 
 impl TurnState {
@@ -70,6 +73,7 @@ impl TurnState {
             extra: Vec::new(),
             upcoming: Vec::new(),
             activated: Vec::new(),
+            drew_in_draw_step: false,
         }
     }
 
@@ -118,6 +122,7 @@ impl TurnState {
         self.passes = 0;
         self.upcoming.clear();
         self.activated.clear();
+        self.drew_in_draw_step = false;
         if let Some(n) = self.own_turns.get_mut(usize::from(next.0)) {
             *n += 1;
         }
@@ -136,6 +141,22 @@ impl TurnState {
     /// CR 602.5b: whether `source`'s ability `slot` was activated this turn.
     pub(crate) fn activated_this_turn(&self, source: ObjectId, slot: AbilitySlot) -> bool {
         self.activated.contains(&(source, slot))
+    }
+
+    /// L2: whether `p`'s draw now is the first card the active player draws
+    /// in this turn's draw step (CR 504.1), which "except the first one
+    /// they draw in each of their draw steps" leaves out; if so, it is
+    /// recorded, so the next one is not.
+    pub(crate) fn first_draw_in_draw_step(&mut self, p: PlayerId) -> bool {
+        let first = self.is_first_draw_in_draw_step(p);
+        self.drew_in_draw_step |= first;
+        first
+    }
+
+    /// Decided 9: first_draw_in_draw_step without recording it, for
+    /// "except the first one" when replacements are looked for.
+    pub(crate) fn is_first_draw_in_draw_step(&self, p: PlayerId) -> bool {
+        p == self.active && self.step == Step::Draw && !self.drew_in_draw_step
     }
 
     /// The steps still to come this turn, next first.

@@ -2,8 +2,10 @@
 
 use std::collections::BTreeMap;
 
+use crate::decision::DecisionKind;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
+use crate::procs::loops::{HISTORY, LOOP_MIN_DECISIONS};
 use crate::state::{PlayerState, PlayerStatus, StackItem, Step, ZoneId};
 
 impl Game {
@@ -43,6 +45,8 @@ impl Game {
         // Per seat: the objects that are cards (for 7), and every object (for 8).
         let mut owned = vec![0usize; seats];
         let mut owned_all = vec![0usize; seats];
+        // The tokens off the battlefield, in arena order (for 11).
+        let mut tokens_off: Vec<ObjectId> = Vec::new();
         for (id, o) in state.objects() {
             let Some(zone) = listed.get(&id) else {
                 return Err(format!("{id} is alive but in no zone"));
@@ -62,11 +66,15 @@ impl Game {
             if k.position.union(k.identity) != k.identity {
                 return Err(format!("{id}: its position is known beyond its identity"));
             }
+            // A card exiled face down can be examined by no player except as
+            // instructions allow (CR 406.3), so the public zone's rule does
+            // not hold for it; that it is there is public (decided 14).
+            let face_down = o.face().face_down && *zone == ZoneId::Exile;
             match zone {
                 ZoneId::Hand(p) if !k.identity.contains(*p) => {
                     return Err(format!("{id} is in {p}'s hand and {p} does not know it"));
                 }
-                z if z.is_public() && k.identity != PlayerSet::all(seats) => {
+                z if z.is_public() && !face_down && k.identity != PlayerSet::all(seats) => {
                     return Err(format!("{id} is in public zone {z:?} and not all know it"));
                 }
                 _ => {}
@@ -88,6 +96,9 @@ impl Game {
             }
             // (7a) A token is no card of its owner's deck (CR 111.1).
             let token = self.is_token_card(o.card());
+            if token && *zone != ZoneId::Battlefield {
+                tokens_off.push(id);
+            }
             let seat = usize::from(o.owner().0);
             match (owned.get_mut(seat), owned_all.get_mut(seat)) {
                 (Some(n), Some(all)) => {
@@ -173,6 +184,85 @@ impl Game {
                     return Err(format!("{id} is in combat and not on the battlefield"));
                 }
             }
+        }
+
+        // (11) The tokens off the battlefield are the cache's objects that
+        // still exist (K9, CR 704.5d): every token that left the battlefield
+        // since the last check of state-based actions is cached, and none
+        // else; one that left the game with its owner (CR 800.4a) is gone.
+        let mut cached: Vec<ObjectId> = self
+            .runtime()
+            .caches()
+            .tokens_left()
+            .iter()
+            .copied()
+            .filter(|id| state.object(*id).is_some())
+            .collect();
+        cached.sort_unstable();
+        if cached != tokens_off {
+            return Err(format!(
+                "the tokens off the battlefield are {tokens_off:?}, but the cache holds {cached:?}"
+            ));
+        }
+
+        // (12) Each pending or delayed triggered ability's controller has not
+        // left the game (CR 800.4a, L8); as with (6), the winner's may still
+        // wait.
+        let waiting = state
+            .pending_triggers()
+            .iter()
+            .map(|t| (t.source, t.controller));
+        let delayed = state
+            .delayed_triggers()
+            .iter()
+            .map(|d| (d.ctx.source, d.ctx.controller));
+        for (source, who) in waiting.chain(delayed) {
+            let left = state
+                .player(who)
+                .is_none_or(|s| matches!(s.status(), PlayerStatus::Lost(_)));
+            if left {
+                return Err(format!(
+                    "a triggered ability of {source} waits for {who}, who is not in the game"
+                ));
+            }
+        }
+        // (13) No triggered ability waits while a player is asked with
+        // priority: they go on the stack first (CR 117.5, CR 603.3b).
+        if let Some(d) = self.pending()
+            && matches!(d.kind, DecisionKind::Priority { .. })
+            && !state.pending_triggers().is_empty()
+        {
+            return Err(format!(
+                "{} triggered abilities wait while {} has priority",
+                state.pending_triggers().len(),
+                d.player
+            ));
+        }
+
+        // (14) Loop detection (L13) remembers at most HISTORY points, one
+        // per grant of priority of its step from the LOOP_MIN_DECISIONS-th:
+        // the count and the points start over together.
+        let loops = state.loop_tracker();
+        let room = loops
+            .decisions()
+            .saturating_sub(LOOP_MIN_DECISIONS - 1)
+            .min(u32::try_from(HISTORY).unwrap_or(u32::MAX));
+        if u32::try_from(loops.history_len()).unwrap_or(u32::MAX) > room {
+            return Err(format!(
+                "loop detection remembers {} points after {} grants of priority",
+                loops.history_len(),
+                loops.decisions()
+            ));
+        }
+
+        // (15) The look-back group of CR 603.10a is a work area: nothing is
+        // asked while its permanents move, so it is empty whenever a
+        // decision waits (L3).
+        if self.pending().is_some() && !self.runtime().leaving().is_empty() {
+            return Err(format!(
+                "the look-back group holds {:?} while a decision waits",
+                self.runtime().leaving()
+            ));
         }
 
         // (9) The game is over or waiting for a player who is in it.
@@ -346,6 +436,27 @@ mod tests {
         assert!(beyond.contains("beyond its identity"), "{beyond}");
     }
 
+    #[test] // CR 406.3, plan E4c decided 14 (found by the E4c parity gate, Task 9)
+    fn a_card_exiled_face_down_need_not_be_known_to_all() {
+        use crate::procs::MoveRequest;
+        let mut g = game();
+        let top = *g
+            .state()
+            .zone(ZoneId::Library(P1))
+            .last()
+            .unwrap_or_else(|| panic!("empty library"));
+        let exiled = g
+            .move_object(MoveRequest::new(top, ZoneId::Exile).face_down())
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        let knowledge = g.state().object(exiled).map(|o| o.knowledge().identity);
+        assert_eq!(knowledge, Some(PlayerSet::empty()));
+        assert_eq!(g.check_invariants(), Ok(()));
+        // A face-up card in exile is still known to all.
+        let public = broken(ZoneId::Exile, only(P1), DefId(0));
+        assert!(public.contains("public zone"), "{public}");
+    }
+
     #[test]
     fn every_card_must_be_in_the_game() {
         let e = broken(ZoneId::Library(P1), Knowledge::default(), DefId(99));
@@ -406,7 +517,7 @@ mod tests {
         };
         // An object on the stack without its stack item.
         let mut g = main_phase(2, vec![MURDER; 20]);
-        g.runtime_mut().cards_mut().add(BOLT, P1);
+        g.runtime_mut().add_card(BOLT, P1);
         g.create_object_known_by(BOLT, P1, everyone(), ZoneId::Stack);
         let e = first_error(&g);
         assert!(e.contains("the stack zone holds"), "{e}");
@@ -625,6 +736,94 @@ mod tests {
         assert!(e.contains("left the game and still owns 1 objects"), "{e}");
     }
 
+    #[test] // K9, CR 704.5d, CR 111.10a, CR 800.4a
+    fn the_token_cache_matches_a_scan() {
+        use crate::procs::MoveRequest;
+        use crate::testing::{choose, def_a, e4a, main_phase_in};
+        let treasure = def_a("Treasure");
+        // Three players, so the game goes on when P2 concedes.
+        let mut g = main_phase_in(e4a(), 3, vec![def_a("Test Treasure Maker"); 20]);
+        for land in [MOUNTAIN, MOUNTAIN] {
+            put(&mut g, land, P1, ZoneId::Battlefield);
+        }
+        cast(&mut g, "Test Treasure Maker", &[]);
+        pass_until_resolved(&mut g);
+        let treasures = |g: &Game, z: ZoneId| {
+            zone_names(g, z)
+                .iter()
+                .filter(|n| n.as_str() == "Treasure")
+                .count()
+        };
+        assert_eq!(treasures(&g, ZoneId::Battlefield), 2);
+        // The cached objects that still exist, and all the cache holds.
+        let cached = |g: &Game| {
+            let all = g.runtime().caches().tokens_left();
+            let live = all
+                .iter()
+                .filter(|id| g.state().object(**id).is_some())
+                .count();
+            (live, all.len())
+        };
+        assert_eq!(cached(&g), (0, 0));
+        // A Treasure is sacrificed to pay for its own ability (CR 111.10a)
+        // and its color is asked before state-based actions are checked:
+        // the token is in the graveyard, and in the cache.
+        choose(&mut g, "Activate Treasure for mana");
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("ChooseMana"));
+        assert_eq!(treasures(&g, ZoneId::Graveyard(P1)), 1);
+        assert_eq!(cached(&g), (1, 1));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // A fork keeps the cache (design §5.2).
+        g.fork()
+            .check_invariants()
+            .unwrap_or_else(|e| panic!("fork: {e}"));
+        // The next check removes the token (CR 704.5d) and empties the cache.
+        choose(&mut g, "Add {R}");
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        assert_eq!(treasures(&g, ZoneId::Graveyard(P1)), 0);
+        assert_eq!(cached(&g), (0, 0));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // The other Treasure goes the same way. While its color is asked, P2
+        // concedes with a token of theirs in their graveyard: the concession
+        // removes it (CR 800.4a), and the id the cache keeps is skipped.
+        choose(&mut g, "Activate Treasure for mana");
+        let theirs = g.create_tokens(treasure, P2, 1)[0];
+        let gone = g
+            .move_object(MoveRequest::new(theirs, ZoneId::Graveyard(P2)))
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        assert_eq!(cached(&g), (2, 2));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        assert!(g.concede(P2));
+        assert!(g.state().object(gone).is_none());
+        assert_eq!(
+            g.pending().map(|d| (d.player, d.kind.tag())),
+            Some((P1, "ChooseMana"))
+        );
+        assert_eq!(cached(&g), (1, 2));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        choose(&mut g, "Add {R}");
+        assert_eq!(cached(&g), (0, 0));
+        assert_eq!(treasures(&g, ZoneId::Battlefield), 0);
+        assert_eq!(treasures(&g, ZoneId::Graveyard(P1)), 0);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // K9, CR 704.5d
+    fn a_token_the_cache_lost_breaks_the_invariant() {
+        use crate::procs::MoveRequest;
+        use crate::testing::{def_a, e4a, main_phase_in};
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Treasure Maker"); 20]);
+        let token = g.create_tokens(def_a("Treasure"), P1, 1)[0];
+        g.move_object(MoveRequest::new(token, ZoneId::Graveyard(P1)))
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        g.runtime_mut().caches_mut().take_tokens_left();
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("tokens off the battlefield"), "{e}");
+    }
+
     #[test] // CR 111.1, decided 7
     fn a_token_object_has_a_token_definition() {
         use crate::testing::{def_a, e4a, main_phase_in};
@@ -640,5 +839,98 @@ mod tests {
         g.create_tokens(def_a("Clue"), P1, 1);
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(e.contains("not in the game"), "{e}");
+    }
+
+    /// A game of `players` at P1's priority with a Test Mourner of P1's on
+    /// the battlefield, after `before`, and then a pending trigger of the
+    /// Mourner for `controller`, pushed by hand.
+    fn waiting_trigger(
+        players: usize,
+        controller: PlayerId,
+        before: impl FnOnce(&mut Game),
+    ) -> Game {
+        use crate::card::AbilitySlot;
+        use crate::state::{PendingTrigger, TriggerInfo};
+        use crate::testing::{def_e4b, e4b, main_phase_in};
+        let mourner = def_e4b("Test Mourner");
+        let mut g = main_phase_in(e4b(), players, vec![mourner; 20]);
+        let source = put(&mut g, mourner, P1, ZoneId::Battlefield);
+        let ability = g
+            .chars(source)
+            .map(|c| c.ability(AbilitySlot::Printed(0)))
+            .unwrap_or_else(|| panic!("no chars"));
+        before(&mut g);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        g.state_mut().push_pending_trigger(PendingTrigger {
+            source,
+            ability,
+            controller,
+            info: TriggerInfo::default(),
+            delayed: None,
+        });
+        g
+    }
+
+    #[test] // CR 800.4a
+    fn a_pending_trigger_needs_its_controller_in_the_game() {
+        let g = waiting_trigger(3, P2, |g| assert!(g.concede(P2)));
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("waits for P2, who is not in the game"), "{e}");
+    }
+
+    #[test] // CR 800.4a, L8
+    fn a_delayed_trigger_needs_its_controller_in_the_game() {
+        use crate::card::filter::Rel;
+        use crate::card::{StepName, TriggerWhen};
+        use crate::procs::effect::EffectCtx;
+        use crate::state::DelayedTrigger;
+        let mut g = waiting_trigger(3, P1, |_| {});
+        let Some(t) = g.state_mut().take_pending_trigger(0) else {
+            panic!("no pending trigger");
+        };
+        assert!(g.concede(P2));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        g.state_mut().push_delayed_trigger(DelayedTrigger {
+            when: TriggerWhen::BeginningOf {
+                step: StepName::Upkeep,
+                whose: Rel::You,
+            },
+            ctx: EffectCtx::new(t.source, P2, t.ability),
+            path: Default::default(),
+        });
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("waits for P2, who is not in the game"), "{e}");
+    }
+
+    #[test] // CR 117.5, CR 603.3b
+    fn no_trigger_waits_at_priority() {
+        let g = waiting_trigger(2, P1, |_| {});
+        assert_eq!(g.pending().map(|d| d.kind.tag()), Some("Priority"));
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(
+            e.contains("1 triggered abilities wait while P1 has priority"),
+            "{e}"
+        );
+    }
+
+    #[test] // CR 603.10a, L3
+    fn leaving_must_be_empty_while_a_decision_waits() {
+        use crate::testing::{def_a, e4a, main_phase_in};
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Bear"); 20]);
+        let bear = put(&mut g, def_a("Test Bear"), P1, ZoneId::Battlefield);
+        let known = g.known_of(bear).unwrap_or_else(|| panic!("no look-back"));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // A group that began and ended between decisions leaves nothing.
+        g.runtime_mut().set_leaving(vec![(bear, known)]);
+        g.runtime_mut().clear_leaving();
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // One still set while P1 is asked for priority breaks (15).
+        g.runtime_mut().set_leaving(vec![(bear, known)]);
+        assert!(g.pending().is_some());
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(
+            e.contains("look-back group") && e.contains("while a decision waits"),
+            "{e}"
+        );
     }
 }

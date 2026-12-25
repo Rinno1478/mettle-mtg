@@ -2,7 +2,7 @@
 type: roadmap
 status: living
 tags: [roadmap]
-updated: 2026-12-21
+updated: 2026-12-23
 ---
 
 # Roadmap
@@ -45,7 +45,7 @@ M0 Groundwork ─► M1 Foundations & Data ─► M2 Core Game Loop ─► M3 Ca
 
 **2026-12-09: moved to Mettle** ([[ADR-0017 Project Name Mettle]]). The fork of Kiln continues as its own project in https://github.com/Rinno1478/mettle-mtg, renamed before engine plan E2.
 
-**Engine-core rewrite** ([[ADR-0016 New Engine Core (mettle-core)]], [[2026-12-09-engine-core-design]]): `mettle-core` is built beside the old engine and compared with it decision by decision (`mettle dev parity`, [[Testing Strategy]]). Plans E1 (the skeleton, lands-only games), E2 (casting), E3a, E3b and E4a are done. On 2026-12-11 plan E3a ([[2026-12-10-engine-e3a-definitions]]: card definitions and their execution, 44 synthetic cards) passed its gate: 3,460 games, 8,164,813 decisions, 0 unexplained divergences. On 2026-12-15 plan E3b ([[2026-12-12-engine-e3b-costs-activation]]: costs and activation, 59 synthetic cards) passed its gate: 3,460 games, 5,168,439 decisions, 0 unexplained divergences. On 2026-12-21 plan E4a ([[2026-12-16-engine-e4a-creatures-combat]]: creatures and combat, 89 synthetic cards) passed its gate: 3,460 games, 4,744,343 decisions, 0 unexplained divergences (`mettle dev parity --suite e4a`). Next is E4b (triggers and loops); E4c to E4e follow (see Q55 in [[12 Open Questions]]).
+**Engine-core rewrite** ([[ADR-0016 New Engine Core (mettle-core)]], [[2026-12-09-engine-core-design]]): `mettle-core` is built beside the old engine and compared with it decision by decision (`mettle dev parity`, [[Testing Strategy]]). Plans E1 (the skeleton, lands-only games), E2 (casting), E3a, E3b, E4a, E4b and E4c are done. On 2026-12-11 plan E3a ([[2026-12-10-engine-e3a-definitions]]: card definitions and their execution, 44 synthetic cards) passed its gate: 3,460 games, 8,164,813 decisions, 0 unexplained divergences. On 2026-12-15 plan E3b ([[2026-12-12-engine-e3b-costs-activation]]: costs and activation, 59 synthetic cards) passed its gate: 3,460 games, 5,168,439 decisions, 0 unexplained divergences. On 2026-12-21 plan E4a ([[2026-12-16-engine-e4a-creatures-combat]]: creatures and combat, 89 synthetic cards) passed its gate: 3,460 games, 4,744,343 decisions, 0 unexplained divergences (`mettle dev parity --suite e4a`). On 2026-12-22 plan E4b ([[2026-12-21-engine-e4b-triggers-loops]]: triggers and loops, 107 synthetic cards) passed its gate: 3,460 games, 4,441,992 decisions, 0 unexplained divergences (`mettle dev parity --suite e4b`); one game, a trigger chain that never ends in either engine, stopped at parity's decision cap (Q55 in [[12 Open Questions]]). On 2026-12-23 plan E4c ([[2026-12-22-engine-e4c-replacement-statics]]: replacement effects and rule-modifying static abilities, 119 synthetic cards) passed its gate: 3,460 games, 4,798,504 decisions, 0 unexplained divergences (`mettle dev parity --suite e4c`); four games, Test Mirror loops that never end in either engine, stopped at parity's decision cap (Q55 in [[12 Open Questions]]). Next is E4d (continuous effects and layers); E4e follows (see Q55 in [[12 Open Questions]]).
 
 ## GitHub mirroring (later)
 Each milestone becomes a GitHub milestone. Each `- [ ]` item becomes an issue labelled `area:<subsystem>`, `kind:<feature|research|test|docs>`, and `cr:<section>` where applicable.

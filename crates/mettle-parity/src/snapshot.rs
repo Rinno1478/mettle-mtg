@@ -135,9 +135,40 @@ pub enum DecisionDetail {
     LegendRule {
         candidates: Vec<ObjRef>,
     },
+    /// The next of the player's triggered abilities to put on the stack
+    /// (CR 603.3b), in the order they triggered: each by the name of the
+    /// definition its ability belongs to (its source may be gone) and the
+    /// ability's number, the old engine's index plus one (plan E4b, L1).
+    OrderTriggers {
+        triggers: Vec<(String, u16)>,
+    },
+    /// Whether to take a shortcut through a loop (CR 732.2a): option 0
+    /// plays on, option `i` repeats it `counts[i - 1]` times.
+    ProposeShortcut {
+        counts: Vec<u64>,
+    },
+    /// Whether to accept a shortcut of `proposed` iterations (`None`: a
+    /// mandatory loop that never ends, CR 732.4) or shorten it to a stop
+    /// (CR 732.2b, 732.5).
+    RespondShortcut {
+        proposed: Option<u64>,
+        stops: Vec<u64>,
+    },
+    /// Which of the replacement effects that would apply to a draw applies
+    /// (CR 616.1, 614.11), in the old engine's order: each by its source,
+    /// by name and place, and the number of its replacement ability, 1-based
+    /// as in `OrderTriggers` (the old engine's index plus one, mettle-core's
+    /// `AbilitySlot::number`; plan E4c, decided 19).
+    ChooseReplacement {
+        options: Vec<(ObjRef, u8)>,
+    },
     /// An old-engine kind mettle-core does not have (the tag says which).
     Other,
 }
+
+/// What both summaries show in place of the name of a card exiled face down
+/// (CR 406.3), which nobody may look at (plan E4c, decided 14).
+pub const FACE_DOWN: &str = "(face down)";
 
 /// An object by name and place: its zone and its index in that zone's order,
 /// a library counted from the top (0 is the top card); `gone` and 0 when it
@@ -351,6 +382,29 @@ impl DecisionSnapshot {
             K::LegendRule { candidates } => DecisionDetail::LegendRule {
                 candidates: refs(candidates),
             },
+            K::OrderTriggers { triggers } => DecisionDetail::OrderTriggers {
+                triggers: triggers
+                    .iter()
+                    .map(|&(_, def, ability)| {
+                        (g.card_pool().get(def).name.clone(), u16::from(ability) + 1)
+                    })
+                    .collect(),
+            },
+            K::ProposeShortcut { counts } => DecisionDetail::ProposeShortcut {
+                counts: counts.clone(),
+            },
+            K::RespondShortcut { proposed, stops } => DecisionDetail::RespondShortcut {
+                proposed: *proposed,
+                stops: stops.clone(),
+            },
+            // The definition each option carries is its source's, which the
+            // source's name stands for.
+            K::ChooseReplacement { options } => DecisionDetail::ChooseReplacement {
+                options: options
+                    .iter()
+                    .map(|&(source, _, ability)| (old_ref(g, source), ability.saturating_add(1)))
+                    .collect(),
+            },
             _ => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
@@ -521,6 +575,33 @@ impl DecisionSnapshot {
                 source: new_ref(g, *source),
                 remaining: *remaining,
                 recipients: recipients.iter().map(|t| new_target(g, *t)).collect(),
+            },
+            K::OrderTriggers { triggers } => DecisionDetail::OrderTriggers {
+                triggers: triggers
+                    .iter()
+                    .map(|&(_, ability)| {
+                        (
+                            g.pool().card_name(ability.card).to_owned(),
+                            ability.slot.number(),
+                        )
+                    })
+                    .collect(),
+            },
+            K::ProposeShortcut { counts } => DecisionDetail::ProposeShortcut {
+                counts: counts.clone(),
+            },
+            K::RespondShortcut { proposed, stops } => DecisionDetail::RespondShortcut {
+                proposed: *proposed,
+                stops: stops.clone(),
+            },
+            K::ChooseReplacement { options } => DecisionDetail::ChooseReplacement {
+                options: options
+                    .iter()
+                    .map(|o| {
+                        let number = u8::try_from(o.ability.slot.number()).unwrap_or(u8::MAX);
+                        (new_ref(g, o.source), number)
+                    })
+                    .collect(),
             },
         };
         Some(DecisionSnapshot {
@@ -788,8 +869,13 @@ pub struct StackSummary {
     pub name: String,
     pub controller: u8,
     pub targets: Vec<TargetRef>,
-    /// `Some(i)`: activated ability `i` of the source; `None`: a spell.
+    /// `Some(i)`: ability `i` of the source (its definition's index);
+    /// `None`: a spell.
     pub ability: Option<u8>,
+    /// Whether the ability is a triggered one (CR 603.3), a delayed one
+    /// included (CR 603.7); false for a spell or an activated ability
+    /// (plan E4b, decided 22).
+    pub triggered: bool,
     /// The chosen modes (CR 700.2a), ascending.
     pub modes: Vec<u8>,
 }
@@ -804,6 +890,8 @@ pub struct PublicSummary {
     pub step: String,
     pub players: Vec<PlayerSummary>,
     pub battlefield: Vec<PermanentSummary>,
+    /// Exile by card names in zone order; a card exiled face down, which
+    /// nobody may look at (CR 406.3), as [`FACE_DOWN`].
     pub exile: Vec<String>,
     pub stack: Vec<StackSummary>,
 }
@@ -833,20 +921,21 @@ impl PublicSummary {
                 }
             })
             .collect();
-        // What any seat sees of a permanent (CR 400.2): the first seat's view.
+        // What any seat sees of a permanent (CR 400.2), read once from the
+        // first seat's view: the old engine tells who attacks and blocks
+        // only there. Its name is `old_name`'s, the object's name now.
         let view = g.view(PlayerId(0));
         let battlefield = g
             .objects_in(ZoneId::Battlefield)
             .into_iter()
             .filter_map(|id| {
-                let o = g.object(id)?;
                 let seen = view.object(id)?;
                 Some(PermanentSummary {
-                    name: name(id),
-                    owner: o.owner.0,
-                    controller: o.controller.0,
-                    tapped: o.tapped,
-                    damage: o.damage,
+                    name: seen.name,
+                    owner: seen.owner.0,
+                    controller: seen.controller.0,
+                    tapped: seen.tapped,
+                    damage: seen.damage,
                     power: seen.power,
                     toughness: seen.toughness,
                     counters: sorted_counters(
@@ -873,7 +962,24 @@ impl PublicSummary {
                 controller: item.controller.0,
                 targets: item.targets.iter().map(|t| old_target(g, *t)).collect(),
                 ability: item.ability,
+                // The old engine marks each triggered item, delayed ones too,
+                // with what triggered it.
+                triggered: item.trigger.is_some(),
                 modes: item.modes.to_vec(),
+            })
+            .collect();
+        // A card exiled face down shows no name (decided 14): the old
+        // engine's view hides exactly those in exile, from every seat
+        // (CR 406.3; its `face_down` list is not public).
+        let exile = g
+            .objects_in(ZoneId::Exile)
+            .into_iter()
+            .map(|id| {
+                if view.can_see(id) {
+                    name(id)
+                } else {
+                    FACE_DOWN.to_owned()
+                }
             })
             .collect();
         let turn = g.turn();
@@ -883,7 +989,7 @@ impl PublicSummary {
             step: format!("{:?}", turn.step),
             players,
             battlefield,
-            exile: names(ZoneId::Exile),
+            exile,
             stack,
         }
     }
@@ -909,20 +1015,21 @@ impl PublicSummary {
                 })
             })
             .collect();
-        // What any seat sees of a permanent (CR 400.2): the first seat's view.
+        // What any seat sees of a permanent (CR 400.2), read once from the
+        // first seat's view: mettle-core tells a permanent's power and
+        // toughness only there. Its name is the card's, as `new_name` gives.
         let view = g.view(PlayerId(0));
         let battlefield = s
             .zone(ZoneId::Battlefield)
             .iter()
             .filter_map(|id| {
-                let o = s.object(*id)?;
                 let seen = view.object(*id)?;
                 Some(PermanentSummary {
-                    name: name(*id),
-                    owner: o.owner().0,
-                    controller: o.controller().0,
-                    tapped: o.tapped(),
-                    damage: o.damage(),
+                    name: g.pool().card_name(seen.card).to_owned(),
+                    owner: seen.owner.0,
+                    controller: seen.controller.0,
+                    tapped: seen.tapped,
+                    damage: seen.damage,
                     power: seen.power,
                     toughness: seen.toughness,
                     counters: sorted_counters(
@@ -940,7 +1047,8 @@ impl PublicSummary {
             .map(|item| StackSummary {
                 name: match item.kind() {
                     mettle_core::StackItemKind::Spell => name(item.object()),
-                    mettle_core::StackItemKind::Ability { ability } => {
+                    mettle_core::StackItemKind::Ability { ability }
+                    | mettle_core::StackItemKind::Triggered { ability } => {
                         g.pool().card_name(ability.card).to_owned()
                     }
                 },
@@ -951,13 +1059,29 @@ impl PublicSummary {
                     .iter()
                     .map(|t| new_target(g, *t))
                     .collect(),
+                // The old engine's item has the ability's index for a
+                // triggered ability too; `triggered` tells them apart.
                 ability: match item.kind() {
                     mettle_core::StackItemKind::Spell => None,
-                    mettle_core::StackItemKind::Ability { ability } => {
+                    mettle_core::StackItemKind::Ability { ability }
+                    | mettle_core::StackItemKind::Triggered { ability } => {
                         Some(new_activated_index(ability))
                     }
                 },
+                triggered: matches!(item.kind(), mettle_core::StackItemKind::Triggered { .. }),
                 modes: item.cast().modes().to_vec(),
+            })
+            .collect();
+        // A card exiled face down shows no name (decided 14, CR 406.3).
+        let exile = s
+            .zone(ZoneId::Exile)
+            .iter()
+            .map(|&id| {
+                if s.object(id).is_some_and(|o| o.face().face_down) {
+                    FACE_DOWN.to_owned()
+                } else {
+                    name(id)
+                }
             })
             .collect();
         let turn = s.turn();
@@ -967,7 +1091,7 @@ impl PublicSummary {
             step: format!("{:?}", turn.step()),
             players,
             battlefield,
-            exile: names(ZoneId::Exile),
+            exile,
             stack,
         }
     }
@@ -1022,13 +1146,33 @@ pub fn old_eliminations(events: &[kiln_engine::Event]) -> Vec<EliminationSnapsho
 
 /// How a game ended: `win P{n} turn {t}`, `draw turn {t}`,
 /// `aborted {reason:?} turn {t}`, or `none` while it goes on; and who left.
+/// The harness writes `capped at {n} decisions` for a game it stopped at its
+/// decision cap ([`EndSnapshot::capped`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EndSnapshot {
     pub result: String,
     pub eliminations: Vec<EliminationSnapshot>,
 }
 
+/// How a capped game's result begins.
+const CAPPED: &str = "capped at ";
+
 impl EndSnapshot {
+    /// A game the harness stopped after `decisions` decisions, every one of
+    /// them matched, which neither engine had ended: `capped at {decisions}
+    /// decisions`, with the players who had left by then (plan E4b, Task 10).
+    pub fn capped(decisions: u64, eliminations: Vec<EliminationSnapshot>) -> Self {
+        EndSnapshot {
+            result: format!("{CAPPED}{decisions} decisions"),
+            eliminations,
+        }
+    }
+
+    /// Whether the harness stopped this game at its decision cap.
+    pub fn is_capped(&self) -> bool {
+        self.result.starts_with(CAPPED)
+    }
+
     pub fn of_old(g: &kiln_engine::Game) -> Self {
         use kiln_engine::GameResult as R;
         let result = match g.result() {
@@ -1101,11 +1245,13 @@ fn new_activated_index(r: mettle_core::AbilityRef) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
     use super::*;
-    use crate::cards::{CardSets, E3_CARDS, card_sets_e3, card_sets_e3b, card_sets_e4a};
+    use crate::cards::{
+        CardSets, E3_CARDS, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b,
+    };
 
     /// A two-player game in both engines with these decks (new DefIds).
     fn games(
@@ -1821,12 +1967,14 @@ mod tests {
         );
     }
 
-    /// Games of E4a cards with counters, tokens and combat: at each decision
-    /// both states agree, on the battlefield's power and toughness, counters,
-    /// tokens, attackers and blockers too (decided 15); and each of these
-    /// shows up.
-    #[test] // CR 122.1, CR 111.1, CR 506.2, CR 506.3, CR 613.4c
-    fn summaries_show_creatures() {
+    /// Games of E4a cards with counters, tokens and combat, seeds 0 to 39 in
+    /// both engines: +1/+1 counters go on a creature of the caster's, -1/-1
+    /// counters on the other player's Test Rhino, Test Battery's ability is
+    /// activated when nothing else is done, and every creature attacks and
+    /// blocks whenever it may. `each` gets the seed and both games after
+    /// every answer; once it returns true, the games stop at the end of
+    /// that one.
+    fn creature_games(mut each: impl FnMut(u64, &kiln_engine::Game, &mettle_core::Game) -> bool) {
         let cards = card_sets_e4a().unwrap_or_else(|e| panic!("{e}"));
         let deck = cycle_deck(
             &cards,
@@ -1847,9 +1995,9 @@ mod tests {
                 "Test Rhino",
             ],
         );
-        let mut seen: BTreeMap<&str, PermanentSummary> = BTreeMap::new();
+        let mut stop = false;
         for seed in 0..40 {
-            if seen.len() == 7 {
+            if stop {
                 break;
             }
             let (mut old, mut new) = games(&cards, &[deck.clone(), deck.clone()], seed);
@@ -1890,36 +2038,49 @@ mod tests {
                     choice = option(&d, "Activate Test Battery ability 1").unwrap_or(0);
                 }
                 apply(&mut old, &mut new, choice);
-                let (o, n) = (PublicSummary::of_old(&old), PublicSummary::of_new(&new));
-                assert_eq!(o, n, "seed {seed}");
-                for p in n.battlefield {
-                    let mut keys = Vec::new();
-                    for (kind, _) in &p.counters {
-                        keys.push(match kind.as_str() {
-                            "+1/+1" => "+1/+1",
-                            "-1/-1" => "-1/-1",
-                            "charge" => "charge",
-                            _ => "other counter",
-                        });
-                    }
-                    if p.token {
-                        keys.push("token");
-                    }
-                    if p.attacking.is_some() {
-                        keys.push("attacking");
-                    }
-                    if p.blocking.is_some() {
-                        keys.push("blocking");
-                    }
-                    if p.name == "Test Bear" && p.power != Some(2) {
-                        keys.push("changed power");
-                    }
-                    for k in keys {
-                        seen.entry(k).or_insert_with(|| p.clone());
-                    }
-                }
+                stop |= each(seed, &old, &new);
             }
         }
+    }
+
+    /// Games of E4a cards with counters, tokens and combat: at each decision
+    /// both states agree, on the battlefield's power and toughness, counters,
+    /// tokens, attackers and blockers too (decided 15); and each of these
+    /// shows up.
+    #[test] // CR 122.1, CR 111.1, CR 506.2, CR 506.3, CR 613.4c
+    fn summaries_show_creatures() {
+        let mut seen: BTreeMap<&str, PermanentSummary> = BTreeMap::new();
+        creature_games(|seed, old, new| {
+            let (o, n) = (PublicSummary::of_old(old), PublicSummary::of_new(new));
+            assert_eq!(o, n, "seed {seed}");
+            for p in n.battlefield {
+                let mut keys = Vec::new();
+                for (kind, _) in &p.counters {
+                    keys.push(match kind.as_str() {
+                        "+1/+1" => "+1/+1",
+                        "-1/-1" => "-1/-1",
+                        "charge" => "charge",
+                        _ => "other counter",
+                    });
+                }
+                if p.token {
+                    keys.push("token");
+                }
+                if p.attacking.is_some() {
+                    keys.push("attacking");
+                }
+                if p.blocking.is_some() {
+                    keys.push("blocking");
+                }
+                if p.name == "Test Bear" && p.power != Some(2) {
+                    keys.push("changed power");
+                }
+                for k in keys {
+                    seen.entry(k).or_insert_with(|| p.clone());
+                }
+            }
+            seen.len() == 7
+        });
         let first = |k: &str| {
             seen.get(k)
                 .unwrap_or_else(|| panic!("no {k}: {seen:?}"))
@@ -1961,6 +2122,98 @@ mod tests {
         let blocker = first("blocking");
         let blocked = blocker.blocking.unwrap_or_else(|| panic!("a blocker"));
         assert_eq!(blocked.zone, "Battlefield");
+    }
+
+    /// The battlefield as the summaries showed it until plan E4b: what
+    /// seat 0's view shows of each permanent (plan E4a, decided 15), read
+    /// for every summary. The summaries now read the engines directly
+    /// (plan E4b, Task 1) and must say the same.
+    fn battlefield_from_view_old(g: &kiln_engine::Game) -> Vec<PermanentSummary> {
+        let view = g.view(PlayerId(0));
+        g.objects_in(kiln_engine::ZoneId::Battlefield)
+            .into_iter()
+            .filter_map(|id| {
+                let o = g.object(id)?;
+                let seen = view.object(id)?;
+                Some(PermanentSummary {
+                    name: old_name(g, id),
+                    owner: o.owner.0,
+                    controller: o.controller.0,
+                    tapped: o.tapped,
+                    damage: o.damage,
+                    power: seen.power,
+                    toughness: seen.toughness,
+                    counters: sorted_counters(
+                        seen.counters
+                            .iter()
+                            .map(|(k, n)| (old_counter_name(*k), *n)),
+                    ),
+                    token: seen.token,
+                    attacking: seen.attacking.map(|p| p.0),
+                    blocking: seen.blocking.map(|a| old_ref(g, a)),
+                })
+            })
+            .collect()
+    }
+
+    /// [`battlefield_from_view_old`] for mettle-core.
+    fn battlefield_from_view_new(g: &mettle_core::Game) -> Vec<PermanentSummary> {
+        let s = g.state();
+        let view = g.view(PlayerId(0));
+        s.zone(mettle_core::ZoneId::Battlefield)
+            .iter()
+            .filter_map(|id| {
+                let o = s.object(*id)?;
+                let seen = view.object(*id)?;
+                Some(PermanentSummary {
+                    name: new_name(g, *id),
+                    owner: o.owner().0,
+                    controller: o.controller().0,
+                    tapped: o.tapped(),
+                    damage: o.damage(),
+                    power: seen.power,
+                    toughness: seen.toughness,
+                    counters: sorted_counters(
+                        seen.counters.iter().map(|(k, n)| (k.name().to_owned(), *n)),
+                    ),
+                    token: seen.token,
+                    attacking: seen.attacking.map(|p| p.0),
+                    blocking: seen.blocking.map(|a| new_ref(g, a)),
+                })
+            })
+            .collect()
+    }
+
+    /// Plan E4b, Task 1: in the games of [`summaries_show_creatures`], with
+    /// counters, tokens, attackers and blockers on the battlefield, each
+    /// engine's summary is the one built from seat 0's view.
+    #[test] // CR 122.1, CR 111.1, CR 506.2, CR 506.3, CR 613.4c
+    fn summaries_are_the_same_as_from_the_view() {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        creature_games(|seed, old, new| {
+            let (o, n) = (PublicSummary::of_old(old), PublicSummary::of_new(new));
+            assert_eq!(o.battlefield, battlefield_from_view_old(old), "seed {seed}");
+            assert_eq!(n.battlefield, battlefield_from_view_new(new), "seed {seed}");
+            for p in &n.battlefield {
+                if !p.counters.is_empty() {
+                    seen.insert("counters");
+                }
+                if p.power.is_some() {
+                    seen.insert("power");
+                }
+                if p.token {
+                    seen.insert("token");
+                }
+                if p.attacking.is_some() {
+                    seen.insert("attacking");
+                }
+                if p.blocking.is_some() {
+                    seen.insert("blocking");
+                }
+            }
+            seen.len() == 5
+        });
+        assert_eq!(seen.len(), 5, "{seen:?}");
     }
 
     /// Test Treasure Maker's Treasures (CR 111.10a): one is activated at
@@ -2033,5 +2286,128 @@ mod tests {
             generation: 0,
         };
         let _ = old_attack_targets(&[None, Some(PlayerId(1))], &[pw]);
+    }
+
+    /// Games of Test Mourners in both engines (plan E4b), every creature
+    /// attacking and blocking whenever it may: a creature dying triggers
+    /// each other Mourner (CR 603.10a), so a player with two of them puts
+    /// two triggers on the stack in the order they choose (CR 603.3b). At
+    /// each decision the snapshots agree, and so do the states; the first
+    /// order decision is kept.
+    #[test] // CR 603.3b, CR 603.10a, plan E4b decided 22
+    fn trigger_decisions_snapshot_alike() {
+        let cards = card_sets_e4b().unwrap_or_else(|e| panic!("{e}"));
+        let deck = cycle_deck(
+            &cards,
+            &[
+                "Test Swamp",
+                "Test Mourner",
+                "Test Swamp",
+                "Test Mourner",
+                "Test Swamp",
+                "Test Bear",
+                "Test Forest",
+            ],
+        );
+        let casts = ["Test Mourner", "Test Bear"];
+        let mut seen: Option<(DecisionSnapshot, PublicSummary)> = None;
+        for seed in 0..40 {
+            if seen.is_some() {
+                break;
+            }
+            let (mut old, mut new) = games(&cards, &[deck.clone(), deck.clone()], seed);
+            while new.result().is_none() && seen.is_none() {
+                let d = snapshot(&old, &new);
+                if d.tag == "OrderTriggers" {
+                    seen = Some((d.clone(), PublicSummary::of_new(&new)));
+                }
+                let choice = creature_pilot(&new, &d, &casts, &[]);
+                apply(&mut old, &mut new, choice);
+                assert_eq!(
+                    PublicSummary::of_old(&old),
+                    PublicSummary::of_new(&new),
+                    "seed {seed}"
+                );
+            }
+        }
+        let (order, _) = seen.unwrap_or_else(|| panic!("no OrderTriggers"));
+        // Each trigger by its ability's definition name and number (the old
+        // index plus one), in the order they triggered; no decline.
+        let DecisionDetail::OrderTriggers { triggers } = &order.detail else {
+            panic!("{order:?}")
+        };
+        assert!(triggers.len() >= 2, "{order:?}");
+        assert!(
+            triggers
+                .iter()
+                .all(|t| *t == ("Test Mourner".to_owned(), 1)),
+            "{order:?}"
+        );
+        assert_eq!(order.cr, "603.3b");
+        assert_eq!(order.labels.len(), triggers.len());
+        assert!(
+            order
+                .labels
+                .iter()
+                .all(|l| l == "Put Test Mourner ability 1 on the stack"),
+            "{order:?}"
+        );
+    }
+
+    /// Games of Test Heralds and Test Pingers in both engines (plan E4b):
+    /// the Herald's enters trigger on the stack is marked triggered
+    /// (CR 603.3), the Pinger's activated ability is not (CR 602.2), and
+    /// both summaries agree on it.
+    #[test] // CR 603.3, CR 602.2, plan E4b decided 22
+    fn summaries_mark_triggered_abilities() {
+        let cards = card_sets_e4b().unwrap_or_else(|e| panic!("{e}"));
+        let deck = cycle_deck(
+            &cards,
+            &[
+                "Test Plains",
+                "Test Mountain",
+                "Test Herald",
+                "Test Plains",
+                "Test Pinger",
+                "Test Mountain",
+            ],
+        );
+        let mut found: BTreeMap<String, StackSummary> = BTreeMap::new();
+        // A trigger is on the stack before its controller chooses its
+        // targets (CR 603.3d): only a sighting with them counts.
+        let done = |found: &BTreeMap<String, StackSummary>| found.len() == 2;
+        for seed in 0..40 {
+            if done(&found) {
+                break;
+            }
+            let (mut old, mut new) = games(&cards, &[deck.clone(), deck.clone()], seed);
+            while new.result().is_none() && !done(&found) {
+                let d = snapshot(&old, &new);
+                let at = PublicSummary::of_new(&new);
+                assert_eq!(PublicSummary::of_old(&old), at, "seed {seed}");
+                for item in at.stack.iter().filter(|i| i.ability.is_some()) {
+                    if item.triggered && item.targets.is_empty() {
+                        continue;
+                    }
+                    found
+                        .entry(item.name.clone())
+                        .or_insert_with(|| item.clone());
+                }
+                let mut choice = creature_pilot(&new, &d, &["Test Herald", "Test Pinger"], &[]);
+                if d.tag == "Priority" && choice == 0 && new.state().stack().is_empty() {
+                    choice = option(&d, "Activate Test Pinger ability 1").unwrap_or(0);
+                }
+                apply(&mut old, &mut new, choice);
+            }
+        }
+        let herald = found
+            .get("Test Herald")
+            .unwrap_or_else(|| panic!("no Herald trigger"));
+        assert_eq!((herald.ability, herald.triggered), (Some(0), true));
+        assert_eq!(herald.targets.len(), 1, "{herald:?}");
+        let pinger = found
+            .get("Test Pinger")
+            .unwrap_or_else(|| panic!("no Pinger ability"));
+        assert_eq!((pinger.ability, pinger.triggered), (Some(0), false));
     }
 }

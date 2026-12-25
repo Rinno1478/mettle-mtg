@@ -2,22 +2,59 @@
 //! (CR 701.9) and moving cards from hand, as the old engine does (H10,
 //! H11), and whether an "if they do" action can be taken (H7). The chosen
 //! cards come from the player's own zone, which the effect reads itself
-//! (R6). Sacrificing is in `objects.rs`.
+//! (R6). Sacrificing is in `objects.rs`. Drawing cards into the hand, one at
+//! a time, is here too.
 
 use smallvec::SmallVec;
 
 use super::pick::{AfterPick, Pick, purpose_for};
-use super::{EffectCtx, EffectTask, Frame};
+use super::{EffectCtx, EffectTask, Flow, Frame};
 use crate::card::effect::{Dest, DiscardSel, Eff, PlayerSel, Qty};
 use crate::card::filter::FilterZone;
 use crate::decision::Purpose;
+use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
+use crate::procs::replace::DrawTask;
 use crate::state::ZoneId;
 
 impl Game {
+    /// CR 121.2: `p` draws `n` cards, one at a time. A card a replacement
+    /// effect would change is handed to a draw task above this effect,
+    /// with the replacements this effect carries, and the cards left are
+    /// drawn once that draw is done, the replacement's effect included
+    /// (CR 614.11a; decided 9, M7).
+    pub(super) fn draws(&mut self, t: &mut EffectTask, p: PlayerId, n: u32) -> Flow {
+        for i in 0..n {
+            if self.draw_replacements(p, &t.ctx.applied).is_empty() {
+                self.draw(p);
+                continue;
+            }
+            let left = n - i - 1;
+            // `Frame::Draws` resumes even for a drawer who has left, as the
+            // old engine does: a replaced draw stops at `draw_task_step`'s
+            // `in_game` check, and an unreplaced one only flags an empty draw.
+            if left > 0 {
+                t.frames.push(Frame::Draws { who: p, left });
+            }
+            if !t.frames.is_empty() {
+                let rest = EffectTask {
+                    ctx: t.ctx.clone(),
+                    frames: std::mem::take(&mut t.frames),
+                };
+                self.push_task(Task::Effect(Box::new(rest)));
+            }
+            self.push_task(Task::Draw(DrawTask {
+                player: p,
+                applied: t.ctx.applied.clone(),
+            }));
+            return Flow::Yielded;
+        }
+        Flow::Continue
+    }
+
     /// H10: `who` discards their whole hand, in hand order; or cards they
     /// choose among those matching the filter, one per decision with no
     /// `Stop` (H5, CR 701.9b); or cards at random, one index from the
@@ -67,7 +104,10 @@ impl Game {
         let mut n = 0u32;
         for &id in ids {
             self.record_known(ctx, id);
-            if let Some(new) = self.move_object(MoveRequest::new(id, ZoneId::Graveyard(p))) {
+            if let Some(new) = self
+                .move_object_with(MoveRequest::new(id, ZoneId::Graveyard(p)), &ctx.applied)
+                .moved()
+            {
                 n += 1;
                 self.log(Event::Discarded {
                     player: p,

@@ -13,6 +13,8 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::effect::EffectTask;
+use crate::procs::loops::ShortcutTask;
+use crate::procs::replace::DrawTask;
 use crate::state::{GameResult, PlayerState, Target};
 
 type Players = SmallVec<[PlayerId; 8]>;
@@ -85,6 +87,17 @@ pub(crate) enum Task {
     /// CR 510.1: the creatures assign their combat damage (one point at a
     /// time when there is a choice), then all of it is dealt (CR 510.2).
     CombatDamage(DamageTask),
+    /// CR 603.3b: before a player receives priority, the pending triggered
+    /// abilities are put on the stack, the active player's first, then each
+    /// other player's in turn order (CR 101.4).
+    PutTriggers(PutTriggersTask),
+    /// CR 732.2: a loop was found as a player was to receive priority (the
+    /// priority is under this task): its shortcut is proposed, answered by
+    /// each other player, then taken (L13).
+    Shortcut(ShortcutTask),
+    /// CR 121.2, CR 614.11: one card drawn that a replacement effect may
+    /// change (decided 9).
+    Draw(DrawTask),
     // The test-only variants come last, so the production variants number
     // the same in every build (the derived hash counts them).
     /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
@@ -97,14 +110,15 @@ pub(crate) enum Task {
     TestLogThenAsk,
 }
 
-/// One check of state-based actions (CR 704.3): the legend-rule groups
-/// still to ask, then what the answers kept.
+/// One check of state-based actions (CR 704.3): the legend-rule groups to
+/// ask, then what the answers kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct SbaTask {
-    /// The groups still to ask (controller, same-name legendary permanents),
-    /// found when the check starts; `None` before.
+    /// The groups to ask (controller, same-name legendary permanents), found
+    /// once, when the check starts; `None` before.
     pub(crate) groups: Option<Vec<(PlayerId, Vec<ObjectId>)>>,
-    /// The legendary permanents the answers keep.
+    /// The legendary permanents the answers keep, one per group in order:
+    /// the group asked next is `groups[kept.len()]`.
     pub(crate) kept: Vec<ObjectId>,
 }
 
@@ -162,6 +176,20 @@ pub(crate) struct DamageTask {
     /// What is assigned: source, recipient and amount, merged per source
     /// and recipient in the order first assigned.
     pub(crate) assignments: Vec<(ObjectId, Target, u32)>,
+}
+
+/// One round of putting the pending triggered abilities on the stack
+/// (CR 603.3b): the players in APNAP order, fixed when the round starts, and
+/// the one whose triggers go on next (L4).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct PutTriggersTask {
+    /// Whether the round has started: `order` is found then.
+    pub(crate) started: bool,
+    /// The players in the game in turn order from the active player
+    /// (CR 101.4).
+    pub(crate) order: Players,
+    /// The index in `order` of the player whose triggers go on next.
+    pub(crate) next: usize,
 }
 
 /// `caster` is casting `spell` (already on the stack, CR 601.2a); `stage` is
@@ -251,6 +279,9 @@ impl Game {
                 Task::DeclareAttackers(t) => self.attack_step(t),
                 Task::DeclareBlockers(t) => self.block_step(t),
                 Task::CombatDamage(t) => self.damage_step(t),
+                Task::PutTriggers(t) => self.put_triggers_step(t),
+                Task::Shortcut(t) => self.shortcut_step(t),
+                Task::Draw(t) => self.draw_task_step(t),
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
                 #[cfg(test)]
@@ -280,6 +311,9 @@ impl Game {
             Task::DeclareAttackers(t) => self.attack_answer(t.clone(), decision, option),
             Task::DeclareBlockers(t) => self.block_answer(t.clone(), decision, option),
             Task::CombatDamage(t) => self.damage_answer(t.clone(), decision, option),
+            Task::PutTriggers(t) => self.put_triggers_answer(t.clone(), &decision, option),
+            Task::Shortcut(t) => self.shortcut_answer(t.clone(), &decision, option),
+            Task::Draw(t) => self.draw_answer(t, option),
             #[cfg(test)]
             Task::TestBumpThenAsk | Task::TestLogThenAsk => {}
             Task::OpeningHands

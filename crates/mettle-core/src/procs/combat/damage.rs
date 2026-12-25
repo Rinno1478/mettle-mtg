@@ -545,6 +545,7 @@ mod tests {
     /// Kills `id` before damage, as a spell would, and asks again.
     fn kill(g: &mut Game, id: ObjectId, owner: PlayerId) {
         g.move_object(MoveRequest::new(id, ZoneId::Graveyard(owner)))
+            .moved()
             .unwrap_or_else(|| panic!("no move"));
         g.ask_again();
     }

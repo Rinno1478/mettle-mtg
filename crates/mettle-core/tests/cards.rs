@@ -133,6 +133,42 @@ fn unsupported_card_types_and_abilities_name_the_plan() {
 }
 
 #[test]
+fn triggered_abilities_lower_and_number_from_one() {
+    // CR 603.1: "When this enters, draw a card."
+    let herald = CardInput {
+        faces: vec![FaceInput {
+            type_line: "Enchantment".parse().unwrap_or_default(),
+            abilities: vec![
+                ir::Ability::Keyword(ir::Keyword::Flash),
+                ir::Ability::Triggered(ir::TriggeredAbility {
+                    trigger: ir::Trigger::Enters(ir::ObjectFilter {
+                        this: true,
+                        ..Default::default()
+                    }),
+                    condition: None,
+                    targets: Vec::new(),
+                    effect: ir::Effect::Draw {
+                        who: ir::PlayerRef::You,
+                        amount: ir::Quantity::Fixed(1),
+                    },
+                    resolves_anyway: false,
+                }),
+            ],
+            ..face("Test Omen")
+        }],
+        ..input()
+    };
+    let pool = pool(&[herald]);
+    assert!(pool.get(DefId(0)).front().mana_abilities().is_empty());
+    // L1: labels and summaries count abilities from 1.
+    assert_eq!(AbilitySlot::Printed(1).number(), 2);
+    assert_eq!(
+        AbilitySlot::Engine(EngineAbility::BasicLandMana(ManaType::Green)).number(),
+        0
+    );
+}
+
+#[test]
 fn pool_ids_follow_input_order_and_names_resolve() {
     let pool = pool(&[
         land("Test Plains", "Basic Land — Plains", vec![]),
