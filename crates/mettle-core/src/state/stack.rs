@@ -313,6 +313,12 @@ impl StackItem {
         self.source_lki.as_deref()
     }
 
+    /// The last known power of the item's source once it has left the
+    /// battlefield (CR 608.2h), read by mettle-parity's KD-18.
+    pub fn source_lki_power(&self) -> Option<i32> {
+        self.source_lki.as_ref().map(|k| k.power)
+    }
+
     pub(crate) fn set_source_lki(&mut self, k: Known) {
         self.source_lki = Some(Box::new(k));
     }

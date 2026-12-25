@@ -1857,14 +1857,18 @@ pub const SHELTER: &str = "Test Shelter";
 /// charges the power the Sentinel last had (plan E4e, decided 12).
 ///
 /// Both engines' snapshots show the departed source of the `PayUnless` and
-/// of its `PayMana` as gone.
+/// of its `PayMana` as gone, without its name. That the trigger is a Test
+/// Sentinel's comes from [`Divergence::new_departed_sentinel`], which reads
+/// the ability's card.
 ///
 /// Recognised only as that: at the last decision both engines agreed on, a
 /// Test Sentinel's trigger whose source is gone was on top of mettle-core's
 /// stack ([`Divergence::new_departed_sentinel`]), and either
 /// - the old engine asks a `PayUnless` of the trigger that mettle-core,
 ///   finding the player unable to pay, does not: it asks a priority, the
-///   Sentinel's controller having drawn and the ability gone from its stack;
+///   Sentinel's controller having drawn and the ability gone from its stack.
+///   The player has less mana to hand ([`mana_to_hand`]) than the
+///   Sentinel's last known power;
 /// - or, after "Pay" to that `PayUnless`, mettle-core asks its `PayMana`, or
 ///   has paid it without asking, where the old engine has paid nothing.
 ///
@@ -1884,7 +1888,7 @@ pub const KD_18: KnownDifference = KnownDifference {
 };
 
 fn kd_18(d: &Divergence) -> bool {
-    let (Some(controller), Some(previous), Some(o), Some(n), Some(old), Some(new)) = (
+    let (Some((controller, power)), Some(previous), Some(o), Some(n), Some(old), Some(new)) = (
         d.new_departed_sentinel,
         &d.previous,
         &d.old_decision,
@@ -1903,25 +1907,26 @@ fn kd_18(d: &Divergence) -> bool {
         && matches!(d.last_input, Some(Input::Choose(i))
             if previous.labels.get(i as usize).is_some_and(|l| l == "Pay"));
     // Who pays, and what mettle-core did instead.
-    let (payer, did) = if asks_to_pay(o) && n.tag == "Priority" {
-        (o.player, Resolution::Drew)
-    } else if chose_pay {
-        let paying = matches!(&n.detail, DecisionDetail::PayMana { spell, .. }
+    let (payer, did) =
+        if asks_to_pay(o) && n.tag == "Priority" && mana_to_hand(old, o.player) < power {
+            (o.player, Resolution::Drew)
+        } else if chose_pay {
+            let paying = matches!(&n.detail, DecisionDetail::PayMana { spell, .. }
             if spell.zone == "gone" && n.player == previous.player);
-        let went_on = o.tag == "Priority" && (paying || n.tag == "Priority")
-            || d.kind == DivergenceKind::Summary && o == n;
-        if !went_on {
-            return false;
-        }
-        let did = if paying {
-            Resolution::Asks
+            let went_on = o.tag == "Priority" && (paying || n.tag == "Priority")
+                || d.kind == DivergenceKind::Summary && o == n;
+            if !went_on {
+                return false;
+            }
+            let did = if paying {
+                Resolution::Asks
+            } else {
+                Resolution::Paid
+            };
+            (previous.player, did)
         } else {
-            Resolution::Paid
+            return false;
         };
-        (previous.player, did)
-    } else {
-        return false;
-    };
     matches!(d.kind, DivergenceKind::Decision | DivergenceKind::Summary)
         && sentinel_resolution_differs(old, new, controller, payer, did)
 }
@@ -2143,6 +2148,71 @@ pub const BLUE_SOURCES: &[&str] = &[
     "Test Tapland",
 ];
 
+/// The E4e pool's permanents, tokens included, with a mana ability (CR
+/// 605.1a), each with the most mana one activation adds; each of those
+/// abilities taps its source (CR 107.5). A test checks the list against the
+/// pool.
+pub const MANA_SOURCES: &[(&str, u32)] = &[
+    ("Test Plains", 1),
+    ("Test Island", 1),
+    ("Test Swamp", 1),
+    ("Test Mountain", 1),
+    ("Test Forest", 1),
+    ("Test Wastes", 1),
+    ("Test Rock", 2),
+    ("Test Petal", 1),
+    ("Test Tomb", 2),
+    ("Test Confluence", 1),
+    ("Test Signet", 2),
+    ("Test Elf", 1),
+    ("Test Prism Bird", 1),
+    ("Treasure", 1),
+    ("Test Tapland", 1),
+    ("Test Vault", 3),
+];
+
+/// The E4e pool's lands without a mana ability of their own, which have one
+/// once a land type effect of [`LAND_TYPE_EFFECTS`] gives them a type (CR
+/// 305.6); a test checks the list against the pool.
+pub const TYPELESS_LANDS: &[&str] = &["Test Fetch", "Test Crypt"];
+
+/// The E4e pool's cards that give lands a basic land type (CR 305.7).
+pub const LAND_TYPE_EFFECTS: &[&str] = &["Test Moon", "Test Crypt"];
+
+/// The E4e pool's permanent that adds one more mana when its controller taps
+/// a nonland for mana (CR 605.1b).
+const BONDER: &str = "Test Bonder";
+
+/// The most mana `player` has to hand in `s`: the pool, and what each of its
+/// untapped [`MANA_SOURCES`] and, under a [`LAND_TYPE_EFFECTS`] card,
+/// [`TYPELESS_LANDS`] can add, one more for each [`BONDER`] it controls. It
+/// errs on the high side: summoning sickness, costs and lands are not told
+/// apart. A player `s` does not have counts as having any amount.
+fn mana_to_hand(s: &PublicSummary, player: u8) -> u32 {
+    let Some(p) = s.players.get(usize::from(player)) else {
+        return u32::MAX;
+    };
+    let typed = s
+        .battlefield
+        .iter()
+        .any(|x| LAND_TYPE_EFFECTS.contains(&x.name.as_str()));
+    let own = || s.battlefield.iter().filter(|x| x.controller == player);
+    let bonders = own().filter(|x| x.name == BONDER).map(|_| 1).sum::<u32>();
+    own()
+        .filter(|x| !x.tapped)
+        .filter_map(|x| {
+            let name = x.name.as_str();
+            MANA_SOURCES
+                .iter()
+                .find(|m| m.0 == name)
+                .map(|m| m.1)
+                .or_else(|| (typed && TYPELESS_LANDS.contains(&name)).then_some(1))
+        })
+        .map(|most| most + bonders)
+        .chain(p.mana_pool)
+        .sum()
+}
+
 /// KD-21. A player whose life total can't change can't pay life (CR 119.8),
 /// so a Phyrexian mana symbol can only be paid with mana (CR 107.4f). The
 /// old engine checks that rule for life costs but not for Phyrexian symbols
@@ -2155,7 +2225,9 @@ pub const BLUE_SOURCES: &[&str] = &[
 /// - both engines give that player the same priority, the old engine with
 ///   extra options that each cast a [`PHYREXIAN_SPELLS`] card, the player
 ///   having no blue mana in the pool and no untapped [`BLUE_SOURCES`]
-///   permanent to make any;
+///   permanent to make any; under a Test Overseer of theirs, which lets any
+///   mana pay for a card it exiled (CR 609.4b), no mana to hand at all
+///   ([`mana_to_hand`]);
 /// - or the old engine asks that player how to pay a Phyrexian symbol of
 ///   such a spell, `TwoLife` among the options, and mettle-core, left with
 ///   mana only, asks nothing of the kind but that spell's `PayMana`.
@@ -2184,15 +2256,25 @@ fn kd_21(d: &Divergence) -> bool {
     }
     match &o.detail {
         DecisionDetail::Priority { .. } => {
-            // With blue mana to be had, both engines should offer the cast.
-            let blue = old
-                .players
-                .get(usize::from(o.player))
-                .is_none_or(|p| p.mana_pool[1] > 0)
-                || old.battlefield.iter().any(|p| {
-                    p.controller == o.player && !p.tapped && BLUE_SOURCES.contains(&p.name.as_str())
-                });
-            !blue
+            // With mana for it, both engines should offer the cast: blue
+            // mana, or any under a Test Overseer.
+            let any_color = old
+                .battlefield
+                .iter()
+                .any(|p| p.controller == o.player && p.name == OVERSEER);
+            let payable = if any_color {
+                mana_to_hand(old, o.player) > 0
+            } else {
+                old.players
+                    .get(usize::from(o.player))
+                    .is_none_or(|p| p.mana_pool[1] > 0)
+                    || old.battlefield.iter().any(|p| {
+                        p.controller == o.player
+                            && !p.tapped
+                            && BLUE_SOURCES.contains(&p.name.as_str())
+                    })
+            };
+            !payable
                 && (&o.tag, &o.cr) == (&n.tag, &n.cr)
                 && extras(&o.labels, &n.labels).is_some_and(|more| {
                     more.iter().all(|l| {
@@ -2297,8 +2379,8 @@ fn kd_22(d: &Divergence) -> bool {
 /// stack ([`Divergence::new_phased_upkeep`]), and either
 /// - the old engine asks the controller a `PayUnless` of it, the trigger
 ///   still on its stack, where mettle-core is at a priority with the trigger
-///   gone and everything else the same: the active player's with an empty
-///   stack, and otherwise that of the player the old engine asks;
+///   gone and everything else the same: the active player's, as after a
+///   resolution (CR 117.3b);
 /// - or the states differ only in that permanent's card, in its owner's
 ///   graveyard in the old engine alone, the trigger gone from both stacks.
 pub const KD_23: KnownDifference = KnownDifference {
@@ -2333,12 +2415,7 @@ fn kd_23(d: &Divergence) -> bool {
             if !asked || o.player != *controller || n.tag != "Priority" {
                 return false;
             }
-            let priority = if new.stack.is_empty() {
-                (new.active, new.active)
-            } else {
-                (o.player, o.decider)
-            };
-            (n.player, n.decider) == priority
+            (n.player, n.decider) == (new.active, new.active)
                 && same.stack.pop().is_some_and(|i| its_trigger(&i))
                 && same == *new
         }

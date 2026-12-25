@@ -17,7 +17,9 @@ use common::{
 };
 use mettle_cards::ir::{Ability, CostPart};
 use mettle_parity::cards::{CardSets, card_sets_e4e};
-use mettle_parity::known::{BLUE_SOURCES, CUMULATIVE_UPKEEP, PHYREXIAN_SPELLS, explain};
+use mettle_parity::known::{
+    BLUE_SOURCES, CUMULATIVE_UPKEEP, MANA_SOURCES, PHYREXIAN_SPELLS, TYPELESS_LANDS, explain,
+};
 use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, TriggerCause, TriggerExtra,
     run_game, run_game_with_decks,
@@ -26,6 +28,7 @@ use mettle_parity::snapshot::{
     ActionSnapshot, DecisionDetail, DecisionSnapshot, PublicSummary, TargetRef,
 };
 use mettle_parity::suite::{e4e, select};
+use mettle_types::CardType;
 
 /// A 2-player game of 40-card E4e decks (40 turns).
 fn e4e_spec(seed: u64) -> GameSpec {
@@ -158,7 +161,7 @@ fn sentinel_game(spare: bool, lands: usize) -> GameReport {
 #[test] // CR 608.2h, CR 113.7a, spec §5.9: a test that reproduces it
 fn kd_18_a_departed_sentinel_is_explained() {
     let d = first_divergence(sentinel_game(false, 2), DivergenceKind::Decision, "KD-18");
-    assert_eq!(d.new_departed_sentinel, Some(0), "{d:#?}");
+    assert_eq!(d.new_departed_sentinel, Some((0, 2)), "{d:#?}");
     // The shape only.
     refused_from(&d, |d| new_now(d, |s| s.players[1].life = 1));
     refused_from(&d, |d| new_now(d, |s| s.players[1].hand.clear()));
@@ -190,6 +193,79 @@ fn kd_18_a_departed_sentinel_is_explained() {
         }
     });
     refused_from(&d, |d| new_now(d, |s| s.players[1].mana_pool[3] = 1));
+}
+
+/// P2 (seat 1) has less mana to hand than the Sentinel's last known power, 2,
+/// or mettle-core should have asked (CR 118.12a, CR 608.2h).
+#[test] // CR 608.2h, CR 118.12a
+fn kd_18_drew_not_when_the_payer_could_pay() {
+    let d = first_divergence(sentinel_game(false, 2), DivergenceKind::Decision, "KD-18");
+    let add = |names: &'static [&str]| {
+        move |s: &mut PublicSummary| {
+            for name in names {
+                s.battlefield.push(permanent(name, 1));
+            }
+        }
+    };
+    refused_from(&d, |d| {
+        both_now(d, add(&["Test Mountain", "Test Mountain"]));
+    });
+    refused_from(&d, |d| both_now(d, add(&["Test Tomb"])));
+    refused_from(&d, |d| both_now(d, |s| s.players[1].mana_pool[3] = 2));
+    refused_from(&d, |d| {
+        both_now(d, add(&["Test Mountain"]));
+        both_now(d, |s| s.players[1].mana_pool[3] = 1);
+    });
+    // A Test Bonder adds one to what a source makes (CR 605.1b); a land type
+    // gives a land without a mana ability one (CR 305.6).
+    refused_from(&d, |d| both_now(d, add(&["Test Bonder", "Test Rock"])));
+    refused_from(&d, |d| {
+        both_now(d, add(&["Test Bonder", "Test Prism Bird"]));
+    });
+    refused_from(&d, |d| both_now(d, add(&["Test Crypt", "Test Fetch"])));
+    // One mana, a tapped source or the opponent's mana can't pay 2.
+    let mut other = d.clone();
+    both_now(&mut other, add(&["Test Mountain", "Test Fetch"]));
+    both_now(&mut other, |s| {
+        let mut tapped = permanent("Test Tomb", 1);
+        tapped.tapped = true;
+        s.battlefield.push(tapped);
+        s.battlefield.push(permanent("Test Tomb", 0));
+    });
+    assert_eq!(explain(&other), Some("KD-18"), "{other:#?}");
+}
+
+/// The mana sources are the pool's permanents, tokens included, with a mana
+/// ability, and the lands without one are those listed.
+#[test] // CR 605.1a, CR 107.5, CR 305.6
+fn mana_sources_are_the_pools() {
+    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let mut sources = Vec::new();
+    let mut typeless = Vec::new();
+    for (_, def) in cards.old.iter() {
+        if def.name.ends_with("(intrinsic)") {
+            continue;
+        }
+        let mut most = 0;
+        for a in &def.mana_abilities {
+            assert!(!a.dynamic, "{} makes an amount the game decides", def.name);
+            assert!(
+                matches!(&def.abilities[usize::from(a.ability)],
+                    Ability::Activated(x) if x.cost.contains(&CostPart::Tap)),
+                "{} makes mana without {{T}}",
+                def.name
+            );
+            let bags = a.bags.iter().map(|b| b.iter().map(|n| u32::from(*n)).sum());
+            most = bags.fold(most, u32::max);
+        }
+        if !def.mana_abilities.is_empty() {
+            sources.push((def.name.as_str(), most));
+        } else if def.is(CardType::Land) {
+            typeless.push(def.name.as_str());
+        }
+    }
+    assert_eq!(sources, MANA_SOURCES);
+    assert_eq!(typeless, TYPELESS_LANDS);
 }
 
 /// Taps the first untapped permanent `player` controls.
@@ -595,6 +671,34 @@ fn kd_21_not_with_blue_in_the_pool() {
     refused_from(&d, |d| both_now(d, |s| s.players[0].mana_pool[1] = 1));
 }
 
+/// Test Overseer lets mana of any color pay for a card it exiled (CR 609.4b),
+/// so under one any mana could pay for an exiled Probe.
+#[test] // CR 119.8, CR 609.4b
+fn kd_21_not_with_any_mana_under_an_overseer() {
+    let d = first_divergence(probe_game(true), DivergenceKind::Decision, "KD-21");
+    let mut overseer = d.clone();
+    both_now(&mut overseer, |s| {
+        s.battlefield.push(permanent("Test Overseer", 0));
+        let mut tapped = permanent("Test Mountain", 0);
+        tapped.tapped = true;
+        s.battlefield.push(tapped);
+        s.battlefield.push(permanent("Test Mountain", 1));
+    });
+    assert_eq!(explain(&overseer), Some("KD-21"), "{overseer:#?}");
+    refused_from(&overseer, |d| {
+        both_now(d, |s| s.battlefield.push(permanent("Test Mountain", 0)));
+    });
+    refused_from(&overseer, |d| {
+        both_now(d, |s| s.players[0].mana_pool[3] = 1);
+    });
+    // Without the Overseer a Mountain's mana can't pay {U/P}.
+    let mut red = d.clone();
+    both_now(&mut red, |s| {
+        s.battlefield.push(permanent("Test Mountain", 0));
+    });
+    assert_eq!(explain(&red), Some("KD-21"), "{red:#?}");
+}
+
 /// KD-21's list of blue sources is the pool's permanents, tokens included,
 /// with a mana ability that can make blue (CR 605.1a). Each of those abilities
 /// taps its source, so only an untapped one matters; a source without {T}
@@ -947,6 +1051,31 @@ fn kd_23_asking_to_pay_for_a_phased_out_hoarder_is_explained() {
             s.stack.clear();
         }
     });
+}
+
+/// A removed trigger counts like a resolution: the active player gets
+/// priority, whatever is left on the stack (CR 117.3b).
+#[test] // CR 117.3b
+fn kd_23_priority_is_the_active_players_with_a_stack_below() {
+    let mut d = first_divergence(hoarder_game(true, true), DivergenceKind::Decision, "KD-23");
+    for s in [
+        &mut d.previous_summary,
+        &mut d.old_summary,
+        &mut d.new_summary,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        s.stack.insert(0, spell("Test Bolt", 1));
+        s.active = 1;
+    }
+    let mut theirs = d.clone();
+    if let Some(n) = &mut theirs.new_decision {
+        (n.player, n.decider) = (1, 1);
+    }
+    assert_eq!(explain(&theirs), Some("KD-23"), "{theirs:#?}");
+    // Not the trigger's controller's.
+    assert_eq!(explain(&d), None, "{d:#?}");
 }
 
 #[test] // the card list KD-23 names

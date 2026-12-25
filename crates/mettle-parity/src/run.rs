@@ -252,8 +252,9 @@ pub struct Divergence {
     /// The controller of a Test Sentinel's triggered ability on top of
     /// mettle-core's stack, its source no longer on the battlefield, at the
     /// last decision both engines agreed on: it was about to resolve or
-    /// resolving (CR 608.2h, 113.7a). KD-18 reads it.
-    pub new_departed_sentinel: Option<u8>,
+    /// resolving (CR 608.2h, 113.7a); with the source's last known power, 0
+    /// if it was negative (CR 107.1b). KD-18 reads it.
+    pub new_departed_sentinel: Option<(u8, u32)>,
     /// The places in mettle-core's battlefield of the permanents that phased
     /// in since the last decision both engines agreed on, had been dealt
     /// damage in the turn they phased out, and were phased out at a cleanup
@@ -563,15 +564,19 @@ fn trigger_leavers(g: &kiln_engine::Game, cards: &CardSets) -> Vec<String> {
 }
 
 /// [`Divergence::new_departed_sentinel`] of the game `new` now.
-fn departed_sentinel(new: &mettle_core::Game) -> Option<u8> {
+fn departed_sentinel(new: &mettle_core::Game) -> Option<(u8, u32)> {
     let s = new.state();
     let top = s.stack().last()?;
     let mettle_core::StackItemKind::Triggered { ability } = top.kind() else {
         return None;
     };
-    (new.pool().card_name(ability.card) == SENTINEL
-        && s.zone_of(top.object()) != Some(mettle_core::ZoneId::Battlefield))
-    .then(|| top.controller().0)
+    if new.pool().card_name(ability.card) != SENTINEL
+        || s.zone_of(top.object()) == Some(mettle_core::ZoneId::Battlefield)
+    {
+        return None;
+    }
+    let power = u32::try_from(top.source_lki_power()?.max(0)).ok()?;
+    Some((top.controller().0, power))
 }
 
 /// [`Divergence::new_phased_upkeep`] of the game `new` now.
@@ -1002,7 +1007,7 @@ struct Played {
     /// The length of mettle-core's log at that decision.
     logged: usize,
     /// [`Divergence::new_departed_sentinel`] at that decision.
-    departed_sentinel: Option<u8>,
+    departed_sentinel: Option<(u8, u32)>,
     /// [`Divergence::new_phased_upkeep`] at that decision.
     phased_upkeep: Option<(String, u8, u8)>,
 }
