@@ -3,9 +3,9 @@
 //! and the dying creatures from the state at that moment, and does
 //! everything at once (CR 704.3): what is attached wrongly is unattached
 //! (CR 704.5n, CR 704.5p), the empty-library draws are forgotten, the
-//! tokens off the battlefield and the copies of spells off the stack cease
-//! to exist (CR 704.5d, CR 704.5e; the zone-change pipeline caches them, so
-//! no check scans every object), +1/+1 and -1/-1 counters cancel (CR
+//! tokens off the battlefield and the copies off the stack and the
+//! battlefield cease to exist (CR 704.5d, CR 704.5e; the zone-change
+//! pipeline caches them, so no check scans every object), +1/+1 and -1/-1 counters cancel (CR
 //! 704.5q), the dying creatures move, the legend rule's losers move
 //! (leaving together, so a dies ability of one that went first still sees
 //! the rest go, CR 603.10a), the Auras attached illegally move too (CR
@@ -41,8 +41,8 @@ struct SbaChecks {
     /// CR 704.5d: tokens in a zone other than the battlefield, in arena
     /// order.
     tokens: Vec<ObjectId>,
-    /// CR 704.5e: the copies of spells in a zone other than the stack, in
-    /// arena order.
+    /// CR 704.5e: the copies of spells and cards in a zone other than the
+    /// stack and the battlefield, in arena order.
     copies: Vec<ObjectId>,
     /// CR 704.5q: the permanents with both kinds of counters.
     pairs: Vec<(ObjectId, u32)>,
@@ -128,8 +128,9 @@ impl Game {
         for &id in &tokens {
             self.remove_object(id);
         }
-        // CR 704.5e, CR 707.10a: so does a copy of a spell in a zone other
-        // than the stack (found the same way), with no event.
+        // CR 704.5e, CR 707.10a: so does a copy of a spell off the stack, or
+        // of a card off the stack and the battlefield (found the same way),
+        // with no event.
         for &id in &copies {
             self.remove_object(id);
         }
@@ -208,7 +209,7 @@ impl Game {
     }
 
     /// CR 514.3a: whether a check would perform anything: a player to lose,
-    /// a creature to die, a token or a copy of a spell to cease to exist,
+    /// a creature to die, a token or a copy to cease to exist,
     /// counters to cancel, an attachment to put right or a legend-rule group
     /// to put right. The same judge `sba` performs from.
     pub(crate) fn sba_would_act(&self) -> bool {
@@ -271,7 +272,7 @@ impl Game {
         tokens
     }
 
-    /// CR 704.5e: the copies of spells moved off the stack, in arena order:
+    /// CR 704.5e: the copies off the stack and the battlefield, in arena order:
     /// those the cache holds, less those that left the game with their
     /// owner (CR 800.4a), as `tokens_off_battlefield`.
     fn copies_off_stack(&self) -> Vec<ObjectId> {

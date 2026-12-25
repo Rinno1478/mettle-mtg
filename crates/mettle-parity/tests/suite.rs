@@ -1,13 +1,13 @@
 use mettle_parity::cards::{
     CardSets, card_sets, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b, card_sets_e4c,
-    card_sets_e4d,
+    card_sets_e4d, card_sets_e4e,
 };
 use mettle_parity::report::render_json;
-use mettle_parity::run::DeckKind;
+use mettle_parity::run::{DeckKind, GameReport};
 use mettle_parity::snapshot::EndSnapshot;
 use mettle_parity::suite::{
     Config, SuiteReport, e1, e2, e2_smoke, e3_smoke, e3b_smoke, e4a_smoke, e4b_smoke, e4c_smoke,
-    e4d_smoke, run_suite, select, smoke,
+    e4d_smoke, e4e_smoke, run_suite, select, smoke,
 };
 
 /// Runs a smoke set on two threads and checks that it played `games` games
@@ -206,6 +206,33 @@ fn e4d_smoke_has_no_unexplained_divergence() {
     let copies: u64 = r.games.iter().map(|g| g.report.copies).sum();
     assert!(attached > 0, "nothing was attached");
     assert!(copies > 0, "nothing was copied");
+    let capped: Vec<(&str, u64)> = r
+        .games
+        .iter()
+        .filter(|g| g.report.end.as_ref().is_some_and(EndSnapshot::is_capped))
+        .map(|g| (g.config.as_str(), g.index))
+        .collect();
+    assert_eq!(capped, Vec::<(&str, u64)>::new());
+    assert_eq!(r.capped(), 0);
+}
+
+#[test] // plan E4e, Task 10
+fn e4e_smoke_has_no_unexplained_divergence() {
+    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let r = run_smoke(&cards, &e4e_smoke(), 120);
+    // Phasing logs `PhasedOut` (CR 702.26), a copy of a card `CopyCreated`
+    // (CR 707.12), entering as a copy asks what to copy (CR 707.5), a
+    // controlled search is answered by another seat (CR 723.5) and Test
+    // Sentinel's trigger is logged (CR 603.2). The counts are as measured.
+    let sum = |f: fn(&GameReport) -> u64| r.games.iter().map(|g| f(&g.report)).sum::<u64>();
+    let counts = [
+        sum(|g| g.phased),
+        sum(|g| g.card_copies),
+        sum(|g| g.copy_choices),
+        sum(|g| g.controlled_searches),
+        sum(|g| g.sentinel_triggers),
+    ];
+    assert_eq!(counts, [62, 52, 6, 3, 6]);
     let capped: Vec<(&str, u64)> = r
         .games
         .iter()

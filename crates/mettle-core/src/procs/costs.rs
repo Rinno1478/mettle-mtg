@@ -7,11 +7,13 @@ use smallvec::SmallVec;
 
 use crate::card::effect::{DiscardSel, Eff, ObjSet, Qty};
 use crate::card::{AbilityRef, AbilitySlot};
-use crate::cost::{CostPart, CostReq, CostShape, SymbolPay, payable, requirement, symbol_options};
+use crate::cost::{
+    CostPart, CostReq, CostShape, SymbolPay, payable, requirement, symbol_options, with_any_color,
+};
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::effect::EffectCtx;
-use crate::state::{CastCost, GameObject, PlayerState, ZoneId};
+use crate::state::{CastCost, GameObject, ZoneId};
 
 impl Game {
     /// The context a cost's numbers and filters are read in: `payer`
@@ -71,7 +73,7 @@ impl Game {
                     .get(usize::from(i))
                     .and_then(|a| a.condition.as_ref())
                     .is_none_or(|cond| self.condition(&ctx, cond)),
-                CastCost::Normal => true,
+                CastCost::Normal | CastCost::WithoutPaying => true,
             })
             .filter(|c| {
                 self.spell_shape(card, *c, false)
@@ -100,12 +102,30 @@ impl Game {
                 parts: SmallVec::new(),
             },
             CastCost::Alternative(i) => def?.alternatives.get(usize::from(i))?.cost.clone(),
+            // CR 118.9: no mana cost; the additional costs still apply.
+            CastCost::WithoutPaying => CostShape {
+                mana: Default::default(),
+                mana_times: None,
+                parts: SmallVec::new(),
+            },
         };
         if let Some(s) = def {
             shape.append(&s.additional);
             if kicked && let Some(k) = &s.kicker {
                 shape.append(k);
             }
+        }
+        // CR 609.4b: the permission changes only how the cost is paid, so it
+        // covers the whole total cost, additions and kicker too (as the old
+        // engine does). On the stack the item says so; before it is cast, the
+        // permission to play it does.
+        if self
+            .state()
+            .stack_item(spell)
+            .is_some_and(|i| i.cast().any_color())
+            || self.exile_permission(spell).is_some_and(|(_, any)| any)
+        {
+            shape.mana = with_any_color(&shape.mana);
         }
         Some(shape)
     }
@@ -157,11 +177,9 @@ impl Game {
         let untapped = |id: &ObjectId| self.state().object(*id).is_some_and(|o| !o.tapped());
         parts.iter().all(|part| match part {
             // CR 119.4: life can be paid only if the life total is at least
-            // the amount; CR 119.4b: paying 0 life always can be.
-            CostPart::PayLife(q) => {
-                let n = self.quantity(ctx, q);
-                n <= 0 || self.life_of(payer) >= n
-            }
+            // the amount; CR 119.4b: paying 0 life always can be. CR 119.8:
+            // not while the life total can't change.
+            CostPart::PayLife(q) => self.can_pay_life(payer, self.quantity(ctx, q)),
             // Q54 (i): the old `can_pay` checks only tapped or untapped.
             // CR 302.6, CR 702.10c: and a creature that is summoning sick
             // can't pay {T} or {Q}; what taps another creature (`TapUntapped`)
@@ -283,7 +301,6 @@ impl Game {
         let pool = self.pool_of(payer);
         let except = shape.taps_source().then_some(source);
         let sources = self.mana_sources_except(payer, except);
-        let life = self.life_of(payer);
         // Try every completion of the open symbols (a spell has only a few).
         let mut choice: SmallVec<[usize; 2]> = SmallVec::from_elem(0, open.len());
         loop {
@@ -291,7 +308,7 @@ impl Game {
             all.extend(choice.iter().zip(&open).map(|(i, o)| o[*i]));
             let (req, paid_life) = requirement(&shape.mana, x, &all);
             let total_life = fixed_life + i64::from(paid_life);
-            if (total_life == 0 || life >= total_life) && payable(&req, &pool, &sources) {
+            if self.can_pay_life(payer, total_life) && payable(&req, &pool, &sources) {
                 return true;
             }
             let mut i = 0;
@@ -327,11 +344,6 @@ impl Game {
             x += 1;
         }
         x
-    }
-
-    /// `p`'s life total; 0 for a seat that isn't there.
-    fn life_of(&self, p: PlayerId) -> i64 {
-        self.state().player(p).map_or(0, PlayerState::life)
     }
 }
 

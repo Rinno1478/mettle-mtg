@@ -23,7 +23,7 @@ use smallvec::{SmallVec, smallvec};
 pub(crate) use pick::{AfterPick, Pick};
 
 use crate::card::effect::{Eff, Path};
-use crate::card::{AbilityRef, AbilitySlot, CardPool, EngineAbility, ManaBag};
+use crate::card::{AbilityRef, AbilitySlot, CardPool, EngineAbility, Keywords, ManaBag};
 use crate::cost::{CostReq, CostShape};
 use crate::cr;
 use crate::decision::{DecisionKind, OptionalKind, PendingDecision};
@@ -32,7 +32,7 @@ use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::escapes::{self, EscapeFrame};
 use crate::procs::replace::Applied;
-use crate::state::{Duration, Target, TriggerInfo, ZoneId};
+use crate::state::{Duration, RuleEnd, Target, TriggerInfo, ZoneId};
 
 /// A resumable effect: its context and its frames, the last on top.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -104,6 +104,9 @@ pub(crate) struct EffectCtx {
     pub(crate) names: SmallVec<[(u8, Option<DefId>); 1]>,
     /// What the effect knew of each object it moved, as it moved it (CR 608.2h).
     pub(crate) lki: SmallVec<[(ObjectId, Known); 2]>,
+    /// (remembered name, objects): what this resolution has remembered,
+    /// read before the source's link (CR 607.2a; plan E4e, decided 5).
+    pub(crate) remembered: SmallVec<[(u8, SmallVec<[ObjectId; 2]>); 1]>,
     /// The cards each seat discarded during this effect, by seat.
     pub(crate) discarded: SmallVec<[u32; 8]>,
     /// What a triggered ability saw as it triggered (CR 603.2, L6, L7):
@@ -130,6 +133,7 @@ impl EffectCtx {
             forced_mana: None,
             names: SmallVec::new(),
             lki: SmallVec::new(),
+            remembered: SmallVec::new(),
             discarded: SmallVec::new(),
             trigger: None,
             applied: SmallVec::new(),
@@ -179,6 +183,8 @@ pub(crate) struct Known {
     pub(crate) supertypes: u8,
     pub(crate) colors: Colors,
     pub(crate) abilities: bool,
+    /// Its keywords after the layers (CR 608.2h).
+    pub(crate) keywords: Keywords,
 }
 
 /// One step of an effect. A `path` names the effect node the step is about.
@@ -289,7 +295,7 @@ fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p 
         &a.effect
     } else if let Some(m) = face.mana_abilities.iter().find(|m| m.slot == slot) {
         &m.effect
-    } else if let Some(t) = face.triggered.iter().find(|t| t.slot == slot) {
+    } else if let Some(t) = pool.triggered_ability(ability) {
         &t.effect
     } else {
         face.replacements()
@@ -462,7 +468,11 @@ impl Game {
             }
             Eff::DealDamage { to, amount } => self.damage_effect(&t.ctx, to, amount),
             Eff::Destroy(set) => self.destroy_set(&mut t.ctx, set),
-            Eff::Exile { what, face_down } => self.exile(t, what, *face_down),
+            Eff::Exile {
+                what,
+                face_down,
+                remember,
+            } => self.exile(t, what, *face_down, *remember),
             Eff::Move { what, to } => self.move_set(t, what, *to),
             Eff::Counter(set) => self.counter(&mut t.ctx, set),
             Eff::Untap(set) => self.untap_set(&t.ctx, set),
@@ -646,6 +656,26 @@ impl Game {
                     }
                 }
             }
+            Eff::PhaseOut(what) => self.phase_out_effect(&t.ctx, what),
+            // CR 611.2a: no event and no decision.
+            Eff::PlayerRule {
+                who,
+                rule,
+                until_end_of_turn,
+            } => {
+                if let Some(p) = self.player_ref(&t.ctx, who) {
+                    let end = if *until_end_of_turn {
+                        RuleEnd::EndOfTurn
+                    } else {
+                        RuleEnd::NextTurnOf(t.ctx.controller)
+                    };
+                    self.state_mut().player_mut(p).add_rule(*rule, end);
+                }
+            }
+            Eff::CopyCard { what, remember } => self.copy_cards(&mut t.ctx, what, *remember),
+            Eff::Cast(what) => return self.cast_effect(t, what),
+            // CR 707.5, CR 614.1c: what to copy is chosen as it would enter.
+            Eff::EnterAsCopy { of, except } => self.enter_as_copy(t, of, except),
         }
         Flow::Continue
     }

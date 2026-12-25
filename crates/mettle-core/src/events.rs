@@ -211,6 +211,16 @@ pub enum Event {
         player: PlayerId,
     },
     GameOver,
+    /// CR 702.26b: `object` phased out; it is treated as though it does not
+    /// exist. The old engine logs nothing (Q54).
+    PhasedOut {
+        object: ObjectId,
+    },
+    /// CR 702.26c: `object` phased in; not an entry, so nothing triggers
+    /// (CR 702.26d).
+    PhasedIn {
+        object: ObjectId,
+    },
     /// CR 602.2b (applying CR 601.2i): the activated ability `ability` of
     /// `source` became activated, its cost paid.
     AbilityActivated {

@@ -9,12 +9,13 @@ use mettle_types::CardType;
 use smallvec::{SmallVec, smallvec};
 
 use super::pick::{AfterPick, Pick, purpose_for};
-use super::{EffectCtx, EffectTask, Frame};
-use crate::card::effect::{Dest, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
+use super::{EffectCtx, EffectTask, Flow, Frame};
+use crate::card::effect::{CopyExcept, Dest, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
 use crate::card::filter::{Filter, FilterZone};
 use crate::card::type_bit;
 use crate::counters::CounterKind;
 use crate::decision::Purpose;
+use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
@@ -27,9 +28,52 @@ impl Game {
     /// G6: the source is the spell (CR 120.2).
     pub(super) fn damage_effect(&mut self, ctx: &EffectCtx, to: &Recipient, amount: &Qty) {
         let amount = self.amount(ctx, amount);
+        // CR 608.2h: a source that is gone is read as it last was.
+        let lki = match self.state().object(ctx.source) {
+            Some(_) => None,
+            None => self.known(ctx, ctx.source),
+        };
         for target in self.recipients(ctx, to) {
-            self.deal_damage(ctx.source, target, amount, false);
+            self.deal_damage(ctx.source, lki.as_ref(), target, amount, false);
         }
+    }
+
+    /// CR 707.5, CR 614.12a: the source, which would enter, may copy an
+    /// object on the battlefield matching `of`, as the layers leave it;
+    /// asked even with one candidate, not asked with none (P13).
+    pub(super) fn enter_as_copy(&mut self, t: &mut EffectTask, of: &Filter, except: &CopyExcept) {
+        let candidates = self
+            .matching(&t.ctx, self.state().zone(ZoneId::Battlefield), of)
+            .filter(|&id| id != t.ctx.source)
+            .collect();
+        t.frames.push(Frame::Pick(Pick {
+            who: t.ctx.controller,
+            purpose: Purpose::Copy,
+            candidates,
+            picked: SmallVec::new(),
+            max: 1,
+            min: 0,
+            then: AfterPick::EnterAsCopy {
+                except: except.clone(),
+            },
+        }));
+    }
+
+    /// CR 707.5, CR 616.1c: the source enters under the effect's controller,
+    /// as a copy of `of` if one was chosen; its own "instead" has applied
+    /// (CR 614.5).
+    pub(super) fn entered_as_copy(
+        &mut self,
+        ctx: &EffectCtx,
+        of: Option<ObjectId>,
+        except: &CopyExcept,
+    ) {
+        let mut req = MoveRequest::new(ctx.source, ZoneId::Battlefield).controller(ctx.controller);
+        if let Some(of) = of {
+            let (card, face) = (ctx.ability.card, ctx.ability.face);
+            req = req.copy(self.copy_values_with(of, except, card, face));
+        }
+        self.move_object_with(req, &ctx.applied);
     }
 
     /// CR 701.8a: each object of the set that is on the battlefield, in the
@@ -45,6 +89,14 @@ impl Game {
             }
         }
         self.end_leaving();
+    }
+
+    /// CR 702.26b: the permanents of the set phase out, in its order
+    /// (battlefield order for "all"); a choice from a set does nothing, as in
+    /// the old engine.
+    pub(super) fn phase_out_effect(&mut self, ctx: &EffectCtx, set: &ObjSet) {
+        let ids = self.set_now(ctx, set);
+        self.phase_out_all(&ids);
     }
 
     /// CR 111.2: the tokens of `token`, as many as `count` says, for the
@@ -65,25 +117,78 @@ impl Game {
     /// CR 701.13a: chosen objects are picked and exiled once the pick is
     /// done (H5); any other set's objects that are not in exile yet go
     /// there in order. The top of a library is exiled top first (H11).
-    pub(super) fn exile(&mut self, t: &mut EffectTask, set: &ObjSet, face_down: bool) {
-        let after = AfterPick::Exile { face_down };
+    pub(super) fn exile(
+        &mut self,
+        t: &mut EffectTask,
+        set: &ObjSet,
+        face_down: bool,
+        remember: Option<u8>,
+    ) {
+        let after = AfterPick::Exile {
+            face_down,
+            remember,
+        };
         if let Some(p) = self.chosen_pick(&t.ctx, set, Purpose::Exile, after) {
             t.frames.push(Frame::Pick(p));
             return;
         }
         let ids = self.set_now(&t.ctx, set);
-        self.exile_all(&mut t.ctx, &ids, face_down);
+        self.exile_all(&mut t.ctx, &ids, face_down, remember);
     }
 
     /// CR 701.13a: each object still somewhere but exile goes to exile, in
-    /// this order (H9), face down (CR 406.3a) if `face_down`.
-    pub(super) fn exile_all(&mut self, ctx: &mut EffectCtx, ids: &[ObjectId], face_down: bool) {
+    /// this order (H9), face down (CR 406.3a) if `face_down`. Under
+    /// `remember`, the objects newly exiled replace what was remembered,
+    /// even with nothing (CR 607.2a, decided 5).
+    pub(super) fn exile_all(
+        &mut self,
+        ctx: &mut EffectCtx,
+        ids: &[ObjectId],
+        face_down: bool,
+        remember: Option<u8>,
+    ) {
         let who = ctx.controller;
+        let mut exiled = SmallVec::new();
         for &id in ids {
             if self.state().zone_of(id).is_some_and(|z| z != ZoneId::Exile) {
-                self.place_as(ctx, id, Dest::Exile, who, face_down);
+                exiled.extend(self.place_as(ctx, id, Dest::Exile, who, face_down));
             }
         }
+        if let Some(name) = remember {
+            self.remember(ctx, name, exiled);
+        }
+    }
+
+    /// CR 707.12: a copy of each object of the set that still exists, under
+    /// the controller of the effect; the copies made replace what this
+    /// resolution remembers under `remember` (decided 6).
+    pub(super) fn copy_cards(&mut self, ctx: &mut EffectCtx, set: &ObjSet, remember: u8) {
+        let you = ctx.controller;
+        let copies = self
+            .set_now(ctx, set)
+            .into_iter()
+            .filter_map(|id| self.copy_card(id, you))
+            .collect();
+        ctx.set_remembered(remember, copies);
+    }
+
+    /// CR 608.2g, CR 118.9: the controller casts the first object of the set
+    /// without paying its mana cost; nothing if it can't be cast (CR 101.3).
+    /// The rest of the effect goes under the casting, and goes on after it.
+    pub(super) fn cast_effect(&mut self, t: &mut EffectTask, set: &ObjSet) -> Flow {
+        let Some(&card) = self.set_now(&t.ctx, set).first() else {
+            return Flow::Continue;
+        };
+        let you = t.ctx.controller;
+        if !t.frames.is_empty() {
+            let rest = EffectTask {
+                ctx: t.ctx.clone(),
+                frames: std::mem::take(&mut t.frames),
+            };
+            self.push_task(Task::Effect(Box::new(rest)));
+        }
+        self.begin_cast_during_resolution(you, card);
+        Flow::Yielded
     }
 
     /// H9: the objects go to `to` in order: to their owner's hand,

@@ -29,7 +29,8 @@ impl Game {
     /// H11, CR 701.23a: `who` searches their library, from the top, for
     /// `count` cards matching `filter`, one per decision (H5). A search for
     /// a stated quality may find fewer, so it may stop (CR 701.23b); one for
-    /// a number of cards finds that many, or all there are (CR 701.23d).
+    /// a number of cards finds that many, or all there are (CR 701.23d). A
+    /// player who controls the search makes the choices (CR 723.5).
     pub(super) fn search(
         &mut self,
         t: &mut EffectTask,
@@ -53,14 +54,24 @@ impl Game {
             .collect();
         let n = count.min(u8::try_from(candidates.len()).unwrap_or(u8::MAX));
         let quality = *filter != Filter::default();
+        let control = self.search_controller(p);
+        let found_by = control.and_then(|(source, _)| {
+            let name = self.chars(source)?.search_exile()?;
+            Some((source, name))
+        });
         t.frames.push(Frame::Pick(Pick {
-            who: p,
+            who: control.map_or(p, |(_, controller)| controller),
             purpose: Purpose::Search,
             candidates,
             picked: SmallVec::new(),
             max: n,
             min: if quality { 0 } else { n },
-            then: AfterPick::Search { to, reveal },
+            then: AfterPick::Search {
+                to,
+                reveal,
+                searcher: p,
+                found_by,
+            },
         }));
     }
 
@@ -69,7 +80,9 @@ impl Game {
     /// effect says so (their ids before they move) and put at `to`, onto
     /// the battlefield under `who`'s control (CR 110.2). For the top of
     /// the library, the rest of it is shuffled and the cards found go on
-    /// top, staying the same objects (CR 701.24b).
+    /// top, staying the same objects (CR 701.24b). With `found_by` they are
+    /// instead exiled one at a time, neither revealed nor put anywhere else,
+    /// and remembered by that permanent (CR 607.2a; P11).
     pub(super) fn found(
         &mut self,
         t: &mut EffectTask,
@@ -77,9 +90,18 @@ impl Game {
         picked: &[ObjectId],
         to: Dest,
         reveal: bool,
+        found_by: Option<(ObjectId, u8)>,
     ) {
         let found = u32::try_from(picked.len()).unwrap_or(u32::MAX);
         self.log(Event::Searched { player: who, found });
+        if let Some((source, name)) = found_by {
+            let exiled: SmallVec<[ObjectId; 4]> = picked
+                .iter()
+                .filter_map(|&id| self.place(&mut t.ctx, id, Dest::Exile, who))
+                .collect();
+            self.state_mut().links_mut().extend(source, name, &exiled);
+            return;
+        }
         if reveal && !picked.is_empty() {
             self.log(Event::Revealed {
                 player: who,
@@ -327,13 +349,15 @@ mod tests {
     use crate::game::Game;
     use crate::ids::{DefId, ObjectId, PlayerId};
     use crate::rng::GameRng;
-    use crate::state::{GameObject, LossReason, ZoneId};
+    use crate::state::{GameObject, LossReason, Step, ZoneId};
     use crate::testing::{
-        BOLT, FOREST, ISLAND, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, def, e3, main_phase_in,
-        pass_until_resolved, put, stack_library, zone_names,
+        BOLT, FOREST, ISLAND, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, def, def_e4e, e3, e4e,
+        main_phase_in, pass_until, pass_until_resolved, put, stack_library, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
+    const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
 
     /// Two players with seven-card decks, so P1's library is empty in turn
     /// 1's main phase (CR 103.8a); then P1's library is `top_first`, the
@@ -949,5 +973,139 @@ mod tests {
         answer(&mut g, "Put on top Test Bolt");
         assert_eq!(pending_tag(&g), Some(("Optional", P1)));
         assert_eq!(names_top_first(&g), ["Test Wall", "Test Bolt"]);
+    }
+
+    /// Turn 2 or later: `searcher`'s first main phase, the Overseers of
+    /// `overseers` in play (the last one latest by timestamp), `cards` on top
+    /// of the searcher's library of `rest` Murders, and Test Tutor cast and
+    /// resolving as far as its search.
+    fn searching(
+        players: usize,
+        overseers: &[PlayerId],
+        searcher: PlayerId,
+        deck: usize,
+        cards: &[&str],
+    ) -> (Game, Vec<ObjectId>) {
+        let mut g = main_phase_in(e4e(), players, vec![MURDER; deck]);
+        pass_until(&mut g, |g| {
+            g.state().turn().active() == searcher
+                && g.state().turn().step() == Step::PrecombatMain
+                && g.pending()
+                    .is_some_and(|d| d.player == searcher && d.kind.tag() == "Priority")
+        });
+        stack_library(&mut g, searcher, cards);
+        let overseers = overseers
+            .iter()
+            .map(|p| put(&mut g, def_e4e("Test Overseer"), *p, ZoneId::Battlefield))
+            .collect();
+        put(
+            &mut g,
+            def_e4e("Test Tutor"),
+            searcher,
+            ZoneId::Hand(searcher),
+        );
+        put(&mut g, SWAMP, searcher, ZoneId::Battlefield);
+        put(&mut g, SWAMP, searcher, ZoneId::Battlefield);
+        cast(&mut g, "Test Tutor", &[]);
+        pass_until(&mut g, |g| purpose(g) == Some(Purpose::Search));
+        (g, overseers)
+    }
+
+    fn found_link(g: &Game, overseer: ObjectId) -> Vec<ObjectId> {
+        let name = g
+            .chars(overseer)
+            .and_then(|c| c.search_exile())
+            .unwrap_or_else(|| panic!("no search_exile"));
+        g.state()
+            .links()
+            .get(overseer, name)
+            .map_or_else(Vec::new, <[ObjectId]>::to_vec)
+    }
+
+    #[test] // CR 723.5, CR 701.23a, CR 607.2a
+    fn an_overseer_picks_what_an_opponent_finds() {
+        let cards = ["Test Wastes", "Test Bolt", "Test Wastes"];
+        // Eight cards: seven drawn at the start, one in turn 2's draw step.
+        let (mut g, overseers) = searching(2, &[P1], P2, 8, &cards);
+        assert_eq!(asked(&g), (P1, "ChooseCard", "701.23a".to_owned(), false));
+        assert_eq!(purpose(&g), Some(Purpose::Search));
+        assert_eq!(
+            g.option_labels(),
+            ["Find Test Wastes", "Find Test Bolt", "Find Test Wastes"]
+        );
+        answer(&mut g, "Find Test Bolt");
+        assert_eq!(zone_names(&g, ZoneId::Exile), ["Test Bolt"]);
+        assert!(!zone_names(&g, ZoneId::Hand(P2)).contains(&"Test Bolt".to_owned()));
+        let events = after_resolved(&g, def_e4e("Test Tutor"));
+        assert!(
+            matches!(
+                events,
+                [
+                    Event::Searched {
+                        player: P2,
+                        found: 1
+                    },
+                    Event::ZoneChange {
+                        from: ZoneId::Library(P2),
+                        to: ZoneId::Exile,
+                        ..
+                    },
+                    Event::Shuffled { player: P2 },
+                    ..
+                ]
+            ),
+            "{events:?}"
+        );
+        assert!(!events.iter().any(|e| matches!(e, Event::Revealed { .. })));
+        assert_eq!(found_link(&g, overseers[0]), g.state().zone(ZoneId::Exile));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 723.5 (the old engine's: the latest controls)
+    fn the_latest_overseer_controls() {
+        let cards = ["Test Bolt", "Test Wastes"];
+        for (overseers, latest) in [([P2, P3], P3), ([P3, P2], P2)] {
+            let (g, _) = searching(3, &overseers, P1, 20, &cards);
+            assert_eq!(asked(&g).0, latest);
+        }
+        // Its own controller's searches it leaves alone.
+        let (mut g, overseers) = searching(3, &[P2], P2, 20, &cards);
+        assert_eq!(asked(&g).0, P2);
+        answer(&mut g, "Find Test Bolt");
+        assert!(zone_names(&g, ZoneId::Hand(P2)).contains(&"Test Bolt".to_owned()));
+        assert!(g.state().zone(ZoneId::Exile).is_empty());
+        assert!(found_link(&g, overseers[0]).is_empty());
+    }
+
+    #[test] // CR 723.5, CR 701.23a (the old engine's: a forced search asks nothing)
+    fn a_forced_controlled_search_asks_nothing() {
+        let mut g = library_game_e4e();
+        let overseer = put(&mut g, def_e4e("Test Overseer"), P2, ZoneId::Battlefield);
+        stack_library(&mut g, P1, &["Test Bolt"]);
+        put(&mut g, def_e4e("Test Tutor"), P1, ZoneId::Hand(P1));
+        put(&mut g, SWAMP, P1, ZoneId::Battlefield);
+        put(&mut g, SWAMP, P1, ZoneId::Battlefield);
+        cast(&mut g, "Test Tutor", &[]);
+        pass_until_resolved(&mut g);
+        assert_eq!(pending_tag(&g), Some(("Priority", P1)));
+        assert_eq!(zone_names(&g, ZoneId::Exile), ["Test Bolt"]);
+        assert_eq!(found_link(&g, overseer), g.state().zone(ZoneId::Exile));
+    }
+
+    #[test] // CR 702.26b
+    fn a_phased_out_overseer_controls_nothing() {
+        let mut g = library_game_e4e();
+        let overseer = put(&mut g, def_e4e("Test Overseer"), P2, ZoneId::Battlefield);
+        assert_eq!(g.search_controller(P1), Some((overseer, P2)));
+        assert_eq!(g.search_controller(P2), None);
+        g.phase_out_all(&[overseer]);
+        assert_eq!(g.search_controller(P1), None);
+    }
+
+    /// An E4e game whose P1 has an empty library in turn 1's main phase.
+    fn library_game_e4e() -> Game {
+        let g = main_phase_in(e4e(), 2, vec![MURDER; 7]);
+        assert!(library(&g, P1).is_empty());
+        g
     }
 }

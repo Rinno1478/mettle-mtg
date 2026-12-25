@@ -20,12 +20,12 @@ pub(crate) struct Caches {
     /// 111.8), so each one still here is a token off the battlefield; one
     /// that left the game with its owner (CR 800.4a) is gone and skipped.
     tokens_left: Vec<ObjectId>,
-    /// CR 704.5e, plan E4d (decided 12): the copies of spells moved off the
-    /// stack since the last check of state-based actions, as they left (the
-    /// new objects), in the shape of `tokens_left`. A copy that is on the
-    /// battlefield is no copy of a spell any more (CR 707.10a). A copy of a
-    /// permanent spell is not yet made a token as it resolves (CR 707.10a,
-    /// CR 111.13): no E4d card copies a permanent spell.
+    /// CR 704.5e, plan E4d (decided 12): the copies of spells and cards moved
+    /// or made (CR 707.12) off the stack and the battlefield since the last
+    /// check of state-based actions (the objects they are there), in the
+    /// shape of `tokens_left`. A copy of a permanent spell is not yet made a
+    /// token as it resolves (CR 111.13): no E4d card copies a permanent
+    /// spell.
     copies_left: Vec<ObjectId>,
     /// Decided 5, design 5.6: what the layers made of the battlefield, filled
     /// by `Game::chars` and emptied by `Game::state_mut`, so it is always
@@ -40,7 +40,7 @@ impl Caches {
         self.tokens_left.push(id);
     }
 
-    /// A copy of a spell is in a zone other than the stack and the
+    /// A copy of a spell or card is in a zone other than the stack and the
     /// battlefield: `id` is the object it is now.
     pub(crate) fn copy_left(&mut self, id: ObjectId) {
         self.copies_left.push(id);

@@ -6,7 +6,7 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
 use crate::procs::replace::{Applied, DrawTask};
-use crate::state::{AbortReason, Combat, GameResult, Step, ZoneId};
+use crate::state::{AbortReason, Combat, GameResult, RuleEnd, Step, ZoneId};
 
 impl Game {
     /// CR 500.1: the next turn begins, unless the game's turn limit is
@@ -97,7 +97,11 @@ impl Game {
             Step::Untap => {
                 // CR 502.3: the active player untaps their permanents. No
                 // player receives priority (CR 502.4).
+                // CR 611.2a: "until your next turn" ends as it begins.
+                self.end_player_rules(RuleEnd::NextTurnOf(active));
                 if self.in_game(active) {
+                    // CR 502.1: phasing in comes before untapping.
+                    self.phase_in_for(active);
                     // CR 502.3: but not those a rule says don't (M8).
                     let exempt = self.untap_exempt();
                     let tapped: Vec<ObjectId> = self

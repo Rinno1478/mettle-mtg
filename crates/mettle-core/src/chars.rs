@@ -40,6 +40,34 @@ pub(crate) struct Chars<'g> {
     looked: Option<LookedBack>,
 }
 
+/// The face of an object with no characteristics, a card exiled face down
+/// (CR 406.3a): no name (`NameId(u32::MAX)` is outside every pool), types,
+/// colors, abilities, mana cost or power and toughness.
+static NO_CHARACTERISTICS: FaceDef = FaceDef {
+    name: NameId(u32::MAX),
+    mana_cost: None,
+    types: 0,
+    supertypes: 0,
+    subtypes: Vec::new(),
+    colors: Colors::COLORLESS,
+    power: None,
+    toughness: None,
+    loyalty: None,
+    mana_abilities: Vec::new(),
+    cost: None,
+    keywords: Keywords::NONE,
+    protection: Vec::new(),
+    spell: None,
+    activated: Vec::new(),
+    triggered: Vec::new(),
+    statics: Vec::new(),
+    replacements: Vec::new(),
+    layers: Vec::new(),
+    enchant: None,
+    search_exile: None,
+    granted: Vec::new(),
+};
+
 /// The characteristics an object last had on the battlefield, as `Known`
 /// holds them (decided 14).
 #[derive(Debug, Clone, Copy)]
@@ -65,7 +93,11 @@ impl Game {
             None
         };
         let (card, face) = layered.map_or((o.card(), o.face().face), |l| (l.card, l.face));
-        let def = self.pool().get(card).faces().get(usize::from(face))?;
+        let def = if o.face().face_down {
+            &NO_CHARACTERISTICS
+        } else {
+            self.pool().get(card).faces().get(usize::from(face))?
+        };
         let net = i64::from(o.counter(CounterKind::PLUS_ONE))
             - i64::from(o.counter(CounterKind::MINUS_ONE));
         Some(Chars {
@@ -360,6 +392,23 @@ impl<'g> Chars<'g> {
         }
     }
 
+    /// CR 613.1a: the triggered abilities a copy effect granted (none if
+    /// printed); an effect that removes abilities removes them too (CR
+    /// 613.1f).
+    pub(crate) fn granted(&self) -> &'g [AbilityRef] {
+        self.layered.map_or(&[], |l| &l.granted[..])
+    }
+
+    /// The name under which the cards a search this permanent controls finds
+    /// are remembered (decided 7).
+    pub(crate) fn search_exile(&self) -> Option<u8> {
+        if self.has_abilities() {
+            self.def.search_exile()
+        } else {
+            None
+        }
+    }
+
     /// The static abilities that change the rules (CR 604.1), in printed
     /// order.
     pub(crate) fn statics(&self) -> &'g [StaticDef] {
@@ -399,9 +448,11 @@ impl<'g> Chars<'g> {
 
 #[cfg(test)]
 mod tests {
+    use mettle_types::{CardType, Colors};
+
     use crate::card::effect::{Eff, Qty, Recipient};
-    use crate::card::filter::TargetKind;
-    use crate::card::{AbilityRef, AbilitySlot, EngineAbility, Keywords, ManaType};
+    use crate::card::filter::{Filter, TargetKind};
+    use crate::card::{AbilityRef, AbilitySlot, EngineAbility, Keywords, ManaType, type_bit};
     use crate::cost::requirement;
     use crate::game::Game;
     use crate::ids::PlayerId;
@@ -536,5 +587,32 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(g.copiable_def(forest), Some(FOREST));
+    }
+
+    #[test] // CR 406.3a: a card exiled face down has no characteristics
+    fn a_face_down_exiled_card_has_no_characteristics() {
+        let mut g = main_phase_in(e4d(), 2, vec![MURDER; 20]);
+        let bear = put(&mut g, def_e4d("Test Bear"), P1, ZoneId::Battlefield);
+        let exiled = g
+            .move_object(MoveRequest::new(bear, ZoneId::Exile).face_down())
+            .moved()
+            .unwrap_or_else(|| panic!("no move"));
+        let c = g.chars(exiled).unwrap_or_else(|| panic!("no chars"));
+        assert_eq!(c.name(), "");
+        assert_eq!(
+            (c.types(), c.supertypes(), c.colors()),
+            (0, 0, Colors::COLORLESS)
+        );
+        assert!(c.subtypes().is_empty() && c.cost().is_none() && c.spell().is_none());
+        assert_eq!(c.keywords(), Keywords::default());
+        assert_eq!((c.power(), c.toughness(), c.mana_value(0)), (None, None, 0));
+        assert!(c.mana_abilities().next().is_none() && c.activated().is_empty());
+        assert!(c.triggered().is_empty() && c.statics().is_empty());
+        let creatures = Filter {
+            types: type_bit(CardType::Creature),
+            ..Filter::default()
+        };
+        assert!(!g.matches(&creatures, exiled, P1, None));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 }

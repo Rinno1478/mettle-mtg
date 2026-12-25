@@ -8,8 +8,8 @@ use super::effect::Eff;
 use super::lower::basic_land_mana;
 use super::tokens::{army_token, copy_token_input, token_def_input};
 use super::{
-    AbilitySlot, CardDef, CardInput, EngineAbility, LAND_TYPES, ManaAbilityDef, ManaType,
-    Unsupported, lower,
+    AbilityRef, AbilitySlot, CardDef, CardInput, EngineAbility, LAND_TYPES, ManaAbilityDef,
+    ManaType, TriggeredDef, Unsupported, lower,
 };
 use crate::ids::{DefId, NameId};
 
@@ -59,6 +59,9 @@ pub(crate) struct Names {
     /// built (plan E4d, decided 10).
     aura: Option<u32>,
     equipment: Option<u32>,
+    /// The names effects remember objects under (CR 607.2a), in first-use
+    /// order; one table for the pool (plan E4e, decided 5).
+    remembered: Table,
 }
 
 impl Names {
@@ -68,6 +71,11 @@ impl Names {
 
     pub(crate) fn subtype(&mut self, s: &str) -> u32 {
         self.subtypes.intern(s)
+    }
+
+    /// The number of the remembered name `s`; `None` past 256 names.
+    pub(crate) fn remember(&mut self, s: &str) -> Option<u8> {
+        u8::try_from(self.remembered.intern(s)).ok()
     }
 
     /// CR 701.47a, L10: amassing `subtype` (its id and the definition of
@@ -242,6 +250,24 @@ impl CardPool {
     /// Whether a card of the pool enchants something (CR 303.4a).
     pub(crate) fn has_auras(&self) -> bool {
         self.has_auras
+    }
+
+    /// Test only: the number of the remembered name `name`, if a card of the
+    /// pool uses it.
+    #[cfg(test)]
+    pub(crate) fn remember_name(&self, name: &str) -> Option<u8> {
+        let i = self.names.remembered.index.get(name)?;
+        u8::try_from(*i).ok()
+    }
+
+    /// The triggered ability `r` names: printed, keyword-made or granted by a
+    /// copy effect (CR 707.9a).
+    pub(crate) fn triggered_ability(&self, r: AbilityRef) -> Option<&TriggeredDef> {
+        let face = self.find(r.card)?.faces().get(usize::from(r.face))?;
+        face.triggered
+            .iter()
+            .chain(face.granted())
+            .find(|t| t.slot == r.slot)
     }
 
     /// Test only: the id of the subtype `name`, if a card of the pool has it.

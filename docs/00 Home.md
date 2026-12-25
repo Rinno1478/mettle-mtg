@@ -2,7 +2,7 @@
 type: hub
 status: living
 tags: [hub, moc]
-updated: 2026-12-23
+updated: 2026-12-25
 ---
 
 # Mettle: Home
@@ -12,7 +12,7 @@ updated: 2026-12-23
 
 Mettle is a fork of Kiln (https://github.com/SeanMcKeen/kiln-mtg); see [[ADR-0017 Project Name Mettle]] and [[Legal & Licensing]].
 
-**Phase:** engine-core rewrite in progress (plans E1, E2, E3a (definitions and execution), E3b (costs and activation), E4a (creatures and combat), E4b (triggers and loops), E4c (replacement effects and rule-modifying static abilities) and E4d (continuous effects and layers) done, the E4d gate matching the old engine over 3,460 games with 0 unexplained divergences (`mettle dev parity --suite e4d`); E4e (player rules and remembered exile) next, then E4f (commander and real cards)). Renamed from Kiln to Mettle on 2026-12-09 ([[ADR-0017 Project Name Mettle]]). See [[Roadmap]].
+**Phase:** engine-core rewrite in progress (plans E1, E2, E3a (definitions and execution), E3b (costs and activation), E4a (creatures and combat), E4b (triggers and loops), E4c (replacement effects and rule-modifying static abilities), E4d (continuous effects and layers) and E4e (player rules and remembered exile) done, the E4e gate matching the old engine over 3,460 games with 0 unexplained divergences (`mettle dev parity --suite e4e`); E4f (commander and real cards, with the resumable move and what else moved there from E4e) next). Renamed from Kiln to Mettle on 2026-12-09 ([[ADR-0017 Project Name Mettle]]). See [[Roadmap]].
 **Comprehensive Rules baseline:** effective **2026-06-19** (see [[CR Structure]]).
 
 ## The headline user story

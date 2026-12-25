@@ -54,7 +54,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 14_986_441_690_233_466_401);
+    assert_eq!(g.state_hash(), 15_302_007_532_446_237_612);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -329,6 +329,99 @@ fn maybe() -> CardInput {
     spell_card("Test Maybe", "{U}", "Instant", None, vec![spell])
 }
 
+/// The card `name` of the synthetic IR cards, as a pool input.
+fn synthetic(name: &str) -> CardInput {
+    let cards = parse_synthetic(
+        include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
+        "synthetic-ir-cards.yaml",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let c = cards
+        .iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no {name}"));
+    let cost: Option<ManaCost> = c.cost.as_deref().map(|s| {
+        s.parse()
+            .unwrap_or_else(|e| panic!("{name}: cost {s:?}: {e:?}"))
+    });
+    CardInput {
+        oracle_id: None,
+        layout: Layout::Normal,
+        faces: vec![FaceInput {
+            name: c.name.clone(),
+            colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
+            mana_cost: cost,
+            type_line: c
+                .types
+                .parse()
+                .unwrap_or_else(|e| panic!("{name}: types {:?}: {e:?}", c.types)),
+            power: c.pt.map(|[p, _]| p),
+            toughness: c.pt.map(|[_, t]| t),
+            loyalty: None,
+            abilities: c.abilities.clone(),
+        }],
+    }
+}
+
+#[test]
+fn state_hash_after_a_shelter_resolved_is_pinned() {
+    // P1 opens with exactly Test Plains and Test Shelter, plays the land in
+    // turn 1's main phase (CR 305.1) and casts Shelter (CR 601.2). As it
+    // resolves P1 gets two rules until their next turn (CR 611.2a), the
+    // Plains phases out (CR 702.26) and the spell is exiled: the rules and
+    // the phased-out permanent are hashed.
+    let pool = spells_with(vec![synthetic("Test Shelter")]);
+    let mut s = setup(
+        vec![vec![PLAINS, DefId(9)], vec![PLAINS; 4]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    s.rules.starting_hand_size = 2;
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    until(&mut g, priority_in(Step::PrecombatMain, 1));
+    choose_label(&mut g, "Play Test Plains");
+    choose_label(&mut g, "Cast Test Shelter");
+    choose_label(&mut g, "Pay with Test Plains");
+    choose_label(&mut g, "Pass");
+    choose_label(&mut g, "Pass");
+    assert!(g.state().stack().is_empty());
+    assert!(g.state().zone(ZoneId::Battlefield).is_empty());
+    assert_eq!(g.state().zone(ZoneId::Exile).len(), 1);
+    assert_eq!(g.state_hash(), PINNED_AFTER_SHELTER);
+}
+
+#[test]
+fn state_hash_after_a_scepter_imprinted_is_pinned() {
+    // P1 (Mountain x5, Test Scepter, Test Bolt; a six-card hand) has every
+    // card by their second turn: a Mountain on turn 1, another on turn 3,
+    // then Test Scepter (CR 601.2). Its enters ability exiles the Bolt
+    // (CR 607.2a): the link is hashed.
+    let pool = spells_with(vec![synthetic("Test Scepter")]);
+    let mut deck = vec![MOUNTAIN; 5];
+    deck.extend([DefId(9), BOLT]);
+    let mut s = setup(
+        vec![deck, vec![PLAINS; 12]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    s.rules.starting_hand_size = 6;
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    until(&mut g, priority_in(Step::PrecombatMain, 1));
+    choose_label(&mut g, "Play Test Mountain");
+    until(&mut g, priority_in(Step::PrecombatMain, 3));
+    choose_label(&mut g, "Play Test Mountain");
+    choose_label(&mut g, "Cast Test Scepter");
+    choose(&mut g, "Pay with ");
+    for _ in 0..4 {
+        choose_label(&mut g, "Pass");
+    }
+    choose_label(&mut g, "Yes");
+    assert!(g.state().stack().is_empty());
+    assert_eq!(g.state().zone(ZoneId::Battlefield).len(), 3);
+    assert_eq!(g.state().zone(ZoneId::Exile).len(), 1);
+    assert_eq!(g.state_hash(), PINNED_AFTER_IMPRINT);
+}
+
 #[test]
 fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
     // P1 (Test Forest x8, Test Bear, Test Sword, Test Growth) has all 11
@@ -338,38 +431,6 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
     // +3/+3 until end of turn", CR 611.2a). With Growth resolved, the
     // Sword's attachment (CR 303.4, 301.5) and the saved continuous effect
     // (CR 611, 613.7b) are hashed.
-    let cards = parse_synthetic(
-        include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
-        "synthetic-ir-cards.yaml",
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    let input = |name: &str| {
-        let c = cards
-            .iter()
-            .find(|c| c.name == name)
-            .unwrap_or_else(|| panic!("no {name}"));
-        let cost: Option<ManaCost> = c.cost.as_deref().map(|s| {
-            s.parse()
-                .unwrap_or_else(|e| panic!("{name}: cost {s:?}: {e:?}"))
-        });
-        CardInput {
-            oracle_id: None,
-            layout: Layout::Normal,
-            faces: vec![FaceInput {
-                name: c.name.clone(),
-                colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
-                mana_cost: cost,
-                type_line: c
-                    .types
-                    .parse()
-                    .unwrap_or_else(|e| panic!("{name}: types {:?}: {e:?}", c.types)),
-                power: c.pt.map(|[p, _]| p),
-                toughness: c.pt.map(|[_, t]| t),
-                loyalty: None,
-                abilities: c.abilities.clone(),
-            }],
-        }
-    };
     let bear = spell_card(
         "Test Bear",
         "{1}{G}",
@@ -377,7 +438,11 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
         Some((2, 2)),
         vec![],
     );
-    let pool = spells_with(vec![bear, input("Test Sword"), input("Test Growth")]);
+    let pool = spells_with(vec![
+        bear,
+        synthetic("Test Sword"),
+        synthetic("Test Growth"),
+    ]);
     let mut deck = vec![FOREST; 8];
     deck.extend([DefId(9), DefId(10), DefId(11)]);
     let mut s = setup(
@@ -470,15 +535,33 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
 // EffectCtx.applied (Test Diamond's own "instead" question).
 // Task 5 pins a game with an attachment and a saved effect (the Sword on the
 // Bear, Growth resolved): new in this plan, no earlier value.
-const PINNED_WITH_EFFECTS: u64 = 12_385_325_742_588_747_377;
-const PINNED_AT_DIAMOND: u64 = 13_325_094_866_946_319_032;
-const PINNED_AT_MAY: u64 = 6_794_468_171_329_267_055;
-const PINNED_WITH_ACTIONS: u64 = 7_586_130_446_371_646_220;
-const PINNED_WITH_STACK: u64 = 10_826_186_367_762_544_607;
-const PINNED_MID_PAYMENT: u64 = 17_953_766_639_723_906_137;
-const PINNED_AFTER_CONCESSION: u64 = 8_516_404_848_962_776_649;
-const PINNED_AT_DISCARD: u64 = 14_520_056_732_713_560_572;
-const PINNED_WITH_MANA: u64 = 17_566_286_242_704_864_069;
+// Plan E4e: version 9 (decided 13). Task 1 adds PlayerState's rules
+// (CR 611.2a), the phased-out permanents (CR 702.26b), GameState.links
+// (CR 607.2a), TurnState's spells cast this turn, CastInfo's mana of any
+// color (CR 609.4b), the last known information of a source (CR 608.2h,
+// in StackItem and the pending triggers) and renames GameObject.spell_copy to
+// `copy` (CR 707.12). Every state hashes the new parts and the version, so
+// every value here changed, the first one's too.
+// Task 4 adds PINNED_AFTER_SHELTER (the player rules and the phased-out
+// permanent of a resolved Test Shelter): new in this plan, no earlier value.
+// Task 5 adds PINNED_AFTER_IMPRINT (the link of a Test Scepter): new in this
+// plan, no earlier value. It also adds EffectCtx.remembered (CR 607.2a; empty
+// for every other effect), which every effect task and delayed trigger
+// hashes (the version stays 9).
+// Task 8 re-pins it: the turn's spells are now recorded in a game whose
+// cards can trigger, so the Scepter cast is in the hashed TurnState (same
+// layout, version 9).
+const PINNED_AFTER_IMPRINT: u64 = 5_433_924_609_602_553_409;
+const PINNED_AFTER_SHELTER: u64 = 10_915_840_913_357_764_834;
+const PINNED_WITH_EFFECTS: u64 = 5_080_958_376_329_497_418;
+const PINNED_AT_DIAMOND: u64 = 8_469_607_364_420_602_731;
+const PINNED_AT_MAY: u64 = 17_114_143_864_612_004_958;
+const PINNED_WITH_ACTIONS: u64 = 2_630_845_403_791_328_132;
+const PINNED_WITH_STACK: u64 = 5_691_161_424_425_990_232;
+const PINNED_MID_PAYMENT: u64 = 14_587_678_171_786_602_548;
+const PINNED_AFTER_CONCESSION: u64 = 8_065_355_340_470_973_346;
+const PINNED_AT_DISCARD: u64 = 6_230_543_935_160_224_001;
+const PINNED_WITH_MANA: u64 = 13_585_037_760_182_453_058;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

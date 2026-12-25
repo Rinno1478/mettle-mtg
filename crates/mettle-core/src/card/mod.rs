@@ -18,6 +18,7 @@ use smallvec::SmallVec;
 use crate::cost::{CostShape, ManaShape};
 use crate::counters::CounterKind;
 use crate::ids::{DefId, NameId};
+use crate::state::PlayerRule;
 use effect::{Cond, Eff, Qty};
 
 /// A unit of mana any of the five colors can fill (CR 106.1a): bit i is
@@ -128,6 +129,9 @@ pub enum AbilitySlot {
     /// old engine's index, the number of printed abilities plus the order
     /// it was made in (L1).
     Keyword(u16),
+    /// A triggered ability a copy effect grants (CR 707.9a): the old engine's
+    /// hidden index, after the printed and keyword-made abilities.
+    Granted(u16),
     Engine(EngineAbility),
 }
 
@@ -137,7 +141,9 @@ impl AbilitySlot {
     /// itself has no number, 0.
     pub fn number(self) -> u16 {
         match self {
-            AbilitySlot::Printed(i) | AbilitySlot::Keyword(i) => i.saturating_add(1),
+            AbilitySlot::Printed(i) | AbilitySlot::Keyword(i) | AbilitySlot::Granted(i) => {
+                i.saturating_add(1)
+            }
             AbilitySlot::Engine(_) => 0,
         }
     }
@@ -208,6 +214,12 @@ pub struct FaceDef {
     pub(crate) layers: Vec<LayerStaticDef>,
     /// What an Aura of this face can enchant (CR 702.5a, CR 303.4a).
     pub(crate) enchant: Option<TargetKind>,
+    /// The name the cards an opponent's search finds are exiled and linked
+    /// under (CR 607.2a; plan E4e, decided 7).
+    pub(crate) search_exile: Option<u8>,
+    /// The triggered abilities a copy effect of this face grants (CR 707.9a),
+    /// slots `Granted`; the face itself doesn't have them.
+    pub(crate) granted: Vec<TriggeredDef>,
 }
 
 /// A static ability that changes characteristics (CR 613.1), compiled: one
@@ -310,6 +322,13 @@ pub(crate) enum RuleStatic {
     CantCast { who: Rel, spells: Filter },
     /// "[who] can't activate abilities of [sources]" (CR 101.2).
     CantActivate { who: Rel, sources: Filter },
+    /// "[who] have [a player rule]" (CR 604.1).
+    Player { who: Rel, rule: PlayerRule },
+    /// "You control your opponents while they're searching" (CR 723.2).
+    ControlSearches,
+    /// "You may play the cards exiled with this" (CR 607.2a), spending mana
+    /// as though it were any color if `any_color` (CR 609.4b).
+    PlayExiled { any_color: bool },
 }
 
 /// The objects a rule names: the source itself, or the objects of a filter.
@@ -385,8 +404,18 @@ impl FaceDef {
         self.power
     }
 
-    /// Every effect of every ability of the face, mana abilities and
-    /// replacements included.
+    /// The name under which the cards a search finds are linked (decided 7).
+    pub(crate) fn search_exile(&self) -> Option<u8> {
+        self.search_exile
+    }
+
+    /// The abilities a copy effect of this face grants (CR 707.9a).
+    pub(crate) fn granted(&self) -> &[TriggeredDef] {
+        &self.granted
+    }
+
+    /// Every effect of every ability of the face, mana abilities,
+    /// replacements and granted abilities included.
     pub(crate) fn effects(&self) -> impl Iterator<Item = &Eff> {
         self.spell
             .iter()
@@ -395,6 +424,7 @@ impl FaceDef {
             .chain(self.mana_abilities.iter().map(|m| &m.effect))
             .chain(self.triggered.iter().map(|t| &t.effect))
             .chain(self.replacements.iter().filter_map(|r| r.kind.effect()))
+            .chain(self.granted.iter().map(|t| &t.effect))
     }
 
     pub fn name(&self) -> NameId {
@@ -436,6 +466,8 @@ pub(crate) fn supertype_bit(t: Supertype) -> u8 {
 pub(crate) struct Keywords(u32);
 
 impl Keywords {
+    /// No keyword.
+    pub(crate) const NONE: Keywords = Keywords(0);
     /// CR 702.3
     pub(crate) const DEFENDER: Keywords = Keywords(1);
     /// CR 702.61a
@@ -558,7 +590,12 @@ pub(crate) enum TriggerWhen {
     /// has (decided 6).
     Dies(Filter),
     /// A player casts a spell matching `spell` (CR 601.2i).
-    Cast { by: Rel, spell: Filter },
+    /// With `first_each_turn`, only the caster's first such spell each turn.
+    Cast {
+        by: Rel,
+        spell: Filter,
+        first_each_turn: bool,
+    },
     /// A player draws a card (CR 121.1), maybe not the first one of their
     /// draw step (CR 504.1).
     Draws {
@@ -642,7 +679,7 @@ impl TriggerKinds {
 /// says (it enters tapped, with counters, or "instead", and "can't be
 /// countered") has no bit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub(crate) struct StaticKinds(u8);
+pub(crate) struct StaticKinds(u16);
 
 impl StaticKinds {
     /// "Creatures [of a kind] enter tapped" (CR 614.1d): a permanent's
@@ -663,6 +700,12 @@ impl StaticKinds {
     /// A static ability that changes characteristics (CR 613, plan E4d): the
     /// battlefield's characteristics need the layers.
     pub(crate) const LAYERS: StaticKinds = StaticKinds(1 << 7);
+    /// "You have [a player rule]" (CR 604.1; plan E4e).
+    pub(crate) const PLAYER_RULES: StaticKinds = StaticKinds(1 << 8);
+    /// "You control [a player] while they're searching" (CR 723.2).
+    pub(crate) const SEARCH_CONTROL: StaticKinds = StaticKinds(1 << 9);
+    /// "You may play cards exiled with this" (CR 607.2a).
+    pub(crate) const PLAY_EXILED: StaticKinds = StaticKinds(1 << 10);
 
     /// Whether every kind of `k` is here.
     pub(crate) fn has(self, k: StaticKinds) -> bool {
@@ -684,6 +727,9 @@ impl StaticDef {
             RuleStatic::CreaturesEnteringDontTrigger => StaticKinds::NO_ENTER_TRIGGERS,
             RuleStatic::CantCast { .. } => StaticKinds::CANT_CAST,
             RuleStatic::CantActivate { .. } => StaticKinds::CANT_ACTIVATE,
+            RuleStatic::Player { .. } => StaticKinds::PLAYER_RULES,
+            RuleStatic::ControlSearches => StaticKinds::SEARCH_CONTROL,
+            RuleStatic::PlayExiled { .. } => StaticKinds::PLAY_EXILED,
         }
     }
 }
@@ -759,12 +805,12 @@ impl CardDef {
         &self.creates
     }
 
-    /// The kinds of trigger its faces have, the ones keywords make included
-    /// (decided 5).
+    /// The kinds of trigger its faces have, the ones keywords make and copy
+    /// effects grant included (decided 5).
     pub(crate) fn trigger_kinds(&self) -> TriggerKinds {
         self.faces
             .iter()
-            .flat_map(|f| &f.triggered)
+            .flat_map(|f| f.triggered.iter().chain(f.granted()))
             .fold(TriggerKinds::default(), |k, t| k.with(t.when.kind()))
     }
 
@@ -787,15 +833,7 @@ impl CardDef {
     pub(crate) fn delayed_trigger_kinds(&self) -> TriggerKinds {
         self.faces
             .iter()
-            .flat_map(|f| {
-                f.spell
-                    .iter()
-                    .map(|s| &s.effect)
-                    .chain(f.activated.iter().map(|a| &a.effect))
-                    .chain(f.mana_abilities.iter().map(|m| &m.effect))
-                    .chain(f.triggered.iter().map(|t| &t.effect))
-                    .chain(f.replacements.iter().filter_map(|r| r.kind.effect()))
-            })
+            .flat_map(FaceDef::effects)
             .fold(TriggerKinds::default(), |k, e| k.with(e.delayed_kinds()))
     }
 }
@@ -814,6 +852,8 @@ pub(crate) struct GameCards {
     /// The kinds of trigger of `defs` together, with those of the delayed
     /// triggers their effects make (decided 5, 12).
     trigger_kinds: TriggerKinds,
+    /// Whether this turn's spells are recorded ([`records_casts_of`]).
+    records_casts: bool,
     /// The kinds of static ability and replacement effect of `defs` together
     /// (decided 5).
     static_kinds: StaticKinds,
@@ -835,6 +875,17 @@ fn kinds_of(pool: &CardPool, defs: &BTreeSet<DefId>) -> TriggerKinds {
         .fold(TriggerKinds::default(), |k, d| {
             k.with(d.trigger_kinds()).with(d.delayed_trigger_kinds())
         })
+}
+
+/// Whether a definition of `defs` has a triggered ability of its own, the
+/// ones its keywords make and copy effects grant included, delayed ones not
+/// (decided 9). Only then are the turn's spells recorded: the old engine's
+/// `tracks_spells` (`card.rs`, `has_triggers`), whose loop key hashes them,
+/// as ours does; recording more could change when a shortcut is offered.
+fn records_casts_of(pool: &CardPool, defs: &BTreeSet<DefId>) -> bool {
+    defs.iter()
+        .filter_map(|d| pool.find(*d))
+        .any(|d| d.trigger_kinds() != TriggerKinds::default())
 }
 
 /// The names of the faces of `defs` with their places in string order,
@@ -873,6 +924,7 @@ impl GameCards {
         GameCards {
             name_ranks: rank_names(pool, &defs),
             trigger_kinds: kinds_of(pool, &defs),
+            records_casts: records_casts_of(pool, &defs),
             static_kinds: static_kinds_of(pool, &defs),
             defs,
             deck_sizes: decks.iter().map(Vec::len).collect(),
@@ -888,6 +940,11 @@ impl GameCards {
     /// another kind triggers nothing.
     pub(crate) fn trigger_kinds(&self) -> TriggerKinds {
         self.trigger_kinds
+    }
+
+    /// Whether the game keeps this turn's spells ([`records_casts_of`]).
+    pub(crate) fn records_casts(&self) -> bool {
+        self.records_casts
     }
 
     /// The kinds of static ability and replacement effect the game's cards
@@ -921,6 +978,7 @@ impl GameCards {
         self.defs.extend(tokens.iter().copied());
         self.name_ranks = rank_names(pool, &self.defs);
         self.trigger_kinds = kinds_of(pool, &self.defs);
+        self.records_casts = records_casts_of(pool, &self.defs);
         self.static_kinds = static_kinds_of(pool, &self.defs);
     }
 
@@ -934,6 +992,7 @@ impl GameCards {
         }
         self.name_ranks = rank_names(pool, &self.defs);
         self.trigger_kinds = kinds_of(pool, &self.defs);
+        self.records_casts = records_casts_of(pool, &self.defs);
         self.static_kinds = static_kinds_of(pool, &self.defs);
     }
 }
@@ -1142,5 +1201,32 @@ mod tests {
         );
         // Applied in this order (CR 613.1).
         assert!(layers.windows(2).all(|w| w[0] <= w[1]));
+    }
+
+    #[test] // decided 3, 7: each of plan E4e's kinds is a bit of its own
+    fn plan_e4e_static_kinds_are_apart() {
+        use super::StaticKinds;
+
+        let new = [
+            StaticKinds::PLAYER_RULES,
+            StaticKinds::SEARCH_CONTROL,
+            StaticKinds::PLAY_EXILED,
+        ];
+        let mut seen = [
+            StaticKinds::ENTERS_TAPPED_OTHER,
+            StaticKinds::DRAW,
+            StaticKinds::SKIP_DRAW,
+            StaticKinds::DOESNT_UNTAP,
+            StaticKinds::NO_ENTER_TRIGGERS,
+            StaticKinds::CANT_CAST,
+            StaticKinds::CANT_ACTIVATE,
+            StaticKinds::LAYERS,
+        ]
+        .into_iter()
+        .fold(StaticKinds::default(), StaticKinds::with);
+        for k in new {
+            assert!(!seen.has(k), "{k:?}");
+            seen = seen.with(k);
+        }
     }
 }

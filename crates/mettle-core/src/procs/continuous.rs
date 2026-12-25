@@ -309,7 +309,7 @@ mod tests {
             .continuous()
             .effects()
             .iter()
-            .map(|e| e.effect)
+            .map(|e| e.effect.clone())
             .collect();
         assert_eq!(saved, [LayerEffect::Control { to: P3, from: P1 }]);
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));

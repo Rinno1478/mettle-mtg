@@ -9,7 +9,7 @@ use mettle_types::CrRef;
 use smallvec::SmallVec;
 
 use super::{EffectCtx, EffectTask, Flow, Frame};
-use crate::card::effect::{Dest, RestOrder};
+use crate::card::effect::{CopyExcept, Dest, RestOrder};
 use crate::cr;
 use crate::decision::{DecisionKind, Purpose};
 use crate::game::Game;
@@ -43,9 +43,11 @@ pub(crate) enum AfterPick {
     ScryBottom,
     Discard,
     Sacrifice,
-    /// Exiling (CR 701.13a), face down if `face_down` (CR 406.3a).
+    /// Exiling (CR 701.13a), face down if `face_down` (CR 406.3a), what is
+    /// exiled remembered under `remember` (CR 607.2a).
     Exile {
         face_down: bool,
+        remember: Option<u8>,
     },
     /// Tapping (CR 701.26a), as a cost is paid.
     Tap,
@@ -55,10 +57,14 @@ pub(crate) enum AfterPick {
         count: u32,
         subtype: u32,
     },
-    /// Searching (CR 701.23): the cards found go to `to`, revealed if `reveal`.
+    /// Searching (CR 701.23): the cards `searcher` found go to `to`, revealed
+    /// if `reveal`. With `found_by`, a permanent that controls the search,
+    /// they are exiled instead, remembered under that name (CR 607.2a).
     Search {
         to: Dest,
         reveal: bool,
+        searcher: PlayerId,
+        found_by: Option<(ObjectId, u8)>,
     },
     /// Taking from the cards `looked` at: the cards taken go to `to`, the
     /// rest as `rest` says.
@@ -70,6 +76,11 @@ pub(crate) enum AfterPick {
     /// A card-specific procedure's pick (decided 13): the procedure's
     /// `after_pick` gets the whole pick at the end.
     Escape(EscapeId),
+    /// CR 707.5: the source enters, as a copy of the one picked if any,
+    /// with these exceptions (CR 707.9).
+    EnterAsCopy {
+        except: CopyExcept,
+    },
 }
 
 impl Pick {
@@ -207,19 +218,30 @@ impl Game {
             AfterPick::ScryBottom => self.scry_rest_on_top(t, who, p.candidates),
             AfterPick::Discard => self.discard_all(&mut t.ctx, who, &p.picked),
             AfterPick::Sacrifice => self.sacrifice_all(&mut t.ctx, &p.picked),
-            AfterPick::Exile { face_down } => self.exile_all(&mut t.ctx, &p.picked, face_down),
+            AfterPick::Exile {
+                face_down,
+                remember,
+            } => self.exile_all(&mut t.ctx, &p.picked, face_down, remember),
             AfterPick::Tap => self.tap_all(&p.picked),
             AfterPick::Amass { count, subtype } => {
                 for &id in &p.picked {
                     self.amass_onto(id, count, subtype);
                 }
             }
-            AfterPick::Search { to, reveal } => self.found(t, who, &p.picked, to, reveal),
+            AfterPick::Search {
+                to,
+                reveal,
+                searcher,
+                found_by,
+            } => self.found(t, searcher, &p.picked, to, reveal, found_by),
             AfterPick::Take { to, rest, looked } => {
                 self.took(t, who, &p.picked, to, rest, looked);
             }
             // The candidates left are the ones not picked.
             AfterPick::Escape(id) => (escapes::procedure(id).after_pick)(self, t, p),
+            AfterPick::EnterAsCopy { except } => {
+                self.entered_as_copy(&t.ctx, p.picked.first().copied(), &except);
+            }
         }
     }
 
@@ -261,14 +283,16 @@ impl Game {
             Dest::LibraryBottom => (ZoneId::Library(owner), Place::Bottom),
         };
         let reorder = matches!(zone, ZoneId::Library(_)) && self.state().zone_of(id) == Some(zone);
-        if !reorder {
-            self.record_known(ctx, id);
-        }
+        // CR 608.2h: what the effect knew of it, kept only if it moves (a
+        // replaced move never happens, CR 614.6).
+        let known = if reorder { None } else { self.known(ctx, id) };
         let mut req = MoveRequest::new(id, zone).place(place).controller(who);
         if face_down {
             req = req.face_down();
         }
-        self.move_object_with(req, &ctx.applied).moved()
+        let new = self.move_object_with(req, &ctx.applied).moved()?;
+        ctx.lki.extend(known.map(|k| (id, k)));
+        Some(new)
     }
 }
 
@@ -277,16 +301,17 @@ mod tests {
     use smallvec::SmallVec;
 
     use super::super::tests::{answer, from_resolved, pending_tag, set_hand};
-    use super::{AfterPick, Pick, purpose_for};
+    use super::{AfterPick, EffectCtx, Pick, purpose_for};
     use crate::card::effect::Dest;
+    use crate::card::{AbilityRef, AbilitySlot};
     use crate::decision::{DecisionKind, Purpose};
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::{DefId, ObjectId, PlayerId};
     use crate::state::{GameObject, ZoneId};
     use crate::testing::{
-        BOLT, ISLAND, MURDER, SWAMP, WALL, cast, def, e3, main_phase_in, pass_until_resolved, put,
-        zone_names,
+        BOLT, ISLAND, MURDER, SWAMP, WALL, cast, def, def_e4e, e3, e4e, main_phase_in,
+        pass_until_resolved, put, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -545,5 +570,24 @@ mod tests {
         assert_eq!(pending_tag(&g), Some(("Priority", P1)));
         assert_eq!(discarded(from_resolved(&g, rot), P2), [BOLT, ISLAND]);
         assert!(zone_names(&g, ZoneId::Hand(P2)).is_empty());
+    }
+
+    #[test] // CR 614.6, CR 608.2h: a move that never happens leaves nothing
+    fn a_replaced_placement_leaves_no_last_known_information() {
+        let mut g = main_phase_in(e4e(), 2, vec![MURDER; 20]);
+        let diamond = put(&mut g, def_e4e("Test Diamond"), P1, ZoneId::Hand(P1));
+        let ability = AbilityRef {
+            card: def_e4e("Test Diamond"),
+            face: 0,
+            slot: AbilitySlot::Printed(0),
+        };
+        let mut ctx = EffectCtx::new(diamond, P1, ability);
+        assert_eq!(g.place(&mut ctx, diamond, Dest::Battlefield, P1), None);
+        assert!(matches!(
+            g.events().last(),
+            Some(Event::Replaced { source, .. }) if *source == diamond
+        ));
+        assert_eq!(g.state().zone_of(diamond), Some(ZoneId::Hand(P1)));
+        assert!(ctx.lki.is_empty(), "{:?}", ctx.lki);
     }
 }

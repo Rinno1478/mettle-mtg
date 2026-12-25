@@ -5,7 +5,7 @@ use crate::decision::{DecisionKind, PendingDecision};
 use crate::engine::Task;
 use crate::game::Game;
 use crate::procs::MoveRequest;
-use crate::state::ZoneId;
+use crate::state::{RuleEnd, ZoneId};
 
 impl Game {
     /// CR 514.1: the active player discards down to the maximum hand size,
@@ -33,6 +33,8 @@ impl Game {
             // those with nothing left to affect go too (N8).
             self.state_mut().clear_damage();
             self.end_turn_effects();
+            self.end_player_rules(RuleEnd::EndOfTurn);
+            self.prune_links();
             // CR 514.3a: the check (CR 704.3) and the triggers come before
             // the priority, which `Task::Priority` does first (CR 117.5);
             // when everyone passes with the stack empty the step ends

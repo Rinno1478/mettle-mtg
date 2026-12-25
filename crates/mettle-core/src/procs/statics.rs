@@ -1,6 +1,8 @@
 //! The static abilities that change the rules (CR 604.1): skipping the draw
 //! step, permanents that don't untap, spells that can't be countered and
-//! creatures whose entering triggers nothing (decided 5, 10, 11, 13).
+//! creatures whose entering triggers nothing (decided 5, 10, 11, 13). And
+//! the rules a player has, from effects or from static abilities (plan E4e,
+//! decided 3).
 
 use smallvec::SmallVec;
 
@@ -10,9 +12,38 @@ use crate::card::{EnterFilter, RuleStatic, StaticKinds};
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::effect::EffectCtx;
-use crate::state::ZoneId;
+use crate::state::{GameObject, PlayerRule, PlayerState, RuleEnd, ZoneId};
 
 impl Game {
+    /// Design §5.4: the one player-rule query. Effects first, then the static
+    /// abilities of the battlefield list (CR 119.7, 119.8, 702.16j).
+    pub(crate) fn player_rule(&self, p: PlayerId, rule: PlayerRule) -> bool {
+        self.state().player(p).is_some_and(|s| s.has_rule(rule))
+            || self
+                .runtime()
+                .cards()
+                .static_kinds()
+                .has(StaticKinds::PLAYER_RULES)
+                && self.rule_statics().iter().any(|(_, controller, s)| {
+                    matches!(s, RuleStatic::Player { who, rule: r }
+                        if *r == rule && who.holds(*controller, p))
+                })
+    }
+
+    /// CR 119.4, 119.8: `n <= 0`, or life at least `n` and life can change.
+    pub(crate) fn can_pay_life(&self, p: PlayerId, n: i64) -> bool {
+        n <= 0
+            || self.state().player(p).map_or(0, PlayerState::life) >= n
+                && !self.player_rule(p, PlayerRule::LifeCantChange)
+    }
+
+    /// CR 611.2a, CR 514.2: every player's rules that last until `end` end.
+    pub(crate) fn end_player_rules(&mut self, end: RuleEnd) {
+        for p in self.state().seats() {
+            self.state_mut().player_mut(p).end_rules(|e| e == end);
+        }
+    }
+
     /// Decided 5: the rule statics of the battlefield, in battlefield order
     /// and, within a permanent, printed order, whose condition is true now.
     /// `(source, its controller, what it says)`. A game whose cards have no
@@ -37,6 +68,50 @@ impl Game {
             );
         }
         found
+    }
+
+    /// CR 723.2, 723.5: the permanent, and its controller, that controls
+    /// `searcher`'s search: the latest by timestamp among those an opponent
+    /// of the searcher controls (P11).
+    pub(crate) fn search_controller(&self, searcher: PlayerId) -> Option<(ObjectId, PlayerId)> {
+        let kinds = self.runtime().cards().static_kinds();
+        if !kinds.has(StaticKinds::SEARCH_CONTROL) {
+            return None;
+        }
+        self.rule_statics()
+            .into_iter()
+            .filter(|(_, controller, rule)| {
+                matches!(rule, RuleStatic::ControlSearches) && *controller != searcher
+            })
+            .max_by_key(|(source, ..)| self.state().object(*source).map(GameObject::timestamp))
+            .map(|(source, controller, _)| (source, controller))
+    }
+
+    /// CR 607.2a, 609.4b: who may play the exiled `card`, and whether mana of
+    /// any color pays for it (P12): the controller of the first permanent with
+    /// "you may play those cards" that remembers it, under any name.
+    pub(crate) fn exile_permission(&self, card: ObjectId) -> Option<(PlayerId, bool)> {
+        if !self
+            .runtime()
+            .cards()
+            .static_kinds()
+            .has(StaticKinds::PLAY_EXILED)
+            || self.state().links().is_empty()
+            || self.state().zone_of(card) != Some(ZoneId::Exile)
+        {
+            return None;
+        }
+        self.rule_statics()
+            .into_iter()
+            .find_map(|(source, controller, rule)| {
+                let RuleStatic::PlayExiled { any_color } = rule else {
+                    return None;
+                };
+                self.state()
+                    .links()
+                    .holds(source, card)
+                    .then_some((controller, *any_color))
+            })
     }
 
     /// The context a static ability's filters are judged in: its
@@ -180,14 +255,183 @@ mod tests {
     use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId};
     use crate::procs::priority::Refusal;
-    use crate::state::{GameObject, Step, ZoneId};
+    use crate::state::{GameObject, PlayerRule, RuleEnd, Step, ZoneId};
     use crate::testing::{
-        FOREST, ISLAND, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, choose, def_e4c, e4c,
-        e4c_with, main_phase_in, pass_until, pass_until_resolved, put, ready, zone_names,
+        FOREST, ISLAND, MOUNTAIN, MURDER, PLAINS, SWAMP, WALL, cast, choose, def_e4c, def_e4e, e4c,
+        e4c_with, e4e, e4e_with, main_phase_in, pass_until, pass_until_resolved, put, ready,
+        zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
+    const P3: PlayerId = PlayerId(2);
+    const BOTH: [PlayerRule; 2] = [
+        PlayerRule::LifeCantChange,
+        PlayerRule::ProtectionFromEverything,
+    ];
+
+    fn has_both(g: &Game, p: PlayerId) -> [bool; 2] {
+        BOTH.map(|rule| g.player_rule(p, rule))
+    }
+
+    fn effect_rule(g: &Game, p: PlayerId, rule: PlayerRule) -> bool {
+        g.state().player(p).is_some_and(|s| s.has_rule(rule))
+    }
+
+    fn give_rule(g: &mut Game, p: PlayerId, rule: PlayerRule, end: RuleEnd) {
+        g.state_mut().player_mut(p).add_rule(rule, end);
+        g.ask_again();
+    }
+
+    fn offers(g: &Game, label: &str) -> bool {
+        g.option_labels().iter().any(|l| l == label)
+    }
+
+    #[test] // CR 611.2a, CR 702.26, CR 119.7, CR 702.16j
+    fn shelter_shields_its_caster_until_their_next_turn() {
+        let mut g = main_phase_in(e4e(), 3, vec![MURDER; 20]);
+        let plains = put(&mut g, PLAINS, P1, ZoneId::Battlefield);
+        let bear = put(&mut g, def_e4e("Test Bear"), P1, ZoneId::Battlefield);
+        put(&mut g, def_e4e("Test Shelter"), P1, ZoneId::Hand(P1));
+        cast(&mut g, "Test Shelter", &[]);
+        pass_until_resolved(&mut g);
+        let out: Vec<ObjectId> = g.state().phased_out().iter().map(|p| p.id).collect();
+        assert_eq!(out, [plains, bear]);
+        assert!(g.state().zone(ZoneId::Battlefield).is_empty());
+        assert_eq!(zone_names(&g, ZoneId::Exile), ["Test Shelter"]);
+        assert_eq!(has_both(&g, P1), [true, true]);
+        assert_eq!(has_both(&g, P2), [false, false]);
+        // Through the turns of P2 and P3.
+        while g.state().turn().number() < 4 {
+            assert_eq!(has_both(&g, P1), [true, true]);
+            g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+        }
+        // P1's untap step has begun and gone (CR 502.4: no priority in it).
+        assert_eq!(g.state().turn().step(), Step::Upkeep);
+        assert_eq!(has_both(&g, P1), [false, false]);
+        assert_eq!(g.state().zone(ZoneId::Battlefield), [plains, bear]);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 514.2
+    fn end_of_turn_rules_end_in_cleanup() {
+        let prayer = "- name: Test Ward Prayer\n  cost: \"{W}\"\n  types: Instant\n  abilities:\n    - spell: { effect: { player_rule: { who: you, rule: life_cant_change, until_end_of_turn: true } } }\n";
+        let pool = e4e_with(prayer);
+        let card = pool
+            .by_name("Test Ward Prayer")
+            .unwrap_or_else(|| panic!("no card"));
+        let mut g = main_phase_in(pool, 2, vec![MURDER; 20]);
+        put(&mut g, PLAINS, P1, ZoneId::Battlefield);
+        put(&mut g, card, P1, ZoneId::Hand(P1));
+        cast(&mut g, "Test Ward Prayer", &[]);
+        pass_until_resolved(&mut g);
+        give_rule(
+            &mut g,
+            P1,
+            PlayerRule::ProtectionFromEverything,
+            RuleEnd::NextTurnOf(P1),
+        );
+        pass_until(&mut g, |g| g.state().turn().step() == Step::End);
+        assert_eq!(has_both(&g, P1), [true, true]);
+        pass_until(&mut g, |g| g.state().turn().number() == 2);
+        assert_eq!(has_both(&g, P1), [false, true]);
+    }
+
+    #[test] // CR 604.1 (design 5.4, decided 3)
+    fn a_static_player_rule_works() {
+        let pool = e4e_with(
+            "- name: Test Ward Stone\n  cost: \"{1}\"\n  types: Artifact\n  abilities:\n    - static: { effect: { player_rule: { who: you, rule: protection_from_everything } } }\n",
+        );
+        let card = pool
+            .by_name("Test Ward Stone")
+            .unwrap_or_else(|| panic!("no card"));
+        let mut g = main_phase_in(pool, 2, vec![MURDER; 20]);
+        assert_eq!(has_both(&g, P1), [false, false]);
+        let stone = put(&mut g, card, P1, ZoneId::Battlefield);
+        assert_eq!(has_both(&g, P1), [false, true]);
+        assert_eq!(has_both(&g, P2), [false, false]);
+        g.phase_out_all(&[stone]);
+        assert_eq!(has_both(&g, P1), [false, false]);
+    }
+
+    #[test] // CR 800.4a
+    fn a_leaving_players_rules_are_cleared() {
+        let mut g = main_phase_in(e4e(), 3, vec![MURDER; 20]);
+        for p in [P2, P3] {
+            give_rule(
+                &mut g,
+                p,
+                PlayerRule::LifeCantChange,
+                RuleEnd::NextTurnOf(p),
+            );
+        }
+        assert!(g.concede(P2));
+        assert!(!effect_rule(&g, P2, PlayerRule::LifeCantChange));
+        assert!(effect_rule(&g, P3, PlayerRule::LifeCantChange));
+    }
+
+    #[test] // CR 119.4, CR 119.8
+    fn paying_life_is_refused_while_life_cannot_change() {
+        let pool = e4e_with(
+            "- name: Test Blood Well\n  cost: \"{1}\"\n  types: Artifact\n  abilities:\n    - activated: { cost: [{ pay_life: 1 }], effect: { draw: { who: you, amount: 1 } } }\n",
+        );
+        let def = |name: &str| pool.by_name(name).unwrap_or_else(|| panic!("no {name}"));
+        let (well, will, probe, bolt) = (
+            def("Test Blood Well"),
+            def("Test Will"),
+            def("Test Probe"),
+            def("Test Bolt"),
+        );
+        // A sorcery needs an empty stack and a counterspell a spell on it,
+        // so two tables: P1, who has no land, with the Well in play.
+        let table = |spell_on_stack: bool| {
+            let mut g = main_phase_in(pool.clone(), 2, vec![MURDER; 20]);
+            put(&mut g, well, P1, ZoneId::Battlefield);
+            if spell_on_stack {
+                // Two blue cards, so that each Will has the other to exile.
+                put(&mut g, will, P1, ZoneId::Hand(P1));
+                put(&mut g, will, P1, ZoneId::Hand(P1));
+                put(&mut g, bolt, P2, ZoneId::Stack);
+            } else {
+                put(&mut g, probe, P1, ZoneId::Hand(P1));
+            }
+            g
+        };
+        let well_ability = "Activate Test Blood Well ability 1";
+        for (spell_on_stack, offered) in [
+            (false, ["Cast Test Probe", well_ability]),
+            (true, ["Cast Test Will", well_ability]),
+        ] {
+            let mut g = table(spell_on_stack);
+            for label in offered {
+                assert!(offers(&g, label), "{label}: {:?}", g.option_labels());
+            }
+            assert!(g.can_pay_life(P1, 1));
+            give_rule(&mut g, P1, PlayerRule::LifeCantChange, RuleEnd::EndOfTurn);
+            assert!(g.can_pay_life(P1, 0));
+            assert!(!g.can_pay_life(P1, 1));
+            assert!(g.can_pay_life(P2, 1));
+            for label in offered {
+                assert!(!offers(&g, label), "{label}: {:?}", g.option_labels());
+            }
+        }
+    }
+
+    #[test] // CR 119.8, CR 601.2b
+    fn a_phyrexian_symbol_offers_no_life_while_life_cannot_change() {
+        let cast_probe = |rule: bool| {
+            let mut g = main_phase_in(e4e(), 2, vec![MURDER; 20]);
+            put(&mut g, ISLAND, P1, ZoneId::Battlefield);
+            put(&mut g, def_e4e("Test Probe"), P1, ZoneId::Hand(P1));
+            if rule {
+                give_rule(&mut g, P1, PlayerRule::LifeCantChange, RuleEnd::EndOfTurn);
+            }
+            choose(&mut g, "Cast Test Probe");
+            g.pending().map(|d| d.kind.tag())
+        };
+        assert_eq!(cast_probe(false), Some("ChooseSymbolPay"));
+        assert_eq!(cast_probe(true), Some("PayMana"));
+    }
 
     /// P1's first main phase in an E4c game of two decks of Murder.
     fn game() -> Game {

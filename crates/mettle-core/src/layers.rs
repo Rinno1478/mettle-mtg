@@ -13,7 +13,8 @@ use smallvec::SmallVec;
 
 use crate::card::filter::Filter;
 use crate::card::{
-    BasePt, CardPool, Keywords, Layer, LayerChange, LayerPart, ManaType, StaticKinds, type_bit,
+    AbilityRef, BasePt, CardPool, Keywords, Layer, LayerChange, LayerPart, ManaType, StaticKinds,
+    type_bit,
 };
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
@@ -40,6 +41,9 @@ pub(crate) struct Characteristics {
     pub(crate) keywords: Keywords,
     pub(crate) power: Option<i32>,
     pub(crate) toughness: Option<i32>,
+    /// The triggered abilities a copy effect granted (CR 707.9a), in the
+    /// order granted.
+    pub(crate) granted: SmallVec<[AbilityRef; 1]>,
 }
 
 impl Characteristics {
@@ -59,6 +63,7 @@ impl Characteristics {
             keywords: f.keywords,
             power: f.power,
             toughness: f.toughness,
+            granted: SmallVec::new(),
         }
     }
 
@@ -81,6 +86,7 @@ impl Characteristics {
         self.abilities = false;
         self.intrinsic.clear();
         self.keywords = Keywords::default();
+        self.granted.clear();
     }
 
     fn add_subtype(&mut self, s: u32) {
@@ -273,10 +279,15 @@ impl Game {
     }
 
     /// CR 707.2: `c` takes on the copiable values `cv` gives: the copied
-    /// definition's front face and the exception's keywords (CR 707.9a).
+    /// definition's front face and the exceptions' keywords, subtypes and
+    /// abilities (CR 707.9a).
     fn apply_copy(&self, c: &mut Characteristics, cv: &CopyValues) {
         let mut copied = Characteristics::printed(self.pool(), cv.card, 0);
         copied.keywords = copied.keywords.with(cv.keywords);
+        for &s in &cv.subtypes {
+            copied.add_subtype(s);
+        }
+        copied.granted.clone_from(&cv.granted);
         *c = copied;
     }
 
@@ -495,14 +506,15 @@ mod tests {
     use mettle_types::CardType;
     use smallvec::SmallVec;
 
+    use crate::card::effect::CopyExcept;
     use crate::card::{AbilitySlot, EngineAbility, Keywords, ManaType};
     use crate::counters::CounterKind;
     use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId};
     use crate::state::{CopyValues, Duration, GameObject, LayerEffect, PlayerState, ZoneId};
     use crate::testing::{
-        FOREST, ISLAND, MURDER, PLAINS, cast, def_e4d, e4d, main_phase_in, pass_until_resolved,
-        put, run_pushed,
+        BOLT, FOREST, ISLAND, MOUNTAIN, MURDER, PLAINS, cast, def_e4d, def_e4e, e4d, e4e,
+        main_phase_in, pass_until_resolved, put, run_pushed,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -732,6 +744,8 @@ mod tests {
             LayerEffect::Copy(CopyValues {
                 card,
                 keywords: Keywords::default(),
+                subtypes: Default::default(),
+                granted: Default::default(),
             })
         };
         g.state_mut()
@@ -828,5 +842,36 @@ mod tests {
         assert!(g.state().object(crypt).is_some_and(GameObject::tapped));
         let pool = g.state().player(P1).map(|p| p.mana_pool().0);
         assert_eq!(pool, Some([0, 0, 0, 1, 0, 0]));
+    }
+
+    #[test] // CR 613.1f: an effect that removes abilities removes a granted one
+    fn losing_all_abilities_loses_the_granted_trigger() {
+        let mut g = main_phase_in(e4e(), 2, vec![MURDER; 20]);
+        let herald = put(&mut g, def_e4e("Test Herald"), P2, BF);
+        let bear = put(&mut g, def_e4e("Test Bear"), P1, BF);
+        let cv = g.copy_values_with(
+            herald,
+            &CopyExcept {
+                subtypes: Default::default(),
+                granted: SmallVec::from_elem(AbilitySlot::Granted(1), 1),
+            },
+            def_e4e("Test Mimic"),
+            0,
+        );
+        g.state_mut()
+            .add_effect(one(bear), LayerEffect::Copy(cv), Duration::Permanent);
+        let granted = |g: &Game| {
+            g.chars(bear)
+                .unwrap_or_else(|| panic!("no chars"))
+                .granted()
+                .len()
+        };
+        assert_eq!(granted(&g), 1);
+        put(&mut g, def_e4e("Test Humbler"), P1, BF);
+        assert_eq!(granted(&g), 0);
+        put(&mut g, BOLT, P1, ZoneId::Hand(P1));
+        put(&mut g, MOUNTAIN, P1, BF);
+        cast(&mut g, "Test Bolt", &["Target Test Herald (P1)"]);
+        assert_eq!(g.state().stack().len(), 1, "{:?}", g.events());
     }
 }

@@ -111,6 +111,8 @@ impl Game {
                 .and_then(|t| t.object)
                 .into_iter()
                 .collect(),
+            // CR 607.2a: all of them; a reference to one takes the first.
+            ObjRef::Remembered(name) => self.remembered(ctx, *name),
         }
     }
 
@@ -178,10 +180,11 @@ impl Game {
             // CR 702.24a, decided 15: "if this permanent is on the
             // battlefield"; one that left and came back is a new object (CR
             // 400.7), so it is not.
+            // CR 702.26b: not there while phased out.
             Cond::OnBattlefield(r) => self
                 .object_refs(ctx, r)
                 .first()
-                .is_some_and(|id| self.state().zone_of(*id) == Some(ZoneId::Battlefield)),
+                .is_some_and(|id| self.on_battlefield(*id)),
         }
     }
 
@@ -222,6 +225,7 @@ impl Game {
             supertypes: now.supertypes(),
             colors: now.colors(),
             abilities: now.has_abilities(),
+            keywords: now.keywords(),
         })
     }
 
@@ -271,6 +275,11 @@ impl Game {
             return false;
         }
         if f.owner.is_some_and(|r| !r.holds(you, owner)) {
+            return false;
+        }
+        // CR 202.3e: what a filter with a limit looks at is not on the
+        // stack, so X is 0.
+        if f.max_mana_value.is_some_and(|max| c.mana_value(0) > max) {
             return false;
         }
         if let Some(z) = f.zone {
@@ -635,6 +644,7 @@ mod tests {
             supertypes: printed.supertypes(),
             colors: printed.colors(),
             abilities: true,
+            keywords: printed.keywords(),
         };
         assert_eq!(g.known(&c, wall), Some(now));
         g.record_known(&mut c, wall);

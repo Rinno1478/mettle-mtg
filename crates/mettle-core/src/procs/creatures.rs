@@ -7,6 +7,7 @@ use crate::card::Keywords;
 use crate::chars::Chars;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
+use crate::procs::effect::Known;
 use mettle_types::CardType;
 
 /// What protection judges a source by (decided 13).
@@ -18,6 +19,8 @@ pub(crate) enum Quality {
     /// The definition of a spell or ability that targets. Its printed
     /// characteristics.
     Def(DefId),
+    /// A departed source's last known characteristics (CR 608.2h).
+    Known(Known),
 }
 
 impl Game {
@@ -49,7 +52,8 @@ impl Game {
     /// belongs to. The one judge of protection: targets, damage, blocking
     /// and attachment use it. A permanent source is read by what it is after
     /// the layers (CR 613.1; one that is gone is no source), a definition by
-    /// what it prints (CR 702.16b: a spell or ability).
+    /// what it prints (CR 702.16b: a spell or ability), a departed damage
+    /// source by what it last was (CR 608.2h).
     pub(crate) fn protected_from(
         &self,
         id: ObjectId,
@@ -66,6 +70,7 @@ impl Game {
                 None => return false,
             },
             Quality::Def(d) => Chars::printed(self.pool(), d),
+            Quality::Known(k) => Chars::looked_back(self.pool(), &k),
         };
         c.protection()
             .iter()
@@ -184,7 +189,7 @@ mod tests {
     fn damage_from_a_red_token_copy_to_the_paladin_is_prevented() {
         let (mut g, paladin, red, green) = paladin_and_copies();
         let from = g.events().len();
-        g.deal_damage(red, Target::Object(paladin), 3, true);
+        g.deal_damage(red, None, Target::Object(paladin), 3, true);
         assert!(
             g.events()[from..]
                 .iter()
@@ -199,7 +204,7 @@ mod tests {
             Some(0)
         );
         // A green copy hurts it.
-        g.deal_damage(green, Target::Object(paladin), 1, true);
+        g.deal_damage(green, None, Target::Object(paladin), 1, true);
         assert_eq!(
             g.state()
                 .object(paladin)

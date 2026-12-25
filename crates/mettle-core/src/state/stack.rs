@@ -5,12 +5,15 @@
 //! ability is not in the zone (CR 113.7a: it exists independently of its
 //! source); its item names the source and the ability (decided 6).
 
+use std::hash::{Hash, Hasher};
+
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
 use crate::card::AbilityRef;
 use crate::cost::SymbolPay;
 use crate::ids::{ObjectId, PlayerId};
+use crate::procs::effect::Known;
 use crate::state::{DelayedTrigger, TriggerInfo, ZoneId};
 
 /// A target (CR 115.1). An object target keeps the id it had when chosen (CR 400.7).
@@ -28,6 +31,8 @@ pub enum CastCost {
     Normal,
     /// The alternative cost with this index among the spell's (CR 118.9).
     Alternative(u8),
+    /// Cast without paying its mana cost (CR 118.9).
+    WithoutPaying,
 }
 
 /// What was chosen as a spell was cast (design §5.2): the cost, kicker, X and
@@ -44,6 +49,8 @@ pub struct CastInfo {
     kicked: bool,
     x: u32,
     pays: SmallVec<[SymbolPay; 2]>,
+    /// CR 609.4b: mana of any color can be spent to cast it.
+    any_color: bool,
 }
 
 impl CastInfo {
@@ -59,6 +66,7 @@ impl CastInfo {
             kicked: false,
             x: 0,
             pays: SmallVec::new(),
+            any_color: false,
         }
     }
 
@@ -128,6 +136,15 @@ impl CastInfo {
         self.pays.push(pay);
     }
 
+    /// CR 609.4b: whether mana of any color can be spent on its cost.
+    pub(crate) fn any_color(&self) -> bool {
+        self.any_color
+    }
+
+    pub(crate) fn set_any_color(&mut self) {
+        self.any_color = true;
+    }
+
     /// The chosen modes, ascending (CR 700.2a).
     pub fn modes(&self) -> &[u8] {
         &self.modes
@@ -167,6 +184,9 @@ pub struct StackItem {
     /// A delayed triggered ability's: the effect it runs and the context of
     /// the ability that made it (CR 603.7, L8).
     delayed: Option<Box<DelayedTrigger>>,
+    /// An ability's: what its source last was, if it left the battlefield
+    /// while this waited (CR 608.2h, 113.7a). Boxed like `trigger`.
+    source_lki: Option<Box<Known>>,
 }
 
 impl StackItem {
@@ -178,6 +198,7 @@ impl StackItem {
             kind: StackItemKind::Spell,
             trigger: None,
             delayed: None,
+            source_lki: None,
         }
     }
 
@@ -197,6 +218,7 @@ impl StackItem {
             kind: StackItemKind::Ability { ability },
             trigger: None,
             delayed: None,
+            source_lki: None,
         }
     }
 
@@ -218,6 +240,7 @@ impl StackItem {
             kind: StackItemKind::Triggered { ability },
             trigger: Some(Box::new(info)),
             delayed: None,
+            source_lki: None,
         }
     }
 
@@ -239,6 +262,7 @@ impl StackItem {
             },
             trigger: Some(Box::new(info)),
             delayed: Some(d),
+            source_lki: None,
         }
     }
 
@@ -269,6 +293,32 @@ impl StackItem {
         self.delayed.as_deref()
     }
 
+    /// What the ability's source last was on the battlefield (CR 608.2h).
+    pub(crate) fn source_lki(&self) -> Option<&Known> {
+        self.source_lki.as_deref()
+    }
+
+    pub(crate) fn set_source_lki(&mut self, k: Known) {
+        self.source_lki = Some(Box::new(k));
+    }
+
+    /// Decided 13: hashes what a loop's key takes of the item: all but its
+    /// source's last known information (derived from what left, and not in
+    /// the old engine's key).
+    fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
+        // Every field named: a new one must be decided here.
+        let StackItem {
+            object,
+            controller,
+            cast,
+            kind,
+            trigger,
+            delayed,
+            source_lki: _,
+        } = self;
+        (object, controller, cast, kind, trigger, delayed).hash(h);
+    }
+
     pub fn cast(&self) -> &CastInfo {
         &self.cast
     }
@@ -294,6 +344,15 @@ impl Stack {
         &self.items
     }
 
+    /// Decided 13: hashes what a loop's key takes of the items.
+    pub(crate) fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
+        let Stack { items } = self;
+        items.len().hash(h);
+        for item in items {
+            item.hash_loop_key(h);
+        }
+    }
+
     pub(crate) fn top(&self) -> Option<&StackItem> {
         self.items.last()
     }
@@ -307,6 +366,16 @@ impl Stack {
 
     pub(crate) fn item_mut(&mut self, object: ObjectId) -> Option<&mut StackItem> {
         self.items.iter_mut().rfind(|i| i.object == object)
+    }
+
+    /// CR 608.2h: `source` left the battlefield, where it last was `k`; its
+    /// abilities on the stack that don't yet know this remember it.
+    pub(crate) fn remember_source(&mut self, source: ObjectId, k: Known) {
+        for item in &mut self.items {
+            if !item.is_spell() && item.object == source && item.source_lki.is_none() {
+                item.set_source_lki(k);
+            }
+        }
     }
 
     /// A new ability item goes on top (CR 602.2a, CR 405.2). A spell's item

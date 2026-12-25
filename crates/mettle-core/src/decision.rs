@@ -104,6 +104,8 @@ pub enum Purpose {
     PutIntoGraveyard,
     /// Put counters on it: the Army that amasses (CR 701.47a).
     PutCounters,
+    /// Enter as a copy of it (CR 707.5).
+    Copy,
 }
 
 /// One replacement effect that would apply to an event (CR 616.1): the

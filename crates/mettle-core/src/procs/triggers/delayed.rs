@@ -58,6 +58,7 @@ impl Game {
                 controller: d.ctx.controller,
                 info,
                 delayed: Some(Box::new(d)),
+                source_lki: None,
             });
         }
     }
@@ -75,6 +76,10 @@ impl Game {
         });
         self.push_task(Task::FinishAbility { source, ability });
         let mut ctx = d.ctx;
+        // CR 608.2h: its source left the battlefield while it waited.
+        if let Some(&k) = item.source_lki() {
+            ctx.lki.push((source, k));
+        }
         if let Some(seen) = item.trigger() {
             let made = ctx.trigger.take().map_or_else(TriggerInfo::default, |t| *t);
             ctx.trigger = Some(Box::new(TriggerInfo {

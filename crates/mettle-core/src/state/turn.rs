@@ -1,9 +1,11 @@
 //! Turn structure (CR 500): the turn counter, step, priority and turn order.
 
+use std::hash::{Hash, Hasher};
+
 use serde::{Deserialize, Serialize};
 
 use crate::card::AbilitySlot;
-use crate::ids::{ObjectId, PlayerId, TurnId};
+use crate::ids::{DefId, ObjectId, PlayerId, TurnId};
 
 /// A step of the turn (CR 501 to 514). Main phases count as one step each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -58,6 +60,9 @@ pub struct TurnState {
     /// CR 514.3a: another cleanup step follows this one (decided 8, N8);
     /// cleared as it begins and as a turn begins.
     extra_cleanup: bool,
+    /// The spells cast this turn, who cast each and its card, in the order
+    /// cast (plan E4e, decided 9); emptied as a turn begins.
+    casts: Vec<(PlayerId, DefId)>,
 }
 
 impl TurnState {
@@ -78,6 +83,7 @@ impl TurnState {
             activated: Vec::new(),
             drew_in_draw_step: false,
             extra_cleanup: false,
+            casts: Vec::new(),
         }
     }
 
@@ -126,6 +132,7 @@ impl TurnState {
         self.passes = 0;
         self.upcoming.clear();
         self.activated.clear();
+        self.casts.clear();
         self.drew_in_draw_step = false;
         self.extra_cleanup = false;
         if let Some(n) = self.own_turns.get_mut(usize::from(next.0)) {
@@ -134,6 +141,48 @@ impl TurnState {
         if let Some(n) = self.last_turn.get_mut(usize::from(next.0)) {
             *n = self.number;
         }
+    }
+
+    /// CR 601.2i: `p` cast a spell whose card is `card`.
+    pub(crate) fn record_cast(&mut self, p: PlayerId, card: DefId) {
+        self.casts.push((p, card));
+    }
+
+    /// The spells cast this turn, in the order cast.
+    pub(crate) fn casts(&self) -> &[(PlayerId, DefId)] {
+        &self.casts
+    }
+
+    /// Decided 13 (P16): hashes what a loop's key takes of the turn: all of
+    /// it, with this turn's spells as a set of `(player, card)`, since a
+    /// loop may cast them again.
+    pub(crate) fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
+        // Every field named: a new one must be decided here.
+        let TurnState {
+            seats,
+            number,
+            active,
+            starting,
+            step,
+            priority,
+            passes,
+            own_turns,
+            last_turn,
+            regular_owner,
+            extra,
+            upcoming,
+            activated,
+            drew_in_draw_step,
+            extra_cleanup,
+            casts,
+        } = self;
+        (seats, number, active, starting, step, priority, passes).hash(h);
+        (own_turns, last_turn, regular_owner, extra, upcoming).hash(h);
+        (activated, drew_in_draw_step, extra_cleanup).hash(h);
+        let mut set = casts.clone();
+        set.sort_unstable();
+        set.dedup();
+        set.hash(h);
     }
 
     /// CR 602.5b: `source`'s ability `slot` has been activated this turn.
@@ -411,5 +460,16 @@ mod tests {
             (Step::Untap, None, 0, P2)
         );
         assert!(Step::PostcombatMain.is_main() && !Step::End.is_main());
+    }
+
+    #[test] // CR 500.1
+    fn casts_are_cleared_as_a_turn_begins() {
+        let mut t = TurnState::new(2);
+        t.begin(P1);
+        t.record_cast(P1, DefId(3));
+        t.record_cast(P2, DefId(1));
+        assert_eq!(t.casts(), [(P1, DefId(3)), (P2, DefId(1))]);
+        t.begin(P2);
+        assert!(t.casts().is_empty());
     }
 }

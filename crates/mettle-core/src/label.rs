@@ -74,6 +74,7 @@ impl Game {
             DecisionKind::ChooseCost { options, .. } => match options[i] {
                 CastCost::Normal => "Pay the mana cost".to_owned(),
                 CastCost::Alternative(a) => format!("Pay alternative cost {}", u16::from(a) + 1),
+                CastCost::WithoutPaying => "Cast without paying its mana cost".to_owned(),
             },
             // J4: the value of X is the option's number plus the least.
             DecisionKind::ChooseNumber { min, .. } => {
@@ -149,6 +150,7 @@ impl Game {
                         Purpose::PutOntoBattlefield => "Put onto the battlefield",
                         Purpose::PutIntoGraveyard => "Put into graveyard",
                         Purpose::PutCounters => "Put counters on",
+                        Purpose::Copy => "Copy",
                     };
                     format!("{verb} {}", self.name_and_controller(id))
                 }
@@ -535,6 +537,7 @@ mod tests {
             (Purpose::PutOntoBattlefield, "Put onto the battlefield"),
             (Purpose::PutIntoGraveyard, "Put into graveyard"),
             (Purpose::PutCounters, "Put counters on"),
+            (Purpose::Copy, "Copy"),
         ] {
             assert_eq!(
                 ask(purpose, vec![Some(bolt)]),
