@@ -495,6 +495,24 @@ fn kd_10_is_only_a_trigger_removed_for_a_concession() {
         }
     }
     assert_eq!(explain(&d), Some("KD-10"), "{d:?}");
+    // Only at sorcery timing: the active player's main phase (CR 307.1).
+    for change in [
+        |s: &mut PublicSummary| s.step = "Upkeep".to_owned(),
+        |s: &mut PublicSummary| s.active = 2,
+    ] {
+        let mut off = d.clone();
+        for s in [
+            &mut off.previous_summary,
+            &mut off.old_summary,
+            &mut off.new_summary,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            change(s);
+        }
+        assert_eq!(explain(&off), None, "{off:?}");
+    }
     let refused = |change: &dyn Fn(&mut Divergence)| {
         let mut d = trigger_lost_its_target();
         change(&mut d);

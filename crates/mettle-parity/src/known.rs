@@ -4,6 +4,8 @@
 //! gap (loop shortcuts), was deleted when plan E4b brought CR 732 to
 //! mettle-core; its number is not used again.
 
+use serde_json::Value;
+
 use crate::run::{Divergence, DivergenceKind, Input, Owner, TriggerCause};
 use crate::snapshot::{
     ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, PermanentSummary, PublicSummary,
@@ -734,8 +736,9 @@ fn kd_9(d: &Divergence) -> bool {
 /// left, and the old engine did not. Both ask the player asked for
 /// priority, the old engine one decision later (it counted the target
 /// decision it dropped), with the same options, except that mettle-core,
-/// whose stack is empty, may offer more lands to play and spells to cast
-/// at sorcery speed (CR 307.1, CR 305.1).
+/// whose stack is empty, may offer more sorcery-speed actions, in its own
+/// main phase: lands to play, spells to cast and abilities to activate
+/// (CR 117.1a, 305.1, 602.5d).
 pub const KD_10: KnownDifference = KnownDifference {
     id: "KD-10",
     cr: "603.3d, 800.4a",
@@ -788,6 +791,7 @@ fn kd_10(d: &Divergence) -> bool {
     n.player == asker
         && o.id == n.id + 1
         && priority_with_more_sorcery_actions(o, n)
+        && same_but_sorcery_timing(o, n, old, new, true)
         && removed == *new
         && only_seat_left(&gone, new, seat)
         && removed_after_leaving(&d.new_events)
@@ -797,8 +801,8 @@ fn kd_10(d: &Divergence) -> bool {
 /// Whether `o` and `n` are the same priority decision apart from the
 /// decision number, except that `n` may offer more sorcery-speed actions,
 /// which only an empty stack allows, between `o`'s: lands to play (CR
-/// 305.1), casts of cards not in [`INSTANT_SPEED_SPELLS`] (CR 307.1,
-/// 702.8a) and activations of [`SORCERY_ABILITIES`] (CR 602.5d, 702.6a).
+/// 305.1), casts of [`SORCERY_SPEED_SPELLS`] (CR 117.1a, and 307.1 for
+/// sorceries) and activations of [`SORCERY_ABILITIES`] (CR 602.5d, 702.6a).
 fn priority_with_more_sorcery_actions(o: &DecisionSnapshot, n: &DecisionSnapshot) -> bool {
     let (DecisionDetail::Priority { actions: oa }, DecisionDetail::Priority { actions: na }) =
         (&o.detail, &n.detail)
@@ -829,7 +833,7 @@ fn priority_with_more_sorcery_actions(o: &DecisionSnapshot, n: &DecisionSnapshot
 fn sorcery_speed(action: &ActionSnapshot) -> bool {
     match action {
         ActionSnapshot::PlayLand(_) => true,
-        ActionSnapshot::Cast(card) => !INSTANT_SPEED_SPELLS.contains(&card.name.as_str()),
+        ActionSnapshot::Cast(card) => SORCERY_SPEED_SPELLS.contains(&card.name.as_str()),
         ActionSnapshot::Activate { source, ability } => SORCERY_ABILITIES
             .iter()
             .any(|a| a.0 == source.name && a.1 == *ability),
@@ -945,7 +949,7 @@ fn kd_11(d: &Divergence) -> bool {
         .filter(|p| p.name == "Test Frost Orb")
         .map(|p| p.controller)
         .collect();
-    let entered = first_entered_since(before, old);
+    let entered = entered_since(d, before, old);
     let mut differing = new
         .battlefield
         .iter()
@@ -958,21 +962,24 @@ fn kd_11(d: &Divergence) -> bool {
             n.tapped
                 && n.token
                 && n.power.is_some()
-                && i >= entered
+                && entered(i)
                 && orbs.iter().any(|c| *c != n.controller)
         })
 }
 
 /// The index in `now`'s battlefield from which every permanent surely
 /// entered after the state `before`. Both engines put a permanent that
-/// enters at the end of the battlefield's order and keep the others' order
-/// (the old engine also puts a permanent that phases in at the end, but no
-/// card of the suites phases), so the permanents of `now` that were there
+/// enters at the end of the battlefield's order and keep the others' order,
+/// so the permanents of `now` that were there
 /// before are a subsequence of `before`'s battlefield, and every one that
 /// entered comes after them. The longest prefix of `now` that is such a
 /// subsequence, matched by name, owner and token-ness (which do not change
 /// on the battlefield), is taken as theirs: a permanent at or after the
 /// index this returns cannot be one of them.
+///
+/// Both engines also put a permanent that phases in at the end, though it
+/// did not enter (CR 702.26d): the callers leave out those of
+/// [`Divergence::new_phased_in`].
 fn first_entered_since(before: &PublicSummary, now: &PublicSummary) -> usize {
     let mut earlier = before.battlefield.iter();
     now.battlefield
@@ -983,6 +990,18 @@ fn first_entered_since(before: &PublicSummary, now: &PublicSummary) -> usize {
                 .any(|q| q.name == p.name && q.owner == p.owner && q.token == p.token)
         })
         .unwrap_or(now.battlefield.len())
+}
+
+/// Whether the permanent at a place of `now`'s battlefield surely entered
+/// after the state `before`: at or after [`first_entered_since`] and not one
+/// that phased in (CR 702.26d).
+fn entered_since<'a>(
+    d: &'a Divergence,
+    before: &PublicSummary,
+    now: &PublicSummary,
+) -> impl Fn(usize) -> bool + 'a {
+    let from = first_entered_since(before, now);
+    move |i| i >= from && !d.new_phased_in.contains(&i)
 }
 
 /// KD-12. A copy of a spell has every choice made for the original,
@@ -1349,10 +1368,17 @@ fn stack_extras(more: &[StackSummary], fewer: &[StackSummary]) -> Option<(String
         .then(|| (first.name.clone(), out.len()))
 }
 
-/// The permanents of `before` not in `now`, by name, owner and token-ness.
-fn left_since<'a>(before: &'a PublicSummary, now: &PublicSummary) -> Vec<&'a PermanentSummary> {
+/// The permanents of `before` not in `now`, by name, owner and token-ness,
+/// without those of `phased_out` (as (name, owner, controller)): a permanent
+/// that phased out has not left the battlefield (CR 702.26b, 702.26d).
+fn left_since<'a>(
+    before: &'a PublicSummary,
+    now: &PublicSummary,
+    phased_out: &[(String, u8, u8)],
+) -> Vec<&'a PermanentSummary> {
     let mut remaining: Vec<&PermanentSummary> = now.battlefield.iter().collect();
-    before
+    let mut phased: Vec<&(String, u8, u8)> = phased_out.iter().collect();
+    let mut gone: Vec<&PermanentSummary> = before
         .battlefield
         .iter()
         .filter(|p| {
@@ -1367,7 +1393,20 @@ fn left_since<'a>(before: &'a PublicSummary, now: &PublicSummary) -> Vec<&'a Per
                 None => true,
             }
         })
-        .collect()
+        .collect();
+    gone.retain(|p| {
+        match phased
+            .iter()
+            .position(|q| (&q.0, q.1, q.2) == (&p.name, p.owner, p.controller))
+        {
+            Some(i) => {
+                phased.remove(i);
+                false
+            }
+            None => true,
+        }
+    });
+    gone
 }
 
 fn kd_14(d: &Divergence) -> bool {
@@ -1603,7 +1642,7 @@ fn kd_14_in_the_states(d: &Divergence) -> bool {
             _ => return false,
         }
     };
-    let gone = left_since(before, new);
+    let gone = left_since(before, new, &d.new_phased_out);
     if old_has {
         // The old engine's triggers are printed ones of creatures that left,
         // under a Humbler (which affects every creature): a Martyr's own dies
@@ -1722,7 +1761,7 @@ fn kd_15(d: &Divergence) -> bool {
     if same != *old {
         return false;
     }
-    let entered = first_entered_since(before, old);
+    let entered = entered_since(d, before, old);
     let mut differing = new
         .battlefield
         .iter()
@@ -1731,7 +1770,7 @@ fn kd_15(d: &Divergence) -> bool {
         .filter(|(_, (n, o))| n.tapped != o.tapped)
         .peekable();
     differing.peek().is_some()
-        && differing.all(|(i, (n, o))| n.name == TAPLAND && o.tapped && !n.tapped && i >= entered)
+        && differing.all(|(i, (n, o))| n.name == TAPLAND && o.tapped && !n.tapped && entered(i))
 }
 
 /// Test Moon and Test Tapland, the cards KD-15 is about.
@@ -1781,7 +1820,7 @@ fn kd_16(d: &Divergence) -> bool {
     if same != *old {
         return false;
     }
-    let entered = first_entered_since(before, old);
+    let entered = entered_since(d, before, old);
     let mut differing = new
         .battlefield
         .iter()
@@ -1794,7 +1833,7 @@ fn kd_16(d: &Divergence) -> bool {
             n.tapped
                 && !o.tapped
                 && !n.token
-                && i >= entered
+                && entered(i)
                 && (OPAL_ANIMATES.contains(&n.name.as_str())
                     // An Opal is an enchantment another Opal animates.
                     || n.name == OPAL && new.battlefield.iter().filter(|p| p.name == OPAL).count() > 1)
@@ -1838,7 +1877,7 @@ fn kd_17(d: &Divergence) -> bool {
     {
         return false;
     }
-    let entered = first_entered_since(before, old);
+    let entered = entered_since(d, before, old);
     let mut same = new.clone();
     let mut differing = 0;
     for (i, (n, o)) in same
@@ -1854,7 +1893,7 @@ fn kd_17(d: &Divergence) -> bool {
             return false;
         };
         let more = i32::try_from(*count).unwrap_or(i32::MAX);
-        if i < entered
+        if !entered(i)
             || n.name != BALLISTA
             || kind != "+1/+1"
             || !n.counters.is_empty()
@@ -2112,7 +2151,9 @@ fn kd_19(d: &Divergence) -> bool {
 /// ([`Divergence::new_held_attachments`], by name, owner and controller),
 /// and nothing else differs in the states. It shows as a state divergence,
 /// or as a decision one of the same kind, asker and rule whose old options
-/// are mettle-core's with extras, each naming such an attachment.
+/// are mettle-core's with extras, each naming such an attachment, or are the
+/// same, the decisions differing only in the places the extra permanents
+/// shift ([`same_but_places`]).
 pub const KD_20: KnownDifference = KnownDifference {
     id: "KD-20",
     cr: "702.26g",
@@ -2127,7 +2168,8 @@ fn kd_20(d: &Divergence) -> bool {
     let mut held = d.new_held_attachments.clone();
     let mut now = new.battlefield.iter().peekable();
     let mut extra = Vec::new();
-    for o in &old.battlefield {
+    let mut places = Vec::new();
+    for (place, o) in old.battlefield.iter().enumerate() {
         if now.peek() == Some(&o) {
             now.next();
             continue;
@@ -2139,6 +2181,7 @@ fn kd_20(d: &Divergence) -> bool {
         };
         held.remove(at);
         extra.push(o.name.as_str());
+        places.push(place);
     }
     let mut same = old.clone();
     same.battlefield.clone_from(&new.battlefield);
@@ -2152,13 +2195,46 @@ fn kd_20(d: &Divergence) -> bool {
                 return false;
             };
             (o.id, &o.tag, o.player, o.decider, &o.cr) == (n.id, &n.tag, n.player, n.decider, &n.cr)
-                && extras(&o.labels, &n.labels).is_some_and(|more| {
-                    more.iter()
-                        .all(|l| extra.iter().any(|name| l.contains(name)))
-                })
+                && (o.labels == n.labels && same_but_places(o, &places, n)
+                    || extras(&o.labels, &n.labels).is_some_and(|more| {
+                        more.iter()
+                            .all(|l| extra.iter().any(|name| l.contains(name)))
+                    }))
         }
         _ => false,
     }
+}
+
+/// Whether the detail of `more` is that of `fewer` once the battlefield has
+/// lost the permanents at `places` of `more`'s: each place after one moves
+/// down, and `more`'s refers to none of them.
+fn same_but_places(more: &DecisionSnapshot, places: &[usize], fewer: &DecisionSnapshot) -> bool {
+    // Every reference to an object is read from the serialised form, so that
+    // no kind of decision is left out.
+    fn moved(v: &mut Value, places: &[usize]) -> Option<()> {
+        match v {
+            Value::Object(map) => {
+                if map.get("zone").and_then(Value::as_str) == Some("Battlefield") {
+                    let at = usize::try_from(map.get("index")?.as_u64()?).ok()?;
+                    if places.contains(&at) {
+                        return None;
+                    }
+                    let below = places.iter().filter(|p| **p < at).count();
+                    map.insert("index".to_owned(), Value::from(at - below));
+                }
+                map.values_mut().try_for_each(|x| moved(x, places))
+            }
+            Value::Array(all) => all.iter_mut().try_for_each(|x| moved(x, places)),
+            _ => Some(()),
+        }
+    }
+    let (Ok(mut a), Ok(b)) = (
+        serde_json::to_value(&more.detail),
+        serde_json::to_value(&fewer.detail),
+    ) else {
+        return false;
+    };
+    moved(&mut a, places).is_some() && a == b
 }
 
 /// The E4e pool's spells with a Phyrexian mana symbol (CR 107.4f); a test
@@ -2223,46 +2299,100 @@ pub const LIFE_COST_SOURCES: &[&str] = &["Test Confluence"];
 /// list against the pool.
 pub const SORCERY_ABILITIES: &[(&str, u8)] = &[("Test Totem", 0), ("Test Sword", 2)];
 
-/// The E4e pool's cards that can be cast whenever an instant could: the
-/// instants and the cards with flash (CR 117.1a, 702.8a); a test checks the
-/// list against the pool.
-pub const INSTANT_SPEED_SPELLS: &[&str] = &[
-    "Test Bolt",
-    "Test Murder",
-    "Test Insight",
-    "Test Renewal",
-    "Test Scry",
-    "Test Brainstorm",
-    "Test Exile",
-    "Test Ritual",
-    "Test Prism",
-    "Test Tax",
-    "Test Consult",
-    "Test Bounce",
-    "Test Charm",
-    "Test Command",
-    "Test Counterspell",
-    "Test Pierce",
-    "Test Reversal",
-    "Test Tuck",
-    "Parity Doomsday",
-    "Parity Pact",
-    "Test Will",
-    "Test Flare",
-    "Test Volley",
-    "Test Kicker Bolt",
-    "Test Split Second",
-    "Test Flash Bear",
-    "Test Clue Maker",
-    "Test Beast Gift",
-    "Test Wither",
-    "Test Pact",
-    "Test Drain",
-    "Test Decay",
-    "Test Growth",
-    "Test Echo Mage",
-    "Test Overseer",
-    "Test Shelter",
+/// The E4e pool's cards whose casting is sorcery-speed: the cards, lands
+/// aside, that are no instants and have no flash (CR 117.1a, 307.1, 702.8a);
+/// a test checks the list against the pool. A card not listed is not taken
+/// for one.
+pub const SORCERY_SPEED_SPELLS: &[&str] = &[
+    "Test Wall",
+    "Test Blast",
+    "Test Study",
+    "Test Tutor",
+    "Test Land Seeker",
+    "Test Seal",
+    "Test Ponder",
+    "Test Windfall",
+    "Test Gamble",
+    "Test Purge",
+    "Test Mind Rot",
+    "Test Ascension",
+    "Test Reckoning",
+    "Test Bargain",
+    "Test Seer",
+    "Test Sign",
+    "Test Enchantment",
+    "Test Blade",
+    "Test Probe",
+    "Test Fireball",
+    "Test Offering",
+    "Test Rock",
+    "Test Petal",
+    "Test Signet",
+    "Test Totem",
+    "Test Bear",
+    "Test Ogre",
+    "Test Bird",
+    "Test Archer",
+    "Test Knight",
+    "Test Duelist",
+    "Test Assassin",
+    "Test Vampire",
+    "Test Rhino",
+    "Test Sentry",
+    "Test Raider",
+    "Test Brute",
+    "Test Wurm",
+    "Test Drake",
+    "Test Golem",
+    "Test Elf",
+    "Test Champion",
+    "Test Hexproof Bear",
+    "Test Shroud Bear",
+    "Test Guardian",
+    "Test Prism Bird",
+    "Test Pinger",
+    "Test Treasure Maker",
+    "Test Growth Counter",
+    "Test Battery",
+    "Test Paladin",
+    "Test Watcher",
+    "Test Leech",
+    "Test Herald",
+    "Test Breaker",
+    "Test Martyr",
+    "Test Mourner",
+    "Test Tactician",
+    "Test Archer Lord",
+    "Test Bonder",
+    "Test Hoarder",
+    "Test Muster",
+    "Test Warden",
+    "Test Mirror",
+    "Test Bond",
+    "Test Blood",
+    "Parity Bloom",
+    "Test Frost Orb",
+    "Test Thief",
+    "Test Maniac",
+    "Test Abstainer",
+    "Test Vault",
+    "Test Diamond",
+    "Test Hoard Seer",
+    "Test Orb",
+    "Test Abolisher",
+    "Test Ballista",
+    "Test Moon",
+    "Test Humbler",
+    "Test Opal",
+    "Test Anthem",
+    "Test Reflection",
+    "Test Usurper",
+    "Test Blessing",
+    "Test Sword",
+    "Test Rally",
+    "Test Sentinel",
+    "Test Scepter",
+    "Test Mimic",
 ];
 
 /// The names of `player`'s untapped permanents in `s`.
@@ -2327,7 +2457,7 @@ fn mana_to_hand(s: &PublicSummary, player: u8, not: &[&str]) -> u32 {
 ///   mana only, asks nothing of the kind but that spell's `PayMana`.
 pub const KD_21: KnownDifference = KnownDifference {
     id: "KD-21",
-    cr: "119.8",
+    cr: "119.8, 107.4f",
     summary: "old engine pays a Phyrexian symbol with life while life can't change",
     matches: kd_21,
 };
@@ -2406,7 +2536,8 @@ pub const PUMPS: &[(&str, i32, i32)] = &[("Test Blessing", 1, 1), ("Test Sword",
 /// what they give their host is the old engine's state exactly. It shows as a
 /// state divergence, or as a decision one of the same kind, asker and rule
 /// whose options are the old engine's, with extras that each name such an
-/// attachment.
+/// attachment, or are the same, the decisions differing only in the places
+/// the attachments shift ([`same_but_places`]).
 pub const KD_22: KnownDifference = KnownDifference {
     id: "KD-22",
     cr: "702.26g",
@@ -2443,6 +2574,7 @@ fn kd_22(d: &Divergence) -> bool {
     if names.is_empty() || same != *old {
         return false;
     }
+    let rejoined: Vec<usize> = d.new_rejoined.iter().map(|r| r.0).collect();
     match d.kind {
         DivergenceKind::Summary => true,
         DivergenceKind::Decision => {
@@ -2450,7 +2582,7 @@ fn kd_22(d: &Divergence) -> bool {
                 return false;
             };
             (o.id, &o.tag, o.player, o.decider, &o.cr) == (n.id, &n.tag, n.player, n.decider, &n.cr)
-                && (o.labels == n.labels
+                && (o.labels == n.labels && same_but_places(n, &rejoined, o)
                     || extras(&n.labels, &o.labels).is_some_and(|more| {
                         more.iter()
                             .all(|l| names.iter().any(|name| l.contains(name)))
@@ -2478,7 +2610,7 @@ fn kd_22(d: &Divergence) -> bool {
 ///   graveyard in the old engine alone, the trigger gone from both stacks.
 pub const KD_23: KnownDifference = KnownDifference {
     id: "KD-23",
-    cr: "702.24a, 702.26b",
+    cr: "702.24a, 603.4, 702.26b",
     summary: "old engine asks for or sacrifices a phased-out permanent's cumulative upkeep",
     matches: kd_23,
 };

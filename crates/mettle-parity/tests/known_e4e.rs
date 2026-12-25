@@ -16,11 +16,11 @@ use common::{
     script_of, spell, summary,
 };
 use kiln_engine::CardDef;
-use mettle_cards::ir::{Ability, CostPart, Effect, Keyword, StaticEffect, Timing};
+use mettle_cards::ir::{Ability, CostPart, Effect, Keyword, StaticEffect, Timing, Trigger};
 use mettle_parity::cards::{CardSets, card_sets_e4e};
 use mettle_parity::known::{
-    BLUE_SOURCES, BONDER, CUMULATIVE_UPKEEP, INSTANT_SPEED_SPELLS, LAND_TYPE_EFFECTS,
-    LIFE_COST_SOURCES, MANA_SOURCES, PHYREXIAN_SPELLS, SORCERY_ABILITIES, TYPELESS_LANDS, explain,
+    BLUE_SOURCES, BONDER, CUMULATIVE_UPKEEP, LAND_TYPE_EFFECTS, LIFE_COST_SOURCES, MANA_SOURCES,
+    PHYREXIAN_SPELLS, SORCERY_ABILITIES, SORCERY_SPEED_SPELLS, TYPELESS_LANDS, explain,
 };
 use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, TriggerCause, TriggerExtra,
@@ -260,6 +260,43 @@ fn mana_costs(def: &CardDef) -> Vec<&[CostPart]> {
         .collect()
 }
 
+/// Whether `effect`, or one of a [`StaticEffect::Multi`], gives lands a
+/// basic land type (CR 305.7).
+fn gives_a_land_type(effect: &StaticEffect) -> bool {
+    match effect {
+        StaticEffect::LandType { .. } => true,
+        StaticEffect::Multi(all) => all.iter().any(gives_a_land_type),
+        _ => false,
+    }
+}
+
+/// Whether an `AddMana` is anywhere in `effect`'s tree, read from its
+/// serialised form so that no kind of nesting is left out.
+fn adds_mana(effect: &Effect) -> bool {
+    fn holds(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(o) => o.contains_key("add_mana") || o.values().any(holds),
+            serde_json::Value::Array(a) => a.iter().any(holds),
+            _ => false,
+        }
+    }
+    holds(&serde_json::to_value(effect).unwrap_or_else(|e| panic!("{e}")))
+}
+
+#[test] // the walks the pool tests use
+fn the_pool_walks_reach_nested_effects() {
+    let land_type = StaticEffect::LandType {
+        affected: Default::default(),
+        land_type: "Swamp".to_owned(),
+        replace: false,
+    };
+    assert!(gives_a_land_type(&StaticEffect::Multi(vec![land_type])));
+    let add: Effect = serde_json::from_str(r#"{"add_mana":{"mana":"type_produced_by_trigger"}}"#)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(adds_mana(&Effect::May(Box::new(Effect::Seq(vec![add])))));
+    assert!(!adds_mana(&Effect::May(Box::new(Effect::EntersTapped))));
+}
+
 /// The mana sources are the pool's permanents, tokens included, with a mana
 /// ability; the lands without one, the cards that give lands a type, those
 /// that add mana by a trigger and the sources that cost life are those listed.
@@ -268,6 +305,7 @@ fn mana_sources_are_the_pools() {
     let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
     let (mut sources, mut typeless, mut typing) = (Vec::new(), Vec::new(), Vec::new());
     let (mut bonders, mut for_life) = (Vec::new(), Vec::new());
+    let mut resolving = Vec::new();
     for def in pool_defs(&cards) {
         let name = def.name.as_str();
         let mut most = 0;
@@ -288,12 +326,14 @@ fn mana_sources_are_the_pools() {
         }
         for ability in &def.abilities {
             match ability {
-                Ability::Static(x) if matches!(x.effect, StaticEffect::LandType { .. }) => {
-                    typing.push(name);
-                }
-                Ability::Triggered(x) if matches!(x.effect, Effect::AddMana { .. }) => {
-                    bonders.push(name);
-                }
+                Ability::Static(x) if gives_a_land_type(&x.effect) => typing.push(name),
+                // Only a tap for mana makes the trigger a mana ability, which
+                // adds its mana with the source's (CR 605.1b); the others
+                // add theirs to the pool as they resolve.
+                Ability::Triggered(x) if adds_mana(&x.effect) => match x.trigger {
+                    Trigger::TapsForMana { .. } => bonders.push(name),
+                    _ => resolving.push(name),
+                },
                 _ => {}
             }
         }
@@ -302,29 +342,31 @@ fn mana_sources_are_the_pools() {
     assert_eq!(typeless, TYPELESS_LANDS);
     assert_eq!(typing, LAND_TYPE_EFFECTS);
     assert_eq!(bonders, [BONDER]);
+    assert_eq!(resolving, ["Parity Bloom"]);
     assert_eq!(for_life, LIFE_COST_SOURCES);
 }
 
-/// The sorcery-speed abilities and instant-speed spells that the priority
-/// rule of the trigger differences and KD-10 reads are the pool's.
-#[test] // CR 602.5d, CR 702.6a, CR 117.1a, CR 702.8a
-fn sorcery_abilities_and_instant_speed_spells_are_the_pools() {
+/// The sorcery-speed abilities and spells that the priority rule of the
+/// trigger differences and KD-10 reads are the pool's: a spell is every
+/// card, lands aside, that is no instant and has no flash.
+#[test] // CR 602.5d, CR 702.6a, CR 117.1a, CR 307.1, CR 702.8a
+fn sorcery_abilities_and_sorcery_speed_spells_are_the_pools() {
     let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
-    let (mut sorcery, mut instant) = (Vec::new(), Vec::new());
+    let (mut abilities, mut spells) = (Vec::new(), Vec::new());
     for def in pool_defs(&cards) {
         for (i, ability) in def.abilities.iter().enumerate() {
             if matches!(ability, Ability::Activated(x) if x.timing == Timing::Sorcery) {
                 let i = u8::try_from(i).unwrap_or_else(|e| panic!("{e}"));
-                sorcery.push((def.name.as_str(), i));
+                abilities.push((def.name.as_str(), i));
             }
         }
         let flash = def.abilities.contains(&Ability::Keyword(Keyword::Flash));
-        if def.is(CardType::Instant) || flash {
-            instant.push(def.name.as_str());
+        if !def.token && !def.is(CardType::Land) && !def.is(CardType::Instant) && !flash {
+            spells.push(def.name.as_str());
         }
     }
-    assert_eq!(sorcery, SORCERY_ABILITIES);
-    assert_eq!(instant, INSTANT_SPEED_SPELLS);
+    assert_eq!(abilities, SORCERY_ABILITIES);
+    assert_eq!(spells, SORCERY_SPEED_SPELLS);
 }
 
 /// Taps the first untapped permanent `player` controls.
@@ -606,6 +648,99 @@ fn kd_20_not_with_one_controller() {
     assert_eq!(blessed_bear_game(false, false).divergence, None);
 }
 
+/// The state of KD-20 on a made-up divergence: the old engine has P2's
+/// Blessing back, before P1's Bear.
+fn blessing_back_early(kind: DivergenceKind) -> Divergence {
+    let mut new = summary(5, 1, [true, true, false]);
+    new.battlefield = vec![creature("Test Bear", 0, 2, 2)];
+    let mut old = new.clone();
+    old.battlefield.insert(0, permanent("Test Blessing", 1));
+    let mut d = divergence(kind, old, new);
+    d.new_held_attachments = vec![("Test Blessing".to_owned(), 1, 1)];
+    d
+}
+
+/// A decision of P2's about a card at `place` of the battlefield.
+fn choose_at(purpose: &str, place: usize, labels: &[&str]) -> DecisionSnapshot {
+    let detail = DecisionDetail::ChooseCard {
+        source: obj("Test Bear", "Battlefield", place),
+        purpose: purpose.to_owned(),
+        cards: vec![Some(obj("Test Bear", "Battlefield", place))],
+    };
+    let mut d = decision(40, "ChooseCard", 1, detail);
+    d.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+    d
+}
+
+#[test] // CR 702.26g
+fn kd_20_an_option_for_the_held_attachment_is_explained() {
+    let asks = |labels: &[&str]| {
+        let mut p = priority(40, 1);
+        p.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+        Some(p)
+    };
+    let mut d = blessing_back_early(DivergenceKind::Decision);
+    d.old_decision = asks(&["Pass", "Target Test Blessing"]);
+    d.new_decision = asks(&["Pass"]);
+    assert_eq!(explain(&d), Some("KD-20"), "{d:#?}");
+    // The extra option in mettle-core alone.
+    refused_from(&d, |d| {
+        d.old_decision = asks(&["Pass"]);
+        d.new_decision = asks(&["Pass", "Target Test Blessing"]);
+    });
+}
+
+#[test] // CR 702.26g
+fn kd_20_not_an_option_for_another_card() {
+    let asks = |labels: &[&str]| {
+        let mut p = priority(40, 1);
+        p.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+        Some(p)
+    };
+    let mut d = blessing_back_early(DivergenceKind::Decision);
+    d.old_decision = asks(&["Pass", "Target Test Bear"]);
+    d.new_decision = asks(&["Pass"]);
+    assert_eq!(explain(&d), None, "{d:#?}");
+}
+
+#[test] // CR 702.26g
+fn kd_20_equal_labels_at_shifted_places_are_explained() {
+    let mut d = blessing_back_early(DivergenceKind::Decision);
+    d.old_decision = Some(choose_at("Search", 1, &["Test Bear"]));
+    d.new_decision = Some(choose_at("Search", 0, &["Test Bear"]));
+    assert_eq!(explain(&d), Some("KD-20"), "{d:#?}");
+    // Another decision besides the shifted places, a place that did not
+    // shift, or the Blessing itself among the old engine's cards.
+    refused_from(&d, |d| {
+        d.new_decision = Some(choose_at("PutOnTop", 0, &["Test Bear"]));
+    });
+    refused_from(&d, |d| {
+        d.new_decision = Some(choose_at("Search", 1, &["Test Bear"]));
+    });
+    refused_from(&d, |d| {
+        d.old_decision = Some(choose_at("Search", 0, &["Test Bear"]));
+    });
+}
+
+#[test] // CR 702.26g
+fn kd_22_not_with_a_different_detail() {
+    let mut old = summary(5, 0, [true, true, false]);
+    old.battlefield = vec![creature("Test Bear", 0, 2, 2)];
+    let mut new = old.clone();
+    new.battlefield = vec![permanent("Test Sword", 1), creature("Test Bear", 0, 4, 2)];
+    let mut d = divergence(DivergenceKind::Decision, old, new);
+    d.new_rejoined = vec![(0, 1)];
+    d.old_decision = Some(choose_at("Search", 0, &["Test Bear"]));
+    d.new_decision = Some(choose_at("Search", 1, &["Test Bear"]));
+    assert_eq!(explain(&d), Some("KD-22"), "{d:#?}");
+    refused_from(&d, |d| {
+        d.new_decision = Some(choose_at("PutOnTop", 1, &["Test Bear"]));
+    });
+    refused_from(&d, |d| {
+        d.new_decision = Some(choose_at("Search", 0, &["Test Bear"]));
+    });
+}
+
 /// P1 (seat 0) casts Test Shelter (with `shelter`) holding a Test Probe
 /// ({U/P}) and no blue source: under the Shelter it can't pay 2 life
 /// (CR 119.8); the old engine lets it.
@@ -768,7 +903,7 @@ fn kd_21_not_with_any_mana_under_an_overseer() {
 
 /// KD-21's list of blue sources is the pool's permanents, tokens included,
 /// with a mana ability that can make blue (CR 605.1a).
-#[test] // CR 605.1a, CR 107.5
+#[test] // CR 605.1a
 fn blue_sources_are_the_pools() {
     let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
     let blue: Vec<&str> = pool_defs(&cards)
@@ -1225,6 +1360,84 @@ fn kd_24_a_copy_that_left_first_is_explained() {
     assert_eq!(reckoning_game(false).divergence, None);
 }
 
+/// P1 (seat 0) casts a Test Mourner, a Test Reflection that makes a token
+/// copy of it, a Test Bear, then Test Reckoning: all die at once, the token
+/// before the Bear.
+fn reflected_mourner_game() -> GameReport {
+    lockstep(
+        [
+            &[
+                "Test Plains",
+                "Test Island",
+                "Test Mountain",
+                "Test Swamp",
+                "Test Forest",
+                "Test Mourner",
+                "Test Reflection",
+                "Test Bear",
+                "Test Plains",
+                "Test Reckoning",
+            ],
+            &["Test Mountain"],
+        ],
+        |d, s| match &d.detail {
+            DecisionDetail::Priority { .. } if d.player == 0 && own_main(d, s) => {
+                let mourners = controlled(s, 0, "Test Mourner");
+                let bear = controlled(s, 0, "Test Bear") > 0;
+                labelled(d, "Play ")
+                    .or_else(|| {
+                        (mourners == 0)
+                            .then(|| labelled(d, "Cast Test Mourner"))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        (mourners == 1)
+                            .then(|| labelled(d, "Cast Test Reflection"))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        (mourners == 2 && !bear)
+                            .then(|| labelled(d, "Cast Test Bear"))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        (mourners == 2 && bear)
+                            .then(|| labelled(d, "Cast Test Reckoning"))
+                            .flatten()
+                    })
+            }
+            DecisionDetail::ChooseCard { .. } => d
+                .labels
+                .iter()
+                .position(|l| l.contains("Test Mourner"))
+                .and_then(|i| u32::try_from(i).ok()),
+            _ => None,
+        },
+    )
+}
+
+#[test] // CR 603.10a, CR 707.2
+fn kd_24_a_reflection_copy_of_a_mourner_is_explained() {
+    let r = reflected_mourner_game();
+    let d = r.divergence.unwrap_or_else(|| panic!("no divergence"));
+    assert_eq!(d.explained, Some("KD-24"), "{d:#?}");
+    assert!(
+        d.trigger_extras
+            .iter()
+            .all(|x| !x.old_only && x.cause == Some(TriggerCause::Copy)),
+        "{d:#?}"
+    );
+    // The source is a token.
+    assert!(
+        d.previous_summary.as_ref().is_some_and(|s| s
+            .battlefield
+            .iter()
+            .any(|p| p.token && p.name == "Test Mourner")),
+        "{d:#?}"
+    );
+    refused_from(&d, |d| d.trigger_extras.clear());
+}
+
 /// A made-up priority divergence: mettle-core has one trigger of `watcher` more
 /// on its stack than the old engine, whose stack is empty, so only the old
 /// engine can offer sorcery-speed actions (CR 307.1).
@@ -1298,8 +1511,9 @@ fn only_sorcery_extras_are_explained(d: &Divergence, id: &str) {
             both_now(d, |s| s.stack.insert(0, spell("Test Bolt", 1)));
         });
     }
-    // Nor an instant-speed action.
+    // Nor an instant-speed action, or a card the list does not know.
     for extra in [
+        "Cast Test Unknown",
         "Cast Test Bolt",
         "Cast Test Flash Bear",
         "Activate Test Bear",
@@ -1343,6 +1557,43 @@ fn kd_14_in_the_states_allows_only_sorcery_speed_extras() {
     only_sorcery_extras_are_explained(&d, "KD-14");
     // It is the state path that reads it.
     refused_from(&d, |d| d.previous_summary = None);
+}
+
+/// A permanent that phased out is not one that left (CR 702.26b): KD-14's
+/// state path counts it neither as an animated enchantment nor as a
+/// creature.
+#[test] // CR 603.10a, CR 702.26b
+fn kd_14_in_the_states_does_not_count_a_phased_out_permanent() {
+    let mut d = one_trigger_more("Test Mourner", TriggerCause::Animated);
+    d.trigger_extras.clear();
+    both_now(&mut d, |s| s.battlefield.push(permanent("Test Mourner", 0)));
+    let mut before = d.old_summary.clone();
+    if let Some(s) = &mut before {
+        s.battlefield.push(permanent("Test Enchantment", 0));
+    }
+    d.previous_summary = before;
+    assert_eq!(explain(&d), Some("KD-14"), "{d:#?}");
+    refused_from(&d, |d| {
+        d.new_phased_out = vec![("Test Enchantment".to_owned(), 0, 0)];
+    });
+}
+
+/// A permanent that phased in did not enter (CR 702.26d): KD-11 does not
+/// take it for one.
+#[test] // CR 614.1d, CR 702.26d
+fn kd_11_does_not_take_a_phased_in_token_for_one_that_entered() {
+    let mut before = summary(5, 0, [true, true, false]);
+    before.battlefield = vec![permanent("Test Frost Orb", 0)];
+    let mut old = before.clone();
+    let mut token = creature("Beast Token", 1, 3, 3);
+    token.token = true;
+    old.battlefield.push(token);
+    let mut new = old.clone();
+    new.battlefield[1].tapped = true;
+    let mut d = divergence(DivergenceKind::Summary, old, new);
+    d.previous_summary = Some(before);
+    assert_eq!(explain(&d), Some("KD-11"), "{d:#?}");
+    refused_from(&d, |d| d.new_phased_in = vec![1]);
 }
 
 /// Gives the first triggered ability named `name` on `s`'s stack to the next

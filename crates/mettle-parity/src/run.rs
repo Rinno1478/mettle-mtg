@@ -261,6 +261,14 @@ pub struct Divergence {
     /// damage in the turn they phased out, and were phased out at a cleanup
     /// step, which removed it (CR 514.2). KD-19 reads it.
     pub new_cleanup_phased: Vec<usize>,
+    /// The places in mettle-core's battlefield of the permanents that phased
+    /// in since the last decision both engines agreed on: they did not enter
+    /// (CR 702.26d). KD-11 and KD-15 to KD-17 read it.
+    pub new_phased_in: Vec<usize>,
+    /// The permanents that phased out since the last decision both engines
+    /// agreed on and are still phased out, as (name, owner, controller): they
+    /// did not leave the battlefield (CR 702.26b, 702.26d). KD-14 reads it.
+    pub new_phased_out: Vec<(String, u8, u8)>,
     /// Mettle-core's phased-out attachments whose host is phased out too and
     /// has another controller, as (name, owner, controller): they phase in
     /// only with it (CR 702.26g). KD-20 reads it.
@@ -528,6 +536,7 @@ pub fn run_game_with_decks(
         if let Some(g) = new {
             d.new_cleanup_phased = cleanup_phased(g, played.logged);
             d.new_held_attachments = held_attachments(g);
+            (d.new_phased_in, d.new_phased_out) = phasing(g, played.logged);
             d.new_life_locked = life_locked(g);
             d.new_rejoined = rejoined(g, played.logged);
         }
@@ -600,18 +609,27 @@ fn phased_upkeep(new: &mettle_core::Game) -> Option<(String, u8, u8)> {
     Some((name.to_owned(), o.owner().0, o.controller().0))
 }
 
+/// What each permanent of `new` that was ever attached is attached to now
+/// (CR 701.3a): the log names them, and the state their host, since the log
+/// does not show an attachment becoming unattached (CR 704.5m, 704.5n).
+fn hosts(new: &mettle_core::Game) -> BTreeMap<mettle_core::ObjectId, mettle_core::ObjectId> {
+    new.events()
+        .iter()
+        .filter_map(|e| match e {
+            mettle_core::Event::Attached { object, .. } => {
+                Some((*object, new.state().attached_to(*object)?))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// [`Divergence::new_rejoined`] of the game `new`, whose log had `from`
 /// events at the last decision both engines agreed on.
 fn rejoined(new: &mettle_core::Game, from: usize) -> Vec<(usize, usize)> {
     use mettle_core::{Event, ZoneId};
     let s = new.state();
     let battlefield = s.zone(ZoneId::Battlefield);
-    let mut hosts = BTreeMap::new();
-    for e in new.events() {
-        if let Event::Attached { object, to } = e {
-            hosts.insert(*object, *to);
-        }
-    }
     let phased_in: BTreeSet<_> = new
         .events()
         .get(from..)
@@ -622,7 +640,7 @@ fn rejoined(new: &mettle_core::Game, from: usize) -> Vec<(usize, usize)> {
             _ => None,
         })
         .collect();
-    let mut out: Vec<(usize, usize)> = hosts
+    let mut out: Vec<(usize, usize)> = hosts(new)
         .into_iter()
         .filter(|(a, host)| phased_in.contains(a) && phased_in.contains(host))
         .filter_map(|(a, host)| {
@@ -636,6 +654,14 @@ fn rejoined(new: &mettle_core::Game, from: usize) -> Vec<(usize, usize)> {
         .collect();
     out.sort_unstable();
     out
+}
+
+/// Whether a permanent that left was a creature, from the old engine's last
+/// knowledge of it: its card prints a power, which is what a summary shows
+/// one for, whatever its toughness had come to (CR 704.5f); or it had a
+/// toughness, as an enchantment an effect made a creature does.
+fn was_creature(def: &kiln_engine::CardDef, toughness: i32) -> bool {
+    def.power.is_some() || toughness > 0
 }
 
 /// A dies trigger as a log shows it: its source's id (index, generation),
@@ -726,8 +752,8 @@ fn trigger_extras(
             _ => None,
         },
     );
-    // What died as the old engine last knew it: its card and whether it had
-    // a toughness, as a creature does.
+    // What died as the old engine last knew it: its card and whether it was
+    // a creature ([`was_creature`]).
     let died = |id: (u32, u32)| {
         old_events.iter().find_map(|e| match e {
             O::ZoneChange {
@@ -737,7 +763,8 @@ fn trigger_extras(
                 toughness,
                 ..
             } if (old.index, old.generation) == id => {
-                Some((cards.old.get(*def).name.as_str(), *toughness > 0))
+                let def = cards.old.get(*def);
+                Some((def.name.as_str(), was_creature(def, *toughness)))
             }
             _ => None,
         })
@@ -856,23 +883,13 @@ fn cleanup_phased(new: &mettle_core::Game, from: usize) -> Vec<usize> {
 
 /// [`Divergence::new_held_attachments`] of the game `new`: a permanent is
 /// phased out if its zone is the battlefield and the battlefield's order
-/// does not hold it (CR 702.26b), and its host is what the log shows it last
-/// attached to (CR 701.3a).
+/// does not hold it (CR 702.26b), and its host is what it is attached to now
+/// ([`hosts`]).
 fn held_attachments(new: &mettle_core::Game) -> Vec<(String, u8, u8)> {
-    use mettle_core::{Event, ZoneId};
     let s = new.state();
-    let phased_out = |id: mettle_core::ObjectId| {
-        s.zone_of(id) == Some(ZoneId::Battlefield) && !s.zone(ZoneId::Battlefield).contains(&id)
-    };
-    let mut hosts = BTreeMap::new();
-    for e in new.events() {
-        if let Event::Attached { object, to } = e {
-            hosts.insert(*object, *to);
-        }
-    }
-    hosts
+    hosts(new)
         .into_iter()
-        .filter(|&(a, host)| phased_out(a) && phased_out(host))
+        .filter(|&(a, host)| phased_out(new, a) && phased_out(new, host))
         .filter_map(|(a, host)| {
             let (o, h) = (s.object(a)?, s.object(host)?);
             (o.controller() != h.controller()).then(|| {
@@ -881,6 +898,50 @@ fn held_attachments(new: &mettle_core::Game) -> Vec<(String, u8, u8)> {
             })
         })
         .collect()
+}
+
+/// Whether the permanent `id` of `new` is phased out (CR 702.26b).
+fn phased_out(new: &mettle_core::Game, id: mettle_core::ObjectId) -> bool {
+    use mettle_core::ZoneId;
+    let s = new.state();
+    s.zone_of(id) == Some(ZoneId::Battlefield) && !s.zone(ZoneId::Battlefield).contains(&id)
+}
+
+/// [`Divergence::new_phased_in`] and [`Divergence::new_phased_out`] of the
+/// game `new`, whose log had `from` events at the last decision both engines
+/// agreed on.
+fn phasing(new: &mettle_core::Game, from: usize) -> (Vec<usize>, Vec<(String, u8, u8)>) {
+    use mettle_core::{Event, ZoneId};
+    let s = new.state();
+    let battlefield = s.zone(ZoneId::Battlefield);
+    let (mut ins, mut outs) = (BTreeSet::new(), BTreeSet::new());
+    for e in new.events().get(from..).unwrap_or_default() {
+        match e {
+            Event::PhasedIn { object } => {
+                ins.insert(*object);
+            }
+            Event::PhasedOut { object } => {
+                outs.insert(*object);
+            }
+            _ => {}
+        }
+    }
+    let mut places: Vec<usize> = ins
+        .iter()
+        .filter_map(|id| battlefield.iter().position(|x| x == id))
+        .collect();
+    places.sort_unstable();
+    // One that also phased in since then was phased out at that decision.
+    let gone = outs
+        .into_iter()
+        .filter(|id| !ins.contains(id) && phased_out(new, *id))
+        .filter_map(|id| {
+            let o = s.object(id)?;
+            let name = new.pool().card_name(o.card()).to_owned();
+            Some((name, o.owner().0, o.controller().0))
+        })
+        .collect();
+    (places, gone)
 }
 
 /// [`Divergence::new_life_locked`] of the game `new`.
@@ -1491,6 +1552,8 @@ fn diverge(
         old_trigger_leavers: Vec::new(),
         new_departed_sentinel: None,
         new_cleanup_phased: Vec::new(),
+        new_phased_in: Vec::new(),
+        new_phased_out: Vec::new(),
         new_held_attachments: Vec::new(),
         new_life_locked: Vec::new(),
         new_rejoined: Vec::new(),
@@ -1600,6 +1663,24 @@ fn seat(s: usize) -> PlayerId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] // CR 603.10a, CR 704.5f
+    fn a_creature_that_dies_at_zero_toughness_is_a_creature() {
+        let cards = crate::cards::card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+        let def = |name: &str| {
+            cards
+                .old
+                .iter()
+                .find(|(_, d)| d.name == name)
+                .unwrap_or_else(|| panic!("no {name}"))
+                .1
+        };
+        assert!(was_creature(def("Test Bear"), 0));
+        assert!(was_creature(def("Test Bear"), -1));
+        // An enchantment an effect made a creature prints no power.
+        assert!(was_creature(def("Test Enchantment"), 3));
+        assert!(!was_creature(def("Test Enchantment"), 0));
+    }
 
     #[test]
     fn setup_refusals_have_one_form_for_both_engines() {
