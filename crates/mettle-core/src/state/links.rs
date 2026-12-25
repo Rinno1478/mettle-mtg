@@ -67,8 +67,9 @@ impl Links {
         }
     }
 
-    /// CR 400.7: the object remembered as `old` is now `new`, for every
-    /// ability that remembers it (a reversed cast puts it back, CR 733.1).
+    /// Renames `old` to `new` in every link, where the rules keep it the same
+    /// card despite a new id (a reversed cast, CR 733.1); otherwise CR 400.7
+    /// makes it a new object that nothing remembers.
     pub(crate) fn replace(&mut self, old: ObjectId, new: ObjectId) {
         for link in &mut self.links {
             for object in &mut link.objects {

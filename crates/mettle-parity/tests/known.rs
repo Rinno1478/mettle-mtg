@@ -163,7 +163,7 @@ fn a_rewound_cast_is_explained() {
     );
 }
 
-/// The shape of a rewound cast from exile: P1's Test Bolt, cast with a Test
+/// The states of a rewound cast from exile: P1's Test Bolt, cast with a Test
 /// Overseer's permission, on the old stack; in the new state it is the last
 /// card in exile again.
 fn rewound_from_exile_pair() -> (PublicSummary, PublicSummary) {
@@ -183,19 +183,32 @@ fn rewound_from_exile_pair() -> (PublicSummary, PublicSummary) {
     (old, new)
 }
 
+/// [`rewound_from_exile_pair`]'s divergence after `input`.
+fn rewound_from_exile(
+    kind: DivergenceKind,
+    old: PublicSummary,
+    new: PublicSummary,
+    input: Input,
+) -> Divergence {
+    let mut d = divergence(kind, old, new);
+    d.last_input = Some(input);
+    d
+}
+
 #[test] // CR 733.1
 fn kd_2_explains_a_cast_from_exile_rewound_into_exile() {
     for kind in [DivergenceKind::Decision, DivergenceKind::Summary] {
-        let (old, new) = rewound_from_exile_pair();
-        assert_eq!(explain(&divergence(kind, old, new)), Some("KD-2"));
+        for input in [Input::ConcedeSeat(2), Input::Concede] {
+            let (old, new) = rewound_from_exile_pair();
+            let d = rewound_from_exile(kind, old, new, input);
+            assert_eq!(explain(&d), Some("KD-2"));
+        }
     }
     let refused = |change: &dyn Fn(&mut PublicSummary)| {
         let (old, mut new) = rewound_from_exile_pair();
         change(&mut new);
-        assert_eq!(
-            explain(&divergence(DivergenceKind::Decision, old, new)),
-            None
-        );
+        let d = rewound_from_exile(DivergenceKind::Decision, old, new, Input::ConcedeSeat(2));
+        assert_eq!(explain(&d), None);
     };
     // The card is in exile but not last, another card is, or something else differs.
     refused(&|new| new.exile.reverse());
@@ -208,9 +221,28 @@ fn kd_2_not_into_exile_without_an_overseer() {
     let (mut old, mut new) = rewound_from_exile_pair();
     old.battlefield.clear();
     new.battlefield.clear();
+    let d = rewound_from_exile(DivergenceKind::Decision, old, new, Input::ConcedeSeat(2));
+    assert_eq!(explain(&d), None);
+}
+
+#[test] // CR 733.1
+fn kd_2_not_into_exile_without_a_concession() {
+    for input in [None, Some(Input::Choose(0))] {
+        let (old, new) = rewound_from_exile_pair();
+        let mut d = divergence(DivergenceKind::Decision, old, new);
+        d.last_input = input;
+        assert_eq!(explain(&d), None, "{input:?}");
+    }
+}
+
+#[test] // CR 733.1
+fn kd_2_explains_a_cast_from_hand_rewound_beside_an_overseer() {
+    let (mut old, mut new) = rewound_pair();
+    old.battlefield = vec![permanent("Test Overseer", 0)];
+    new.battlefield = old.battlefield.clone();
     assert_eq!(
         explain(&divergence(DivergenceKind::Decision, old, new)),
-        None
+        Some("KD-2")
     );
 }
 

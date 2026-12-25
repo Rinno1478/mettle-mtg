@@ -53,7 +53,8 @@ pub struct CastInfo {
     any_color: bool,
     /// The card's id while it was in exile, if it was cast from there: a
     /// reversed cast makes it a new object (CR 733.1, 400.7), and what
-    /// remembers the old one must follow.
+    /// remembers the old one must follow. It matters only while the spell is
+    /// being cast: a copy that inherits it is never reversed.
     exiled_as: Option<ObjectId>,
 }
 

@@ -551,6 +551,9 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
 // Task 8 re-pins it: the turn's spells are now recorded in a game whose
 // cards can trigger, so the Scepter cast is in the hashed TurnState (same
 // layout, version 9).
+// The E4e review fix plan's Task 1: version 10. The new hashed field is
+// CastInfo.exiled_as (CR 733.1); with the version, every pinned value
+// changed, the first one's too.
 const PINNED_AFTER_IMPRINT: u64 = 3_361_587_322_033_901_566;
 const PINNED_AFTER_SHELTER: u64 = 7_427_321_759_212_157_519;
 const PINNED_WITH_EFFECTS: u64 = 8_179_692_433_268_706_107;

@@ -832,8 +832,10 @@ impl Game {
         match kind {
             StackItemKind::Spell => {
                 let back = self.move_object(MoveRequest::new(spell, from)).moved();
-                // CR 400.7: what remembered the card in exile remembers the
-                // new object, so the permission it was cast by still holds.
+                // CR 733.1: the reversal keeps it the same card despite its
+                // new id, so what remembered it in exile still does, and the
+                // permission it was cast by still holds (otherwise CR 400.7
+                // makes a new object that nothing remembers).
                 if let (Some(old), Some(new)) = (exiled_as, back) {
                     self.state_mut().links_mut().replace(old, new);
                 }

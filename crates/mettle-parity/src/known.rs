@@ -73,7 +73,7 @@ fn kd_1(d: &Divergence) -> bool {
 /// state gives the new state exactly, except that a spell's card is the last
 /// card of its controller's hand, or the last card of exile when the old
 /// battlefield has a Test Overseer (the pool's one permission to cast from
-/// exile). For an activated ability's item (named by
+/// exile) and the last input is a concession. For an activated ability's item (named by
 /// its source's definition) more is required, since no card can
 /// legitimately rewind one outside this shape: the last input is a
 /// concession, given at the `ChooseTarget` of that source on the battlefield
@@ -115,7 +115,9 @@ fn kd_2(d: &Divergence) -> bool {
         // A spell is cast (CR 601.2): its card goes back to the hand, or to
         // exile if something let it be cast from there.
         None => {
-            if old.battlefield.iter().any(|p| p.name == OVERSEER) {
+            if matches!(d.last_input, Some(Input::Concede | Input::ConcedeSeat(_)))
+                && old.battlefield.iter().any(|p| p.name == OVERSEER)
+            {
                 let mut exiled = rewound.clone();
                 exiled.exile.push(top.name.clone());
                 if exiled == *new {
