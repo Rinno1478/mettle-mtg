@@ -127,7 +127,7 @@ impl Pick {
 pub(super) fn purpose_for(to: Dest) -> Purpose {
     match to {
         Dest::Hand => Purpose::ReturnToHand,
-        Dest::Battlefield => Purpose::PutOntoBattlefield,
+        Dest::Battlefield | Dest::BattlefieldTapped => Purpose::PutOntoBattlefield,
         Dest::LibraryTop => Purpose::PutOnTop,
         Dest::LibraryBottom => Purpose::PutOnBottom,
         Dest::Graveyard => Purpose::PutIntoGraveyard,
@@ -278,7 +278,7 @@ impl Game {
             Dest::Hand => (ZoneId::Hand(owner), Place::Top),
             Dest::Graveyard => (ZoneId::Graveyard(owner), Place::Top),
             Dest::Exile => (ZoneId::Exile, Place::Top),
-            Dest::Battlefield => (ZoneId::Battlefield, Place::Top),
+            Dest::Battlefield | Dest::BattlefieldTapped => (ZoneId::Battlefield, Place::Top),
             Dest::LibraryTop => (ZoneId::Library(owner), Place::Top),
             Dest::LibraryBottom => (ZoneId::Library(owner), Place::Bottom),
         };
@@ -289,6 +289,9 @@ impl Game {
         let mut req = MoveRequest::new(id, zone).place(place).controller(who);
         if face_down {
             req = req.face_down();
+        }
+        if to == Dest::BattlefieldTapped {
+            req = req.tapped();
         }
         let new = self.move_object_with(req, &ctx.applied).moved()?;
         ctx.lki.extend(known.map(|k| (id, k)));

@@ -87,6 +87,8 @@ pub(crate) struct MoveRequest {
     pub(crate) host: Option<ObjectId>,
     /// CR 707.5: what it enters the battlefield as a copy of.
     pub(crate) copy: Option<CopyValues>,
+    /// CR 614.1c: it enters the battlefield tapped.
+    pub(crate) tapped: bool,
 }
 
 impl MoveRequest {
@@ -102,6 +104,7 @@ impl MoveRequest {
             face_down: false,
             host: None,
             copy: None,
+            tapped: false,
         }
     }
 
@@ -131,6 +134,15 @@ impl MoveRequest {
     pub(crate) fn copy(self, values: CopyValues) -> MoveRequest {
         MoveRequest {
             copy: Some(values),
+            ..self
+        }
+    }
+
+    /// CR 614.1c, CR 110.5b: it enters tapped, as the move says (decided 11
+    /// of plan E4f).
+    pub(crate) fn tapped(self) -> MoveRequest {
+        MoveRequest {
+            tapped: true,
             ..self
         }
     }
@@ -371,7 +383,7 @@ impl Game {
         // takes the "enters tapped" it copies. A token's definition has no
         // other replacement effect of its own: no counters, no "instead";
         // those of a copied definition are not applied either (N14).
-        self.enter_tapped(id);
+        self.enter_tapped(id, false);
         self.log(Event::TokenCreated {
             player: p,
             object: id,
@@ -425,7 +437,8 @@ impl Game {
     /// 2. the object moves, under the control it enters under, and takes
     ///    the copy effect of `req.copy` (CR 707.5), so what follows judges
     ///    the copy (CR 614.12);
-    /// 3. it enters tapped, if a replacement says so (CR 614.1d);
+    /// 3. it enters tapped, if the move or a replacement says so
+    ///    (CR 614.1c, CR 614.1d);
     /// 4. it enters with its counters, X being `req.x` (CR 614.1c,
     ///    CR 107.3m);
     /// 5. the zone change is logged, and abilities trigger on it.
@@ -444,6 +457,7 @@ impl Game {
             face_down,
             host,
             copy: values,
+            tapped,
         } = req;
         // CR 406.3: only a card put into exile can be face down.
         let face_down = face_down && to == ZoneId::Exile;
@@ -555,7 +569,7 @@ impl Game {
                 );
             }
             // Decided 6 (3), (4): how it enters (CR 614.12).
-            self.enter_tapped(new);
+            self.enter_tapped(new, tapped);
             self.enter_with_counters(new, x);
         }
         let moved = Event::ZoneChange {

@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 
 use mettle_cards::defs::{SyntheticCard, parse_synthetic};
 use mettle_cards::ir::{self, Ability, ActivatedAbility, CostPart, ManaSpec};
-use mettle_types::{Colors, ManaCost};
+use mettle_types::{Color, Colors, ManaCost};
 
 use crate::card::{CardInput, CardPool, FaceInput, Layout};
 use crate::engine::Task;
@@ -53,6 +53,48 @@ pub(crate) fn land(name: &str, type_line: &str, abilities: Vec<Ability>) -> Card
             abilities,
         }],
     }
+}
+
+/// A made-up land with the shock land IR (decided 11 of plan E4f), as
+/// `cards/defs/blood-crypt.yaml`: "As this enters, you may pay 2 life. If
+/// you don't, it enters tapped." Its basic land type, of `color`, gives it
+/// its mana (CR 305.6).
+pub(crate) fn shockland(name: &str, color: Color) -> CardInput {
+    let subtype = match color {
+        Color::White => "Plains",
+        Color::Blue => "Island",
+        Color::Black => "Swamp",
+        Color::Red => "Mountain",
+        Color::Green => "Forest",
+    };
+    let this = ir::ObjectFilter {
+        this: true,
+        ..Default::default()
+    };
+    let enter = |to| {
+        Box::new(ir::Effect::Move {
+            what: ir::ObjectSet::One(ir::ObjectRef::This),
+            to,
+            under_owners: false,
+        })
+    };
+    land(
+        name,
+        &format!("Land — {subtype}"),
+        vec![Ability::Replacement(ir::ReplacementAbility {
+            event: ir::ReplaceEvent::WouldEnter(this),
+            instead: ir::Effect::IfDoes {
+                who: ir::PlayerRef::You,
+                action: Box::new(ir::Effect::Pay {
+                    who: ir::PlayerRef::You,
+                    cost: vec![CostPart::PayLife(ir::Quantity::Fixed(2))],
+                }),
+                then: enter(ir::Destination::Battlefield),
+                otherwise: Some(enter(ir::Destination::BattlefieldTapped)),
+            },
+            condition: None,
+        })],
+    )
 }
 
 /// A face with the given cost, type line and power and toughness; its colors
@@ -188,17 +230,6 @@ pub(crate) fn spells_with(extra: Vec<CardInput>) -> Arc<CardPool> {
     Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
 }
 
-/// The synthetic card `name` without `partner`, which `lower` refuses until
-/// plan E4f's Task 2; it does nothing in a game (CR 702.124a).
-pub(crate) fn commander_input(name: &str) -> CardInput {
-    let mut input = synthetic(name);
-    for face in &mut input.faces {
-        face.abilities
-            .retain(|a| !matches!(a, Ability::Keyword(ir::Keyword::Partner)));
-    }
-    input
-}
-
 pub(crate) const COMMANDER: DefId = DefId(13);
 pub(crate) const PARTNER_RED: DefId = DefId(14);
 pub(crate) const PARTNER_BLUE: DefId = DefId(15);
@@ -207,7 +238,7 @@ pub(crate) const PARTNER_BLUE: DefId = DefId(15);
 pub(crate) fn commander_pool() -> Arc<CardPool> {
     spells_with(
         ["Test Commander", "Test Partner Red", "Test Partner Blue"]
-            .map(commander_input)
+            .map(synthetic)
             .to_vec(),
     )
 }

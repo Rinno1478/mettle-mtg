@@ -86,15 +86,16 @@ impl Game {
     }
 
     /// Decided 6 (3), M4: `new` has just entered the battlefield (a card,
-    /// or a token as it is created, CR 111.2): it enters tapped if its own
-    /// "this enters tapped" says so, or a permanent already there says its
-    /// kind enters tapped (CR 614.1d, CR 614.12). That filter is judged on
+    /// or a token as it is created, CR 111.2): it enters tapped if the move
+    /// says so (`by_the_move`, CR 110.5b), if its own "this enters tapped"
+    /// says so, or if a permanent already there says its kind enters tapped
+    /// (CR 614.1d, CR 614.12). That filter is judged on
     /// `new` as it entered, under the control it entered under (CR 110.2),
     /// with the permanent's controller as "you" and the permanent as
     /// "this"; an effect of `new` itself doesn't apply to it (CR 614.12).
     /// No event is logged: it never was untapped there (M4).
-    pub(crate) fn enter_tapped(&mut self, new: ObjectId) {
-        if self.enters_tapped(new) {
+    pub(crate) fn enter_tapped(&mut self, new: ObjectId, by_the_move: bool) {
+        if by_the_move || self.enters_tapped(new) {
             self.state_mut().set_tapped(new, true);
         }
     }

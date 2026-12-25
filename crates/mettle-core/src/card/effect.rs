@@ -141,6 +141,12 @@ pub(crate) enum Eff {
     AddManaProduced {
         to: Option<PlayerSel>,
     },
+    /// CR 903.4: one mana of a color in the controller's commander identity
+    /// (decided 9 of plan E4f): its outcomes depend on the commanders, so
+    /// they are worked out as the mana is asked for.
+    AddManaIdentity {
+        to: Option<PlayerSel>,
+    },
     /// CR 701.23
     Search {
         who: PlayerSel,
@@ -360,6 +366,8 @@ pub(crate) enum Recipient {
 pub(crate) enum Dest {
     Hand,
     Battlefield,
+    /// Onto the battlefield tapped (CR 614.1c; decided 11 of plan E4f).
+    BattlefieldTapped,
     Graveyard,
     Exile,
     LibraryTop,
@@ -402,6 +410,9 @@ pub(crate) enum Cond {
     AtLeast(Qty, Qty),
     /// CR 702.33d: the spell was kicked.
     Kicked,
+    /// CR 903.3d: "if you control a commander", anyone's (decided 10 of plan
+    /// E4f).
+    ControlCommander,
     /// "If you haven't added mana with this ability this turn" (decided
     /// 17, L9): the ability's source and slot are not in the turn's record.
     UnusedThisTurn,
@@ -534,7 +545,7 @@ impl Eff {
                         }
                     }
             }
-            Eff::AddMana { to, .. } | Eff::AddManaProduced { to } => {
+            Eff::AddMana { to, .. } | Eff::AddManaProduced { to } | Eff::AddManaIdentity { to } => {
                 to.as_ref().map_or(0, PlayerSel::target_mask)
             }
             Eff::AddManaX { to, amount, .. } => {
@@ -575,7 +586,7 @@ impl Cond {
             Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
             Cond::OnBattlefield(r) => r.target_mask(),
             Cond::Not(c) => c.target_mask(),
-            Cond::Kicked | Cond::UnusedThisTurn => 0,
+            Cond::Kicked | Cond::ControlCommander | Cond::UnusedThisTurn => 0,
         }
     }
 }

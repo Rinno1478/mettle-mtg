@@ -279,7 +279,7 @@ fn a_commander_game_is_pinned() {
     // hashed.
     let pool = spells_with(
         ["Test Commander", "Test Partner Red", "Test Partner Blue"]
-            .map(commander)
+            .map(synthetic)
             .to_vec(),
     );
     let mut s = setup(vec![vec![PLAINS; 40]; 3], Some(P1), GameLimits::default());
@@ -290,17 +290,6 @@ fn a_commander_game_is_pinned() {
     assert_eq!(g.state().commanders().list().len(), 3);
     assert!(g.check_invariants().is_ok());
     assert_eq!(g.state_hash(), PINNED_COMMANDERS);
-}
-
-/// The synthetic commander `name` without `partner`, which `lower` refuses
-/// until plan E4f's Task 2; the keyword does nothing in a game (CR 702.124a).
-fn commander(name: &str) -> CardInput {
-    let mut input = synthetic(name);
-    for face in &mut input.faces {
-        face.abilities
-            .retain(|a| !matches!(a, Ability::Keyword(ir::Keyword::Partner)));
-    }
-    input
 }
 
 #[test]

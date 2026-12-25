@@ -1034,12 +1034,12 @@ mod tests {
     use crate::game::Game;
     use crate::ids::{DefId, NameId, PlayerId};
     use crate::testing::{
-        PLAINS, card, commander_input, def_a, def_e4b, def_e4d, e4a, e4b, e4c, e4d, e4d_with, setup,
+        PLAINS, card, def_a, def_e4b, def_e4d, e4a, e4b, e4c, e4d, e4d_with, setup, synthetic,
     };
 
     #[test] // CR 903.4, decided 9 of plan E4f
     fn color_identity_joins_the_input_the_colors_and_the_cost() {
-        let red = commander_input("Test Partner Red");
+        let red = synthetic("Test Partner Red");
         assert_eq!(red.color_identity, Colors::COLORLESS);
         let mut mixed = card(
             "Test Mixed",
@@ -1050,7 +1050,17 @@ mod tests {
         );
         mixed.color_identity = Colors::single(Color::Blue);
         mixed.faces[0].colors = Colors::COLORLESS;
-        let pool = CardPool::from_inputs(&[red, mixed]).unwrap_or_else(|e| panic!("{e}"));
+        // A color indicator: the face's color alone, matched by no mana
+        // cost and no identity of the input.
+        let mut marked = card(
+            "Test Marked",
+            "{1}",
+            "Creature — Test",
+            Some((1, 1)),
+            vec![],
+        );
+        marked.faces[0].colors = Colors::single(Color::White);
+        let pool = CardPool::from_inputs(&[red, mixed, marked]).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             pool.get(DefId(0)).color_identity(),
             Colors::single(Color::Red)
@@ -1058,6 +1068,10 @@ mod tests {
         assert_eq!(
             pool.get(DefId(1)).color_identity(),
             Colors::single(Color::Blue).union(Colors::single(Color::Green))
+        );
+        assert_eq!(
+            pool.get(DefId(2)).color_identity(),
+            Colors::single(Color::White)
         );
     }
 

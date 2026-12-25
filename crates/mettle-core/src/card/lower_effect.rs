@@ -966,6 +966,16 @@ impl<'a> Lowering<'a> {
                     to: to.as_ref().map(|p| self.player(p)).transpose()?,
                 }
             }
+            // CR 903.4: dynamic, so no outcomes are precomputed (decided 9
+            // of plan E4f).
+            Effect::AddMana {
+                mana: ManaSpec::CommanderIdentity,
+                spend_only_on: None,
+                uncounterable: false,
+                to,
+            } => Eff::AddManaIdentity {
+                to: to.as_ref().map(|p| self.player(p)).transpose()?,
+            },
             Effect::AddMana {
                 mana,
                 spend_only_on: None,
@@ -1201,6 +1211,8 @@ impl<'a> Lowering<'a> {
             Condition::AtLeast(a, b) => Ok(Cond::AtLeast(self.qty(a)?, self.qty(b)?)),
             // CR 702.33d
             Condition::Kicked => Ok(Cond::Kicked),
+            // CR 903.3d
+            Condition::ControlCommander => Ok(Cond::ControlCommander),
             // Decided 17, L9
             Condition::UnusedThisTurn => Ok(Cond::UnusedThisTurn),
             Condition::Not(c) => Ok(Cond::Not(Box::new(self.cond(c)?))),
@@ -1432,9 +1444,7 @@ impl<'a> Lowering<'a> {
             Destination::Exile => Dest::Exile,
             Destination::TopOfLibrary => Dest::LibraryTop,
             Destination::BottomOfLibrary => Dest::LibraryBottom,
-            Destination::BattlefieldTapped => {
-                return self.refuse("onto the battlefield tapped", Plan::E4);
-            }
+            Destination::BattlefieldTapped => Dest::BattlefieldTapped,
         })
     }
 
@@ -1613,9 +1623,11 @@ impl<'a> Lowering<'a> {
 /// The outcomes of a mana ability's effect (J12, the old engine's
 /// `ability_mana_output`): those of the one `AddMana` of the effect, which
 /// is the effect or a step of its sequence; none if it adds mana otherwise.
+/// Mana of the commander's identity has none here: its outcomes are dynamic.
 fn mana_outcomes(e: &Eff) -> Option<SmallVec<[ManaBag; 1]>> {
     let bags = |e: &Eff| match e {
         Eff::AddMana { bags, .. } => Some(bags.clone()),
+        Eff::AddManaIdentity { .. } => Some(SmallVec::new()),
         _ => None,
     };
     match e {
@@ -1633,7 +1645,7 @@ fn mana_outcomes(e: &Eff) -> Option<SmallVec<[ManaBag; 1]>> {
 /// life lost for its controller (CR 605.1a; Ancient Tomb, the Talismans).
 fn choice_free(e: &Eff) -> bool {
     match e {
-        Eff::AddMana { .. } => true,
+        Eff::AddMana { .. } | Eff::AddManaIdentity { .. } => true,
         Eff::Seq(steps) => steps.iter().all(choice_free),
         Eff::If {
             then, otherwise, ..
