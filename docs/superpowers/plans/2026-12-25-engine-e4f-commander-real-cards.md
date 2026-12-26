@@ -1067,6 +1067,7 @@ git commit -m "docs: plan E4f done; the E4f gates, the commander rules, the spli
 
 - 決めたことの 13 に、KD-23 の広げと KD-25 を足した。
 - 決めたことの 1 は、効果で出るオーラの付け先（Animate Dead、CR 303.4f）を E4i に置く。Q47 と Q55 もそうした（「出るに際して選ぶ」は E5）。
+- 決めたことの 1 は E5 へ移す例に R-a（CR 614.6）を挙げたが、E4h に直した。E4h の明滅で Displacer Kitten が自身の「代わりに」を持つ Mox Diamond を明滅でき（どちらも `kinnan-verified.txt`）、E4f の実在のデッキでもフェッチランドがショックランドをすでに効果で出しているため（Q47、Q55）。
 
 ### 持ち越し
 
@@ -1108,4 +1109,4 @@ release、`--threads 16`、1つずつ、静かな機械で。E4f の2つは f0b9
 - e2 の遅い設定（`p3-x100-land400-pass300-keep700-concede0-random`、`--threads 1`、論理 CPU 4 のマスク 0x10、交互）：7879604 は 88.8 s と 88.1 s、64ea875 は 105.3 s と 104.4 s。どちらも 313,251 判断、説明のつかないずれ 0。**比 0.844**（予算は 1.10 以下。E4e の終わりは 0.851）。統率者の規則は、この設定では測れるコストにならない。
 - ゲートの時間（`--threads 16`）：e4f 159.0 s、e4f-real 211.9 s（予算はない）。
 - `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings` は通る。`cargo test --workspace` は Windows（カード DB あり）で 1,242 通過、0 失敗、4 無視。WSL（DB なし）も同じ数。
-- cr-check（7,721 の引用がすべて有効）とリンクの確かめ（出力は空）は通った。812b7b4..HEAD で `expect(dead_code)` と `allow(dead_code)` は足していない。
+- cr-check（文書を書いた後で 7,743 の引用がすべて有効）とリンクの確かめ（出力は空）は通った。812b7b4..HEAD で `expect(dead_code)` と `allow(dead_code)` は足していない。
