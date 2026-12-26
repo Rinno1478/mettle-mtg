@@ -302,11 +302,11 @@ pub struct Divergence {
     /// at the last decision both engines agreed on (CR 702.24a, 702.26b).
     /// KD-23 reads it.
     pub new_phased_upkeep: Option<(String, u8, u8)>,
-    /// The name and controller of the cumulative upkeep trigger that was on
-    /// top of mettle-core's stack at the last decision both engines agreed on
-    /// and whose permanent had left the battlefield. KD-23 reads it.
+    /// The card name and controller of a cumulative upkeep trigger on top of
+    /// mettle-core's stack at the last decision both engines agreed on, whose
+    /// permanent had left the battlefield by then. KD-23 reads it.
     pub new_departed_upkeep: Option<(String, u8)>,
-    /// The players who then, by mettle-core's state now, controlled a
+    /// The players who, in mettle-core's state at the divergence, control a
     /// phased-out commander and no other (CR 702.26b, 903.3d). KD-25 reads
     /// it.
     pub new_phased_commander: Vec<u8>,
@@ -1899,22 +1899,28 @@ mod tests {
     /// until it says `None`.
     fn play_new(
         cycles: [&[&str]; 2],
-        mut pilot: impl FnMut(&mettle_core::Game, &DecisionSnapshot, &PublicSummary) -> Option<u32>,
+        pilot: impl FnMut(&mettle_core::Game, &DecisionSnapshot, &PublicSummary) -> Option<u32>,
     ) -> mettle_core::Game {
         let cards = crate::cards::card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+        play_pool(&cards.new, cycles, pilot)
+    }
+
+    /// [`play_new`] with the cards of `pool`.
+    fn play_pool(
+        pool: &std::sync::Arc<mettle_core::CardPool>,
+        cycles: [&[&str]; 2],
+        mut pilot: impl FnMut(&mettle_core::Game, &DecisionSnapshot, &PublicSummary) -> Option<u32>,
+    ) -> mettle_core::Game {
         let deck = |cycle: &[&str]| -> Vec<mettle_core::DefId> {
             (0..40)
                 .map(|i| {
                     let name = cycle[i % cycle.len()];
-                    cards
-                        .new
-                        .by_name(name)
-                        .unwrap_or_else(|| panic!("no {name}"))
+                    pool.by_name(name).unwrap_or_else(|| panic!("no {name}"))
                 })
                 .collect()
         };
         let mut g = mettle_core::Game::new(
-            cards.new.clone(),
+            pool.clone(),
             &mettle_core::GameSetup {
                 rules: mettle_core::GameRules {
                     starting_life: 20,
@@ -1963,6 +1969,109 @@ mod tests {
 
     fn count(s: &PublicSummary, name: &str) -> usize {
         s.battlefield.iter().filter(|p| p.name == name).count()
+    }
+
+    /// Lands, a Test Bolt, and a made-up Test Hoarder that is a creature (so
+    /// that the Bolt removes it) with both of Mystic Remora's triggers.
+    const UPKEEP_CARDS: &str = r#"
+- name: Test Island
+  types: Basic Land — Island
+- name: Test Mountain
+  types: Basic Land — Mountain
+- name: Test Bolt
+  cost: "{R}"
+  types: Instant
+  abilities:
+    - spell:
+        targets: [{ what: any }]
+        effect: { deal_damage: { to: { target: 0 }, amount: 3 } }
+- name: Test Hoarder
+  cost: "{U}"
+  types: Creature — Bear
+  pt: [1, 1]
+  abilities:
+    - keyword: { cumulative_upkeep: [{ mana: "{1}" }] }
+    - triggered:
+        trigger: { cast: { by: opponent, spell: { not_types: [creature] } } }
+        effect:
+          unless:
+            payer: triggering
+            cost: [{ mana: "{4}" }]
+            effect: { may: { draw: { who: you, amount: 1 } } }
+"#;
+
+    /// Plays until a trigger of the Test Hoarder is on top of the stack and
+    /// the Hoarder has left the battlefield. P2 casts a Test Bolt at it,
+    /// either with its upkeep trigger on the stack (`in_upkeep`) or with the
+    /// trigger of a first Test Bolt, cast at P1, on the stack. Returns what
+    /// [`departed_upkeep`] says then.
+    fn departed_hoarder(in_upkeep: bool) -> Option<(String, u8)> {
+        let cards = mettle_cards::defs::parse_synthetic(UPKEEP_CARDS, "test")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let inputs: Vec<_> = cards.iter().map(mettle_library::from_synthetic).collect();
+        let pool = mettle_core::CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}"));
+        let gone = |s: &PublicSummary| {
+            count(s, "Test Hoarder") == 0
+                && s.stack
+                    .last()
+                    .is_some_and(|i| i.triggered && i.name == "Test Hoarder")
+        };
+        let g = play_pool(
+            &std::sync::Arc::new(pool),
+            [
+                &["Test Island", "Test Hoarder", "Test Island"],
+                &["Test Mountain", "Test Bolt"],
+            ],
+            |_, d, s| {
+                if d.tag == "Priority" && gone(s) {
+                    return None;
+                }
+                let has = count(s, "Test Hoarder") == 1;
+                let option = match &d.detail {
+                    DecisionDetail::Optional { kind, .. } if kind == "PayUnless" => {
+                        starting(d, "Pay")
+                    }
+                    DecisionDetail::ChooseTarget { .. } => {
+                        let bolts = s.stack.iter().filter(|i| i.name == "Test Bolt").count();
+                        if in_upkeep || bolts > 1 {
+                            starting(d, "Target Test Hoarder")
+                        } else {
+                            starting(d, "Target P1")
+                        }
+                    }
+                    DecisionDetail::Priority { .. } if d.player == 0 && main_phase(d, s) => {
+                        starting(d, "Play ")
+                            .or_else(|| (!has).then(|| starting(d, "Cast Test Hoarder")).flatten())
+                    }
+                    DecisionDetail::Priority { .. } if d.player == 1 => {
+                        let top = s.stack.last();
+                        let trigger = top.is_some_and(|i| i.triggered && i.name == "Test Hoarder");
+                        let bolt = if in_upkeep {
+                            trigger && s.active == 0 && s.step == "Upkeep" && s.stack.len() == 1
+                        } else if s.stack.is_empty() {
+                            // With two Mountains, for both Bolts.
+                            main_phase(d, s) && has && count(s, "Test Mountain") >= 2
+                        } else {
+                            trigger && s.stack.len() == 2 && s.active == 1
+                        };
+                        main_phase(d, s)
+                            .then(|| starting(d, "Play "))
+                            .flatten()
+                            .or_else(|| bolt.then(|| starting(d, "Cast Test Bolt")).flatten())
+                    }
+                    _ => None,
+                };
+                Some(option.unwrap_or(0))
+            },
+        );
+        assert!(gone(&PublicSummary::of_new(&g)));
+        departed_upkeep(&g)
+    }
+
+    #[test] // CR 702.24a, CR 603.4: only the upkeep trigger is KD-23's
+    fn only_a_departed_permanents_upkeep_trigger_is_named() {
+        assert_eq!(departed_hoarder(true), Some(("Test Hoarder".to_owned(), 0)));
+        assert_eq!(departed_hoarder(false), None);
     }
 
     #[test] // CR 702.26b, CR 707.2

@@ -18,14 +18,16 @@ use mettle_parity::run::{
 };
 use mettle_parity::snapshot::{ActionSnapshot, DecisionDetail, DecisionSnapshot, PublicSummary};
 
-/// Test Commander's new DefId.
-const TEST_COMMANDER: u32 = 136;
-
 /// A 2-player E4f game (40 turns) in which seat 0's commander is a Test
 /// Commander.
 fn e4f_spec() -> GameSpec {
-    let seed = (1..)
-        .find(|s| e4f_commanders(*s, 0) == [TEST_COMMANDER])
+    let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
+    let commander = cards
+        .new
+        .by_name("Test Commander")
+        .unwrap_or_else(|| panic!("no Test Commander"));
+    let seed = (1..1000)
+        .find(|s| e4f_commanders(*s, 0) == [commander.0])
         .unwrap_or_else(|| panic!("no seed"));
     GameSpec {
         players: 2,
@@ -188,6 +190,18 @@ fn kd_23_asking_to_pay_for_a_destroyed_hoarder_is_explained() {
             s.stack.clear();
         }
     });
+    // A state difference is a phased-out permanent's shape only: the old
+    // engine's sacrifice finds nothing of one that left.
+    let mut sacrificed = d.clone();
+    sacrificed.kind = DivergenceKind::Summary;
+    sacrificed.old_summary.clone_from(&d.new_summary);
+    if let Some(s) = &mut sacrificed.old_summary {
+        s.players[0].graveyard.push("Test Hoarder".to_owned());
+    }
+    assert_eq!(explain(&sacrificed), None, "{sacrificed:#?}");
+    sacrificed.new_departed_upkeep = None;
+    sacrificed.new_phased_upkeep = Some(("Test Hoarder".to_owned(), 0, 0));
+    assert_eq!(explain(&sacrificed), Some("KD-23"), "{sacrificed:#?}");
     // Without the Bolt, P1 goes on paying in both engines.
     assert_eq!(destroyed_hoarder_game(false).divergence, None);
 }
