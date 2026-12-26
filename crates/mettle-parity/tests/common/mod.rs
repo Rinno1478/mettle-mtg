@@ -96,6 +96,8 @@ pub fn divergence(kind: DivergenceKind, old: PublicSummary, new: PublicSummary) 
         old_trigger_leavers: Vec::new(),
         new_departed_sentinel: None,
         new_cleanup_phased: Vec::new(),
+        new_phased_in: Vec::new(),
+        new_phased_out: Vec::new(),
         new_held_attachments: Vec::new(),
         new_life_locked: Vec::new(),
         new_rejoined: Vec::new(),

@@ -486,7 +486,7 @@ fn trigger_lost_its_target() -> Divergence {
 fn kd_10_is_only_a_trigger_removed_for_a_concession() {
     assert_eq!(explain(&trigger_lost_its_target()), Some("KD-10"));
     // mettle-core's empty stack lets it offer a land to play and a spell to
-    // cast at sorcery speed besides (CR 307.1, CR 305.1).
+    // cast at sorcery speed besides (CR 117.1a, CR 305.1).
     let mut d = trigger_lost_its_target();
     if let Some(n) = &mut d.new_decision {
         n.labels.push("Play Test Forest".into());
@@ -495,6 +495,25 @@ fn kd_10_is_only_a_trigger_removed_for_a_concession() {
         }
     }
     assert_eq!(explain(&d), Some("KD-10"), "{d:?}");
+    // Only at sorcery timing: the active player's main phase (CR 305.1,
+    // CR 117.1a).
+    for change in [
+        |s: &mut PublicSummary| s.step = "Upkeep".to_owned(),
+        |s: &mut PublicSummary| s.active = 2,
+    ] {
+        let mut off = d.clone();
+        for s in [
+            &mut off.previous_summary,
+            &mut off.old_summary,
+            &mut off.new_summary,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            change(s);
+        }
+        assert_eq!(explain(&off), None, "{off:?}");
+    }
     let refused = |change: &dyn Fn(&mut Divergence)| {
         let mut d = trigger_lost_its_target();
         change(&mut d);

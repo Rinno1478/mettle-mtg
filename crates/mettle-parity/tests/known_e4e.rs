@@ -13,16 +13,24 @@ mod common;
 
 use common::{
     creature, decision, divergence, e3_spec, labelled, obj, permanent, piloted, priority,
-    script_of, summary,
+    script_of, spell, summary,
 };
+use kiln_engine::CardDef;
+use mettle_cards::ir::{Ability, CostPart, Effect, Keyword, StaticEffect, Timing, Trigger};
 use mettle_parity::cards::{CardSets, card_sets_e4e};
-use mettle_parity::known::{CUMULATIVE_UPKEEP, PHYREXIAN_SPELLS, explain};
+use mettle_parity::known::{
+    BLUE_SOURCES, BONDER, CUMULATIVE_UPKEEP, LAND_TYPE_EFFECTS, LIFE_COST_SOURCES, MANA_SOURCES,
+    PHYREXIAN_SPELLS, SORCERY_ABILITIES, SORCERY_SPEED_SPELLS, TYPELESS_LANDS, explain,
+};
 use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, TriggerCause, TriggerExtra,
     run_game, run_game_with_decks,
 };
-use mettle_parity::snapshot::{DecisionDetail, DecisionSnapshot, PublicSummary, TargetRef};
+use mettle_parity::snapshot::{
+    ActionSnapshot, DecisionDetail, DecisionSnapshot, PublicSummary, TargetRef,
+};
 use mettle_parity::suite::{e4e, select};
+use mettle_types::CardType;
 
 /// A 2-player game of 40-card E4e decks (40 turns).
 fn e4e_spec(seed: u64) -> GameSpec {
@@ -155,7 +163,7 @@ fn sentinel_game(spare: bool, lands: usize) -> GameReport {
 #[test] // CR 608.2h, CR 113.7a, spec §5.9: a test that reproduces it
 fn kd_18_a_departed_sentinel_is_explained() {
     let d = first_divergence(sentinel_game(false, 2), DivergenceKind::Decision, "KD-18");
-    assert_eq!(d.new_departed_sentinel, Some(0), "{d:#?}");
+    assert_eq!(d.new_departed_sentinel, Some((0, 2)), "{d:#?}");
     // The shape only.
     refused_from(&d, |d| new_now(d, |s| s.players[1].life = 1));
     refused_from(&d, |d| new_now(d, |s| s.players[1].hand.clear()));
@@ -187,6 +195,178 @@ fn kd_18_a_departed_sentinel_is_explained() {
         }
     });
     refused_from(&d, |d| new_now(d, |s| s.players[1].mana_pool[3] = 1));
+}
+
+/// P2 (seat 1) has less mana to hand than the Sentinel's last known power, 2,
+/// or mettle-core should have asked (CR 118.12a, CR 608.2h).
+#[test] // CR 608.2h, CR 118.12a
+fn kd_18_drew_not_when_the_payer_could_pay() {
+    let d = first_divergence(sentinel_game(false, 2), DivergenceKind::Decision, "KD-18");
+    let add = |names: &'static [&str]| {
+        move |s: &mut PublicSummary| {
+            for name in names {
+                s.battlefield.push(permanent(name, 1));
+            }
+        }
+    };
+    refused_from(&d, |d| {
+        both_now(d, add(&["Test Mountain", "Test Mountain"]));
+    });
+    refused_from(&d, |d| both_now(d, add(&["Test Tomb"])));
+    refused_from(&d, |d| both_now(d, |s| s.players[1].mana_pool[3] = 2));
+    refused_from(&d, |d| {
+        both_now(d, add(&["Test Mountain"]));
+        both_now(d, |s| s.players[1].mana_pool[3] = 1);
+    });
+    // A Test Bonder adds one to what a source makes (CR 605.1b); a land type
+    // gives a land without a mana ability one (CR 305.6).
+    refused_from(&d, |d| both_now(d, add(&["Test Bonder", "Test Elf"])));
+    refused_from(&d, |d| {
+        both_now(d, add(&["Test Bonder", "Test Prism Bird"]));
+    });
+    refused_from(&d, |d| both_now(d, add(&["Test Crypt", "Test Fetch"])));
+    // One mana, a tapped source or the opponent's mana can't pay 2.
+    let mut other = d.clone();
+    both_now(&mut other, add(&["Test Mountain", "Test Fetch"]));
+    both_now(&mut other, |s| {
+        let mut tapped = permanent("Test Tomb", 1);
+        tapped.tapped = true;
+        s.battlefield.push(tapped);
+        s.battlefield.push(permanent("Test Tomb", 0));
+    });
+    assert_eq!(explain(&other), Some("KD-18"), "{other:#?}");
+}
+
+/// The E4e pool's definitions on the old engine, tokens included, without the
+/// hidden ones of the land types' abilities (CR 305.6).
+fn pool_defs(cards: &CardSets) -> impl Iterator<Item = &CardDef> {
+    cards
+        .old
+        .iter()
+        .map(|(_, def)| def)
+        .filter(|def| !def.name.ends_with("(intrinsic)"))
+}
+
+/// The cost of each mana ability of `def`, each of which taps its source, so
+/// only an untapped source matters; one without {T} would have to be refused
+/// tapped too (CR 107.5).
+fn mana_costs(def: &CardDef) -> Vec<&[CostPart]> {
+    def.mana_abilities
+        .iter()
+        .map(|a| match &def.abilities[usize::from(a.ability)] {
+            Ability::Activated(x) if x.cost.contains(&CostPart::Tap) => x.cost.as_slice(),
+            _ => panic!("{} makes mana without {{T}}", def.name),
+        })
+        .collect()
+}
+
+/// Whether `effect`, or one of a [`StaticEffect::Multi`], gives lands a
+/// basic land type (CR 305.7).
+fn gives_a_land_type(effect: &StaticEffect) -> bool {
+    match effect {
+        StaticEffect::LandType { .. } => true,
+        StaticEffect::Multi(all) => all.iter().any(gives_a_land_type),
+        _ => false,
+    }
+}
+
+/// Whether an `AddMana` is anywhere in `effect`'s tree, read from its
+/// serialised form so that no kind of nesting is left out.
+fn adds_mana(effect: &Effect) -> bool {
+    fn holds(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(o) => o.contains_key("add_mana") || o.values().any(holds),
+            serde_json::Value::Array(a) => a.iter().any(holds),
+            _ => false,
+        }
+    }
+    holds(&serde_json::to_value(effect).unwrap_or_else(|e| panic!("{e}")))
+}
+
+#[test] // the walks the pool tests use
+fn the_pool_walks_reach_nested_effects() {
+    let land_type = StaticEffect::LandType {
+        affected: Default::default(),
+        land_type: "Swamp".to_owned(),
+        replace: false,
+    };
+    assert!(gives_a_land_type(&StaticEffect::Multi(vec![land_type])));
+    let add: Effect = serde_json::from_str(r#"{"add_mana":{"mana":"type_produced_by_trigger"}}"#)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(adds_mana(&Effect::May(Box::new(Effect::Seq(vec![add])))));
+    assert!(!adds_mana(&Effect::May(Box::new(Effect::EntersTapped))));
+}
+
+/// The mana sources are the pool's permanents, tokens included, with a mana
+/// ability; the lands without one, the cards that give lands a type, those
+/// that add mana by a trigger and the sources that cost life are those listed.
+#[test] // CR 605.1a, CR 605.1b, CR 305.6, CR 119.8
+fn mana_sources_are_the_pools() {
+    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let (mut sources, mut typeless, mut typing) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut bonders, mut for_life) = (Vec::new(), Vec::new());
+    let mut resolving = Vec::new();
+    for def in pool_defs(&cards) {
+        let name = def.name.as_str();
+        let mut most = 0;
+        for a in &def.mana_abilities {
+            assert!(!a.dynamic, "{name} makes an amount the game decides");
+            let bags = a.bags.iter().map(|b| b.iter().map(|n| u32::from(*n)).sum());
+            most = bags.fold(most, u32::max);
+        }
+        let costs = mana_costs(def);
+        if !costs.is_empty() {
+            sources.push((name, most));
+            let life = |c: &&[CostPart]| c.iter().any(|p| matches!(p, CostPart::PayLife(_)));
+            if costs.iter().all(life) {
+                for_life.push(name);
+            }
+        } else if def.is(CardType::Land) {
+            typeless.push(name);
+        }
+        for ability in &def.abilities {
+            match ability {
+                Ability::Static(x) if gives_a_land_type(&x.effect) => typing.push(name),
+                // Only a tap for mana makes the trigger a mana ability, which
+                // adds its mana with the source's (CR 605.1b); the others
+                // add theirs to the pool as they resolve.
+                Ability::Triggered(x) if adds_mana(&x.effect) => match x.trigger {
+                    Trigger::TapsForMana { .. } => bonders.push(name),
+                    _ => resolving.push(name),
+                },
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(sources, MANA_SOURCES);
+    assert_eq!(typeless, TYPELESS_LANDS);
+    assert_eq!(typing, LAND_TYPE_EFFECTS);
+    assert_eq!(bonders, [BONDER]);
+    assert_eq!(resolving, ["Parity Bloom"]);
+    assert_eq!(for_life, LIFE_COST_SOURCES);
+}
+
+/// The sorcery-speed abilities and spells that the priority rule of the
+/// trigger differences and KD-10 reads are the pool's: a spell is every
+/// card, lands aside, that is no instant and has no flash.
+#[test] // CR 602.5d, CR 702.6a, CR 117.1a, CR 307.1, CR 702.8a
+fn sorcery_abilities_and_sorcery_speed_spells_are_the_pools() {
+    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let (mut abilities, mut spells) = (Vec::new(), Vec::new());
+    for def in pool_defs(&cards) {
+        for (i, ability) in def.abilities.iter().enumerate() {
+            if matches!(ability, Ability::Activated(x) if x.timing == Timing::Sorcery) {
+                let i = u8::try_from(i).unwrap_or_else(|e| panic!("{e}"));
+                abilities.push((def.name.as_str(), i));
+            }
+        }
+        let flash = def.abilities.contains(&Ability::Keyword(Keyword::Flash));
+        if !def.token && !def.is(CardType::Land) && !def.is(CardType::Instant) && !flash {
+            spells.push(def.name.as_str());
+        }
+    }
+    assert_eq!(abilities, SORCERY_ABILITIES);
+    assert_eq!(spells, SORCERY_SPEED_SPELLS);
 }
 
 /// Taps the first untapped permanent `player` controls.
@@ -468,6 +648,158 @@ fn kd_20_not_with_one_controller() {
     assert_eq!(blessed_bear_game(false, false).divergence, None);
 }
 
+/// The state of KD-20 on a made-up divergence: the old engine has P2's
+/// Blessing back, before P1's Bear.
+fn blessing_back_early(kind: DivergenceKind) -> Divergence {
+    let mut new = summary(5, 1, [true, true, false]);
+    new.battlefield = vec![creature("Test Bear", 0, 2, 2)];
+    let mut old = new.clone();
+    old.battlefield.insert(0, permanent("Test Blessing", 1));
+    let mut d = divergence(kind, old, new);
+    d.new_held_attachments = vec![("Test Blessing".to_owned(), 1, 1)];
+    d
+}
+
+/// A decision of P2's about a card at `place` of the battlefield.
+fn choose_at(purpose: &str, place: usize, labels: &[&str]) -> DecisionSnapshot {
+    let detail = DecisionDetail::ChooseCard {
+        source: obj("Test Bear", "Battlefield", place),
+        purpose: purpose.to_owned(),
+        cards: vec![Some(obj("Test Bear", "Battlefield", place))],
+    };
+    let mut d = decision(40, "ChooseCard", 1, detail);
+    d.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+    d
+}
+
+#[test] // CR 702.26g
+fn kd_20_an_option_for_the_held_attachment_is_explained() {
+    let asks = |labels: &[&str]| {
+        let mut p = priority(40, 1);
+        p.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+        Some(p)
+    };
+    let mut d = blessing_back_early(DivergenceKind::Decision);
+    d.old_decision = asks(&["Pass", "Target Test Blessing"]);
+    d.new_decision = asks(&["Pass"]);
+    assert_eq!(explain(&d), Some("KD-20"), "{d:#?}");
+    // The extra option in mettle-core alone.
+    refused_from(&d, |d| {
+        d.old_decision = asks(&["Pass"]);
+        d.new_decision = asks(&["Pass", "Target Test Blessing"]);
+    });
+}
+
+#[test] // CR 702.26g
+fn kd_20_not_an_option_for_another_card() {
+    let asks = |labels: &[&str]| {
+        let mut p = priority(40, 1);
+        p.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+        Some(p)
+    };
+    let mut d = blessing_back_early(DivergenceKind::Decision);
+    d.old_decision = asks(&["Pass", "Target Test Bear"]);
+    d.new_decision = asks(&["Pass"]);
+    assert_eq!(explain(&d), None, "{d:#?}");
+}
+
+#[test] // CR 702.26g
+fn kd_20_equal_labels_at_shifted_places_are_explained() {
+    let mut d = blessing_back_early(DivergenceKind::Decision);
+    d.old_decision = Some(choose_at("Search", 1, &["Test Bear"]));
+    d.new_decision = Some(choose_at("Search", 0, &["Test Bear"]));
+    assert_eq!(explain(&d), Some("KD-20"), "{d:#?}");
+    // Another decision besides the shifted places, a place that did not
+    // shift, or the Blessing itself among the old engine's cards.
+    refused_from(&d, |d| {
+        d.new_decision = Some(choose_at("PutOnTop", 0, &["Test Bear"]));
+    });
+    refused_from(&d, |d| {
+        d.new_decision = Some(choose_at("Search", 1, &["Test Bear"]));
+    });
+    refused_from(&d, |d| {
+        d.old_decision = Some(choose_at("Search", 0, &["Test Bear"]));
+    });
+}
+
+#[test] // CR 702.26g
+fn kd_22_not_with_a_different_detail() {
+    let mut old = summary(5, 0, [true, true, false]);
+    old.battlefield = vec![creature("Test Bear", 0, 2, 2)];
+    let mut new = old.clone();
+    new.battlefield = vec![permanent("Test Sword", 1), creature("Test Bear", 0, 4, 2)];
+    let mut d = divergence(DivergenceKind::Decision, old, new);
+    d.new_rejoined = vec![(0, 1)];
+    d.old_decision = Some(choose_at("Search", 0, &["Test Bear"]));
+    d.new_decision = Some(choose_at("Search", 1, &["Test Bear"]));
+    assert_eq!(explain(&d), Some("KD-22"), "{d:#?}");
+    refused_from(&d, |d| {
+        d.new_decision = Some(choose_at("PutOnTop", 1, &["Test Bear"]));
+    });
+    refused_from(&d, |d| {
+        d.new_decision = Some(choose_at("Search", 0, &["Test Bear"]));
+    });
+    // A place after the attachment left unshifted: the old engine's cards are
+    // at 1, as mettle-core's are, though its source moved down.
+    refused_from(&d, |d| {
+        if let Some(o) = &mut d.old_decision
+            && let DecisionDetail::ChooseCard { cards, .. } = &mut o.detail
+        {
+            *cards = vec![Some(obj("Test Bear", "Battlefield", 1))];
+        }
+    });
+}
+
+/// A decision of P2's about one of `places` of the battlefield, each named,
+/// its source in the graveyard.
+fn choose_among(purpose: &str, places: &[(&str, usize)]) -> Option<DecisionSnapshot> {
+    let at = |(name, place): &(&str, usize)| Some(obj(name, "Battlefield", *place));
+    let detail = DecisionDetail::ChooseCard {
+        source: obj("Test Bolt", "Graveyard(P2)", 0),
+        purpose: purpose.to_owned(),
+        cards: places.iter().map(at).collect(),
+    };
+    let mut d = decision(40, "ChooseCard", 1, detail);
+    d.labels = places.iter().map(|(n, _)| (*n).to_owned()).collect();
+    Some(d)
+}
+
+/// KD-20's extra options: the rest of the decision is the same.
+#[test] // CR 702.26g
+fn kd_20_not_an_extra_option_with_another_detail() {
+    let mut d = blessing_back_early(DivergenceKind::Decision);
+    d.old_decision = choose_among("Search", &[("Test Blessing", 0), ("Test Bear", 1)]);
+    d.new_decision = choose_among("Search", &[("Test Bear", 0)]);
+    assert_eq!(explain(&d), Some("KD-20"), "{d:#?}");
+    refused_from(&d, |d| {
+        d.new_decision = choose_among("PutOnTop", &[("Test Bear", 0)]);
+    });
+    // The option both have did not shift.
+    refused_from(&d, |d| {
+        d.new_decision = choose_among("Search", &[("Test Bear", 1)]);
+    });
+}
+
+/// KD-22's extra options: the rest of the decision is the same.
+#[test] // CR 702.26g
+fn kd_22_not_an_extra_option_with_another_detail() {
+    let mut old = summary(5, 0, [true, true, false]);
+    old.battlefield = vec![creature("Test Bear", 0, 2, 2)];
+    let mut new = old.clone();
+    new.battlefield = vec![permanent("Test Sword", 1), creature("Test Bear", 0, 4, 2)];
+    let mut d = divergence(DivergenceKind::Decision, old, new);
+    d.new_rejoined = vec![(0, 1)];
+    d.old_decision = choose_among("Search", &[("Test Bear", 0)]);
+    d.new_decision = choose_among("Search", &[("Test Sword", 0), ("Test Bear", 1)]);
+    assert_eq!(explain(&d), Some("KD-22"), "{d:#?}");
+    refused_from(&d, |d| {
+        d.old_decision = choose_among("PutOnTop", &[("Test Bear", 0)]);
+    });
+    refused_from(&d, |d| {
+        d.old_decision = choose_among("Search", &[("Test Bear", 1)]);
+    });
+}
+
 /// P1 (seat 0) casts Test Shelter (with `shelter`) holding a Test Probe
 /// ({U/P}) and no blue source: under the Shelter it can't pay 2 life
 /// (CR 119.8); the old engine lets it.
@@ -555,6 +887,93 @@ fn kd_21_not_without_the_rule() {
     refused_from(&d, |d| d.new_life_locked = vec![1]);
     // Without the Shelter both engines offer the Probe.
     assert_eq!(probe_game(false).divergence, None);
+}
+
+/// Changes both engines' states now, which stay alike.
+fn both_now(d: &mut Divergence, f: impl Fn(&mut PublicSummary)) {
+    for s in [&mut d.old_summary, &mut d.new_summary]
+        .into_iter()
+        .flatten()
+    {
+        f(s);
+    }
+}
+
+#[test] // CR 119.8, CR 107.4f
+fn kd_21_not_with_an_untapped_blue_source() {
+    let d = first_divergence(probe_game(true), DivergenceKind::Decision, "KD-21");
+    for name in BLUE_SOURCES {
+        let mut with = d.clone();
+        both_now(&mut with, |s| s.battlefield.push(permanent(name, 0)));
+        // A player whose life can't change can't pay the life a Confluence
+        // costs (CR 119.8).
+        let id = (*name == "Test Confluence").then_some("KD-21");
+        assert_eq!(explain(&with), id, "{with:#?}");
+    }
+    // A tapped one, or an opponent's, pays nothing.
+    let mut other = d.clone();
+    both_now(&mut other, |s| {
+        let mut tapped = permanent("Test Island", 0);
+        tapped.tapped = true;
+        s.battlefield.push(tapped);
+        s.battlefield.push(permanent("Test Island", 1));
+    });
+    assert_eq!(explain(&other), Some("KD-21"), "{other:#?}");
+}
+
+#[test] // CR 119.8, CR 107.4f
+fn kd_21_not_with_blue_in_the_pool() {
+    let d = first_divergence(probe_game(true), DivergenceKind::Decision, "KD-21");
+    refused_from(&d, |d| both_now(d, |s| s.players[0].mana_pool[1] = 1));
+}
+
+/// Test Overseer lets mana of any color pay for a card it exiled (CR 609.4b),
+/// so under one any mana could pay for an exiled Probe.
+#[test] // CR 119.8, CR 609.4b
+fn kd_21_not_with_any_mana_under_an_overseer() {
+    let d = first_divergence(probe_game(true), DivergenceKind::Decision, "KD-21");
+    let mut overseer = d.clone();
+    both_now(&mut overseer, |s| {
+        s.battlefield.push(permanent("Test Overseer", 0));
+        let mut tapped = permanent("Test Mountain", 0);
+        tapped.tapped = true;
+        s.battlefield.push(tapped);
+        s.battlefield.push(permanent("Test Mountain", 1));
+    });
+    assert_eq!(explain(&overseer), Some("KD-21"), "{overseer:#?}");
+    refused_from(&overseer, |d| {
+        both_now(d, |s| s.battlefield.push(permanent("Test Mountain", 0)));
+    });
+    refused_from(&overseer, |d| {
+        both_now(d, |s| s.players[0].mana_pool[3] = 1);
+    });
+    let mut life = overseer.clone();
+    both_now(&mut life, |s| {
+        s.battlefield.push(permanent("Test Confluence", 0));
+    });
+    assert_eq!(explain(&life), Some("KD-21"), "{life:#?}");
+    // Without the Overseer a Mountain's mana can't pay {U/P}.
+    let mut red = d.clone();
+    both_now(&mut red, |s| {
+        s.battlefield.push(permanent("Test Mountain", 0));
+    });
+    assert_eq!(explain(&red), Some("KD-21"), "{red:#?}");
+}
+
+/// KD-21's list of blue sources is the pool's permanents, tokens included,
+/// with a mana ability that can make blue (CR 605.1a).
+#[test] // CR 605.1a
+fn blue_sources_are_the_pools() {
+    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let blue: Vec<&str> = pool_defs(&cards)
+        .filter(|def| {
+            def.mana_abilities
+                .iter()
+                .any(|a| a.dynamic || a.bags.iter().any(|b| b[1] > 0))
+        })
+        .map(|def| def.name.as_str())
+        .collect();
+    assert_eq!(blue, BLUE_SOURCES);
 }
 
 /// The spells KD-21 is about are the E4e pool's cards with a Phyrexian mana
@@ -851,6 +1270,18 @@ fn kd_23_asking_to_pay_for_a_phased_out_hoarder_is_explained() {
     assert_eq!((o.tag.as_str(), n.tag.as_str()), ("Optional", "Priority"));
     refused_from(&d, |d| d.new_phased_upkeep = None);
     refused_from(&d, |d| new_now(d, |s| s.players[0].mana_pool[1] = 0));
+    // Nor where mettle-core's priority is another player's, or decided by one.
+    refused_from(&d, |d| {
+        if let Some(n) = &mut d.new_decision {
+            n.player = 1;
+            n.decider = 1;
+        }
+    });
+    refused_from(&d, |d| {
+        if let Some(n) = &mut d.new_decision {
+            n.decider = 1;
+        }
+    });
     // Nor a payment asked for another source than the trigger's.
     refused_from(&d, |d| {
         if let Some(DecisionDetail::Optional { source, .. }) =
@@ -864,6 +1295,31 @@ fn kd_23_asking_to_pay_for_a_phased_out_hoarder_is_explained() {
             s.stack.clear();
         }
     });
+}
+
+/// A removed trigger counts like a resolution: the active player gets
+/// priority, whatever is left on the stack (CR 117.3b).
+#[test] // CR 117.3b
+fn kd_23_priority_is_the_active_players_with_a_stack_below() {
+    let mut d = first_divergence(hoarder_game(true, true), DivergenceKind::Decision, "KD-23");
+    for s in [
+        &mut d.previous_summary,
+        &mut d.old_summary,
+        &mut d.new_summary,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        s.stack.insert(0, spell("Test Bolt", 1));
+        s.active = 1;
+    }
+    let mut theirs = d.clone();
+    if let Some(n) = &mut theirs.new_decision {
+        (n.player, n.decider) = (1, 1);
+    }
+    assert_eq!(explain(&theirs), Some("KD-23"), "{theirs:#?}");
+    // Not the trigger's controller's.
+    assert_eq!(explain(&d), None, "{d:#?}");
 }
 
 #[test] // the card list KD-23 names
@@ -961,6 +1417,290 @@ fn kd_24_a_copy_that_left_first_is_explained() {
     });
     // Two Mourner cards see each other and the Bear die in both engines.
     assert_eq!(reckoning_game(false).divergence, None);
+}
+
+/// P1 (seat 0) casts a Test Mourner, a Test Reflection that makes a token
+/// copy of it, a Test Bear, then Test Reckoning: all die at once, the token
+/// before the Bear.
+fn reflected_mourner_game() -> GameReport {
+    lockstep(
+        [
+            &[
+                "Test Plains",
+                "Test Island",
+                "Test Mountain",
+                "Test Swamp",
+                "Test Forest",
+                "Test Mourner",
+                "Test Reflection",
+                "Test Bear",
+                "Test Plains",
+                "Test Reckoning",
+            ],
+            &["Test Mountain"],
+        ],
+        |d, s| match &d.detail {
+            DecisionDetail::Priority { .. } if d.player == 0 && own_main(d, s) => {
+                let mourners = controlled(s, 0, "Test Mourner");
+                let bear = controlled(s, 0, "Test Bear") > 0;
+                labelled(d, "Play ")
+                    .or_else(|| {
+                        (mourners == 0)
+                            .then(|| labelled(d, "Cast Test Mourner"))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        (mourners == 1)
+                            .then(|| labelled(d, "Cast Test Reflection"))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        (mourners == 2 && !bear)
+                            .then(|| labelled(d, "Cast Test Bear"))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        (mourners == 2 && bear)
+                            .then(|| labelled(d, "Cast Test Reckoning"))
+                            .flatten()
+                    })
+            }
+            DecisionDetail::ChooseCard { .. } => d
+                .labels
+                .iter()
+                .position(|l| l.contains("Test Mourner"))
+                .and_then(|i| u32::try_from(i).ok()),
+            _ => None,
+        },
+    )
+}
+
+#[test] // CR 603.10a, CR 707.2
+fn kd_24_a_reflection_copy_of_a_mourner_is_explained() {
+    let r = reflected_mourner_game();
+    let d = r.divergence.unwrap_or_else(|| panic!("no divergence"));
+    assert_eq!(d.explained, Some("KD-24"), "{d:#?}");
+    assert!(
+        d.trigger_extras
+            .iter()
+            .all(|x| !x.old_only && x.cause == Some(TriggerCause::Copy)),
+        "{d:#?}"
+    );
+    // The source is a token.
+    assert!(
+        d.previous_summary.as_ref().is_some_and(|s| s
+            .battlefield
+            .iter()
+            .any(|p| p.token && p.name == "Test Mourner")),
+        "{d:#?}"
+    );
+    refused_from(&d, |d| d.trigger_extras.clear());
+}
+
+/// A made-up priority divergence: mettle-core has one trigger of `watcher` more
+/// on its stack than the old engine, whose stack is empty, so only the old
+/// engine can offer sorcery-speed actions (CR 307.1).
+fn one_trigger_more(watcher: &str, cause: TriggerCause) -> Divergence {
+    let mut old = summary(5, 0, [true, true, false]);
+    old.step = "PrecombatMain".to_owned();
+    old.battlefield.push(permanent("Test Opal", 0));
+    let mut new = old.clone();
+    let mut trigger = spell(watcher, 0);
+    trigger.triggered = true;
+    new.stack.push(trigger);
+    let mut d = divergence(DivergenceKind::Decision, old, new);
+    d.old_decision = Some(actions(&["Pass"]));
+    d.new_decision = Some(actions(&["Pass"]));
+    d.trigger_extras = vec![TriggerExtra {
+        old_only: false,
+        watcher: watcher.to_owned(),
+        controller: 0,
+        cause: Some(cause),
+    }];
+    d
+}
+
+/// P1's priority with these actions: a label starting with "Cast " is a spell,
+/// "Pass" passes, anything else an activation of that permanent's sorcery-speed
+/// ability, or its first one if it has none.
+fn actions(labels: &[&str]) -> DecisionSnapshot {
+    let actions = labels
+        .iter()
+        .map(|l| match l.strip_prefix("Cast ") {
+            Some(name) => ActionSnapshot::Cast(obj(name, "Hand", 0)),
+            None if *l == "Pass" => ActionSnapshot::Pass,
+            None => {
+                let name = l.strip_prefix("Activate ").unwrap_or(l);
+                let ability = SORCERY_ABILITIES.iter().find(|a| a.0 == name);
+                ActionSnapshot::Activate {
+                    source: obj(name, "Battlefield", 0),
+                    ability: ability.map_or(0, |a| a.1),
+                }
+            }
+        })
+        .collect();
+    let mut d = decision(40, "Priority", 0, DecisionDetail::Priority { actions });
+    d.labels = labels.iter().map(|l| (*l).to_owned()).collect();
+    d
+}
+
+/// What the side with an empty stack may offer more, and what it may not
+/// (CR 307.1): sorcery-speed actions only, in its own main phase. `d` is
+/// explained as `id` and its old engine has the empty stack.
+fn only_sorcery_extras_are_explained(d: &Divergence, id: &str) {
+    assert_eq!(explain(d), Some(id), "{d:#?}");
+    let offers = |d: &mut Divergence, extra: &str| {
+        d.old_decision = Some(actions(&[extra, "Pass"]));
+    };
+    for extra in [
+        "Cast Test Bear",
+        "Activate Test Totem",
+        "Activate Test Sword",
+    ] {
+        let mut more = d.clone();
+        offers(&mut more, extra);
+        assert_eq!(explain(&more), Some(id), "{more:#?}");
+        // Sorcery timing adds nothing to the side with more triggers.
+        refused_from(d, |d| d.new_decision = Some(actions(&[extra, "Pass"])));
+        // Nor anything outside the player's own main phase with an empty
+        // stack (the previous state stays as it was).
+        refused_from(&more, |d| both_now(d, |s| s.step = "Upkeep".to_owned()));
+        refused_from(&more, |d| both_now(d, |s| s.active = 1));
+        refused_from(&more, |d| {
+            both_now(d, |s| s.stack.insert(0, spell("Test Bolt", 1)));
+        });
+    }
+    // Nor an instant-speed action, or a card the list does not know.
+    for extra in [
+        "Cast Test Unknown",
+        "Cast Test Bolt",
+        "Cast Test Flash Bear",
+        "Activate Test Bear",
+    ] {
+        refused_from(d, |d| offers(d, extra));
+    }
+    // Nor another ability of a card with a sorcery-speed one.
+    refused_from(d, |d| {
+        offers(d, "Activate Test Totem");
+        if let Some(o) = &mut d.old_decision
+            && let DecisionDetail::Priority { actions } = &mut o.detail
+            && let Some(ActionSnapshot::Activate { ability, .. }) = actions.first_mut()
+        {
+            *ability += 1;
+        }
+    });
+}
+
+#[test] // CR 603.10a, CR 307.1, CR 602.5d
+fn shows_only_triggers_allows_only_sorcery_speed_extras() {
+    for (cause, id) in [
+        (TriggerCause::Animated, "KD-14"),
+        (TriggerCause::Copy, "KD-24"),
+    ] {
+        only_sorcery_extras_are_explained(&one_trigger_more("Test Mourner", cause), id);
+    }
+}
+
+/// The same rule where KD-14 is read from the states: the Test Opal's
+/// enchantment left since the last agreed state.
+#[test] // CR 603.10a, CR 307.1
+fn kd_14_in_the_states_allows_only_sorcery_speed_extras() {
+    let mut d = one_trigger_more("Test Mourner", TriggerCause::Animated);
+    d.trigger_extras.clear();
+    both_now(&mut d, |s| s.battlefield.push(permanent("Test Mourner", 0)));
+    let mut before = d.old_summary.clone();
+    if let Some(s) = &mut before {
+        s.battlefield.push(permanent("Test Enchantment", 0));
+    }
+    d.previous_summary = before;
+    only_sorcery_extras_are_explained(&d, "KD-14");
+    // It is the state path that reads it.
+    refused_from(&d, |d| d.previous_summary = None);
+}
+
+/// A permanent that phased out is not one that left (CR 702.26b): KD-14's
+/// state path counts it neither as an animated enchantment nor as a
+/// creature.
+#[test] // CR 603.10a, CR 702.26b
+fn kd_14_in_the_states_does_not_count_a_phased_out_permanent() {
+    let mut d = one_trigger_more("Test Mourner", TriggerCause::Animated);
+    d.trigger_extras.clear();
+    both_now(&mut d, |s| s.battlefield.push(permanent("Test Mourner", 0)));
+    let mut before = d.old_summary.clone();
+    if let Some(s) = &mut before {
+        s.battlefield.push(permanent("Test Enchantment", 0));
+    }
+    d.previous_summary = before;
+    assert_eq!(explain(&d), Some("KD-14"), "{d:#?}");
+    refused_from(&d, |d| {
+        d.new_phased_out = vec![("Test Enchantment".to_owned(), 0, 0)];
+    });
+}
+
+/// A watcher or a Test Opal that phased out does not watch (CR 702.26b): the
+/// state path counts neither.
+#[test] // CR 603.10a, CR 702.26b
+fn kd_14_in_the_states_does_not_count_a_phased_out_watcher() {
+    let mut d = one_trigger_more("Test Mourner", TriggerCause::Animated);
+    d.trigger_extras.clear();
+    let mut before = d.old_summary.clone();
+    if let Some(s) = &mut before {
+        s.battlefield.push(permanent("Test Mourner", 0));
+        s.battlefield.push(permanent("Test Enchantment", 0));
+    }
+    d.previous_summary = before;
+    assert_eq!(explain(&d), Some("KD-14"), "{d:#?}");
+    for name in ["Test Mourner", "Test Opal"] {
+        refused_from(&d, |d| {
+            d.new_phased_out = vec![(name.to_owned(), 0, 0)];
+        });
+    }
+}
+
+/// A permanent that phased in did not enter (CR 702.26d): KD-11 does not
+/// take it for one.
+#[test] // CR 614.1d, CR 702.26d
+fn kd_11_does_not_take_a_phased_in_token_for_one_that_entered() {
+    let mut before = summary(5, 0, [true, true, false]);
+    before.battlefield = vec![permanent("Test Frost Orb", 0)];
+    let mut old = before.clone();
+    let mut token = creature("Beast Token", 1, 3, 3);
+    token.token = true;
+    old.battlefield.push(token);
+    let mut new = old.clone();
+    new.battlefield[1].tapped = true;
+    let mut d = divergence(DivergenceKind::Summary, old, new);
+    d.previous_summary = Some(before);
+    assert_eq!(explain(&d), Some("KD-11"), "{d:#?}");
+    refused_from(&d, |d| d.new_phased_in = vec![1]);
+}
+
+/// Under Test Humbler a token copy of a Mourner phases out as a Bear leaves:
+/// the old engine's extra Mourner trigger is not the copy's, which did not
+/// leave.
+#[test] // CR 603.10a, CR 702.26b, CR 707.2
+fn kd_14_in_the_states_does_not_count_a_phased_out_copy() {
+    let mut now = summary(5, 0, [true, true, false]);
+    now.battlefield = vec![permanent("Test Humbler", 0)];
+    let mut before = now.clone();
+    let mut copy = creature("Test Mourner", 0, 1, 1);
+    copy.token = true;
+    before.battlefield.push(copy);
+    before.battlefield.push(creature("Test Bear", 0, 1, 1));
+    let mut old = now.clone();
+    let mut trigger = spell("Test Mourner", 0);
+    trigger.triggered = true;
+    old.stack.push(trigger);
+    let mut d = divergence(DivergenceKind::Summary, old, now);
+    d.previous_summary = Some(before);
+    assert_eq!(explain(&d), Some("KD-14"), "{d:#?}");
+    refused_from(&d, |d| {
+        d.new_phased_out = vec![("Test Mourner".to_owned(), 0, 0)];
+    });
+    // Nor does a Humbler that phased out take any abilities.
+    refused_from(&d, |d| {
+        d.new_phased_out = vec![("Test Humbler".to_owned(), 0, 0)];
+    });
 }
 
 /// Gives the first triggered ability named `name` on `s`'s stack to the next

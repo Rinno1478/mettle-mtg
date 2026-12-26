@@ -26,8 +26,9 @@ impl Game {
         refusals: &mut Vec<Refusal>,
     ) {
         // CR 602.2: only the controller activates; the abilities E3b runs
-        // work from the battlefield (CR 113.6b).
-        let yours = self.state().zone_of(source) == Some(ZoneId::Battlefield)
+        // work from the battlefield (CR 113.6b), where a phased-out
+        // permanent doesn't count (CR 702.26b).
+        let yours = self.on_battlefield(source)
             && self.state().object(source).map(GameObject::controller) == Some(p);
         if !yours {
             refusals.push(Refusal::NotYourPermanent);
@@ -550,6 +551,32 @@ mod tests {
         );
         // Step has not moved.
         assert_eq!(g.state().turn().step(), Step::PrecombatMain);
+    }
+
+    #[test] // CR 702.26b
+    fn a_phased_out_permanents_ability_is_refused() {
+        let (mut g, totem) = with_totem(2);
+        let mountain = put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield);
+        let draw = activate(&g, totem, 1);
+        let c = g
+            .chars(mountain)
+            .unwrap_or_else(|| panic!("no such object"));
+        let Some(slot) = c.mana_abilities().next().map(|m| m.slot) else {
+            panic!("no mana ability");
+        };
+        let ability = c.ability(slot);
+        let tap = Action::ActivateMana {
+            source: mountain,
+            ability,
+        };
+        assert!(g.check_action(P1, &draw).is_empty());
+        assert!(g.check_action(P1, &tap).is_empty());
+
+        g.phase_out_all(&[totem, mountain]);
+        assert_eq!(g.check_action(P1, &draw), [Refusal::NotYourPermanent]);
+        assert_eq!(g.check_action(P1, &tap), [Refusal::NotYourPermanent]);
+        // Nothing can pay the cost of its mana ability either.
+        assert_eq!(g.mana_refusal(mountain, ability), Some(Refusal::CannotPay));
     }
 
     #[test] // CR 302.6, CR 702.10c (K5)

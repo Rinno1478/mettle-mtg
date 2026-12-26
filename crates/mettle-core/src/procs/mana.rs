@@ -9,7 +9,7 @@ use crate::game::Game;
 use crate::ids::ObjectId;
 use crate::procs::effect::{EffectCtx, EffectTask};
 use crate::procs::priority::Refusal;
-use crate::state::{GameObject, ZoneId};
+use crate::state::GameObject;
 
 impl Game {
     /// J12, the old engine's `can_activate_mana`: why `source`'s mana ability
@@ -33,11 +33,11 @@ impl Game {
         if m.cost.taps_source() && self.tap_sick(source) {
             return Some(Refusal::SummoningSick);
         }
-        // CR 113.6b: it works from the battlefield (E3b's mana abilities).
+        // CR 113.6b: it works from the battlefield (E3b's mana abilities),
+        // where a phased-out permanent doesn't count (CR 702.26b).
         let controller = o.controller();
         let ctx = EffectCtx::new(source, controller, ability);
-        let payable = self.state().zone_of(source) == Some(ZoneId::Battlefield)
-            && self.can_pay_in(&ctx, controller, &m.cost);
+        let payable = self.on_battlefield(source) && self.can_pay_in(&ctx, controller, &m.cost);
         (!payable).then_some(Refusal::CannotPay)
     }
 

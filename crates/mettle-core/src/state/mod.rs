@@ -226,6 +226,12 @@ impl GameState {
         self.zones.zone_of(id)
     }
 
+    /// What the object `id` is attached to now (CR 701.3a); `None` if to
+    /// nothing or if there is no such object.
+    pub fn attached_to(&self, id: ObjectId) -> Option<ObjectId> {
+        self.object(id)?.attached_to()
+    }
+
     pub fn object(&self, id: ObjectId) -> Option<&GameObject> {
         self.objects.get(id)
     }
@@ -934,7 +940,7 @@ mod tests {
         s.set_attached(aura, Some(a));
         let on_a = stamp(&s);
         assert!(on_a > first);
-        assert_eq!(s.object(aura).and_then(GameObject::attached_to), Some(a));
+        assert_eq!(s.attached_to(aura), Some(a));
 
         // Attached again to the same object: nothing changes, not even the
         // counter.

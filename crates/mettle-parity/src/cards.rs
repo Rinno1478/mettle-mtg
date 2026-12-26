@@ -4,7 +4,9 @@
 //! test set's creatures join the cards taken from the old definitions, and
 //! each pool adds the tokens its cards create. E4b: more made-up cards with
 //! triggered abilities, and Parity Bloom (`cards/bloom.yaml`). E4c: made-up
-//! cards with replacement effects and rule-modifying static abilities.
+//! cards with replacement effects and rule-modifying static abilities. E4d:
+//! made-up cards with continuous effects (layers), attachments and copies.
+//! E4e: made-up cards with player rules and remembered exile.
 
 use std::sync::Arc;
 
@@ -1338,6 +1340,30 @@ mod tests {
             .map(|d| d.name.as_str())
             .collect();
         assert_eq!(old_names, E4E_CARDS);
+        let tokens = [
+            "Treasure",
+            "Clue",
+            "Beast Token",
+            "Zombie Army Token",
+            "Copy token",
+        ];
+        let new_tokens: Vec<&str> = (136..141)
+            .map(|i| c.new.card_name(mettle_core::DefId(i)))
+            .collect();
+        assert_eq!(new_tokens, tokens);
+        let old_tokens: Vec<&str> = (0..c.old.len())
+            .map(|i| c.old.get(kiln_engine::DefId(i as u32)))
+            .filter(|d| d.token)
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(old_tokens, tokens);
+        let reflection = c.old_ids[125];
+        assert_eq!(
+            c.new.card_name(mettle_core::DefId(def_id(125))),
+            "Test Reflection"
+        );
+        let copy = c.old.get(kiln_engine::DefId(reflection.0 + 1));
+        assert_eq!((copy.name.as_str(), copy.token), ("Copy token", true));
     }
 
     #[test] // task 9: the one parity-only card after the 59

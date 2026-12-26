@@ -138,11 +138,17 @@ impl Game {
         self.state_mut().turn_mut().set_priority(Some(p));
         // The permission is read where the card is, before it moves (P12).
         let any_color = self.exile_permission(card).is_some_and(|(_, any)| any);
+        let exiled = self.state().zone_of(card) == Some(ZoneId::Exile);
         let Some(spell) = self.cast_to_stack(p, card, face) else {
             return;
         };
-        if any_color && let Some(item) = self.state_mut().stack_item_mut(spell) {
-            item.cast_mut().set_any_color();
+        if let Some(item) = self.state_mut().stack_item_mut(spell) {
+            if any_color {
+                item.cast_mut().set_any_color();
+            }
+            if exiled {
+                item.cast_mut().set_exiled_as(card);
+            }
         }
         self.push_cast(spell, p);
     }
@@ -816,16 +822,23 @@ impl Game {
     /// slot, it is removed from the stack (CR 603.3d).
     fn rewind_cast(&mut self, spell: ObjectId, caster: PlayerId) {
         // The item left the stack: its caster left the game (CR 800.4a).
-        let Some((kind, from)) = self
+        let Some((kind, from, exiled_as)) = self
             .state()
             .stack_item(spell)
-            .map(|i| (i.kind(), i.cast().from()))
+            .map(|i| (i.kind(), i.cast().from(), i.cast().exiled_as()))
         else {
             return;
         };
         match kind {
             StackItemKind::Spell => {
-                self.move_object(MoveRequest::new(spell, from));
+                let back = self.move_object(MoveRequest::new(spell, from)).moved();
+                // CR 733.1: the reversal keeps it the same card despite its
+                // new id, so what remembered it in exile still does, and the
+                // permission it was cast by still holds (otherwise CR 400.7
+                // makes a new object that nothing remembers).
+                if let (Some(old), Some(new)) = (exiled_as, back) {
+                    self.state_mut().links_mut().replace(old, new);
+                }
             }
             // An ability only ceases to exist; its costs paid stay paid (J11).
             StackItemKind::Ability { ability } => {
@@ -947,8 +960,9 @@ mod tests {
     use crate::state::{CastCost, GameObject, PlayerState, Target, ZoneId};
     use crate::testing::{
         BLAST, BOLT, FOREST, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, SWAMP,
-        WALL, card, cast, choose, def, destroy_creature, draw, e3, e4e, extra, extra_def, land,
-        main_phase, main_phase_in, pass_until, pass_until_resolved, put, spells_with, zone_names,
+        WALL, card, cast, choose, def, def_e4e, destroy_creature, draw, e3, e4e, e4e_with, extra,
+        extra_def, land, main_phase, main_phase_in, pass_until, pass_until_resolved, put,
+        spells_with, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -1157,6 +1171,49 @@ mod tests {
         assert_eq!(
             g.pending().map(|d| (d.kind.tag(), d.player)),
             Some(("Priority", P1))
+        );
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 733.1, CR 400.7, CR 607.2a
+    fn a_cast_from_exile_that_is_reversed_keeps_its_permission() {
+        let pool = e4e_with(
+            "- name: Test Snipe\n  cost: \"{U}\"\n  types: Instant\n  abilities:\n    - spell:\n        targets: [{ what: { object: { types: [creature], controller: opponent } } }]\n        effect: { exile: { what: { one: { target: 0 } } } }\n",
+        );
+        let snipe = pool
+            .by_name("Test Snipe")
+            .unwrap_or_else(|| panic!("no card"));
+        let mut g = main_phase_in(pool, 3, vec![MURDER; 20]);
+        let overseer = put(&mut g, def_e4e("Test Overseer"), P1, ZoneId::Battlefield);
+        put(&mut g, ISLAND, P1, ZoneId::Battlefield);
+        put(&mut g, WALL, P3, ZoneId::Battlefield);
+        let found = put(&mut g, snipe, P2, ZoneId::Exile);
+        let name = g
+            .chars(overseer)
+            .and_then(|c| c.search_exile())
+            .unwrap_or_else(|| panic!("no search_exile"));
+        g.state_mut().links_mut().extend(overseer, name, &[found]);
+        g.ask_again();
+
+        choose(&mut g, "Cast Test Snipe");
+        assert_eq!(g.option_labels(), ["Target Test Wall (P3)"]);
+        assert!(g.concede(P3));
+        assert!(g.state().stack().is_empty());
+        assert_eq!(zone_names(&g, ZoneId::Exile), ["Test Snipe"]);
+        let card = g.state().zone(ZoneId::Exile)[0];
+        assert_ne!(card, found, "a new object (CR 400.7)");
+        assert!(g.state().links().holds(overseer, card));
+        assert!(!g.state().links().holds(overseer, found));
+        // With something to target again, the card is offered again.
+        put(&mut g, WALL, P2, ZoneId::Battlefield);
+        assert_eq!(
+            g.pending().map(|d| (d.kind.tag(), d.player)),
+            Some(("Priority", P1))
+        );
+        assert!(
+            g.option_labels().iter().any(|l| l == "Cast Test Snipe"),
+            "{:?}",
+            g.option_labels()
         );
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }

@@ -1,7 +1,8 @@
 //! Generated decks for comparison games, in new DefIds (see
 //! [`crate::cards::E2_CARDS`], [`crate::cards::E3_CARDS`],
-//! [`crate::cards::E4A_CARDS`], [`crate::cards::E4B_CARDS`] and
-//! [`crate::cards::E4C_CARDS`]; the old engine gets
+//! [`crate::cards::E4A_CARDS`], [`crate::cards::E4B_CARDS`],
+//! [`crate::cards::E4C_CARDS`], [`crate::cards::E4D_CARDS`] and
+//! [`crate::cards::E4E_CARDS`]; the old engine gets
 //! [`crate::cards::CardSets::old_ids`]).
 
 use kiln_engine::rng::{GameRng, splitmix64};

@@ -67,6 +67,19 @@ impl Links {
         }
     }
 
+    /// Renames `old` to `new` in every link, where the rules keep it the same
+    /// card despite a new id (a reversed cast, CR 733.1); otherwise CR 400.7
+    /// makes it a new object that nothing remembers.
+    pub(crate) fn replace(&mut self, old: ObjectId, new: ObjectId) {
+        for link in &mut self.links {
+            for object in &mut link.objects {
+                if *object == old {
+                    *object = new;
+                }
+            }
+        }
+    }
+
     /// Whether `source` remembers `card`, under any name.
     pub(crate) fn holds(&self, source: ObjectId, card: ObjectId) -> bool {
         self.links
@@ -95,6 +108,18 @@ mod tests {
             index,
             generation: 0,
         }
+    }
+
+    #[test] // CR 400.7, CR 607.2a
+    fn replace_rewrites_every_held_occurrence() {
+        let (s, other, old, new, kept) = (id(0), id(1), id(2), id(3), id(4));
+        let mut links = Links::default();
+        links.set(s, 0, smallvec![old, kept]);
+        links.set(other, 1, smallvec![kept, old, old]);
+        links.replace(old, new);
+        assert_eq!(links.get(s, 0), Some(&[new, kept][..]));
+        assert_eq!(links.get(other, 1), Some(&[kept, new, new][..]));
+        assert!(!links.holds(s, old) && !links.holds(other, old));
     }
 
     #[test] // CR 607.2a

@@ -252,13 +252,23 @@ pub struct Divergence {
     /// The controller of a Test Sentinel's triggered ability on top of
     /// mettle-core's stack, its source no longer on the battlefield, at the
     /// last decision both engines agreed on: it was about to resolve or
-    /// resolving (CR 608.2h, 113.7a). KD-18 reads it.
-    pub new_departed_sentinel: Option<u8>,
+    /// resolving (CR 608.2h, 113.7a); with the source's last known power, 0
+    /// if it was negative (CR 107.1b); `None` also when the ability has no
+    /// last known information of its source. KD-18 reads it.
+    pub new_departed_sentinel: Option<(u8, u32)>,
     /// The places in mettle-core's battlefield of the permanents that phased
     /// in since the last decision both engines agreed on, had been dealt
     /// damage in the turn they phased out, and were phased out at a cleanup
     /// step, which removed it (CR 514.2). KD-19 reads it.
     pub new_cleanup_phased: Vec<usize>,
+    /// The places in mettle-core's battlefield of the permanents that phased
+    /// in since the last decision both engines agreed on: they did not enter
+    /// (CR 702.26d). KD-11 and KD-15 to KD-17 read it.
+    pub new_phased_in: Vec<usize>,
+    /// The permanents that phased out since the last decision both engines
+    /// agreed on and are still phased out, as (name, owner, controller): they
+    /// did not leave the battlefield (CR 702.26b, 702.26d). KD-14 reads it.
+    pub new_phased_out: Vec<(String, u8, u8)>,
     /// Mettle-core's phased-out attachments whose host is phased out too and
     /// has another controller, as (name, owner, controller): they phase in
     /// only with it (CR 702.26g). KD-20 reads it.
@@ -526,8 +536,11 @@ pub fn run_game_with_decks(
         if let Some(g) = new {
             d.new_cleanup_phased = cleanup_phased(g, played.logged);
             d.new_held_attachments = held_attachments(g);
+            let moved = phased_since(g, played.logged);
+            (d.new_phased_in, d.new_phased_out) =
+                phasing(g, &moved, &played.battlefield, d.previous_summary.as_ref());
             d.new_life_locked = life_locked(g);
-            d.new_rejoined = rejoined(g, played.logged);
+            d.new_rejoined = rejoined(g, &moved.0);
         }
         d.new_phased_upkeep = played.phased_upkeep.take();
         if let (Some(o), Some(n)) = (old, new) {
@@ -563,15 +576,19 @@ fn trigger_leavers(g: &kiln_engine::Game, cards: &CardSets) -> Vec<String> {
 }
 
 /// [`Divergence::new_departed_sentinel`] of the game `new` now.
-fn departed_sentinel(new: &mettle_core::Game) -> Option<u8> {
+fn departed_sentinel(new: &mettle_core::Game) -> Option<(u8, u32)> {
     let s = new.state();
     let top = s.stack().last()?;
     let mettle_core::StackItemKind::Triggered { ability } = top.kind() else {
         return None;
     };
-    (new.pool().card_name(ability.card) == SENTINEL
-        && s.zone_of(top.object()) != Some(mettle_core::ZoneId::Battlefield))
-    .then(|| top.controller().0)
+    if new.pool().card_name(ability.card) != SENTINEL
+        || s.zone_of(top.object()) == Some(mettle_core::ZoneId::Battlefield)
+    {
+        return None;
+    }
+    let power = u32::try_from(top.source_lki_power()?.max(0)).ok()?;
+    Some((top.controller().0, power))
 }
 
 /// [`Divergence::new_phased_upkeep`] of the game `new` now.
@@ -594,29 +611,50 @@ fn phased_upkeep(new: &mettle_core::Game) -> Option<(String, u8, u8)> {
     Some((name.to_owned(), o.owner().0, o.controller().0))
 }
 
-/// [`Divergence::new_rejoined`] of the game `new`, whose log had `from`
-/// events at the last decision both engines agreed on.
-fn rejoined(new: &mettle_core::Game, from: usize) -> Vec<(usize, usize)> {
-    use mettle_core::{Event, ZoneId};
-    let s = new.state();
-    let battlefield = s.zone(ZoneId::Battlefield);
-    let mut hosts = BTreeMap::new();
-    for e in new.events() {
-        if let Event::Attached { object, to } = e {
-            hosts.insert(*object, *to);
-        }
-    }
-    let phased_in: BTreeSet<_> = new
-        .events()
-        .get(from..)
-        .unwrap_or_default()
+/// What each permanent of `new` that was ever attached is attached to now
+/// (CR 701.3a): the log names them, and the state their host, since the log
+/// does not show an attachment becoming unattached (CR 704.5m, 704.5n).
+fn hosts(new: &mettle_core::Game) -> BTreeMap<mettle_core::ObjectId, mettle_core::ObjectId> {
+    new.events()
         .iter()
         .filter_map(|e| match e {
-            Event::PhasedIn { object } => Some(*object),
+            mettle_core::Event::Attached { object, .. } => {
+                Some((*object, new.state().attached_to(*object)?))
+            }
             _ => None,
         })
-        .collect();
-    let mut out: Vec<(usize, usize)> = hosts
+        .collect()
+}
+
+/// The permanents of `new` that phased in and those that phased out (CR
+/// 702.26) since its log had `from` events.
+fn phased_since(new: &mettle_core::Game, from: usize) -> (ObjectIds, ObjectIds) {
+    use mettle_core::Event;
+    let (mut ins, mut outs) = (BTreeSet::new(), BTreeSet::new());
+    for e in new.events().get(from..).unwrap_or_default() {
+        match e {
+            Event::PhasedIn { object } => {
+                ins.insert(*object);
+            }
+            Event::PhasedOut { object } => {
+                outs.insert(*object);
+            }
+            _ => {}
+        }
+    }
+    (ins, outs)
+}
+
+type ObjectIds = BTreeSet<mettle_core::ObjectId>;
+
+/// [`Divergence::new_rejoined`] of the game `new`, the permanents of
+/// `phased_in` having phased in since the last decision both engines agreed
+/// on.
+fn rejoined(new: &mettle_core::Game, phased_in: &ObjectIds) -> Vec<(usize, usize)> {
+    use mettle_core::ZoneId;
+    let s = new.state();
+    let battlefield = s.zone(ZoneId::Battlefield);
+    let mut out: Vec<(usize, usize)> = hosts(new)
         .into_iter()
         .filter(|(a, host)| phased_in.contains(a) && phased_in.contains(host))
         .filter_map(|(a, host)| {
@@ -630,6 +668,16 @@ fn rejoined(new: &mettle_core::Game, from: usize) -> Vec<(usize, usize)> {
         .collect();
     out.sort_unstable();
     out
+}
+
+/// Whether a permanent that left was a creature, from the old engine's last
+/// knowledge of it: its card prints a power, which is what a summary shows
+/// one for, whatever its toughness had come to (CR 704.5f); or it had a
+/// toughness, as an enchantment an effect made a creature does. Such an
+/// enchantment that left at toughness 0 or less reads as no creature, and its
+/// trigger difference is left unexplained.
+fn was_creature(def: &kiln_engine::CardDef, toughness: i32) -> bool {
+    def.power.is_some() || toughness > 0
 }
 
 /// A dies trigger as a log shows it: its source's id (index, generation),
@@ -720,8 +768,8 @@ fn trigger_extras(
             _ => None,
         },
     );
-    // What died as the old engine last knew it: its card and whether it had
-    // a toughness, as a creature does.
+    // What died as the old engine last knew it: its card and whether it was
+    // a creature ([`was_creature`]).
     let died = |id: (u32, u32)| {
         old_events.iter().find_map(|e| match e {
             O::ZoneChange {
@@ -731,14 +779,18 @@ fn trigger_extras(
                 toughness,
                 ..
             } if (old.index, old.generation) == id => {
-                Some((cards.old.get(*def).name.as_str(), *toughness > 0))
+                let def = cards.old.get(*def);
+                Some((def.name.as_str(), was_creature(def, *toughness)))
             }
             _ => None,
         })
     };
     // Whether mettle-core's trigger at `at`, of `source`, comes after its
     // source left as a copy of the card `watcher` (its card is another), with
-    // nothing between but that simultaneous batch leaving.
+    // only destructions, triggers and others leaving the battlefield between.
+    // That is what one simultaneous batch leaving logs, and also what two
+    // consecutive passes of state-based actions log (CR 704.3): the log has
+    // no boundary between batches, so this cannot tell them apart.
     let copy_left_first = |source: (u32, u32), watcher: &str, at: usize| {
         let before = &new_events[..at];
         let Some(gone) = before.iter().position(|e| {
@@ -847,23 +899,13 @@ fn cleanup_phased(new: &mettle_core::Game, from: usize) -> Vec<usize> {
 
 /// [`Divergence::new_held_attachments`] of the game `new`: a permanent is
 /// phased out if its zone is the battlefield and the battlefield's order
-/// does not hold it (CR 702.26b), and its host is what the log shows it last
-/// attached to (CR 701.3a).
+/// does not hold it (CR 702.26b), and its host is what it is attached to now
+/// ([`hosts`]).
 fn held_attachments(new: &mettle_core::Game) -> Vec<(String, u8, u8)> {
-    use mettle_core::{Event, ZoneId};
     let s = new.state();
-    let phased_out = |id: mettle_core::ObjectId| {
-        s.zone_of(id) == Some(ZoneId::Battlefield) && !s.zone(ZoneId::Battlefield).contains(&id)
-    };
-    let mut hosts = BTreeMap::new();
-    for e in new.events() {
-        if let Event::Attached { object, to } = e {
-            hosts.insert(*object, *to);
-        }
-    }
-    hosts
+    hosts(new)
         .into_iter()
-        .filter(|&(a, host)| phased_out(a) && phased_out(host))
+        .filter(|&(a, host)| phased_out(new, a) && phased_out(new, host))
         .filter_map(|(a, host)| {
             let (o, h) = (s.object(a)?, s.object(host)?);
             (o.controller() != h.controller()).then(|| {
@@ -872,6 +914,44 @@ fn held_attachments(new: &mettle_core::Game) -> Vec<(String, u8, u8)> {
             })
         })
         .collect()
+}
+
+/// Whether the permanent `id` of `new` is phased out (CR 702.26b).
+fn phased_out(new: &mettle_core::Game, id: mettle_core::ObjectId) -> bool {
+    use mettle_core::ZoneId;
+    let s = new.state();
+    s.zone_of(id) == Some(ZoneId::Battlefield) && !s.zone(ZoneId::Battlefield).contains(&id)
+}
+
+/// [`Divergence::new_phased_in`] and [`Divergence::new_phased_out`] of the
+/// game `new`, whose permanents of `ins` and `outs` phased in and out since
+/// the last decision both engines agreed on. Its battlefield then was `then`,
+/// and `seen` is the state then: a permanent that phased out is named as that
+/// state showed it, a copy by what it copied (CR 707.2), since the layers do
+/// not reach a phased-out one. One that was not there then is left out.
+fn phasing(
+    new: &mettle_core::Game,
+    (ins, outs): &(ObjectIds, ObjectIds),
+    then: &[mettle_core::ObjectId],
+    seen: Option<&PublicSummary>,
+) -> (Vec<usize>, Vec<(String, u8, u8)>) {
+    use mettle_core::ZoneId;
+    let battlefield = new.state().zone(ZoneId::Battlefield);
+    let mut places: Vec<usize> = ins
+        .iter()
+        .filter_map(|id| battlefield.iter().position(|x| x == id))
+        .collect();
+    places.sort_unstable();
+    // One that also phased in since then was phased out at that decision.
+    let gone = outs
+        .iter()
+        .filter(|id| !ins.contains(id) && phased_out(new, **id))
+        .filter_map(|id| {
+            let p = seen?.battlefield.get(then.iter().position(|x| x == id)?)?;
+            Some((p.name.clone(), p.owner, p.controller))
+        })
+        .collect();
+    (places, gone)
 }
 
 /// [`Divergence::new_life_locked`] of the game `new`.
@@ -990,6 +1070,8 @@ struct Played {
     previous: Option<DecisionSnapshot>,
     /// The old engine's state then.
     previous_summary: Option<PublicSummary>,
+    /// mettle-core's battlefield then, in that state's order.
+    battlefield: Vec<mettle_core::ObjectId>,
     /// For a concession, mettle-core's next defender to ask after the one
     /// who conceded, read just before it ([`Divergence::new_next_defender`]).
     next_defender: Option<u8>,
@@ -999,7 +1081,7 @@ struct Played {
     /// The length of mettle-core's log at that decision.
     logged: usize,
     /// [`Divergence::new_departed_sentinel`] at that decision.
-    departed_sentinel: Option<u8>,
+    departed_sentinel: Option<(u8, u32)>,
     /// [`Divergence::new_phased_upkeep`] at that decision.
     phased_upkeep: Option<(String, u8, u8)>,
 }
@@ -1199,6 +1281,7 @@ fn lockstep(
         report.inputs.push(input);
         played.previous = Some(decision.clone());
         played.previous_summary = Some(summary);
+        played.battlefield = new.state().zone(mettle_core::ZoneId::Battlefield).to_vec();
         played.next_defender = None;
         let (ro, rn) = match input {
             Input::Choose(option) => {
@@ -1482,6 +1565,8 @@ fn diverge(
         old_trigger_leavers: Vec::new(),
         new_departed_sentinel: None,
         new_cleanup_phased: Vec::new(),
+        new_phased_in: Vec::new(),
+        new_phased_out: Vec::new(),
         new_held_attachments: Vec::new(),
         new_life_locked: Vec::new(),
         new_rejoined: Vec::new(),
@@ -1591,6 +1676,214 @@ fn seat(s: usize) -> PlayerId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] // CR 603.10a, CR 704.5f
+    fn a_creature_that_dies_at_zero_toughness_is_a_creature() {
+        let cards = crate::cards::card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+        let def = |name: &str| {
+            cards
+                .old
+                .iter()
+                .find(|(_, d)| d.name == name)
+                .unwrap_or_else(|| panic!("no {name}"))
+                .1
+        };
+        assert!(was_creature(def("Test Bear"), 0));
+        assert!(was_creature(def("Test Bear"), -1));
+        // An enchantment an effect made a creature prints no power.
+        assert!(was_creature(def("Test Enchantment"), 3));
+        assert!(!was_creature(def("Test Enchantment"), 0));
+    }
+
+    /// A 2-player E4e game of mettle-core alone, its 40-card decks cycling
+    /// through `cycles`, played by `pilot` (option 0 when it names none)
+    /// until it says `None`.
+    fn play_new(
+        cycles: [&[&str]; 2],
+        mut pilot: impl FnMut(&mettle_core::Game, &DecisionSnapshot, &PublicSummary) -> Option<u32>,
+    ) -> mettle_core::Game {
+        let cards = crate::cards::card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+        let deck = |cycle: &[&str]| -> Vec<mettle_core::DefId> {
+            (0..40)
+                .map(|i| {
+                    let name = cycle[i % cycle.len()];
+                    cards
+                        .new
+                        .by_name(name)
+                        .unwrap_or_else(|| panic!("no {name}"))
+                })
+                .collect()
+        };
+        let mut g = mettle_core::Game::new(
+            cards.new.clone(),
+            &mettle_core::GameSetup {
+                rules: mettle_core::GameRules {
+                    starting_life: 20,
+                    starting_hand_size: 7,
+                    max_hand_size: 7,
+                },
+                options: mettle_core::GameOptions {
+                    log_events: true,
+                    limits: mettle_core::GameLimits {
+                        max_turns: Some(40),
+                        ..mettle_core::GameLimits::default()
+                    },
+                },
+                decks: cycles.iter().map(|c| deck(c)).collect(),
+                seed: 7,
+                first_player: None,
+            },
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        for _ in 0..2000 {
+            let d = DecisionSnapshot::of_new(&g).unwrap_or_else(|| panic!("the game ended"));
+            let s = PublicSummary::of_new(&g);
+            let Some(option) = pilot(&g, &d, &s) else {
+                return g;
+            };
+            g.apply_option(option).unwrap_or_else(|e| panic!("{e:?}"));
+        }
+        panic!("the pilot never stopped")
+    }
+
+    /// The option of `d` whose label starts with `start`.
+    fn starting(d: &DecisionSnapshot, start: &str) -> Option<u32> {
+        let at = d.labels.iter().position(|l| l.starts_with(start))?;
+        u32::try_from(at).ok()
+    }
+
+    /// Whether `d` is its player's priority in its own main phase with an
+    /// empty stack.
+    fn main_phase(d: &DecisionSnapshot, s: &PublicSummary) -> bool {
+        d.tag == "Priority"
+            && s.active == d.player
+            && s.step.ends_with("Main")
+            && s.stack.is_empty()
+    }
+
+    fn count(s: &PublicSummary, name: &str) -> usize {
+        s.battlefield.iter().filter(|p| p.name == name).count()
+    }
+
+    #[test] // CR 702.26b, CR 707.2
+    fn a_phased_out_copy_is_named_as_it_was_shown() {
+        let mut before = None;
+        let g = play_new(
+            [
+                &[
+                    "Test Plains",
+                    "Test Island",
+                    "Test Swamp",
+                    "Test Plains",
+                    "Test Mourner",
+                    "Test Mimic",
+                    "Test Shelter",
+                ],
+                &["Test Mountain"],
+            ],
+            |g, d, s| {
+                let mourners = count(s, "Test Mourner");
+                if count(s, "Test Plains") == 0 && before.is_some() {
+                    return None;
+                }
+                if s.stack.iter().any(|i| i.name == "Test Shelter") {
+                    let then = g.state().zone(mettle_core::ZoneId::Battlefield).to_vec();
+                    before = Some((then, s.clone(), g.events().len()));
+                    return Some(0);
+                }
+                if d.tag == "ChooseCard" {
+                    return starting(d, "Copy Test Mourner").or(Some(0));
+                }
+                if d.player != 0 || !main_phase(d, s) {
+                    return Some(0);
+                }
+                starting(d, "Play ")
+                    .or_else(|| {
+                        (mourners == 0)
+                            .then(|| starting(d, "Cast Test Mourner"))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        (mourners == 1)
+                            .then(|| starting(d, "Cast Test Mimic"))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        (mourners == 2)
+                            .then(|| starting(d, "Cast Test Shelter"))
+                            .flatten()
+                    })
+                    .or(Some(0))
+            },
+        );
+        let (then, seen, from) = before.unwrap_or_else(|| panic!("no Shelter"));
+        let (_, gone) = phasing(&g, &phased_since(&g, from), &then, Some(&seen));
+        let mourner = ("Test Mourner".to_owned(), 0, 0);
+        assert_eq!(
+            gone.iter().filter(|p| **p == mourner).count(),
+            2,
+            "{gone:?}"
+        );
+        assert!(gone.iter().all(|p| p.0 != "Test Mimic"), "{gone:?}");
+    }
+
+    /// An attachment that became unattached has no host, whatever the log
+    /// last showed: no event says so (CR 704.5n).
+    #[test] // CR 701.3a, CR 704.5n
+    fn an_unattached_equipment_has_no_host() {
+        let mut equipped = false;
+        let g = play_new(
+            [
+                &[
+                    "Test Mountain",
+                    "Test Forest",
+                    "Test Mountain",
+                    "Test Forest",
+                    "Test Bear",
+                    "Test Sword",
+                    "Test Bolt",
+                ],
+                &["Test Mountain"],
+            ],
+            |g, d, s| {
+                let attached = g
+                    .events()
+                    .iter()
+                    .any(|e| matches!(e, mettle_core::Event::Attached { .. }));
+                equipped |= attached;
+                let bear = count(s, "Test Bear") > 0;
+                if equipped && !bear {
+                    return None;
+                }
+                if d.tag == "ChooseTarget" {
+                    return starting(d, "Target Test Bear").or(Some(0));
+                }
+                if d.player != 0 || !main_phase(d, s) {
+                    return Some(0);
+                }
+                starting(d, "Play ")
+                    .or_else(|| {
+                        (!bear && !equipped)
+                            .then(|| starting(d, "Cast Test Bear"))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        (count(s, "Test Sword") == 0)
+                            .then(|| starting(d, "Cast Test Sword"))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        (bear && !equipped)
+                            .then(|| starting(d, "Activate Test Sword"))
+                            .flatten()
+                    })
+                    .or_else(|| equipped.then(|| starting(d, "Cast Test Bolt")).flatten())
+                    .or(Some(0))
+            },
+        );
+        assert_eq!(count(&PublicSummary::of_new(&g), "Test Sword"), 1);
+        assert!(hosts(&g).is_empty(), "{:?}", hosts(&g));
+    }
 
     #[test]
     fn setup_refusals_have_one_form_for_both_engines() {
