@@ -267,6 +267,29 @@ fn an_offer_not_yet_asked_is_lost_with_a_legend_rule_chooser_who_leaves() {
     sound(&g);
 }
 
+#[test] // CR 800.4a, CR 903.9a, CR 117.5 (the gap, Q55)
+fn a_commander_exiled_with_the_legend_rule_chooser_is_offered_at_the_next_check() {
+    let mut g = commander_table(&[&["Test Commander"], &[], &[]]);
+    for _ in 0..2 {
+        let champion = def_cmd("Test Champion");
+        g.runtime_mut().add_card(champion, P2);
+        g.create_object(champion, P2, ZoneId::Battlefield, crate::state::Place::Top);
+    }
+    // P2 controls P1's commander outright, not through a control effect.
+    move_commander(&mut g, P1, ZoneId::Battlefield, P2);
+    assert_eq!(tag(&g), Some(("LegendRule", P2)));
+    assert!(g.concede(P2));
+    // The commander is exiled after the check was dropped, and P1 receives
+    // priority with no new check, as in the old engine.
+    assert_eq!(zone_of_commander(&g, P1), Some(ZoneId::Exile));
+    assert_eq!(tag(&g), Some(("Priority", P1)));
+    sound(&g);
+    // The next check makes the offer.
+    choose(&mut g, "Pass");
+    assert_eq!(asked(&g).map(|a| (a.0, a.2)), Some((P1, ZoneId::Exile)));
+    sound(&g);
+}
+
 #[test] // CR 704.5j, CR 903.9a
 fn the_legend_rule_is_asked_before_the_offers() {
     let mut g = commander_main([&["Test Commander"], &[]]);

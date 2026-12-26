@@ -201,6 +201,12 @@ impl Commanders {
         self.since_sba.is_empty() && self.offers.is_empty() && self.accepted.is_empty()
     }
 
+    /// Whether the last check left no offer unanswered or unperformed;
+    /// commanders that wait for the next check do not count.
+    pub(crate) fn offers_settled(&self) -> bool {
+        self.offers.is_empty() && self.accepted.is_empty()
+    }
+
     /// CR 903.9a: a check of state-based actions starts. The commanders put
     /// into a graveyard or exile since the last check that are `still_there`
     /// get an offer, in the order they were put there. The list is replaced,

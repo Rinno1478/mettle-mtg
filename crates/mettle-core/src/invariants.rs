@@ -314,11 +314,15 @@ impl Game {
             ));
         }
 
-        // (13b) No commander waits for its CR 903.9a offer while a player has
-        // priority: a check of state-based actions comes first (CR 117.5).
+        // (13b) A check of state-based actions, finished or abandoned, leaves
+        // no CR 903.9a offer unanswered or unperformed while a player has
+        // priority. A commander not yet taken up by a check may wait then:
+        // one the leaving player controlled is exiled (CR 800.4a) after their
+        // check was dropped, and priority comes with no new check, as in the
+        // old engine (a gap from CR 117.5 and CR 903.9a, Q55).
         if let Some(d) = self.pending()
             && matches!(d.kind, DecisionKind::Priority { .. })
-            && !state.commanders().offers_idle()
+            && !state.commanders().offers_settled()
         {
             return Err(format!(
                 "a commander waits for its CR 903.9a offer while {} has priority",
@@ -628,6 +632,9 @@ mod tests {
         g.state_mut()
             .commanders_mut()
             .moved(id, Some(id), ZoneId::Exile);
+        // Waiting for the next check is allowed; a check's unasked offer is not.
+        assert_eq!(g.check_invariants(), Ok(()));
+        g.state_mut().commanders_mut().begin_offers(|_| true);
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(e.contains("waits for its CR 903.9a offer"), "{e}");
     }
