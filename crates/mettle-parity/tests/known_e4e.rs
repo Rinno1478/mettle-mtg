@@ -237,7 +237,7 @@ fn kd_18_drew_not_when_the_payer_could_pay() {
     assert_eq!(explain(&other), Some("KD-18"), "{other:#?}");
 }
 
-/// The E4e pool's definitions on the old engine, tokens included, without the
+/// A parity pool's definitions on the old engine, tokens included, without the
 /// hidden ones of the land types' abilities (CR 305.6).
 fn pool_defs(cards: &CardSets) -> impl Iterator<Item = &CardDef> {
     cards
