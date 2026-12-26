@@ -3,15 +3,51 @@
 //! stack (CR 605.3b), and the cost's mana is paid by a nested `PayMana`
 //! (CR 601.2h). Only the {T}-only ones are payment sources (decided 7).
 
-use crate::card::{AbilityRef, AbilitySlot, EngineAbility, ManaAbilityDef, ManaBag};
+use smallvec::SmallVec;
+
+use crate::card::{AbilityRef, AbilitySlot, EngineAbility, ManaAbilityDef, ManaBag, ManaType};
 use crate::engine::Task;
 use crate::game::Game;
-use crate::ids::ObjectId;
+use crate::ids::{ObjectId, PlayerId};
 use crate::procs::effect::{EffectCtx, EffectTask};
 use crate::procs::priority::Refusal;
 use crate::state::GameObject;
 
 impl Game {
+    /// Every distinct outcome of one activation of `m` controlled by `p`, the
+    /// old engine's `mana_ability_bags`: precomputed, or, for mana of the
+    /// commander's identity, computed now and sorted.
+    pub(crate) fn mana_ability_bags(
+        &self,
+        m: &ManaAbilityDef,
+        p: PlayerId,
+    ) -> SmallVec<[ManaBag; 1]> {
+        if !m.adds_identity_mana() {
+            return m.bags.clone();
+        }
+        let mut bags = self.identity_bags(p);
+        bags.sort_unstable();
+        bags.dedup();
+        bags
+    }
+
+    /// CR 903.4: one mana of each color of `p`'s commander identity, in
+    /// W U B R G order; none with no commander (CR 903.4f) or a colorless
+    /// identity.
+    pub(crate) fn identity_bags(&self, p: PlayerId) -> SmallVec<[ManaBag; 1]> {
+        let Some(colors) = self.commander_identity(p) else {
+            return SmallVec::new();
+        };
+        colors
+            .iter()
+            .map(|c| {
+                let mut bag = [0; 6];
+                bag[ManaType::of_color(c).index()] = 1;
+                bag
+            })
+            .collect()
+    }
+
     /// J12, the old engine's `can_activate_mana`: why `source`'s mana ability
     /// `ability` can't be activated by its controller now, if it can't: the
     /// permanent has no such ability, or its cost can't be paid (CR 118.3,
@@ -59,7 +95,7 @@ impl Game {
         let Some(cost) = self
             .chars(source)
             .and_then(|c| c.mana_ability(ability))
-            .filter(|m| forced.is_none_or(|b| m.bags.contains(&b)))
+            .filter(|m| forced.is_none_or(|b| self.mana_ability_bags(m, controller).contains(&b)))
             .map(|m| m.cost.clone())
         else {
             return;

@@ -7,7 +7,7 @@
 use std::fmt;
 
 use mettle_cards::ir::{self, Ability, ActivatedAbility, Effect, Keyword};
-use mettle_types::{CardType, ManaCost, ManaSymbol};
+use mettle_types::{CardType, Colors, ManaCost, ManaSymbol};
 use smallvec::smallvec;
 
 use super::effect::{Cond, Eff, ObjRef};
@@ -100,6 +100,9 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             (None, Keyword::Protection(f)) => {
                 protection.push(protection_filter(i, f, names).map_err(unsupported)?);
             }
+            // CR 702.124a: partner does nothing in a game (decided 10 of
+            // plan E4f); "partner with" is refused.
+            (None, Keyword::Partner) => {}
             // CR 702.33a: only the first kicker is used, as in the old engine.
             (None, Keyword::Kicker(parts)) => {
                 if kicker.is_none() {
@@ -328,6 +331,11 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
         layout: input.layout,
         token: false,
         creates,
+        color_identity: input.color_identity.union(face.colors).union(
+            face.mana_cost
+                .as_ref()
+                .map_or(Colors::COLORLESS, ManaCost::colors),
+        ),
         faces: vec![FaceDef {
             name: names.name(&face.name),
             mana_cost: face.mana_cost.clone(),
@@ -580,7 +588,7 @@ mod tests {
     use smallvec::SmallVec;
 
     use crate::ZoneId;
-    use crate::card::effect::{Cond, Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
+    use crate::card::effect::{Cond, Dest, Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
     use crate::card::filter::{Filter, Rel, TargetKind, TargetSpec};
     use crate::card::lower_effect::lower_cost;
     use crate::card::{
@@ -612,6 +620,78 @@ mod tests {
             .err()
             .map(|e| e.reason)
             .unwrap_or_else(|| panic!("it lowered"))
+    }
+
+    #[test] // decided 9 to 11 of plan E4f
+    fn the_commander_cards_lower() {
+        let names = [
+            "Test Commander",
+            "Test Titan",
+            "Test Partner Red",
+            "Test Partner Blue",
+            "Test Tower",
+            "Test Guardianship",
+        ];
+        let pool = CardPool::from_inputs(&names.map(synthetic)).unwrap_or_else(|e| panic!("{e}"));
+        // CR 702.124a: partner does nothing in a game; haste is a keyword.
+        for name in ["Test Partner Red", "Test Partner Blue"] {
+            let id = pool.by_name(name).unwrap_or_else(|| panic!("no {name}"));
+            assert_eq!(pool.get(id).front().keywords, Keywords::HASTE);
+        }
+        // CR 903.4: the Tower's mana is worked out from the identity.
+        let tower = pool
+            .by_name("Test Tower")
+            .unwrap_or_else(|| panic!("no tower"));
+        let [m] = pool.get(tower).front().mana_abilities.as_slice() else {
+            panic!("Test Tower has one mana ability");
+        };
+        assert_eq!(m.effect, Eff::AddManaIdentity { to: None });
+        assert!(m.bags.is_empty() && m.tap_only);
+        // CR 903.3d
+        let guard = pool
+            .by_name("Test Guardianship")
+            .unwrap_or_else(|| panic!("no guardianship"));
+        let spell = pool.get(guard).front().spell.clone();
+        let spell = spell.unwrap_or_else(|| panic!("no spell"));
+        let [alt] = spell.alternatives.as_slice() else {
+            panic!("alternatives: {:?}", spell.alternatives);
+        };
+        assert_eq!(alt.condition, Some(Cond::ControlCommander));
+    }
+
+    #[test] // CR 614.1c, decided 11 of plan E4f
+    fn battlefield_tapped_lowers() {
+        let input = card(
+            "Test Fetcher",
+            "{G}",
+            "Sorcery",
+            None,
+            vec![Ability::Spell(ir::SpellAbility {
+                targets: Vec::new(),
+                effect: ir::Effect::Move {
+                    what: ir::ObjectSet::One(ir::ObjectRef::This),
+                    to: ir::Destination::BattlefieldTapped,
+                    under_owners: false,
+                },
+                alternative_costs: Vec::new(),
+                additional_costs: Vec::new(),
+                per_extra_target: Vec::new(),
+                cost_reduction: None,
+            })],
+        );
+        let pool = CardPool::from_inputs(&[input]).unwrap_or_else(|e| panic!("{e}"));
+        let spell = pool.get(DefId(0)).front().spell.clone();
+        let effect = spell.unwrap_or_else(|| panic!("no spell")).effect;
+        assert!(
+            matches!(
+                effect,
+                Eff::Move {
+                    to: Dest::BattlefieldTapped,
+                    ..
+                }
+            ),
+            "{effect:?}"
+        );
     }
 
     fn creature_filter() -> Filter {
@@ -1201,8 +1281,12 @@ mod tests {
     #[test] // decided 1: plan E3b is done; what is left is plan E4's
     fn no_refusal_names_plan_e3b() {
         let mut refused = 0;
-        for c in synthetic_cards() {
-            let Err(e) = CardPool::from_inputs(&[synthetic_input(c)]) else {
+        // Every synthetic card lowers since plan E4f's Task 2, so a card
+        // that doesn't is made here.
+        let partner = keyword(Keyword::PartnerWith("Test Twin".into()));
+        let made = land("Test Refused", "Land", vec![partner]);
+        for input in synthetic_cards().iter().map(synthetic_input).chain([made]) {
+            let Err(e) = CardPool::from_inputs(&[input]) else {
                 continue;
             };
             refused += 1;
@@ -1213,7 +1297,7 @@ mod tests {
                 e.reason
             );
         }
-        assert!(refused > 0);
+        assert_eq!(refused, 1, "only the made-up card is refused");
     }
 
     #[test] // J12, Task 3 review: X and open symbols in a payment frame are plan E4's
@@ -1907,7 +1991,6 @@ mod tests {
     #[test] // decided 5: what a later plan brings is still refused, named plan E4
     fn keywords_for_later_plans_still_name_plan_e4() {
         for (k, word) in [
-            (Keyword::Partner, "partner"),
             (Keyword::PartnerWith("Test Twin".into()), "partner with"),
             // CR 702.5a: only an object can be enchanted so far.
             (

@@ -1,8 +1,8 @@
 //! Generated decks for comparison games, in new DefIds (see
 //! [`crate::cards::E2_CARDS`], [`crate::cards::E3_CARDS`],
 //! [`crate::cards::E4A_CARDS`], [`crate::cards::E4B_CARDS`],
-//! [`crate::cards::E4C_CARDS`], [`crate::cards::E4D_CARDS`] and
-//! [`crate::cards::E4E_CARDS`]; the old engine gets
+//! [`crate::cards::E4C_CARDS`], [`crate::cards::E4D_CARDS`],
+//! [`crate::cards::E4E_CARDS`] and [`crate::cards::E4F_CARDS`]; the old engine gets
 //! [`crate::cards::CardSets::old_ids`]).
 
 use kiln_engine::rng::{GameRng, splitmix64};
@@ -230,6 +230,51 @@ pub fn e3b_rod_deck(game_seed: u64, seat: usize, size: usize, land_permille: u64
 /// stream: the old harness's formula (`mettle_sim::runner::policy_seed`, F1).
 pub fn policy_seed(game_seed: u64, seat: usize) -> u64 {
     splitmix64(game_seed ^ splitmix64(0x00B0_11C1 + seat as u64))
+}
+
+/// The twelve lands of the E4f pool (new DefIds): E4d's eleven and Test Tower
+/// (140).
+pub const E4F_LANDS: [u32; 12] = [0, 1, 2, 3, 4, 5, 52, 53, 55, 108, 121, 140];
+
+/// The 126 other cards of the E4f decks, ascending: the 125 of E4e and Test
+/// Guardianship (141). The four commander creatures (136 to 139) are in no
+/// deck.
+fn e4f_spells() -> Vec<u32> {
+    let mut spells = e4e_spells();
+    spells.push(141);
+    spells
+}
+
+/// `size` cards of the E4f pool ([`crate::cards::E4F_CARDS`]): lands from
+/// E4F_LANDS, spells from the other 126 cards. Per card: below(1000) <
+/// land_permille picks `E4F_LANDS[index(12)]`, else one of the 126 others,
+/// ascending, by index(126). Its own stream per seat:
+/// splitmix64(game_seed ^ (0xDE4F_0000 + seat)). New DefIds; no token.
+pub fn e4f_deck(game_seed: u64, seat: usize, size: usize, land_permille: u64) -> Vec<u32> {
+    let mut rng = GameRng::new(splitmix64(game_seed ^ (0xDE4F_0000 + seat as u64)));
+    let spells = e4f_spells();
+    (0..size)
+        .map(|_| {
+            if rng.below(1000) < land_permille {
+                E4F_LANDS[rng.index(E4F_LANDS.len())]
+            } else {
+                spells[rng.index(spells.len())]
+            }
+        })
+        .collect()
+}
+
+/// The commanders of seat `seat` in an E4f game (new DefIds): none, Test
+/// Commander (136), Test Titan (137) or the partners (138 and 139), by
+/// index(4) of the stream splitmix64(game_seed ^ (0xC4F0_0000 + seat)).
+pub fn e4f_commanders(game_seed: u64, seat: usize) -> Vec<u32> {
+    let mut rng = GameRng::new(splitmix64(game_seed ^ (0xC4F0_0000 + seat as u64)));
+    match rng.index(4) {
+        0 => Vec::new(),
+        1 => vec![136],
+        2 => vec![137],
+        _ => vec![138, 139],
+    }
 }
 
 #[cfg(test)]
@@ -539,5 +584,55 @@ mod tests {
             seen.into_iter().collect::<Vec<_>>(),
             [131, 132, 133, 134, 135]
         );
+    }
+
+    #[test] // plan E4f, decided 2
+    fn e4f_decks_are_deterministic_and_use_the_new_cards() {
+        let a = e4f_deck(3, 1, 800, 450);
+        assert_eq!(a, e4f_deck(3, 1, 800, 450));
+        assert_ne!(a, e4f_deck(3, 0, 800, 450));
+        assert_ne!(e4f_deck(3, 1, 40, 450), e4e_deck(3, 1, 40, 450));
+        assert_eq!(E4F_LANDS, [0, 1, 2, 3, 4, 5, 52, 53, 55, 108, 121, 140]);
+        // E4e's 125 other cards and Test Guardianship (141).
+        let mut spells: Vec<u32> = (6..136).filter(|i| !E4D_LANDS.contains(i)).collect();
+        spells.push(141);
+        assert_eq!(e4f_spells(), spells);
+        assert_eq!(spells.len(), 126);
+        // The first card follows the formula (the seed of seat 1).
+        let mut rng = GameRng::new(splitmix64(3 ^ 0xDE4F_0001));
+        let first = if rng.below(1000) < 450 {
+            E4F_LANDS[rng.index(12)]
+        } else {
+            spells[rng.index(126)]
+        };
+        assert_eq!(Some(first), a.first().copied());
+        assert!(
+            e4f_deck(3, 0, 400, 1000)
+                .iter()
+                .all(|i| E4F_LANDS.contains(i))
+        );
+        assert!(e4f_deck(3, 0, 400, 0).iter().all(|i| spells.contains(i)));
+        // The commander creatures (136 to 139) are never in a deck; Test
+        // Tower and Test Guardianship come up.
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..1000 {
+            seen.extend(e4f_deck(seed, 0, 40, 400).into_iter().filter(|i| *i >= 136));
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), [140, 141]);
+    }
+
+    #[test] // plan E4f, decided 2
+    fn e4f_commanders_follow_the_formula() {
+        let shapes: [&[u32]; 4] = [&[], &[136], &[137], &[138, 139]];
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..100 {
+            for seat in 0..4 {
+                let mut rng = GameRng::new(splitmix64(seed ^ (0xC4F0_0000 + seat as u64)));
+                let shape = rng.index(4);
+                assert_eq!(e4f_commanders(seed, seat), shapes[shape]);
+                seen.insert(shape);
+            }
+        }
+        assert_eq!(seen.len(), 4);
     }
 }

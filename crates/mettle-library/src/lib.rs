@@ -22,6 +22,7 @@ pub fn from_synthetic(card: &SyntheticCard) -> CardInput {
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: vec![FaceInput {
             name: card.name.clone(),
             colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
@@ -77,6 +78,7 @@ pub fn from_record(rec: &CardRecord, abilities: &[Ability]) -> Result<CardInput,
     Ok(CardInput {
         oracle_id: Some(rec.oracle_id),
         layout: Layout::Normal,
+        color_identity: rec.color_identity,
         faces: vec![FaceInput {
             name: rec.name.clone(),
             mana_cost: f.mana_cost.clone(),
@@ -234,6 +236,14 @@ mod tests {
 
     fn reason(r: Result<mettle_core::CardInput, mettle_core::Unsupported>) -> String {
         r.expect_err("the record should be refused").reason
+    }
+
+    #[test] // CR 903.4
+    fn a_records_color_identity_is_carried() {
+        let mut rec = record(7, vec![face("Made-up Shrine", None, "Land", None)]);
+        rec.color_identity = [Color::White, Color::Black].into_iter().collect();
+        let input = from_record(&rec, &[]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(input.color_identity, rec.color_identity);
     }
 
     #[test]

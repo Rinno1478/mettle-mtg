@@ -293,6 +293,8 @@ mod tests {
             battlefield: Vec::new(),
             exile: Vec::new(),
             stack: Vec::new(),
+            command: Vec::new(),
+            commanders: Vec::new(),
         };
         assert_eq!(stack_text(None), "(no game)");
         assert_eq!(stack_text(Some(&summary)), "(empty)");
@@ -349,6 +351,7 @@ mod tests {
             report: GameReport {
                 seed: index,
                 decks: Vec::new(),
+                commanders: Vec::new(),
                 inputs: Vec::new(),
                 decisions: 1,
                 turns: 1,
@@ -367,6 +370,11 @@ mod tests {
                 copy_choices: 0,
                 controlled_searches: 0,
                 sentinel_triggers: 0,
+                command_casts: 0,
+                commander_offers: 0,
+                commander_redirects: 0,
+                commander_damage_losses: 0,
+                shock_questions: 0,
                 end: None,
                 divergence: explained.map(|explained| Divergence {
                     kind: DivergenceKind::Decision,
@@ -398,6 +406,8 @@ mod tests {
                     new_life_locked: Vec::new(),
                     new_rejoined: Vec::new(),
                     new_phased_upkeep: None,
+                    new_departed_upkeep: None,
+                    new_phased_commander: Vec::new(),
                     trigger_extras: Vec::new(),
                 }),
             },
@@ -444,6 +454,7 @@ mod tests {
             report: GameReport {
                 seed: index,
                 decks: Vec::new(),
+                commanders: Vec::new(),
                 inputs: Vec::new(),
                 decisions,
                 turns: 3,
@@ -462,6 +473,11 @@ mod tests {
                 copy_choices: 0,
                 controlled_searches: 0,
                 sentinel_triggers: 0,
+                command_casts: 0,
+                commander_offers: 0,
+                commander_redirects: 0,
+                commander_damage_losses: 0,
+                shock_questions: 0,
                 end: Some(EndSnapshot {
                     result: result.to_owned(),
                     eliminations: Vec::new(),

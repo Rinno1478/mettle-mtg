@@ -141,6 +141,12 @@ pub(crate) enum Eff {
     AddManaProduced {
         to: Option<PlayerSel>,
     },
+    /// CR 903.4: one mana of a color in the controller's commander identity
+    /// (decided 9 of plan E4f): its outcomes depend on the commanders, so
+    /// they are worked out as the mana is asked for.
+    AddManaIdentity {
+        to: Option<PlayerSel>,
+    },
     /// CR 701.23
     Search {
         who: PlayerSel,
@@ -360,6 +366,8 @@ pub(crate) enum Recipient {
 pub(crate) enum Dest {
     Hand,
     Battlefield,
+    /// Onto the battlefield tapped (CR 614.1c; decided 11 of plan E4f).
+    BattlefieldTapped,
     Graveyard,
     Exile,
     LibraryTop,
@@ -402,6 +410,9 @@ pub(crate) enum Cond {
     AtLeast(Qty, Qty),
     /// CR 702.33d: the spell was kicked.
     Kicked,
+    /// CR 903.3d: "if you control a commander", anyone's (decided 10 of plan
+    /// E4f).
+    ControlCommander,
     /// "If you haven't added mana with this ability this turn" (decided
     /// 17, L9): the ability's source and slot are not in the turn's record.
     UnusedThisTurn,
@@ -414,6 +425,20 @@ pub(crate) enum Cond {
 }
 
 impl Eff {
+    /// The steps of this effect that add mana: the effect itself, or those
+    /// of a sequence's steps that do (CR 605.1a). The one place that knows
+    /// where a mana ability's mana is, so that what finds its outcomes and
+    /// what asks whether they are the commander's identity agree.
+    pub(crate) fn mana_steps(&self) -> impl Iterator<Item = &Eff> {
+        let steps = match self {
+            Eff::Seq(steps) => &steps[..],
+            e => std::slice::from_ref(e),
+        };
+        steps
+            .iter()
+            .filter(|e| matches!(e, Eff::AddMana { .. } | Eff::AddManaIdentity { .. }))
+    }
+
     /// Child `i` by the old engine's numbering (decided 3): Seq's i-th
     /// effect, Modal's mode i, 0 for May, Unless, ForEachPlayer and Delayed;
     /// IfDoes 0 action, 1 then, 2 otherwise; If 0 then, 1 otherwise.
@@ -534,7 +559,7 @@ impl Eff {
                         }
                     }
             }
-            Eff::AddMana { to, .. } | Eff::AddManaProduced { to } => {
+            Eff::AddMana { to, .. } | Eff::AddManaProduced { to } | Eff::AddManaIdentity { to } => {
                 to.as_ref().map_or(0, PlayerSel::target_mask)
             }
             Eff::AddManaX { to, amount, .. } => {
@@ -575,7 +600,7 @@ impl Cond {
             Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
             Cond::OnBattlefield(r) => r.target_mask(),
             Cond::Not(c) => c.target_mask(),
-            Cond::Kicked | Cond::UnusedThisTurn => 0,
+            Cond::Kicked | Cond::ControlCommander | Cond::UnusedThisTurn => 0,
         }
     }
 }

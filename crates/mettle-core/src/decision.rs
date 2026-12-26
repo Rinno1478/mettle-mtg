@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::card::{AbilityRef, ManaBag, ManaType};
 use crate::cost::SymbolPay;
 use crate::ids::{DecisionId, DefId, ObjectId, PlayerId};
-use crate::state::{CastCost, Target};
+use crate::state::{CastCost, Target, ZoneId};
 
 /// A player's answer: an option of the named decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -211,6 +211,10 @@ pub enum DecisionKind {
     /// ones with one name a player controls, in battlefield order; the rest
     /// go to their owners' graveyards.
     LegendRule { candidates: Vec<ObjectId> },
+    /// CR 903.9a, CR 903.9b: whether the owner of `commander` puts it into
+    /// the command zone instead. Option 0 leaves it where it is (903.9a) or
+    /// lets it go to `to` (903.9b); option 1 takes the command zone.
+    CommanderZone { commander: ObjectId, to: ZoneId },
     /// CR 508.1a: whether `creature` attacks, and whom. Option 0 is `None`
     /// (it doesn't attack); the others are the players still in the game
     /// other than the active player, in turn order from them (CR 802.3,
@@ -297,6 +301,7 @@ impl DecisionKind {
             DecisionKind::ChooseName { .. } => "ChooseName",
             DecisionKind::ChooseMana { .. } => "ChooseMana",
             DecisionKind::LegendRule { .. } => "LegendRule",
+            DecisionKind::CommanderZone { .. } => "CommanderZone",
             DecisionKind::DeclareAttacker { .. } => "DeclareAttacker",
             DecisionKind::DeclareBlocker { .. } => "DeclareBlocker",
             DecisionKind::AssignDamage { .. } => "AssignDamage",
@@ -342,6 +347,7 @@ impl PendingDecision {
             DecisionKind::ChooseName { names, .. } => names.len(),
             DecisionKind::ChooseMana { options, .. } => options.len(),
             DecisionKind::LegendRule { candidates } => candidates.len(),
+            DecisionKind::CommanderZone { .. } => 2,
             DecisionKind::DeclareAttacker { targets, .. } => targets.len(),
             DecisionKind::DeclareBlocker { attackers, .. } => attackers.len(),
             DecisionKind::AssignDamage { recipients, .. } => recipients.len(),
@@ -362,6 +368,8 @@ impl PendingDecision {
             DecisionKind::Mulligan { .. }
             | DecisionKind::Priority { .. }
             | DecisionKind::Optional { .. }
+            // Option 0 leaves the commander to go where it was going.
+            | DecisionKind::CommanderZone { .. }
             | DecisionKind::ProposeShortcut { .. } => true,
             DecisionKind::ChooseMode { modes, .. } => modes.first() == Some(&None),
             DecisionKind::ChooseTarget { targets, .. } => targets.first() == Some(&None),

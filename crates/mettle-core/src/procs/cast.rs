@@ -59,7 +59,14 @@ impl Game {
     ) {
         let priority = when == CastWhen::Priority;
         let c = match self.chars(card) {
-            Some(c) if !priority || self.may_play_from_here(p, card) => c,
+            // CR 903.8: or their commander in the command zone.
+            Some(c)
+                if !priority
+                    || self.may_play_from_here(p, card)
+                    || self.is_own_commander_in_command_zone(p, card) =>
+            {
+                c
+            }
             _ => {
                 refusals.push(Refusal::NotInHand);
                 return;
@@ -133,6 +140,13 @@ impl Game {
         }
     }
 
+    /// CR 903.8: whether `card` is a commander `p` owns, in the command zone.
+    pub(crate) fn is_own_commander_in_command_zone(&self, p: PlayerId, card: ObjectId) -> bool {
+        self.state().zone_of(card) == Some(ZoneId::Command)
+            && self.state().commanders().is_commander(card)
+            && self.state().object(card).map(GameObject::owner) == Some(p)
+    }
+
     /// G3: priority to the caster (CR 117.3c), the card to the stack (CR 601.2a), the procedure.
     pub(crate) fn begin_cast(&mut self, p: PlayerId, card: ObjectId, face: u8) {
         self.state_mut().turn_mut().set_priority(Some(p));
@@ -175,6 +189,9 @@ impl Game {
     /// its caster's control; the cast move makes its stack item.
     fn cast_to_stack(&mut self, p: PlayerId, card: ObjectId, face: u8) -> Option<ObjectId> {
         let cast = MoveCause::Cast { caster: p, face };
+        // CR 903.8: the tax is read where the card is, before it moves.
+        let tax =
+            (self.state().zone_of(card) == Some(ZoneId::Command)).then(|| self.commander_tax(card));
         let moved = self.move_object(
             MoveRequest::new(card, ZoneId::Stack)
                 .controller(p)
@@ -182,6 +199,9 @@ impl Game {
         );
         let moved = moved.moved();
         debug_assert!(moved.is_some(), "a castable card moves to the stack");
+        if let (Some(spell), Some(tax)) = (moved, tax) {
+            self.state_mut().commanders_mut().cast(spell, tax);
+        }
         moved
     }
 
@@ -820,7 +840,7 @@ impl Game {
     /// the last stage, so only a manual payment under way has spent any).
     /// A triggered ability is not reversed: with no legal target left for a
     /// slot, it is removed from the stack (CR 603.3d).
-    fn rewind_cast(&mut self, spell: ObjectId, caster: PlayerId) {
+    pub(crate) fn rewind_cast(&mut self, spell: ObjectId, caster: PlayerId) {
         // The item left the stack: its caster left the game (CR 800.4a).
         let Some((kind, from, exiled_as)) = self
             .state()
@@ -831,6 +851,7 @@ impl Game {
         };
         match kind {
             StackItemKind::Spell => {
+                self.state_mut().commanders_mut().uncast(spell);
                 let back = self.move_object(MoveRequest::new(spell, from)).moved();
                 // CR 733.1: the reversal keeps it the same card despite its
                 // new id, so what remembered it in exile still does, and the

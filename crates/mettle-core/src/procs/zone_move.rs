@@ -17,6 +17,7 @@
 use smallvec::SmallVec;
 
 use crate::card::{CardDef, TriggerKinds};
+use crate::decision::DecisionKind;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId, PlayerSet};
@@ -87,6 +88,8 @@ pub(crate) struct MoveRequest {
     pub(crate) host: Option<ObjectId>,
     /// CR 707.5: what it enters the battlefield as a copy of.
     pub(crate) copy: Option<CopyValues>,
+    /// CR 614.1c: it enters the battlefield tapped.
+    pub(crate) tapped: bool,
 }
 
 impl MoveRequest {
@@ -102,6 +105,7 @@ impl MoveRequest {
             face_down: false,
             host: None,
             copy: None,
+            tapped: false,
         }
     }
 
@@ -131,6 +135,15 @@ impl MoveRequest {
     pub(crate) fn copy(self, values: CopyValues) -> MoveRequest {
         MoveRequest {
             copy: Some(values),
+            ..self
+        }
+    }
+
+    /// CR 614.1c, CR 110.5b: it enters tapped, as the move says (decided 11
+    /// of plan E4f).
+    pub(crate) fn tapped(self) -> MoveRequest {
+        MoveRequest {
+            tapped: true,
             ..self
         }
     }
@@ -371,7 +384,7 @@ impl Game {
         // takes the "enters tapped" it copies. A token's definition has no
         // other replacement effect of its own: no counters, no "instead";
         // those of a copied definition are not applied either (N14).
-        self.enter_tapped(id);
+        self.enter_tapped(id, false);
         self.log(Event::TokenCreated {
             player: p,
             object: id,
@@ -396,7 +409,10 @@ impl Game {
             .map(|(id, _)| id)
             .collect();
         for id in owned {
-            self.remove_object(id);
+            // CR 903.3: the table keeps the entry, its commander damage too.
+            if let Some(from) = self.remove_object(id) {
+                self.state_mut().commanders_mut().moved(id, None, from);
+            }
         }
     }
 
@@ -425,7 +441,8 @@ impl Game {
     /// 2. the object moves, under the control it enters under, and takes
     ///    the copy effect of `req.copy` (CR 707.5), so what follows judges
     ///    the copy (CR 614.12);
-    /// 3. it enters tapped, if a replacement says so (CR 614.1d);
+    /// 3. it enters tapped, if the move or a replacement says so
+    ///    (CR 614.1c, CR 614.1d);
     /// 4. it enters with its counters, X being `req.x` (CR 614.1c,
     ///    CR 107.3m);
     /// 5. the zone change is logged, and abilities trigger on it.
@@ -444,6 +461,7 @@ impl Game {
             face_down,
             host,
             copy: values,
+            tapped,
         } = req;
         // CR 406.3: only a card put into exile can be face down.
         let face_down = face_down && to == ZoneId::Exile;
@@ -452,6 +470,7 @@ impl Game {
             return MoveOutcome::Gone;
         };
         let (card, owner, old_knowledge) = (old.card(), old.owner(), old.knowledge());
+        let old_controller = old.controller();
         let was_face_down = old.face().face_down;
         let copy = old.is_copy();
         // CR 702.26b: a phased-out permanent can't be affected by anything
@@ -479,8 +498,23 @@ impl Game {
         {
             return MoveOutcome::Refused;
         }
+        // CR 903.9b: its owner may have chosen the command zone instead of
+        // their hand or library; the answer is used up here.
+        let to = match to {
+            ZoneId::Hand(p) | ZoneId::Library(p)
+                if p == owner
+                    && self.state().commanders().has_answers()
+                    && self.state_mut().commanders_mut().take_answer(id) == Some(true) =>
+            {
+                ZoneId::Command
+            }
+            to => to,
+        };
         let new_controller = match to {
             ZoneId::Battlefield | ZoneId::Stack => controller.unwrap_or(owner),
+            // A commander put into the command zone keeps its controller, as
+            // the old engine's (plan E4f, S5); only what is shown sees it.
+            ZoneId::Command => old_controller,
             _ => owner,
         };
         let cast_face = match cause {
@@ -501,7 +535,7 @@ impl Game {
         }
         // Decided 6 (1), CR 614.1a: the object's own "instead" replaces the
         // move; it stays where it is, a spell with its stack item (M3).
-        if to == ZoneId::Battlefield && self.replace_entering(id, new_controller, applied) {
+        if to == ZoneId::Battlefield && self.replace_entering(id, new_controller, applied, tapped) {
             return MoveOutcome::Replaced;
         }
         // CR 603.10a: what a permanent last was on the battlefield, for the
@@ -524,6 +558,8 @@ impl Game {
             to,
             place,
         );
+        // CR 903.3: a commander stays one as its card moves.
+        self.state_mut().commanders_mut().moved(id, Some(new), to);
         if face_down {
             self.state_mut().set_face_down(new, true);
         }
@@ -555,7 +591,7 @@ impl Game {
                 );
             }
             // Decided 6 (3), (4): how it enters (CR 614.12).
-            self.enter_tapped(new);
+            self.enter_tapped(new, tapped);
             self.enter_with_counters(new, x);
         }
         let moved = Event::ZoneChange {
@@ -578,6 +614,25 @@ impl Game {
         MoveOutcome::Moved(new)
     }
 
+    /// CR 903.9b: the question to ask before `id` moves to `to`: it is a
+    /// commander on its way into its owner's hand or library, and its owner
+    /// has not answered yet.
+    pub(crate) fn commander_question(
+        &self,
+        id: ObjectId,
+        to: ZoneId,
+    ) -> Option<(PlayerId, DecisionKind)> {
+        if self.state().commanders().is_empty() {
+            return None;
+        }
+        let owner = self.state().object(id)?.owner();
+        let from = self.state().zone_of(id)?;
+        self.state()
+            .commanders()
+            .choice_needed(id, from, to, owner)
+            .then_some((owner, DecisionKind::CommanderZone { commander: id, to }))
+    }
+
     /// Whether `card` is a token's definition (CR 111.1).
     pub(crate) fn is_token_card(&self, card: DefId) -> bool {
         self.pool().find(card).is_some_and(CardDef::is_token)
@@ -589,9 +644,12 @@ impl Game {
     /// player draws in their draw step is marked as such: the one of the
     /// turn-based action (CR 504.1), or, when that draw was skipped (CR
     /// 103.8a), the first other one, as in the old engine. Only a card
-    /// drawn uses the mark up (M7). A draw a replacement effect changed
-    /// never comes here (CR 614.6), so it neither uses the mark nor flags
-    /// the player.
+    /// drawn uses the mark up (M7). A draw a draw replacement effect
+    /// changed (Thief's way) never comes here (CR 614.6), so it neither uses
+    /// the mark nor flags the player. CR 903.9b is applied inside the move,
+    /// so a draw it sends to the command zone does come here: it logs
+    /// [`Event::Drew`] and uses the mark, as in the old engine, though no
+    /// card was drawn (CR 121.1, CR 614.6; Q55).
     pub(crate) fn draw(&mut self, p: PlayerId) -> Option<ObjectId> {
         let Some(&top) = self.state().zone(ZoneId::Library(p)).last() else {
             self.state_mut().player_mut(p).flag_empty_draw();

@@ -61,7 +61,8 @@ impl Game {
 
     /// CR 707.5, CR 616.1c: the source enters under the effect's controller,
     /// as a copy of `of` if one was chosen; its own "instead" has applied
-    /// (CR 614.5).
+    /// (CR 614.5). A move it replaced that was to put it there tapped still
+    /// does (CR 614.1c, CR 616.1f; decided 11 of plan E4f).
     pub(super) fn entered_as_copy(
         &mut self,
         ctx: &EffectCtx,
@@ -72,6 +73,9 @@ impl Game {
         if let Some(of) = of {
             let (card, face) = (ctx.ability.card, ctx.ability.face);
             req = req.copy(self.copy_values_with(of, except, card, face));
+        }
+        if ctx.outer_tapped {
+            req = req.tapped();
         }
         self.move_object_with(req, &ctx.applied);
     }
@@ -202,9 +206,8 @@ impl Game {
             return;
         }
         let who = t.ctx.each.unwrap_or(t.ctx.controller);
-        for id in self.set_now(&t.ctx, what) {
-            self.place(&mut t.ctx, id, to, who);
-        }
+        let ids = self.set_now(&t.ctx, what).into_iter().collect();
+        self.place_all(t, ids, to, who);
     }
 
     /// H9: `who` sacrifices (CR 701.21a). Chosen permanents come from those

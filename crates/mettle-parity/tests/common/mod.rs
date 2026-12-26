@@ -41,6 +41,8 @@ pub fn summary(turn: u32, active: u8, in_game: [bool; 3]) -> PublicSummary {
         battlefield: Vec::new(),
         exile: Vec::new(),
         stack: Vec::new(),
+        command: Vec::new(),
+        commanders: Vec::new(),
     }
 }
 
@@ -102,6 +104,8 @@ pub fn divergence(kind: DivergenceKind, old: PublicSummary, new: PublicSummary) 
         new_life_locked: Vec::new(),
         new_rejoined: Vec::new(),
         new_phased_upkeep: None,
+        new_departed_upkeep: None,
+        new_phased_commander: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }
@@ -161,6 +165,7 @@ pub fn e3_spec(seed: u64) -> GameSpec {
         deck: DeckKind::E3 { land_permille: 400 },
         pilots: Pilots::Random,
         concede_other_permille: 0,
+        game: 0,
     }
 }
 
@@ -206,10 +211,18 @@ pub fn old_game(cards: &CardSets, spec: &GameSpec) -> kiln_engine::Game {
 /// `spec`'s game with these decks (new DefIds) on the old engine alone,
 /// before any input.
 pub fn old_game_with(cards: &CardSets, spec: &GameSpec, decks: &[Vec<u32>]) -> kiln_engine::Game {
-    let decks = decks
-        .iter()
-        .map(|deck| deck.iter().map(|i| cards.old_ids[*i as usize]).collect())
-        .collect();
+    old_commander_game(cards, spec, decks, &[])
+}
+
+/// [`old_game_with`] with each seat's commanders (new DefIds).
+pub fn old_commander_game(
+    cards: &CardSets,
+    spec: &GameSpec,
+    decks: &[Vec<u32>],
+    commanders: &[Vec<u32>],
+) -> kiln_engine::Game {
+    let old = |deck: &Vec<u32>| deck.iter().map(|i| cards.old_ids[*i as usize]).collect();
+    let decks = decks.iter().map(old).collect();
     kiln_engine::Game::new(
         cards.old.clone(),
         &kiln_engine::GameSetup {
@@ -223,7 +236,7 @@ pub fn old_game_with(cards: &CardSets, spec: &GameSpec, decks: &[Vec<u32>]) -> k
             decks,
             seed: spec.seed,
             first_player: None,
-            commanders: Vec::new(),
+            commanders: commanders.iter().map(old).collect(),
         },
     )
     .unwrap_or_else(|e| panic!("{e:?}"))
@@ -348,9 +361,16 @@ pub fn piloted(
     cards: &CardSets,
     spec: &GameSpec,
     decks: &[Vec<u32>],
+    pilot: impl FnMut(&DecisionSnapshot, &PublicSummary) -> Input,
+) -> Vec<(DecisionSnapshot, PublicSummary, Input)> {
+    pilot_to_end(old_game_with(cards, spec, decks), pilot)
+}
+
+/// [`piloted`] from the start of `g`.
+pub fn pilot_to_end(
+    mut g: kiln_engine::Game,
     mut pilot: impl FnMut(&DecisionSnapshot, &PublicSummary) -> Input,
 ) -> Vec<(DecisionSnapshot, PublicSummary, Input)> {
-    let mut g = old_game_with(cards, spec, decks);
     let mut out = Vec::new();
     while let Some(d) = DecisionSnapshot::of_old(&g) {
         let s = PublicSummary::of_old(&g);

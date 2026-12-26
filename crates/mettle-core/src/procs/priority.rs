@@ -8,8 +8,8 @@ use crate::engine::{PutTriggersTask, SbaTask, Task};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
-use crate::procs::MoveRequest;
 use crate::procs::cast::CastWhen;
+use crate::procs::{MoveOutcome, MoveRequest};
 use crate::state::{GameObject, ZoneId};
 
 /// Why a player may not take an action now (design §5.4). An action is
@@ -169,6 +169,10 @@ impl Game {
             self.shortcut_step(t);
             return;
         }
+        // CR 903.9b: an answer no move used is forgotten.
+        if self.state().commanders().has_answers() {
+            self.state_mut().commanders_mut().clear_answers();
+        }
         let actions = self.priority_actions(holder);
         self.decide(
             holder,
@@ -180,7 +184,8 @@ impl Game {
 
     /// The actions `p` may take, those [`Game::check_action`] does not
     /// refuse, in the old engine's order (G1): Pass; then the hand in hand
-    /// order, a land as `PlayLand` and any other card as `Cast`; then the
+    /// order, a land as `PlayLand` and any other card as `Cast`; then their
+    /// commanders in the command zone, in its order (CR 903.8); then the
     /// cards in exile they may play (exile order; P12), alike; then each
     /// permanent `p` controls (battlefield order) with each of its mana
     /// abilities (definition order), then its other activated abilities
@@ -210,8 +215,16 @@ impl Game {
         } else {
             self.state().zone(ZoneId::Exile)
         };
+        let command = if split_second {
+            &[][..]
+        } else {
+            self.state().zone(ZoneId::Command)
+        };
+        let commanders = command
+            .iter()
+            .filter(|&&id| self.is_own_commander_in_command_zone(p, id));
         let permitted = exile.iter().filter(|&&id| self.may_play_from_here(p, id));
-        for &id in hand.iter().chain(permitted) {
+        for &id in hand.iter().chain(commanders).chain(permitted) {
             if self.chars(id).is_some_and(|c| c.is_land()) {
                 offer(Action::PlayLand(id));
             } else {
@@ -280,14 +293,18 @@ impl Game {
                 self.push_task(Task::Priority { checked: false });
                 self.state_mut().player_mut(p).play_land();
                 // CR 305.1: the player who plays it controls it.
-                if let Some(new) = self
+                // CR 614.1c: a land's own "instead" (a shock land) replaces
+                // the move; it was still played, and is logged as the card
+                // it was in hand (decided 11 of plan E4f).
+                let object = match self
                     .move_object(MoveRequest::new(id, ZoneId::Battlefield).controller(p))
-                    .moved()
                 {
-                    self.log(Event::LandPlayed {
-                        player: p,
-                        object: new,
-                    });
+                    MoveOutcome::Moved(new) => Some(new),
+                    MoveOutcome::Replaced => Some(id),
+                    MoveOutcome::Gone | MoveOutcome::Refused => None,
+                };
+                if let Some(object) = object {
+                    self.log(Event::LandPlayed { player: p, object });
                 }
             }
             Action::Cast { card, face } => {

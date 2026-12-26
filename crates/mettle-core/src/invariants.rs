@@ -165,8 +165,8 @@ impl Game {
             }
         }
 
-        // (7) a player in the game owns all their deck (the objects that are
-        // no tokens or copies), (8) one who left owns nothing,
+        // (7) a player in the game owns all their deck and their commanders
+        // (the objects that are no tokens or copies), (8) one who left owns nothing,
         // tokens included (CR 800.4a).
         for p in state.seats() {
             let count = owned[usize::from(p.0)];
@@ -180,9 +180,38 @@ impl Game {
                 }
             } else {
                 let deck = self.runtime().cards().deck_size(p);
-                if count != deck {
-                    return Err(format!("{p} owns {count} objects; their deck has {deck}"));
+                let commanders = state.commanders().owned(p);
+                if count != deck + commanders {
+                    return Err(format!(
+                        "{p} owns {count} objects; their deck has {deck} and their commanders are {commanders}"
+                    ));
                 }
+            }
+        }
+
+        // (9) The commander table refers to live cards of the listed owner
+        // and definition (CR 903.3); only an owner who left the game has an
+        // entry without one (CR 800.4a).
+        for c in state.commanders().list() {
+            let (owner, def) = (c.owner(), c.def());
+            let Some(id) = c.object() else {
+                if self.in_game(owner) {
+                    return Err(format!(
+                        "{owner} is in the game and their commander {def:?} is gone"
+                    ));
+                }
+                continue;
+            };
+            match state.object(id) {
+                Some(o) if o.owner() == owner && o.card() == def => {}
+                Some(o) => {
+                    return Err(format!(
+                        "commander {id} is {:?} owned by {}, the table says {def:?} owned by {owner}",
+                        o.card(),
+                        o.owner()
+                    ));
+                }
+                None => return Err(format!("commander {id} is not a live object")),
             }
         }
 
@@ -281,6 +310,22 @@ impl Game {
             return Err(format!(
                 "{} triggered abilities wait while {} has priority",
                 state.pending_triggers().len(),
+                d.player
+            ));
+        }
+
+        // (13b) A check of state-based actions, finished or abandoned, leaves
+        // no CR 903.9a offer unanswered or unperformed while a player has
+        // priority. A commander not yet taken up by a check may wait then:
+        // one the leaving player controlled is exiled (CR 800.4a) after their
+        // check was dropped, and priority comes with no new check, as in the
+        // old engine (a gap from CR 117.5 and CR 903.9a, Q55).
+        if let Some(d) = self.pending()
+            && matches!(d.kind, DecisionKind::Priority { .. })
+            && !state.commanders().offers_settled()
+        {
+            return Err(format!(
+                "a commander waits for its CR 903.9a offer while {} has priority",
                 d.player
             ));
         }
@@ -437,11 +482,11 @@ mod tests {
     use crate::counters::CounterKind;
     use crate::engine::Task;
     use crate::game::Game;
-    use crate::ids::{DefId, PlayerId, PlayerSet};
+    use crate::ids::{DefId, ObjectId, PlayerId, PlayerSet};
     use crate::state::{GameResult, Knowledge, LossReason, PhasedOut, PlayerStatus, ZoneId};
     use crate::testing::{
-        BOLT, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, cast, lands, main_phase, mixed,
-        pass_until_resolved, put, setup, zone_names,
+        BOLT, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, cast, commander_main, commander_pool,
+        commander_setup, lands, main_phase, mixed, pass_until_resolved, put, setup, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -548,6 +593,50 @@ mod tests {
         g.remove_object(id);
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(e.contains("owns 19 objects"), "{e}");
+    }
+
+    #[test] // CR 903.6: a commander is owned on top of the deck
+    fn conservation_counts_commanders() {
+        let mut g =
+            Game::new(commander_pool(), &commander_setup()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(g.check_invariants(), Ok(()));
+        let id = g.state().zone(ZoneId::Command)[0];
+        g.remove_object(id);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(
+            e.contains("owns 10 objects; their deck has 10 and their commanders are 1"),
+            "{e}"
+        );
+    }
+
+    #[test] // CR 903.3
+    fn the_commander_table_refers_to_live_cards() {
+        let mut g = commander_main([&["Test Commander"], &[]]);
+        assert_eq!(g.check_invariants(), Ok(()));
+        let id = g.state().zone(ZoneId::Command)[0];
+        let dead = ObjectId {
+            index: u32::MAX,
+            generation: 0,
+        };
+        g.state_mut()
+            .commanders_mut()
+            .moved(id, Some(dead), ZoneId::Command);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("is not a live object"), "{e}");
+    }
+
+    #[test] // CR 903.9a, CR 117.5
+    fn no_commander_waits_for_its_offer_at_priority() {
+        let mut g = commander_main([&["Test Commander"], &[]]);
+        let id = g.state().zone(ZoneId::Command)[0];
+        g.state_mut()
+            .commanders_mut()
+            .moved(id, Some(id), ZoneId::Exile);
+        // Waiting for the next check is allowed; a check's unasked offer is not.
+        assert_eq!(g.check_invariants(), Ok(()));
+        g.state_mut().commanders_mut().begin_offers(|_| true);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("waits for its CR 903.9a offer"), "{e}");
     }
 
     #[test]

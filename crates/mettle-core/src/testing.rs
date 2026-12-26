@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 
 use mettle_cards::defs::{SyntheticCard, parse_synthetic};
 use mettle_cards::ir::{self, Ability, ActivatedAbility, CostPart, ManaSpec};
-use mettle_types::{Colors, ManaCost};
+use mettle_types::{Color, Colors, ManaCost};
 
 use crate::card::{CardInput, CardPool, FaceInput, Layout};
 use crate::engine::Task;
@@ -41,6 +41,7 @@ pub(crate) fn land(name: &str, type_line: &str, abilities: Vec<Ability>) -> Card
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: vec![FaceInput {
             name: name.into(),
             mana_cost: None,
@@ -52,6 +53,86 @@ pub(crate) fn land(name: &str, type_line: &str, abilities: Vec<Ability>) -> Card
             abilities,
         }],
     }
+}
+
+/// A made-up land with the shock land IR (decided 11 of plan E4f), as
+/// `cards/defs/blood-crypt.yaml`: "As this enters, you may pay 2 life. If
+/// you don't, it enters tapped." Its basic land type, of `color`, gives it
+/// its mana (CR 305.6).
+pub(crate) fn shockland(name: &str, color: Color) -> CardInput {
+    let subtype = match color {
+        Color::White => "Plains",
+        Color::Blue => "Island",
+        Color::Black => "Swamp",
+        Color::Red => "Mountain",
+        Color::Green => "Forest",
+    };
+    let this = ir::ObjectFilter {
+        this: true,
+        ..Default::default()
+    };
+    let enter = |to| {
+        Box::new(ir::Effect::Move {
+            what: ir::ObjectSet::One(ir::ObjectRef::This),
+            to,
+            under_owners: false,
+        })
+    };
+    land(
+        name,
+        &format!("Land — {subtype}"),
+        vec![Ability::Replacement(ir::ReplacementAbility {
+            event: ir::ReplaceEvent::WouldEnter(this),
+            instead: ir::Effect::IfDoes {
+                who: ir::PlayerRef::You,
+                action: Box::new(ir::Effect::Pay {
+                    who: ir::PlayerRef::You,
+                    cost: vec![CostPart::PayLife(ir::Quantity::Fixed(2))],
+                }),
+                then: enter(ir::Destination::Battlefield),
+                otherwise: Some(enter(ir::Destination::BattlefieldTapped)),
+            },
+            condition: None,
+        })],
+    )
+}
+
+/// Made-up cards only the shock land tests use: searches that put lands onto
+/// the battlefield.
+const SHOCK_TEST_CARDS: &str = r#"
+- name: Test Twin Seeker
+  cost: "{G}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          seq:
+            - search: { who: you, filter: { types: [land] }, count: 2, to: battlefield, reveal: false }
+            - shuffle: you
+
+- name: Test Sunken Seeker
+  cost: "{G}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          seq:
+            - search: { who: you, filter: { types: [land] }, count: 1, to: battlefield_tapped, reveal: false }
+            - shuffle: you
+"#;
+
+/// [`spells`], then two [`shockland`]s (Test Cinder Vent, red, and Test Tide
+/// Gate, blue), Test Shelter and the cards of [`SHOCK_TEST_CARDS`].
+pub(crate) fn shock_pool() -> Arc<CardPool> {
+    let mut cards = vec![
+        shockland("Test Cinder Vent", Color::Red),
+        shockland("Test Tide Gate", Color::Blue),
+        synthetic("Test Shelter"),
+    ];
+    let made_up = parse_synthetic(SHOCK_TEST_CARDS, "the shock land tests' cards")
+        .unwrap_or_else(|e| panic!("{e}"));
+    cards.extend(made_up.iter().map(synthetic_input));
+    spells_with(cards)
 }
 
 /// A face with the given cost, type line and power and toughness; its colors
@@ -67,6 +148,7 @@ pub(crate) fn card(
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: vec![FaceInput {
             name: name.into(),
             colors: cost.colors(),
@@ -186,6 +268,109 @@ pub(crate) fn spells_with(extra: Vec<CardInput>) -> Arc<CardPool> {
     Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
 }
 
+pub(crate) const COMMANDER: DefId = DefId(13);
+pub(crate) const PARTNER_RED: DefId = DefId(14);
+pub(crate) const PARTNER_BLUE: DefId = DefId(15);
+
+/// Made-up cards only the commander tests use: an instant with an
+/// alternative cost, and "return all creatures to their owners' hands".
+const COMMANDER_TEST_CARDS: &str = r#"
+- name: Test Usurper
+  cost: "{2}{G}"
+  types: Legendary Instant
+  abilities:
+    - spell:
+        alternative_costs: [{ cost: [] }]
+        effect: { gain_life: { who: you, amount: 1 } }
+
+- name: Test Recall
+  cost: "{U}"
+  types: Instant
+  abilities:
+    - spell:
+        effect: { move: { what: { all: { types: [creature] } }, to: hand } }
+"#;
+
+/// [`spells`], then Test Commander, the two Test Partners, the cards of the
+/// commander tests, Test Warlord, a legendary instant with kicker, and the
+/// cards of [`COMMANDER_TEST_CARDS`].
+pub(crate) fn commander_pool() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(build_commander_pool).clone()
+}
+
+fn build_commander_pool() -> Arc<CardPool> {
+    let mut cards = [
+        "Test Commander",
+        "Test Partner Red",
+        "Test Partner Blue",
+        "Test Tower",
+        "Test Guardianship",
+        "Test Flare",
+        "Test Shelter",
+        "Test Counterspell",
+        "Test Titan",
+        "Test Reckoning",
+        "Test Tuck",
+        "Test Thief",
+        "Test Split Second",
+        "Test Reflection",
+    ]
+    .map(synthetic)
+    .to_vec();
+    let made_up = parse_synthetic(COMMANDER_TEST_CARDS, "the commander tests' cards")
+        .unwrap_or_else(|e| panic!("{e}"));
+    // A legendary instant: lowering has no kicker on a permanent spell (plan
+    // E4), and a commander's tax does not look at its types.
+    cards.push(card(
+        "Test Warlord",
+        "{1}{G}",
+        "Legendary Instant",
+        None,
+        vec![
+            keyword(ir::Keyword::Kicker(vec![CostPart::Mana("{1}".to_owned())])),
+            gain_life(1),
+        ],
+    ));
+    cards.extend(made_up.iter().map(synthetic_input));
+    cards.push(champion());
+    spells_with(cards)
+}
+
+/// The DefId of `name` in [`commander_pool`]; panics if absent.
+pub(crate) fn def_cmd(name: &str) -> DefId {
+    commander_pool()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the commander pool"))
+}
+
+/// Two players over [`commander_pool`] with these commanders, at P1's first
+/// priority in turn 1's precombat main phase.
+pub(crate) fn commander_main(commanders: [&[&str]; 2]) -> Game {
+    commander_table(&commanders)
+}
+
+/// [`commander_main`] for as many players as `commanders` has seats.
+pub(crate) fn commander_table(commanders: &[&[&str]]) -> Game {
+    let seats = commanders.len();
+    let mut s = setup(vec![vec![MURDER; 20]; seats], Some(PlayerId(0)));
+    s.commanders = commanders
+        .iter()
+        .map(|c| c.iter().map(|name| def_cmd(name)).collect())
+        .collect();
+    let mut g = Game::new(commander_pool(), &s).unwrap_or_else(|e| panic!("{e}"));
+    to_main_phase(&mut g);
+    g
+}
+
+/// Three players with `mixed(10)` each, seed 7, no fixed first player: P1's
+/// commander is Test Commander, P3's the two partners, P2 has none.
+pub(crate) fn commander_setup() -> GameSetup {
+    let mut s = setup(vec![mixed(10); 3], None);
+    s.commanders = vec![vec![COMMANDER], Vec::new(), vec![PARTNER_RED, PARTNER_BLUE]];
+    s
+}
+
 /// The inputs of the 13 E2 cards (DefId 0 to 12).
 fn e2_inputs() -> Vec<CardInput> {
     let mut inputs: Vec<CardInput> = vec![
@@ -268,6 +453,7 @@ pub(crate) fn synthetic_input(c: &SyntheticCard) -> CardInput {
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: vec![FaceInput {
             name: c.name.clone(),
             colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
@@ -699,14 +885,19 @@ fn e4a_creatures() -> Vec<CardInput> {
         Some((1, 1)),
         vec![tap_for("{G}")],
     ));
-    inputs.push(card(
+    inputs.push(champion());
+    inputs
+}
+
+/// Test Champion, a legendary creature for the legend rule.
+fn champion() -> CardInput {
+    card(
         "Test Champion",
         "{2}{W}",
         "Legendary Creature — Human Soldier",
         Some((3, 3)),
         Vec::new(),
-    ));
-    inputs
+    )
 }
 
 /// Decided 2: the synthetic IR cards of the E4a pool (DefId 76 on), in the
@@ -1016,6 +1207,7 @@ pub(crate) fn setup(decks: Vec<Vec<DefId>>, first_player: Option<PlayerId>) -> G
         decks,
         seed: 7,
         first_player,
+        commanders: Vec::new(),
     }
 }
 
@@ -1035,6 +1227,14 @@ pub(crate) fn main_phase_in(pool: Arc<CardPool>, players: usize, deck: Vec<DefId
     let p1 = PlayerId(0);
     let mut g =
         Game::new(pool, &setup(vec![deck; players], Some(p1))).unwrap_or_else(|e| panic!("{e}"));
+    to_main_phase(&mut g);
+    g
+}
+
+/// Keeps every hand and passes to P1's first priority in turn 1's precombat
+/// main phase.
+fn to_main_phase(g: &mut Game) {
+    let p1 = PlayerId(0);
     let there = |g: &Game| {
         let turn = g.state().turn();
         turn.number() == 1
@@ -1043,7 +1243,7 @@ pub(crate) fn main_phase_in(pool: Arc<CardPool>, players: usize, deck: Vec<DefId
                 .is_some_and(|d| d.player == p1 && d.kind.tag() == "Priority")
     };
     // Option 0 keeps every hand and passes every priority.
-    while !there(&g) {
+    while !there(g) {
         assert!(
             g.pending().is_some(),
             "the game ended before turn 1's main phase"
@@ -1051,7 +1251,6 @@ pub(crate) fn main_phase_in(pool: Arc<CardPool>, players: usize, deck: Vec<DefId
         g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
         g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
     }
-    g
 }
 
 /// Creates `card` for `owner` in `zone` through the pipeline (a stack object

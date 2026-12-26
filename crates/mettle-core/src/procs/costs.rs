@@ -8,7 +8,8 @@ use smallvec::SmallVec;
 use crate::card::effect::{DiscardSel, Eff, ObjSet, Qty};
 use crate::card::{AbilityRef, AbilitySlot};
 use crate::cost::{
-    CostPart, CostReq, CostShape, SymbolPay, payable, requirement, symbol_options, with_any_color,
+    CostPart, CostReq, CostShape, ManaSym, SymbolPay, payable, requirement, symbol_options,
+    with_any_color,
 };
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
@@ -84,9 +85,9 @@ impl Game {
 
     /// J6: the total cost of `spell` cast for `cost` (CR 601.2f): the mana
     /// cost or the alternative cost, then the additional costs, then the
-    /// kicker cost if `kicked`. `None` for a card with no such cost (no mana
-    /// cost, CR 118.6; no such alternative cost). The Phyrexian life is added
-    /// by the stage that pays it.
+    /// kicker cost if `kicked`, then the commander tax (CR 903.8). `None` for
+    /// a card with no such cost (no mana cost, CR 118.6; no such alternative
+    /// cost). The Phyrexian life is added by the stage that pays it.
     pub(crate) fn spell_shape(
         &self,
         spell: ObjectId,
@@ -115,6 +116,12 @@ impl Game {
                 shape.append(k);
             }
         }
+        // CR 903.8, CR 601.2f: the tax is an additional cost, whatever cost is
+        // paid; after the cost increases, before the reductions (plan E4i).
+        let tax = self.commander_tax(spell);
+        if tax > 0 {
+            shape.mana.push(ManaSym::Generic(tax));
+        }
         // CR 609.4b: the permission changes only how the cost is paid, so it
         // covers the whole total cost, additions and kicker too (as the old
         // engine does). On the stack the item says so; before it is cast, the
@@ -128,6 +135,17 @@ impl Game {
             shape.mana = with_any_color(&shape.mana);
         }
         Some(shape)
+    }
+
+    /// CR 903.8: the tax `spell` pays: that of the casts so far while the
+    /// card is in the command zone, else what was fixed as it left it.
+    pub(crate) fn commander_tax(&self, spell: ObjectId) -> u32 {
+        let commanders = self.state().commanders();
+        if self.state().zone_of(spell) == Some(ZoneId::Command) {
+            commanders.command_zone_tax(spell).unwrap_or(0)
+        } else {
+            commanders.tax(spell)
+        }
     }
 
     /// J6: an activated ability's cost (CR 602.2b): its activation cost

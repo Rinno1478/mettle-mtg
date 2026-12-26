@@ -7,7 +7,7 @@ use crate::cost::SymbolPay;
 use crate::decision::{Action, DecisionKind, ManaStep, OptionalKind, PendingDecision, Purpose};
 use crate::game::Game;
 use crate::ids::ObjectId;
-use crate::state::{CastCost, Target, ZoneId};
+use crate::state::{CastCost, GameObject, Target, ZoneId};
 
 /// Mana symbols in W U B R G C order: `{G}`, `{C}{C}`.
 fn bag_text(bag: &ManaBag) -> String {
@@ -51,7 +51,9 @@ impl Game {
                         "Activate"
                     };
                     // The mana, when one activation has only one outcome.
-                    let what = match m.map(|m| m.bags.as_slice()) {
+                    let controller = self.state().object(source).map(GameObject::controller);
+                    let bags = m.zip(controller).map(|(m, p)| self.mana_ability_bags(m, p));
+                    let what = match bags.as_deref() {
                         Some([bag]) => bag_text(bag),
                         _ => "mana".to_owned(),
                     };
@@ -167,6 +169,22 @@ impl Game {
             DecisionKind::LegendRule { candidates } => {
                 format!("Keep {} [{}]", self.name_of(candidates[i]), i + 1)
             }
+            // CR 903.9a (it is in `to` already) and 903.9b (it is not).
+            DecisionKind::CommanderZone { commander, to } => {
+                let name = self.name_of(*commander);
+                let zone = match to {
+                    ZoneId::Hand(_) => "hand",
+                    ZoneId::Library(_) => "library",
+                    ZoneId::Graveyard(_) => "graveyard",
+                    _ => "exile",
+                };
+                let already = self.state().zone_of(*commander) == Some(*to);
+                match (i, already) {
+                    (0, true) => format!("Leave {name} in {zone}"),
+                    (0, false) => format!("Put {name} into {zone}"),
+                    _ => format!("Put {name} into the command zone"),
+                }
+            }
             // K2: option 0 is no attack.
             DecisionKind::DeclareAttacker { creature, targets } => match targets[i] {
                 None => format!("{} doesn't attack", self.name_of(*creature)),
@@ -266,14 +284,54 @@ mod tests {
     use crate::cr;
     use crate::decision::PaymentPlan;
     use crate::engine::Task;
-    use crate::ids::PlayerId;
+    use crate::ids::{DecisionId, PlayerId};
     use crate::procs::MoveRequest;
     use crate::testing::{
-        BOLT, FOREST, MOUNTAIN, MURDER, SWAMP, WALL, WASTES, lands, main_phase, put, setup,
+        BOLT, COMMANDER, FOREST, MOUNTAIN, MURDER, SWAMP, WALL, WASTES, commander_pool, lands,
+        main_phase, main_phase_in, mixed, put, setup,
     };
 
     const P1: PlayerId = PlayerId(0);
     const P2: PlayerId = PlayerId(1);
+
+    #[test] // CR 903.9a, CR 903.9b: the old engine's texts
+    fn commander_zone_labels_copy_the_old_texts() {
+        let mut g = main_phase_in(commander_pool(), 2, mixed(20));
+        for (from, to, leave) in [
+            (
+                ZoneId::Graveyard(P1),
+                ZoneId::Graveyard(P1),
+                "Leave Test Commander in graveyard",
+            ),
+            (
+                ZoneId::Exile,
+                ZoneId::Exile,
+                "Leave Test Commander in exile",
+            ),
+            (
+                ZoneId::Battlefield,
+                ZoneId::Hand(P1),
+                "Put Test Commander into hand",
+            ),
+            (
+                ZoneId::Battlefield,
+                ZoneId::Library(P1),
+                "Put Test Commander into library",
+            ),
+        ] {
+            let commander = put(&mut g, COMMANDER, P1, from);
+            let d = PendingDecision {
+                id: DecisionId(0),
+                player: P1,
+                kind: DecisionKind::CommanderZone { commander, to },
+                cr: cr::COMMANDER_INSTEAD,
+            };
+            assert_eq!(
+                [g.label(&d, 0), g.label(&d, 1)],
+                [leave, "Put Test Commander into the command zone"]
+            );
+        }
+    }
 
     fn drawn(g: &mut Game, p: PlayerId) -> ObjectId {
         g.draw(p).unwrap_or_else(|| panic!("no card"))

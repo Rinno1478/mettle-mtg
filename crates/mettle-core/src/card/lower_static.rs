@@ -329,7 +329,7 @@ pub(super) fn replacement_def(
                     except: copy_except(ability, except, first_granted, granted, names)?,
                 })
             }
-            _ => enter_replacement(ability, f, instead, condition.as_ref(), is_land, names)?,
+            _ => enter_replacement(ability, f, instead, condition.as_ref(), names)?,
         },
         ReplaceEvent::WouldGoToGraveyard(_) => {
             return refuse(ability, "replacing a move to a graveyard");
@@ -424,7 +424,6 @@ fn enter_replacement(
     f: &ObjectFilter,
     instead: &Effect,
     condition: Option<&Condition>,
-    is_land: bool,
     names: &mut Names,
 ) -> Result<Replacement, String> {
     let filter = enter_filter(ability, f, names)?;
@@ -447,9 +446,6 @@ fn enter_replacement(
             amount: replacement_qty(ability, amount, names)?,
         }),
         _ if !this => refuse(ability, "replacing other permanents entering"),
-        // CR 305.1: a land isn't cast, and the old engine's shock land
-        // asks a choice as the land is played.
-        _ if is_land => refuse(ability, "\"instead\" as a land enters"),
         _ if condition.is_some() => refuse(ability, "a conditional \"instead\""),
         // CR 614.1a, CR 614.12
         instead => Ok(Replacement::EnterInstead(replacement_effect(
@@ -461,9 +457,9 @@ fn enter_replacement(
 #[cfg(test)]
 mod tests {
     use mettle_cards::ir::{self, Ability, Condition, Effect, ObjectFilter, ReplaceEvent};
-    use mettle_types::{CardType, Supertype};
+    use mettle_types::{CardType, Color, Supertype};
 
-    use crate::card::effect::{Cond, Eff, ObjRef, ObjSet, PlayerSel, Qty};
+    use crate::card::effect::{Cond, Dest, Eff, ObjRef, ObjSet, PlayerSel, Qty};
     use crate::card::filter::{Filter, Rel, TargetKind, TargetSpec};
     use crate::card::{
         AbilitySlot, CardInput, CardPool, EnterFilter, Keywords, Replacement, RuleStatic,
@@ -471,7 +467,7 @@ mod tests {
     };
     use crate::counters::CounterKind;
     use crate::ids::DefId;
-    use crate::testing::{card, e4b, e4c, synthetic};
+    use crate::testing::{card, e4b, e4c, shockland, synthetic};
 
     /// The pool of the one card `name`, lowered alone (decided 2).
     fn alone(name: &str) -> crate::card::FaceDef {
@@ -731,6 +727,62 @@ mod tests {
         }
     }
 
+    #[test] // CR 614.1c, CR 614.12, decided 11 of plan E4f
+    fn a_land_with_its_own_instead_lowers() {
+        let input = shockland("Test Shockland", Color::Red);
+        let pool = CardPool::from_inputs(&[input]).unwrap_or_else(|e| panic!("{e}"));
+        let face = pool.get(DefId(0)).front();
+        let [r] = face.replacements() else {
+            panic!("one replacement: {:?}", face.replacements());
+        };
+        let Replacement::EnterInstead(Eff::IfDoes {
+            then, otherwise, ..
+        }) = &r.kind
+        else {
+            panic!("an own \"instead\": {:?}", r.kind);
+        };
+        assert!(matches!(
+            &**then,
+            Eff::Move {
+                to: Dest::Battlefield,
+                ..
+            }
+        ));
+        assert!(matches!(
+            otherwise.as_deref(),
+            Some(Eff::Move {
+                to: Dest::BattlefieldTapped,
+                ..
+            })
+        ));
+        // CR 305.6: the basic land type still gives its mana.
+        assert_eq!(face.mana_abilities().len(), 1);
+    }
+
+    #[test]
+    fn a_conditional_instead_is_still_refused() {
+        let this = ReplaceEvent::WouldEnter(ir_this());
+        let draw = Effect::Draw {
+            who: ir::PlayerRef::You,
+            amount: ir::Quantity::Fixed(1),
+        };
+        assert_eq!(
+            refusal(only(
+                "Land",
+                replacement(this, draw, Some(Condition::YourTurn))
+            )),
+            "ability 0: a conditional \"instead\" (plan E4)"
+        );
+        // Entering as a copy is for nonlands only, as before.
+        let copy = replacement(
+            ReplaceEvent::WouldEnter(ir_this()),
+            enter_as_copy(ir::CopyExcept::default()),
+            None,
+        );
+        let why = refusal(only("Land", copy));
+        assert!(why.ends_with("(plan E4)"), "{why}");
+    }
+
     #[test] // decided 4: what the E4c cards don't use is refused, naming plan E4
     fn refusals_name_the_missing_feature() {
         let this_enters = || ReplaceEvent::WouldEnter(ir_this());
@@ -756,11 +808,6 @@ mod tests {
                 "another permanent's, conditional",
                 only("Artifact", replacement(other_enters(), tapped(), checked())),
                 "ability 0: a conditional \"enters tapped\" (plan E4)",
-            ),
-            (
-                "instead, as a land",
-                only("Land", replacement(this_enters(), draw(), None)),
-                "ability 0: \"instead\" as a land enters (plan E4)",
             ),
             (
                 "instead, for another permanent",

@@ -113,7 +113,7 @@ impl Game {
             self.log(Event::Shuffled { player: who });
         } else {
             for &id in picked {
-                self.place(&mut t.ctx, id, to, who);
+                self.place_or_defer(t, id, to, who);
             }
         }
     }
@@ -225,7 +225,7 @@ impl Game {
             .filter(|id| !picked.contains(id))
             .collect();
         for &id in picked {
-            self.place(&mut t.ctx, id, to, who);
+            self.place_or_defer(t, id, to, who);
         }
         self.order_rest(t, who, rest, order);
     }
@@ -300,7 +300,7 @@ impl Game {
             objects: revealed,
         });
         if let Some(id) = found {
-            self.place(&mut t.ctx, id, found_to, p);
+            self.place_or_defer(t, id, found_to, p);
         }
         if rest_to == Dest::LibraryBottom {
             self.state_mut()
@@ -309,7 +309,7 @@ impl Game {
                 .shuffle(&mut rest);
         }
         for id in rest {
-            self.place(&mut t.ctx, id, rest_to, p);
+            self.place_or_defer(t, id, rest_to, p);
         }
     }
 

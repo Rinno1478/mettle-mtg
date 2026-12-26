@@ -51,12 +51,17 @@ impl Game {
     /// replacement's effect is pushed as an effect task, with `id` as its
     /// source, `controller` (who asked the move; the caster, as a spell
     /// resolves) as its controller and `applied` with this replacement
-    /// added (CR 614.5, decided 8). Returns whether it was replaced.
+    /// added (CR 614.5, decided 8). A move that was to put it there
+    /// `tapped` leaves that to the effect's context, so the effect's own
+    /// move of `id` to the battlefield still does (CR 614.1c, CR 616.1f;
+    /// decided 11 of plan E4f: the old engine forgets it). Returns whether it
+    /// was replaced.
     pub(crate) fn replace_entering(
         &mut self,
         id: ObjectId,
         controller: PlayerId,
         applied: &[ReplacementRef],
+        tapped: bool,
     ) -> bool {
         let Some(c) = self.chars(id) else {
             return false;
@@ -77,6 +82,7 @@ impl Game {
         }
         let mut ctx = EffectCtx::new(id, controller, r.ability);
         ctx.applied = applied.iter().copied().chain([r]).collect();
+        ctx.outer_tapped = tapped;
         self.log(Event::Replaced {
             source: id,
             ability: r.ability,
@@ -86,15 +92,16 @@ impl Game {
     }
 
     /// Decided 6 (3), M4: `new` has just entered the battlefield (a card,
-    /// or a token as it is created, CR 111.2): it enters tapped if its own
-    /// "this enters tapped" says so, or a permanent already there says its
-    /// kind enters tapped (CR 614.1d, CR 614.12). That filter is judged on
+    /// or a token as it is created, CR 111.2): it enters tapped if the move
+    /// says so (`by_the_move`, CR 110.5b), if its own "this enters tapped"
+    /// says so, or if a permanent already there says its kind enters tapped
+    /// (CR 614.1d, CR 614.12). That filter is judged on
     /// `new` as it entered, under the control it entered under (CR 110.2),
     /// with the permanent's controller as "you" and the permanent as
     /// "this"; an effect of `new` itself doesn't apply to it (CR 614.12).
     /// No event is logged: it never was untapped there (M4).
-    pub(crate) fn enter_tapped(&mut self, new: ObjectId) {
-        if self.enters_tapped(new) {
+    pub(crate) fn enter_tapped(&mut self, new: ObjectId, by_the_move: bool) {
+        if by_the_move || self.enters_tapped(new) {
             self.state_mut().set_tapped(new, true);
         }
     }
@@ -215,17 +222,25 @@ impl Game {
 
     /// Decided 9, M7: `t.player` draws a card, unless they left the game.
     /// With no replacement that applies, they draw (an empty library flags
-    /// them, CR 704.5b); one is applied; of two or more, they choose which
-    /// first (CR 616.1, CR 616.1e).
+    /// them, CR 704.5b), a commander's owner asked first (CR 903.9b); one is
+    /// applied; of two or more, they choose which first (CR 616.1,
+    /// CR 616.1e).
     pub(crate) fn draw_task_step(&mut self, t: DrawTask) {
         if !self.in_game(t.player) {
             return;
         }
         let found = self.draw_replacements(t.player, &t.applied);
         match found.as_slice() {
-            [] => {
-                self.draw(t.player);
-            }
+            // CR 903.9b: a commander drawn may go to the command zone; a
+            // replaced draw draws nothing and asks nothing.
+            [] => match self.draw_question(t.player) {
+                Some((owner, kind)) => {
+                    self.decide(owner, kind, cr::COMMANDER_INSTEAD, Task::Draw(t));
+                }
+                None => {
+                    self.draw(t.player);
+                }
+            },
             [r] => self.apply_draw_replacement(&t, *r),
             _ => {
                 let options = found
@@ -246,10 +261,28 @@ impl Game {
         }
     }
 
-    /// The answer to `ChooseReplacement`: the replacements are found again
-    /// and the chosen one is applied (M7). Its effect is a new event, to
-    /// which the others may apply (CR 616.1f).
-    pub(crate) fn draw_answer(&mut self, t: &DrawTask, option: usize) {
+    /// CR 903.9b for `p`'s next draw: their top card is a commander.
+    pub(crate) fn draw_question(&self, p: PlayerId) -> Option<(PlayerId, DecisionKind)> {
+        if self.state().commanders().is_empty() {
+            return None;
+        }
+        let &top = self.state().zone(ZoneId::Library(p)).last()?;
+        self.commander_question(top, ZoneId::Hand(p))
+    }
+
+    /// The answer to a draw task's question. `CommanderZone` (CR 903.9b):
+    /// recorded, then the task runs again and draws. `ChooseReplacement`:
+    /// the replacements are found again and the chosen one is applied (M7).
+    /// Its effect is a new event, to which the others may apply
+    /// (CR 616.1f).
+    pub(crate) fn draw_answer(&mut self, t: &DrawTask, kind: &DecisionKind, option: usize) {
+        if let DecisionKind::CommanderZone { commander, .. } = kind {
+            self.state_mut()
+                .commanders_mut()
+                .answer(*commander, option == 1);
+            self.push_task(Task::Draw(t.clone()));
+            return;
+        }
         let found = self.draw_replacements(t.player, &t.applied);
         if let Some(r) = found.get(option) {
             self.apply_draw_replacement(t, *r);

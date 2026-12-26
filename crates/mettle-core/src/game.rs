@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use mettle_types::Colors;
+
 use crate::card::{CardPool, GameCards};
 use crate::decision::{Choice, ChoiceError, DecisionKind, PendingDecision};
 use crate::engine::Task;
@@ -11,7 +13,7 @@ use crate::hash::{STATE_HASH_VERSION, stable_hash};
 use crate::ids::{DefId, PlayerId};
 use crate::options::{GameOptions, GameSetup, SetupError};
 use crate::runtime::Runtime;
-use crate::state::{AbortReason, Elimination, GameResult, GameState};
+use crate::state::{AbortReason, Commander, Elimination, GameObject, GameResult, GameState};
 use crate::view::PlayerView;
 
 /// A game: its value and the runtime around it.
@@ -43,9 +45,10 @@ impl Game {
         state: GameState,
         pool: Arc<CardPool>,
         decks: &[Vec<DefId>],
+        commanders: &[Vec<DefId>],
         options: GameOptions,
     ) -> Game {
-        let cards = GameCards::from_decks(&pool, decks);
+        let cards = GameCards::with_commanders(&pool, decks, commanders);
         let rt = Runtime::new(pool, cards, options);
         Game { state, rt }
     }
@@ -66,6 +69,32 @@ impl Game {
 
     pub fn pool(&self) -> &CardPool {
         self.rt.pool()
+    }
+
+    /// CR 903.4, CR 702.124c: the combined color identity of the commanders
+    /// `p` owns; `None` if `p` has none (CR 903.4f).
+    pub fn commander_identity(&self, p: PlayerId) -> Option<Colors> {
+        self.state()
+            .commanders()
+            .list()
+            .iter()
+            .filter(|c| c.owner() == p)
+            .map(|c| self.pool().get(c.def()).color_identity())
+            .reduce(Colors::union)
+    }
+
+    /// CR 903.3d: whether `p` controls a permanent that is a commander,
+    /// anyone's; a phased-out one is not controlled (CR 702.26b).
+    pub(crate) fn controls_commander(&self, p: PlayerId) -> bool {
+        self.state()
+            .commanders()
+            .list()
+            .iter()
+            .filter_map(Commander::object)
+            .any(|id| {
+                self.on_battlefield(id)
+                    && self.state().object(id).map(GameObject::controller) == Some(p)
+            })
     }
 
     /// The decision waiting for an answer; `None` once the game is over.
@@ -197,9 +226,23 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    use mettle_types::{Color, Colors};
+
     use crate::game::Game;
     use crate::ids::PlayerId;
-    use crate::testing::{lands, mixed, setup};
+    use crate::testing::{commander_pool, commander_setup, lands, mixed, setup};
+
+    #[test] // CR 903.4, CR 702.124c, CR 903.4f
+    fn commander_identity_joins_a_players_commanders() {
+        let g = Game::new(commander_pool(), &commander_setup()).unwrap_or_else(|e| panic!("{e}"));
+        let of = |p| g.commander_identity(PlayerId(p));
+        assert_eq!(of(0), Some(Colors::single(Color::Green)));
+        assert_eq!(of(1), None);
+        assert_eq!(
+            of(2),
+            Some(Colors::single(Color::Red).union(Colors::single(Color::Blue)))
+        );
+    }
 
     #[test] // design §5.8
     fn drive_plays_a_game_to_its_end() {

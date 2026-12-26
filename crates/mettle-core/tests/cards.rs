@@ -21,6 +21,7 @@ fn input() -> CardInput {
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: Vec::new(),
     }
 }
@@ -116,18 +117,26 @@ fn unsupported_card_types_and_abilities_name_the_plan() {
         err.contains("Test Walker") && err.ends_with("card type planeswalker (plan E4)"),
         "{err}"
     );
-    // Flying lowers now (plan E4a); partner waits for a later plan.
-    let partner = land(
-        "Test Pair Land",
-        "Land",
-        vec![ir::Ability::Keyword(ir::Keyword::Partner)],
-    );
-    let err = CardPool::from_inputs(&[partner])
+}
+
+#[test] // CR 702.124a, decided 10 of plan E4f
+fn partner_is_accepted_and_partner_with_is_refused() {
+    let with = |k: ir::Keyword| {
+        CardPool::from_inputs(&[land(
+            "Test Pair Land",
+            "Land",
+            vec![ir::Ability::Keyword(k)],
+        )])
+    };
+    // Partner does nothing in a game: it makes no ability.
+    let pool = with(ir::Keyword::Partner).unwrap_or_else(|e| panic!("{e}"));
+    assert!(pool.get(DefId(0)).front().mana_abilities().is_empty());
+    let err = with(ir::Keyword::PartnerWith("Test Twin".into()))
         .err()
         .map(|e| e.to_string())
         .unwrap_or_default();
     assert!(
-        err.ends_with("ability 0: keyword partner (plan E4)"),
+        err.ends_with("ability 0: keyword partner with (plan E4)"),
         "{err}"
     );
 }

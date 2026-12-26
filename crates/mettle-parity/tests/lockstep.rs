@@ -1,7 +1,7 @@
 //! Whole games in lockstep: the old engine and mettle-core with the same seeds
 //! and the old engine's AI streams (F1), stopping at the first divergence.
 
-use mettle_parity::cards::card_sets;
+use mettle_parity::cards::{card_sets, card_sets_e4f};
 use mettle_parity::run::{
     DEFAULT_MAX_DECISIONS, DeckKind, DivergenceKind, GameSpec, Input, Pilots, run_game,
 };
@@ -94,6 +94,7 @@ fn a_scripted_game_reports_its_inputs_and_matches() {
         deck: DeckKind::Lands,
         pilots: Pilots::Random,
         concede_other_permille: 0,
+        game: 0,
     };
     let report = run_game(&cards, &spec, &[Input::Choose(1)]);
     assert!(report.divergence.is_none(), "{:?}", report.divergence);
@@ -126,6 +127,7 @@ fn a_game_that_reaches_its_decision_cap_stops_as_capped() {
         deck: DeckKind::Lands,
         pilots: Pilots::Random,
         concede_other_permille: 0,
+        game: 0,
     };
     let capped = run_game(&cards, &spec, &[]);
     assert!(capped.divergence.is_none(), "{:?}", capped.divergence);
@@ -173,6 +175,7 @@ fn a_refused_input_stops_the_game_with_what_reproduces_it() {
         deck: DeckKind::Lands,
         pilots: Pilots::Random,
         concede_other_permille: 0,
+        game: 0,
     };
     // The first decision is a mulligan (two options): option 5 is refused by both.
     let report = run_game(&cards, &spec, &[Input::Choose(5)]);
@@ -208,6 +211,7 @@ fn the_same_setup_refusal_from_both_engines_is_no_divergence() {
             deck: DeckKind::Lands,
             pilots: Pilots::Random,
             concede_other_permille: 0,
+            game: 0,
         };
         let report = run_game(&cards, &spec, &[]);
         assert_eq!(report.divergence, None, "{players} players");
@@ -248,6 +252,7 @@ fn spell_games_match_decision_by_decision() {
             deck: DeckKind::Spells { land_permille: 450 },
             pilots: Pilots::Random,
             concede_other_permille: 0,
+            game: 0,
         };
         let r = run_game(&cards, &spec, &[]);
         assert!(r.divergence.is_none(), "seed {seed}: {:?}", r.divergence);
@@ -281,6 +286,7 @@ fn greedy_pilots_and_concessions_of_others_match() {
                 Pilots::Random
             },
             concede_other_permille: 8,
+            game: 0,
         };
         let r = run_game(&cards, &spec, &[]);
         assert!(
@@ -295,4 +301,70 @@ fn greedy_pilots_and_concessions_of_others_match() {
             .count();
     }
     assert!(conceded_others > 0);
+}
+
+/// A 4-player E4f game, with commanders (CR 903.6), to its end. Seed 1: a
+/// commander is cast from the command zone (CR 903.8), and its owner is
+/// offered to put it back there
+/// (CR 903.9a).
+#[test] // plan E4f, Task 7
+fn a_commander_game_agrees_to_the_end() {
+    let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
+    let spec = GameSpec {
+        players: 4,
+        deck_size: 60,
+        starting_life: 40,
+        max_turns: 60,
+        max_decisions: DEFAULT_MAX_DECISIONS,
+        pass_permille: 300,
+        keep_permille: 700,
+        concede_permille: 0,
+        checks: true,
+        seed: 1,
+        deck: DeckKind::E4f { land_permille: 400 },
+        pilots: Pilots::Greedy,
+        concede_other_permille: 0,
+        game: 0,
+    };
+    let r = run_game(&cards, &spec, &[]);
+    assert!(r.divergence.is_none(), "{:?}", r.divergence);
+    assert!(r.end.is_some_and(|e| !e.is_capped()));
+    assert!(r.command_casts > 0);
+    assert!(r.commander_offers > 0);
+}
+
+/// A game stopped by a divergence counts its casts from the command zone and
+/// its commander damage losses as a finished one does: seed 3 has both, and
+/// the same game with its last input replaced by one neither engine takes
+/// still reports them.
+#[test] // plan E4f, Task 8: a follow-up of Task 7's review
+fn a_stopped_commander_game_keeps_its_commander_counts() {
+    let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
+    let spec = GameSpec {
+        players: 4,
+        deck_size: 60,
+        starting_life: 40,
+        max_turns: 500,
+        max_decisions: DEFAULT_MAX_DECISIONS,
+        pass_permille: 300,
+        keep_permille: 700,
+        concede_permille: 0,
+        checks: false,
+        seed: 3,
+        deck: DeckKind::E4f { land_permille: 400 },
+        pilots: Pilots::Greedy,
+        concede_other_permille: 0,
+        game: 0,
+    };
+    let whole = run_game(&cards, &spec, &[]);
+    assert!(whole.divergence.is_none(), "{:?}", whole.divergence);
+    assert!(whole.command_casts > 0);
+    assert!(whole.commander_damage_losses > 0);
+    let mut script = whole.inputs.clone();
+    script.pop();
+    script.push(Input::Choose(u32::MAX));
+    let stopped = run_game(&cards, &spec, &script);
+    assert!(stopped.divergence.is_some());
+    assert_eq!(stopped.command_casts, whole.command_casts);
+    assert!(stopped.commander_damage_losses > 0);
 }

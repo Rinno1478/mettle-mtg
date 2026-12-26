@@ -497,6 +497,9 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
             cards.clone()
         }
         DecisionKind::LegendRule { candidates } => candidates.clone(),
+        // The commander: in a public zone, or its owner's card about to
+        // move (CR 903.3: which card is a commander is public).
+        DecisionKind::CommanderZone { commander, .. } => vec![*commander],
         // The attacker is the active player's own permanent, in public view.
         DecisionKind::DeclareAttacker { creature, .. } => vec![*creature],
         // The blocker is the defending player's own permanent, in public view.

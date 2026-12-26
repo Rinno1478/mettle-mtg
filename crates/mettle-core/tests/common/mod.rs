@@ -55,6 +55,7 @@ fn land(name: &str, type_line: &str, abilities: Vec<Ability>) -> CardInput {
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: vec![FaceInput {
             name: name.into(),
             mana_cost: None,
@@ -106,6 +107,7 @@ pub fn setup(decks: Vec<Vec<DefId>>, first: Option<PlayerId>, limits: GameLimits
         decks,
         seed: 7,
         first_player: first,
+        commanders: Vec::new(),
     }
 }
 
@@ -165,6 +167,7 @@ pub fn spell_card(
     CardInput {
         oracle_id: None,
         layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
         faces: vec![FaceInput {
             name: name.into(),
             colors: cost.colors(),

@@ -28,7 +28,7 @@ use crate::procs::effect::Known;
 use crate::rng::GameRng;
 
 pub use combat::{Attacker, Combat};
-pub(crate) use commander::Commanders;
+pub use commander::{Commander, Commanders};
 pub(crate) use continuous::{Continuous, ContinuousEffect, CopyValues, Duration, LayerEffect};
 pub(crate) use links::Links;
 pub(crate) use objects::Objects;
@@ -106,7 +106,9 @@ impl GameState {
             continuous,
             triggers,
             links,
-            commander,
+            // Plan E4f, decided 3: the commander table is no part of the
+            // key, as in the old engine's.
+            commander: _,
             procedure,
         } = self;
         rules.hash(h);
@@ -121,7 +123,7 @@ impl GameState {
         // Decided 17 (N16): the effects without their timestamps.
         continuous.hash_loop_key(h);
         triggers.hash_loop_key(h);
-        (links, commander).hash(h);
+        links.hash(h);
         procedure.hash_loop_key(h);
     }
 
@@ -144,9 +146,18 @@ impl GameState {
             continuous: Continuous::default(),
             triggers: Triggers::default(),
             links: Links::default(),
-            commander: Commanders,
+            commander: Commanders::default(),
             procedure: Procedure::new(rng),
         }
+    }
+
+    /// The commanders of the game (CR 903.3); empty outside Commander.
+    pub fn commanders(&self) -> &Commanders {
+        &self.commander
+    }
+
+    pub(crate) fn commanders_mut(&mut self) -> &mut Commanders {
+        &mut self.commander
     }
 
     pub fn rules(&self) -> &GameRules {
@@ -853,6 +864,17 @@ mod tests {
             );
             changed(&copied, "continuous (copy values)");
         }
+        // CR 903.3: the commander table is hashed, but is no part of a
+        // loop's key (decided 3 of plan E4f).
+        let loop_key = |s: &GameState| {
+            let mut h = std::hash::DefaultHasher::new();
+            s.hash_loop_key(&mut h);
+            std::hash::Hasher::finish(&h)
+        };
+        let key = loop_key(&s);
+        s.commanders_mut().add(P1, DefId(0), id, 3);
+        changed(&s, "commanders");
+        assert_eq!(loop_key(&s), key, "commanders changed the loop key");
         s.procedure.rng_mut().next_u64();
         changed(&s, "procedure rng");
         s.procedure.push_task(Task::BeginTurn);
@@ -874,6 +896,7 @@ mod tests {
             s,
             testing::lands(),
             &vec![vec![DefId(0)]; 3],
+            &[],
             GameOptions {
                 log_events: true,
                 ..GameOptions::default()

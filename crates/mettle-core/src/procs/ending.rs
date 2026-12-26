@@ -40,8 +40,11 @@ impl Game {
                 Some(d) if !self.in_game(d.player) || d.option_count() == 0 => {
                     let procedure = self.state_mut().procedure_mut();
                     procedure.take_pending();
-                    if let Some(Task::Effect(t)) = procedure.pop_task() {
-                        self.skip_effect_step(t);
+                    match procedure.pop_task() {
+                        Some(Task::Effect(t)) => self.skip_effect_step(t),
+                        // CR 903.9a: the check's unasked offers end with it.
+                        Some(Task::Sba(_)) => self.state_mut().commanders_mut().abandon_offers(),
+                        _ => {}
                     }
                 }
                 _ => break,

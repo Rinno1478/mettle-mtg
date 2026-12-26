@@ -166,6 +166,8 @@ impl Game {
         match c {
             Cond::AtLeast(a, b) => self.quantity(ctx, a) >= self.quantity(ctx, b),
             Cond::Not(c) => !self.condition(ctx, c),
+            // CR 903.3d, decided 10 of plan E4f.
+            Cond::ControlCommander => self.controls_commander(ctx.controller),
             // CR 702.33d: the spell whose effect this is was kicked.
             Cond::Kicked => self
                 .state()

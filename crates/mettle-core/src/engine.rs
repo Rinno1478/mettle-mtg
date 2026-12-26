@@ -313,7 +313,7 @@ impl Game {
             Task::CombatDamage(t) => self.damage_answer(t.clone(), decision, option),
             Task::PutTriggers(t) => self.put_triggers_answer(t.clone(), &decision, option),
             Task::Shortcut(t) => self.shortcut_answer(t.clone(), &decision, option),
-            Task::Draw(t) => self.draw_answer(t, option),
+            Task::Draw(t) => self.draw_answer(t, &decision.kind, option),
             #[cfg(test)]
             Task::TestBumpThenAsk | Task::TestLogThenAsk => {}
             Task::OpeningHands

@@ -241,7 +241,10 @@ struct ParityArgs {
     /// games with the 89 E4a cards), `e4a-smoke`, `e4b` (3,460 games with the
     /// 107 E4b cards), `e4b-smoke`, `e4c` (3,460 games with the 119 E4c cards),
     /// `e4c-smoke`, `e4d` (3,460 games with the 131 E4d cards), `e4d-smoke`,
-    /// `e4e` (3,460 games with the 136 E4e cards) or `e4e-smoke`.
+    /// `e4e` (3,460 games with the 136 E4e cards), `e4e-smoke`, `e4f` (3,460
+    /// games with the E4f cards and commanders), `e4f-smoke`, `e4f-real` (800
+    /// games of the four verified decks, from the local card database) or
+    /// `e4f-real-smoke`.
     #[arg(long, default_value = "e1")]
     suite: String,
     /// Worker threads (default: all cores).
@@ -570,33 +573,40 @@ mod spike;
 fn parity(a: &ParityArgs) -> Result<ExitCode> {
     use mettle_parity::cards::{
         CardSets, card_sets, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b,
-        card_sets_e4c, card_sets_e4d, card_sets_e4e,
+        card_sets_e4c, card_sets_e4d, card_sets_e4e, card_sets_e4f,
     };
+    use mettle_parity::real::load_real_cards;
     use mettle_parity::{report, suite};
 
-    // The E3a, E3b, E4a, E4b, E4c, E4d and E4e suites' decks hold DefIds of their pools; the others keep E2's.
-    let (configs, cards): (_, fn() -> Result<CardSets, String>) = match a.suite.as_str() {
-        "e1" => (suite::e1(), card_sets),
-        "smoke" => (suite::smoke(), card_sets),
-        "e2" => (suite::e2(), card_sets),
-        "e2-smoke" => (suite::e2_smoke(), card_sets),
-        "e3" => (suite::e3(), card_sets_e3),
-        "e3-smoke" => (suite::e3_smoke(), card_sets_e3),
-        "e3b" => (suite::e3b(), card_sets_e3b),
-        "e3b-smoke" => (suite::e3b_smoke(), card_sets_e3b),
-        "e4a" => (suite::e4a(), card_sets_e4a),
-        "e4a-smoke" => (suite::e4a_smoke(), card_sets_e4a),
-        "e4b" => (suite::e4b(), card_sets_e4b),
-        "e4b-smoke" => (suite::e4b_smoke(), card_sets_e4b),
-        "e4c" => (suite::e4c(), card_sets_e4c),
-        "e4c-smoke" => (suite::e4c_smoke(), card_sets_e4c),
-        "e4d" => (suite::e4d(), card_sets_e4d),
-        "e4d-smoke" => (suite::e4d_smoke(), card_sets_e4d),
-        "e4e" => (suite::e4e(), card_sets_e4e),
-        "e4e-smoke" => (suite::e4e_smoke(), card_sets_e4e),
+    // The E3a to E4f suites' decks hold DefIds of their pools; the others keep
+    // E2's. The real suites (`None`) take theirs from the local card database.
+    type Cards = Option<fn() -> Result<CardSets, String>>;
+    let (configs, cards): (_, Cards) = match a.suite.as_str() {
+        "e1" => (suite::e1(), Some(card_sets)),
+        "smoke" => (suite::smoke(), Some(card_sets)),
+        "e2" => (suite::e2(), Some(card_sets)),
+        "e2-smoke" => (suite::e2_smoke(), Some(card_sets)),
+        "e3" => (suite::e3(), Some(card_sets_e3)),
+        "e3-smoke" => (suite::e3_smoke(), Some(card_sets_e3)),
+        "e3b" => (suite::e3b(), Some(card_sets_e3b)),
+        "e3b-smoke" => (suite::e3b_smoke(), Some(card_sets_e3b)),
+        "e4a" => (suite::e4a(), Some(card_sets_e4a)),
+        "e4a-smoke" => (suite::e4a_smoke(), Some(card_sets_e4a)),
+        "e4b" => (suite::e4b(), Some(card_sets_e4b)),
+        "e4b-smoke" => (suite::e4b_smoke(), Some(card_sets_e4b)),
+        "e4c" => (suite::e4c(), Some(card_sets_e4c)),
+        "e4c-smoke" => (suite::e4c_smoke(), Some(card_sets_e4c)),
+        "e4d" => (suite::e4d(), Some(card_sets_e4d)),
+        "e4d-smoke" => (suite::e4d_smoke(), Some(card_sets_e4d)),
+        "e4e" => (suite::e4e(), Some(card_sets_e4e)),
+        "e4e-smoke" => (suite::e4e_smoke(), Some(card_sets_e4e)),
+        "e4f" => (suite::e4f(), Some(card_sets_e4f)),
+        "e4f-smoke" => (suite::e4f_smoke(), Some(card_sets_e4f)),
+        "e4f-real" => (suite::e4f_real(), None),
+        "e4f-real-smoke" => (suite::e4f_real_smoke(), None),
         other => {
             eprintln!(
-                "unknown suite {other} (e1, smoke, e2, e2-smoke, e3, e3-smoke, e3b, e3b-smoke, e4a, e4a-smoke, e4b, e4b-smoke, e4c, e4c-smoke, e4d, e4d-smoke, e4e or e4e-smoke)"
+                "unknown suite {other} (e1, smoke, e2, e2-smoke, e3, e3-smoke, e3b, e3b-smoke, e4a, e4a-smoke, e4b, e4b-smoke, e4c, e4c-smoke, e4d, e4d-smoke, e4e, e4e-smoke, e4f, e4f-smoke, e4f-real or e4f-real-smoke)"
             );
             return Ok(ExitCode::from(2));
         }
@@ -608,15 +618,37 @@ fn parity(a: &ParityArgs) -> Result<ExitCode> {
             return Ok(ExitCode::from(2));
         }
     };
-    let cards = cards().map_err(|e| anyhow::anyhow!(e))?;
+    // The card DB of a real suite, for the JSON report.
+    let mut card_db = None;
+    let cards = match cards {
+        Some(cards) => cards().map_err(|e| anyhow::anyhow!(e))?,
+        None => {
+            let real = load_real_cards(&mettle_testkit::real::repo_root())
+                .map_err(|e| anyhow::anyhow!(e))?;
+            let Some(real) = real else {
+                eprintln!("no card DB: set METTLE_CARD_DB or run `mettle data build`");
+                return Ok(ExitCode::from(2));
+            };
+            let named = real.accepted + real.refused.len();
+            eprintln!(
+                "card DB {}: {} of {named} cards accepted",
+                real.db_id, real.accepted
+            );
+            card_db = Some((real.db_id, real.accepted, named));
+            real.sets
+        }
+    };
     let started = Instant::now();
     let result = suite::run_suite(&cards, &configs, a.threads);
     let secs = started.elapsed().as_secs_f64();
     if a.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report::render_json(&result, &a.suite))?
-        );
+        let mut json = report::render_json(&result, &a.suite);
+        if let Some((id, accepted, named)) = card_db {
+            json["card_db"] = id.into();
+            json["cards_accepted"] = accepted.into();
+            json["cards_named"] = named.into();
+        }
+        println!("{}", serde_json::to_string_pretty(&json)?);
     } else {
         print!("{}", report::render_text(&result, &a.suite, a.show));
     }

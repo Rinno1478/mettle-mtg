@@ -10,6 +10,7 @@ use std::fmt::Debug;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use kiln_engine::rng::{GameRng, splitmix64};
+use mettle_cards::ir::{Ability, CostPart, Effect, Quantity, ReplaceEvent};
 use mettle_policy::{GreedyPolicy, Policy, RandomPolicy};
 use mettle_types::PlayerId;
 use serde::Serialize;
@@ -17,14 +18,16 @@ use serde_json::Value;
 
 use crate::cards::CardSets;
 use crate::decks::{
-    e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck, e4e_deck, land_deck,
-    policy_seed, spell_deck,
+    e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck, e4e_deck,
+    e4f_commanders, e4f_deck, land_deck, policy_seed, spell_deck,
 };
 use crate::known::{
     CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES, SENTINEL, SHELTER, explain,
 };
+use crate::real::RealDeck;
 use crate::snapshot::{
     DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, new_option_for_old,
+    old_eliminations,
 };
 
 /// How many of each engine's last events a divergence carries.
@@ -73,6 +76,15 @@ pub enum DeckKind {
     /// The eleven E4d lands and the 125 other E4e cards ([`e4e_deck`]); needs
     /// [`crate::cards::card_sets_e4e`].
     E4e { land_permille: u64 },
+    /// The twelve E4f lands and the 126 other E4f cards ([`e4f_deck`]), each
+    /// seat with its commanders ([`e4f_commanders`]); needs
+    /// [`crate::cards::card_sets_e4f`].
+    E4f { land_permille: u64 },
+    /// The verified decks of the real card sets with their commanders: seat
+    /// s of game g ([`GameSpec::game`]) plays deck (s + g) mod their number
+    /// ([`CardSets::decks`]), whatever [`GameSpec::deck_size`] says; needs
+    /// [`crate::real::real_cards`].
+    Real,
 }
 
 /// Who decides for the seats on the old engine's view.
@@ -113,6 +125,9 @@ pub struct GameSpec {
     /// when the deciding player did not concede, that another player still in
     /// the game concedes (CR 104.3a: at any time).
     pub concede_other_permille: u64,
+    /// The game's number in its set; [`DeckKind::Real`] rotates the decks by
+    /// it, and nothing else reads it.
+    pub game: u64,
 }
 
 /// An answer given to both engines.
@@ -287,6 +302,14 @@ pub struct Divergence {
     /// at the last decision both engines agreed on (CR 702.24a, 702.26b).
     /// KD-23 reads it.
     pub new_phased_upkeep: Option<(String, u8, u8)>,
+    /// The card name and controller of a cumulative upkeep trigger on top of
+    /// mettle-core's stack at the last decision both engines agreed on, whose
+    /// permanent had left the battlefield by then. KD-23 reads it.
+    pub new_departed_upkeep: Option<(String, u8)>,
+    /// The players who, in mettle-core's state at the divergence, control a
+    /// phased-out commander and no other (CR 702.26b, 903.3d). KD-25 reads
+    /// it.
+    pub new_phased_commander: Vec<u8>,
     /// The dies triggers that only one engine's log holds, each with what
     /// the logs show made it ([`trigger_extras`]). KD-14 and KD-24 read it.
     pub trigger_extras: Vec<TriggerExtra>,
@@ -325,6 +348,10 @@ pub enum TriggerCause {
 pub struct GameReport {
     pub seed: u64,
     pub decks: Vec<Vec<String>>,
+    /// Each seat's commanders, as both games were set up with them; empty for
+    /// decks without commanders. Not in the report's bytes.
+    #[serde(skip)]
+    pub commanders: Vec<Vec<String>>,
     pub inputs: Vec<Input>,
     pub decisions: u64,
     pub turns: u32,
@@ -397,6 +424,25 @@ pub struct GameReport {
     /// mettle-core's log. Not in the report's bytes either.
     #[serde(skip)]
     pub sentinel_triggers: u64,
+    /// Casts from the command zone (CR 903.8), a reversed one not counted:
+    /// the casts in mettle-core's commander table. Not in the report's bytes;
+    /// the E4f smoke test is to read it, and the four counts below.
+    #[serde(skip)]
+    pub command_casts: u64,
+    /// CR 903.9a offers answered. Not in the report's bytes either.
+    #[serde(skip)]
+    pub commander_offers: u64,
+    /// CR 903.9b questions answered. Not in the report's bytes either.
+    #[serde(skip)]
+    pub commander_redirects: u64,
+    /// Players who lost to commander damage (CR 903.10a). Not in the report's
+    /// bytes either.
+    #[serde(skip)]
+    pub commander_damage_losses: u64,
+    /// Shock land questions answered ([`is_shock_question`]); only the real
+    /// card sets have such a land. Not in the report's bytes either.
+    #[serde(skip)]
+    pub shock_questions: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -437,9 +483,25 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             DeckKind::E4e { land_permille } => {
                 e4e_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
+            DeckKind::E4f { land_permille } => {
+                e4f_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
+            DeckKind::Real => real_deck(cards, spec, seat).cards.clone(),
         })
         .collect();
     run_game_with_decks(cards, spec, &decks, script)
+}
+
+/// The deck seat `seat` plays in a [`DeckKind::Real`] game.
+///
+/// # Panics
+/// When `cards` has no decks: a game of empty decks would pass for a
+/// comparison of nothing.
+fn real_deck<'a>(cards: &'a CardSets, spec: &GameSpec, seat: usize) -> &'a RealDeck {
+    let len = cards.decks.len() as u64;
+    assert!(len > 0, "DeckKind::Real needs the real card sets");
+    let i = (seat as u64 % len + spec.game % len) % len;
+    &cards.decks[usize::try_from(i).unwrap_or_default()]
 }
 
 /// [`run_game`] with these decks (new DefIds, one per seat) in place of the
@@ -458,6 +520,7 @@ pub fn run_game_with_decks(
             .iter()
             .map(|d| d.iter().map(|i| card_name(cards, *i)).collect())
             .collect(),
+        commanders: Vec::new(),
         inputs: Vec::new(),
         decisions: 0,
         turns: 0,
@@ -476,6 +539,11 @@ pub fn run_game_with_decks(
         copy_choices: 0,
         controlled_searches: 0,
         sentinel_triggers: 0,
+        command_casts: 0,
+        commander_offers: 0,
+        commander_redirects: 0,
+        commander_damage_losses: 0,
+        shock_questions: 0,
         end: None,
         divergence: None,
     };
@@ -489,6 +557,11 @@ pub fn run_game_with_decks(
         None => (None, None),
     };
     report.turns = old.map_or(0, |g| g.turn().number);
+    if let (Some(o), Some(n)) = (old, new) {
+        // A game that panicked may be half-changed: read it under a guard.
+        let counted = catch_unwind(AssertUnwindSafe(|| commander_counts(o, n)));
+        (report.command_casts, report.commander_damage_losses) = counted.unwrap_or_default();
+    }
     report.divergence = match outcome {
         Ok(d) => d,
         Err(payload) => {
@@ -540,15 +613,30 @@ pub fn run_game_with_decks(
             (d.new_phased_in, d.new_phased_out) =
                 phasing(g, &moved, &played.battlefield, d.previous_summary.as_ref());
             d.new_life_locked = life_locked(g);
+            d.new_phased_commander = phased_commanders(g);
             d.new_rejoined = rejoined(g, &moved.0);
         }
         d.new_phased_upkeep = played.phased_upkeep.take();
+        d.new_departed_upkeep = played.departed_upkeep.take();
         if let (Some(o), Some(n)) = (old, new) {
             d.trigger_extras = trigger_extras(o, n, cards);
         }
         d.explained = explain(d);
     }
     report
+}
+
+/// [`GameReport::command_casts`] and
+/// [`GameReport::commander_damage_losses`] of the games as they stopped: at
+/// their end, at the decision cap or at a divergence.
+fn commander_counts(old: &kiln_engine::Game, new: &mettle_core::Game) -> (u64, u64) {
+    let commanders = new.state().commanders().list();
+    let casts = commanders.iter().map(|c| u64::from(c.casts())).sum();
+    let losses = old_eliminations(old.events())
+        .iter()
+        .filter(|e| e.reason == "CommanderDamage")
+        .count() as u64;
+    (casts, losses)
 }
 
 /// [`Divergence::old_trigger_leavers`] of the old game `g`.
@@ -591,24 +679,62 @@ fn departed_sentinel(new: &mettle_core::Game) -> Option<(u8, u32)> {
     Some((top.controller().0, power))
 }
 
-/// [`Divergence::new_phased_upkeep`] of the game `new` now.
-fn phased_upkeep(new: &mettle_core::Game) -> Option<(String, u8, u8)> {
-    use mettle_core::ZoneId;
-    let s = new.state();
-    let top = s.stack().last()?;
+/// The cumulative upkeep trigger on top of `new`'s stack, if one is: its
+/// source and the card's name, which is in [`CUMULATIVE_UPKEEP`], and its
+/// controller.
+fn upkeep_on_top(new: &mettle_core::Game) -> Option<(mettle_core::ObjectId, &str, u8)> {
+    let top = new.state().stack().last()?;
     let mettle_core::StackItemKind::Triggered { ability } = top.kind() else {
         return None;
     };
-    let id = top.object();
     let name = new.pool().card_name(ability.card);
-    if !CUMULATIVE_UPKEEP.contains(&name)
-        || s.zone_of(id) != Some(ZoneId::Battlefield)
-        || s.zone(ZoneId::Battlefield).contains(&id)
-    {
+    // Its other triggered abilities are not its upkeep's (Mystic Remora).
+    (CUMULATIVE_UPKEEP.contains(&name)
+        && matches!(ability.slot, mettle_core::AbilitySlot::Keyword(_)))
+    .then(|| (top.object(), name, top.controller().0))
+}
+
+/// [`Divergence::new_phased_upkeep`] of the game `new` now.
+fn phased_upkeep(new: &mettle_core::Game) -> Option<(String, u8, u8)> {
+    let (id, name, _) = upkeep_on_top(new)?;
+    if !phased_out(new, id) {
         return None;
     }
-    let o = s.object(id)?;
+    let o = new.state().object(id)?;
     Some((name.to_owned(), o.owner().0, o.controller().0))
+}
+
+/// [`Divergence::new_departed_upkeep`] of the game `new` now.
+fn departed_upkeep(new: &mettle_core::Game) -> Option<(String, u8)> {
+    let (id, name, controller) = upkeep_on_top(new)?;
+    (new.state().zone_of(id) != Some(mettle_core::ZoneId::Battlefield))
+        .then(|| (name.to_owned(), controller))
+}
+
+/// [`Divergence::new_phased_commander`] of the game `new`.
+fn phased_commanders(new: &mettle_core::Game) -> Vec<u8> {
+    let s = new.state();
+    let mut phased = BTreeSet::new();
+    let mut controlled = BTreeSet::new();
+    for id in s
+        .commanders()
+        .list()
+        .iter()
+        .filter_map(mettle_core::Commander::object)
+    {
+        if s.zone_of(id) != Some(mettle_core::ZoneId::Battlefield) {
+            continue;
+        }
+        if let Some(o) = s.object(id) {
+            let set = if phased_out(new, id) {
+                &mut phased
+            } else {
+                &mut controlled
+            };
+            set.insert(o.controller().0);
+        }
+    }
+    phased.difference(&controlled).copied().collect()
 }
 
 /// What each permanent of `new` that was ever attached is attached to now
@@ -1084,11 +1210,55 @@ struct Played {
     departed_sentinel: Option<(u8, u32)>,
     /// [`Divergence::new_phased_upkeep`] at that decision.
     phased_upkeep: Option<(String, u8, u8)>,
+    /// [`Divergence::new_departed_upkeep`] at that decision.
+    departed_upkeep: Option<(String, u8)>,
+}
+
+/// Whether mettle-core asks a shock land's "you may pay 2 life" (CR 614.1c,
+/// 119.4): an "if you do" about a land that is not on the battlefield yet,
+/// being played or put there, whose own "instead" as it enters is to pay 2
+/// life. Its definition is read in the old pool, by name, where abilities
+/// are the card IR.
+fn is_shock_question(old: &kiln_engine::CardPool, new: &mettle_core::Game) -> bool {
+    use mettle_core::{DecisionKind, OptionalKind, ZoneId};
+    let Some(DecisionKind::Optional {
+        source,
+        kind: OptionalKind::IfDoes,
+    }) = new.pending().map(|d| &d.kind)
+    else {
+        return false;
+    };
+    new.state().zone_of(*source) != Some(ZoneId::Battlefield)
+        && new.copiable_def(*source).is_some_and(|def| {
+            new.pool().get(def).front().is_land()
+                && old
+                    .by_name(new.pool().card_name(def))
+                    .is_some_and(|id| pays_two_life_to_enter(old.get(id)))
+        })
+}
+
+/// Whether the card's own "instead" as it enters asks to pay 2 life.
+fn pays_two_life_to_enter(def: &kiln_engine::CardDef) -> bool {
+    def.abilities.iter().any(|a| {
+        let Ability::Replacement(r) = a else {
+            return false;
+        };
+        let (ReplaceEvent::WouldEnter(what), Effect::IfDoes { action, .. }) =
+            (&r.event, &r.instead)
+        else {
+            return false;
+        };
+        what.this
+            && matches!(&**action, Effect::Pay { cost, .. }
+                if matches!(cost[..], [CostPart::PayLife(Quantity::Fixed(2))]))
+    })
 }
 
 /// The loop of [`run_game`]; leaves the games and the last input's decision
 /// and state in `played` for the divergence, and who is running in `owner`.
 /// The decks are new DefIds; the old engine gets [`CardSets::old_ids`].
+/// The commanders are those `spec.deck` names (only [`DeckKind::E4f`] and
+/// [`DeckKind::Real`] have any).
 fn lockstep(
     cards: &CardSets,
     spec: &GameSpec,
@@ -1110,6 +1280,19 @@ fn lockstep(
             })
             .collect()
     };
+    let commanders: Vec<Vec<u32>> = match spec.deck {
+        DeckKind::E4f { .. } => (0..spec.players)
+            .map(|seat| e4f_commanders(spec.seed, seat))
+            .collect(),
+        DeckKind::Real => (0..spec.players)
+            .map(|seat| real_deck(cards, spec, seat).commanders.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
+    report.commanders = commanders
+        .iter()
+        .map(|c| c.iter().map(|i| card_name(cards, *i)).collect())
+        .collect();
     let old = calling(owner, KilnEngine, || {
         kiln_engine::Game::new(
             cards.old.clone(),
@@ -1124,7 +1307,7 @@ fn lockstep(
                 decks: decks.iter().map(old_deck).collect(),
                 seed: spec.seed,
                 first_player: None,
-                commanders: Vec::new(),
+                commanders: commanders.iter().map(old_deck).collect(),
             },
         )
     });
@@ -1150,6 +1333,10 @@ fn lockstep(
                     .collect(),
                 seed: spec.seed,
                 first_player: None,
+                commanders: commanders
+                    .iter()
+                    .map(|d| d.iter().map(|i| mettle_core::DefId(*i)).collect())
+                    .collect(),
             },
         )
     });
@@ -1248,6 +1435,7 @@ fn lockstep(
         played.logged = logged;
         played.departed_sentinel = calling(owner, MettleCore, || departed_sentinel(new));
         played.phased_upkeep = calling(owner, MettleCore, || phased_upkeep(new));
+        played.departed_upkeep = calling(owner, MettleCore, || departed_upkeep(new));
         // The decision cap: both engines' decisions and states matched up to
         // here, and the game stops without a divergence.
         if report.decisions >= spec.max_decisions {
@@ -1278,6 +1466,7 @@ fn lockstep(
             }
             Input::Choose(calling(owner, KilnEngine, || ai_choice(old, &mut policies)))
         });
+        let shock = calling(owner, MettleCore, || is_shock_question(&cards.old, new));
         report.inputs.push(input);
         played.previous = Some(decision.clone());
         played.previous_summary = Some(summary);
@@ -1368,6 +1557,11 @@ fn lockstep(
                         .any(|c| c.zone.starts_with("Library") && c.zone != own),
             );
         }
+        if decision.tag == "CommanderZone" {
+            report.commander_offers += u64::from(decision.cr == "903.9a");
+            report.commander_redirects += u64::from(decision.cr == "903.9b");
+        }
+        report.shock_questions += u64::from(shock);
         *report.tags.entry(decision.tag).or_default() += 1;
         report.decisions += 1;
     }
@@ -1571,6 +1765,8 @@ fn diverge(
         new_life_locked: Vec::new(),
         new_rejoined: Vec::new(),
         new_phased_upkeep: None,
+        new_departed_upkeep: None,
+        new_phased_commander: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }
@@ -1649,6 +1845,9 @@ fn new_setup_error(e: &mettle_core::SetupError) -> String {
         E::TooManyPlayers(n) => format!("TooManyPlayers({n})"),
         E::UnknownDef { seat, def } => format!("UnknownDef {{ seat: {seat}, def: {} }}", def.0),
         E::BadFirstPlayer(p) => format!("BadFirstPlayer({p})"),
+        E::TooManyCommanders { seat, count } => {
+            format!("TooManyCommanders {{ seat: {seat}, count: {count} }}")
+        }
     }
 }
 
@@ -1700,22 +1899,28 @@ mod tests {
     /// until it says `None`.
     fn play_new(
         cycles: [&[&str]; 2],
-        mut pilot: impl FnMut(&mettle_core::Game, &DecisionSnapshot, &PublicSummary) -> Option<u32>,
+        pilot: impl FnMut(&mettle_core::Game, &DecisionSnapshot, &PublicSummary) -> Option<u32>,
     ) -> mettle_core::Game {
         let cards = crate::cards::card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+        play_pool(&cards.new, cycles, pilot)
+    }
+
+    /// [`play_new`] with the cards of `pool`.
+    fn play_pool(
+        pool: &std::sync::Arc<mettle_core::CardPool>,
+        cycles: [&[&str]; 2],
+        mut pilot: impl FnMut(&mettle_core::Game, &DecisionSnapshot, &PublicSummary) -> Option<u32>,
+    ) -> mettle_core::Game {
         let deck = |cycle: &[&str]| -> Vec<mettle_core::DefId> {
             (0..40)
                 .map(|i| {
                     let name = cycle[i % cycle.len()];
-                    cards
-                        .new
-                        .by_name(name)
-                        .unwrap_or_else(|| panic!("no {name}"))
+                    pool.by_name(name).unwrap_or_else(|| panic!("no {name}"))
                 })
                 .collect()
         };
         let mut g = mettle_core::Game::new(
-            cards.new.clone(),
+            pool.clone(),
             &mettle_core::GameSetup {
                 rules: mettle_core::GameRules {
                     starting_life: 20,
@@ -1732,6 +1937,7 @@ mod tests {
                 decks: cycles.iter().map(|c| deck(c)).collect(),
                 seed: 7,
                 first_player: None,
+                commanders: Vec::new(),
             },
         )
         .unwrap_or_else(|e| panic!("{e:?}"));
@@ -1763,6 +1969,109 @@ mod tests {
 
     fn count(s: &PublicSummary, name: &str) -> usize {
         s.battlefield.iter().filter(|p| p.name == name).count()
+    }
+
+    /// Lands, a Test Bolt, and a made-up Test Hoarder that is a creature (so
+    /// that the Bolt removes it) with both of Mystic Remora's triggers.
+    const UPKEEP_CARDS: &str = r#"
+- name: Test Island
+  types: Basic Land — Island
+- name: Test Mountain
+  types: Basic Land — Mountain
+- name: Test Bolt
+  cost: "{R}"
+  types: Instant
+  abilities:
+    - spell:
+        targets: [{ what: any }]
+        effect: { deal_damage: { to: { target: 0 }, amount: 3 } }
+- name: Test Hoarder
+  cost: "{U}"
+  types: Creature — Bear
+  pt: [1, 1]
+  abilities:
+    - keyword: { cumulative_upkeep: [{ mana: "{1}" }] }
+    - triggered:
+        trigger: { cast: { by: opponent, spell: { not_types: [creature] } } }
+        effect:
+          unless:
+            payer: triggering
+            cost: [{ mana: "{4}" }]
+            effect: { may: { draw: { who: you, amount: 1 } } }
+"#;
+
+    /// Plays until a trigger of the Test Hoarder is on top of the stack and
+    /// the Hoarder has left the battlefield. P2 casts a Test Bolt at it,
+    /// either with its upkeep trigger on the stack (`in_upkeep`) or with the
+    /// trigger of a first Test Bolt, cast at P1, on the stack. Returns what
+    /// [`departed_upkeep`] says then.
+    fn departed_hoarder(in_upkeep: bool) -> Option<(String, u8)> {
+        let cards = mettle_cards::defs::parse_synthetic(UPKEEP_CARDS, "test")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let inputs: Vec<_> = cards.iter().map(mettle_library::from_synthetic).collect();
+        let pool = mettle_core::CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}"));
+        let gone = |s: &PublicSummary| {
+            count(s, "Test Hoarder") == 0
+                && s.stack
+                    .last()
+                    .is_some_and(|i| i.triggered && i.name == "Test Hoarder")
+        };
+        let g = play_pool(
+            &std::sync::Arc::new(pool),
+            [
+                &["Test Island", "Test Hoarder", "Test Island"],
+                &["Test Mountain", "Test Bolt"],
+            ],
+            |_, d, s| {
+                if d.tag == "Priority" && gone(s) {
+                    return None;
+                }
+                let has = count(s, "Test Hoarder") == 1;
+                let option = match &d.detail {
+                    DecisionDetail::Optional { kind, .. } if kind == "PayUnless" => {
+                        starting(d, "Pay")
+                    }
+                    DecisionDetail::ChooseTarget { .. } => {
+                        let bolts = s.stack.iter().filter(|i| i.name == "Test Bolt").count();
+                        if in_upkeep || bolts > 1 {
+                            starting(d, "Target Test Hoarder")
+                        } else {
+                            starting(d, "Target P1")
+                        }
+                    }
+                    DecisionDetail::Priority { .. } if d.player == 0 && main_phase(d, s) => {
+                        starting(d, "Play ")
+                            .or_else(|| (!has).then(|| starting(d, "Cast Test Hoarder")).flatten())
+                    }
+                    DecisionDetail::Priority { .. } if d.player == 1 => {
+                        let top = s.stack.last();
+                        let trigger = top.is_some_and(|i| i.triggered && i.name == "Test Hoarder");
+                        let bolt = if in_upkeep {
+                            trigger && s.active == 0 && s.step == "Upkeep" && s.stack.len() == 1
+                        } else if s.stack.is_empty() {
+                            // With two Mountains, for both Bolts.
+                            main_phase(d, s) && has && count(s, "Test Mountain") >= 2
+                        } else {
+                            trigger && s.stack.len() == 2 && s.active == 1
+                        };
+                        main_phase(d, s)
+                            .then(|| starting(d, "Play "))
+                            .flatten()
+                            .or_else(|| bolt.then(|| starting(d, "Cast Test Bolt")).flatten())
+                    }
+                    _ => None,
+                };
+                Some(option.unwrap_or(0))
+            },
+        );
+        assert!(gone(&PublicSummary::of_new(&g)));
+        departed_upkeep(&g)
+    }
+
+    #[test] // CR 702.24a, CR 603.4: only the upkeep trigger is KD-23's
+    fn only_a_departed_permanents_upkeep_trigger_is_named() {
+        assert_eq!(departed_hoarder(true), Some(("Test Hoarder".to_owned(), 0)));
+        assert_eq!(departed_hoarder(false), None);
     }
 
     #[test] // CR 702.26b, CR 707.2
@@ -1966,6 +2275,7 @@ mod tests {
             deck: DeckKind::Spells { land_permille: 450 },
             pilots: Pilots::Random,
             concede_other_permille: 0,
+            game: 0,
         }
     }
 
@@ -2089,6 +2399,8 @@ mod tests {
             }],
             exile: Vec::new(),
             stack: Vec::new(),
+            command: Vec::new(),
+            commanders: Vec::new(),
         };
         let a = summary(&["Test Forest", "Test Plains"], false);
         assert_eq!(
@@ -2112,5 +2424,80 @@ mod tests {
                 "battlefield[0].tapped: true".to_owned()
             )
         );
+    }
+
+    #[test] // CR 614.1c, CR 119.4
+    fn a_shock_land_question_is_counted_and_others_are_not() {
+        // Test Toll asks an "if you do" as it enters too, but to pay 3 life.
+        let yaml = r#"
+- name: Test Shock
+  types: Land
+  abilities:
+    - replacement:
+        event: { would_enter: { this: true } }
+        instead:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ pay_life: 2 }] } }
+            then: { move: { what: { one: this }, to: battlefield } }
+            otherwise: { move: { what: { one: this }, to: battlefield_tapped } }
+- name: Test Toll
+  types: Land
+  abilities:
+    - replacement:
+        event: { would_enter: { this: true } }
+        instead:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ pay_life: 3 }] } }
+            then: { move: { what: { one: this }, to: battlefield } }
+            otherwise: { move: { what: { one: this }, to: battlefield_tapped } }
+"#;
+        let cards = mettle_cards::defs::parse_synthetic(yaml, "shock.yaml")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut old = kiln_engine::CardPool::new();
+        for card in &cards {
+            let ch = kiln_engine::card::synthetic(&card.name, None, &card.types, None);
+            let def = kiln_engine::CardDef::new(ch, card.abilities.clone())
+                .unwrap_or_else(|e| panic!("{e}"));
+            old.try_add(def).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let inputs: Vec<_> = cards.iter().map(mettle_library::from_synthetic).collect();
+        let pool = mettle_core::CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}"));
+        let pool = std::sync::Arc::new(pool);
+        // Whether the first "if you do" of a game of `card` alone counts.
+        let counted = |card: u32| -> bool {
+            let deck = vec![mettle_core::DefId(card); 20];
+            let mut g = mettle_core::Game::new(
+                pool.clone(),
+                &mettle_core::GameSetup {
+                    rules: mettle_core::GameRules::default(),
+                    options: mettle_core::GameOptions {
+                        log_events: false,
+                        limits: mettle_core::GameLimits::default(),
+                    },
+                    decks: vec![deck.clone(), deck],
+                    seed: 7,
+                    first_player: None,
+                    commanders: Vec::new(),
+                },
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+            for _ in 0..40 {
+                let Some(d) = DecisionSnapshot::of_new(&g) else {
+                    break;
+                };
+                if d.tag == "Optional" {
+                    return is_shock_question(&old, &g);
+                }
+                assert!(!is_shock_question(&old, &g));
+                let play = d.labels.iter().position(|l| l.starts_with("Play "));
+                let option = u32::try_from(play.unwrap_or(0)).unwrap_or(0);
+                g.apply_option(option).unwrap_or_else(|e| panic!("{e:?}"));
+            }
+            panic!("no \"if you do\" was asked");
+        };
+        assert!(counted(0), "Test Shock");
+        assert!(!counted(1), "Test Toll");
     }
 }

@@ -4,6 +4,7 @@
 //! gap (loop shortcuts), was deleted when plan E4b brought CR 732 to
 //! mettle-core; its number is not used again.
 
+use mettle_types::PlayerId;
 use serde_json::Value;
 
 use crate::run::{Divergence, DivergenceKind, Input, Owner, TriggerCause};
@@ -24,7 +25,7 @@ pub struct KnownDifference {
 /// Every explained difference.
 pub const KNOWN: &[KnownDifference] = &[
     KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10, KD_11, KD_12, KD_13, KD_14, KD_15,
-    KD_16, KD_17, KD_18, KD_19, KD_20, KD_21, KD_22, KD_23, KD_24,
+    KD_16, KD_17, KD_18, KD_19, KD_20, KD_21, KD_22, KD_23, KD_24, KD_25,
 ];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
@@ -1922,8 +1923,18 @@ fn kd_17(d: &Divergence) -> bool {
     differing == 1 && same == *old
 }
 
-/// The E4e pool's cards with cumulative upkeep (CR 702.24a).
-pub const CUMULATIVE_UPKEEP: &[&str] = &["Test Hoarder"];
+/// The cards with cumulative upkeep (CR 702.24a) of the synthetic pools and
+/// of the real ones (a test checks the list against both).
+pub const CUMULATIVE_UPKEEP: &[&str] = &["Test Hoarder", "Mystic Remora"];
+
+/// The cards of the synthetic and real pools with a cost that needs "you
+/// control a commander" (CR 903.3d; a test checks the list against both).
+pub const CONTROL_COMMANDER: &[&str] = &[
+    "Test Guardianship",
+    "Deadly Rollick",
+    "Deflecting Swat",
+    "Fierce Guardianship",
+];
 
 /// Test Sentinel and Test Shelter, the cards KD-18 and KD-21 are about.
 pub const SENTINEL: &str = "Test Sentinel";
@@ -2271,11 +2282,17 @@ fn same_without(
     moved(&mut a, places, drop_options).is_some() && a == b
 }
 
-/// The E4e pool's spells with a Phyrexian mana symbol (CR 107.4f); a test
+/// The E4f pool's spells with a Phyrexian mana symbol (CR 107.4f); a test
 /// checks the list against the pool.
+///
+/// The pool of real cards (`e4f-real`) needs no entry in this list or in the
+/// mana lists below: KD-18 is gated by name on Test Sentinel, and KD-21 on
+/// this list (Test Probe alone) together with a life total that can't
+/// change, which no accepted real card makes. KD-10 and KD-14 read lists
+/// that fail closed: a card not listed leaves a divergence unexplained.
 pub const PHYREXIAN_SPELLS: &[&str] = &["Test Probe"];
 
-/// The E4e pool's permanents, tokens included, with a mana ability that can
+/// The E4f pool's permanents, tokens included, with a mana ability that can
 /// make blue (CR 605.1a), each of which taps its source (CR 107.5); a test
 /// checks the list against the pool.
 pub const BLUE_SOURCES: &[&str] = &[
@@ -2286,9 +2303,10 @@ pub const BLUE_SOURCES: &[&str] = &[
     "Test Prism Bird",
     "Treasure",
     "Test Tapland",
+    "Test Tower",
 ];
 
-/// The E4e pool's permanents, tokens included, with a mana ability (CR
+/// The E4f pool's permanents, tokens included, with a mana ability (CR
 /// 605.1a), each with the most mana one activation adds; each of those
 /// abilities taps its source (CR 107.5). A test checks the list against the
 /// pool.
@@ -2309,17 +2327,18 @@ pub const MANA_SOURCES: &[(&str, u32)] = &[
     ("Treasure", 1),
     ("Test Tapland", 1),
     ("Test Vault", 3),
+    ("Test Tower", 1),
 ];
 
-/// The E4e pool's lands without a mana ability of their own, which have one
+/// The E4f pool's lands without a mana ability of their own, which have one
 /// once a land type effect of [`LAND_TYPE_EFFECTS`] gives them a type (CR
 /// 305.6); a test checks the list against the pool.
 pub const TYPELESS_LANDS: &[&str] = &["Test Fetch", "Test Crypt"];
 
-/// The E4e pool's cards that give lands a basic land type (CR 305.7).
+/// The E4f pool's cards that give lands a basic land type (CR 305.7).
 pub const LAND_TYPE_EFFECTS: &[&str] = &["Test Moon", "Test Crypt"];
 
-/// The E4e pool's permanent that adds one more mana when its controller taps
+/// The E4f pool's permanent that adds one more mana when its controller taps
 /// a nonland for mana (CR 605.1b).
 pub const BONDER: &str = "Test Bonder";
 
@@ -2328,12 +2347,12 @@ pub const BONDER: &str = "Test Bonder";
 /// against the pool.
 pub const LIFE_COST_SOURCES: &[&str] = &["Test Confluence"];
 
-/// The E4e pool's cards with an ability that may be activated only as a
+/// The E4f pool's cards with an ability that may be activated only as a
 /// sorcery, by name and ability index (CR 602.5d, 702.6a); a test checks the
 /// list against the pool.
 pub const SORCERY_ABILITIES: &[(&str, u8)] = &[("Test Totem", 0), ("Test Sword", 2)];
 
-/// The E4e pool's cards whose casting is sorcery-speed: the cards, lands
+/// The E4f pool's cards whose casting is sorcery-speed: the cards, lands
 /// aside, that are no instants and have no flash (CR 117.1a, 307.1, 702.8a);
 /// a test checks the list against the pool. A card not listed is not taken
 /// for one.
@@ -2427,6 +2446,10 @@ pub const SORCERY_SPEED_SPELLS: &[&str] = &[
     "Test Sentinel",
     "Test Scepter",
     "Test Mimic",
+    "Test Commander",
+    "Test Titan",
+    "Test Partner Red",
+    "Test Partner Blue",
 ];
 
 /// The names of `player`'s untapped permanents in `s`.
@@ -2489,6 +2512,12 @@ fn mana_to_hand(s: &PublicSummary, player: u8, not: &[&str]) -> u32 {
 /// - or the old engine asks that player how to pay a Phyrexian symbol of
 ///   such a spell, `TwoLife` among the options, and mettle-core, left with
 ///   mana only, asks nothing of the kind but that spell's `PayMana`.
+///
+/// KD-25 can apply at the same priority (Test Shelter locks the life total
+/// and phases out the commander together). A player who then holds both a
+/// Probe and a Test Guardianship is offered extras of both kinds, which
+/// neither recogniser accepts, so the divergence stays unexplained (it fails
+/// closed).
 pub const KD_21: KnownDifference = KnownDifference {
     id: "KD-21",
     cr: "119.8, 107.4f",
@@ -2627,36 +2656,44 @@ fn kd_22(d: &Divergence) -> bool {
     }
 }
 
-/// KD-23. A phased-out permanent is treated as though it does not exist (CR
-/// 702.26b), and cumulative upkeep acts only on a permanent on the
-/// battlefield (CR 702.24a, 603.4): when its trigger resolves with the
-/// permanent phased out, nothing is paid or sacrificed. The old engine leaves
-/// that condition out, asks to pay for the phased-out permanent and
-/// sacrifices it (plan E4e, task 10).
+/// KD-23. Cumulative upkeep acts only on a permanent on the battlefield (CR
+/// 702.24a, 603.4), and a phased-out one is treated as though it does not
+/// exist (CR 702.26b): when its trigger resolves with the permanent phased
+/// out or gone, nothing is paid or sacrificed. The old engine leaves that
+/// condition out, asks to pay for the permanent and, if it phased out,
+/// sacrifices it (plan E4e, task 10; gone: plan E4f, task 10).
 ///
 /// Recognised only as that: at the last decision both engines agreed on, a
-/// [`CUMULATIVE_UPKEEP`] trigger of a phased-out permanent was on top of the
-/// stack ([`Divergence::new_phased_upkeep`]), and either
+/// [`CUMULATIVE_UPKEEP`] card's cumulative upkeep trigger was on top of the
+/// stack, its permanent phased out ([`Divergence::new_phased_upkeep`]) or no
+/// longer on the battlefield ([`Divergence::new_departed_upkeep`]), and
+/// either
 /// - the old engine asks the controller a `PayUnless` of it, the trigger
 ///   still on its stack, where mettle-core is at a priority with the trigger
 ///   gone and everything else the same: the active player's, as after a
-///   resolution (CR 117.3b);
-/// - or the states differ only in that permanent's card, in its owner's
-///   graveyard in the old engine alone, the trigger gone from both stacks.
+///   resolution (CR 117.3b). A permanent that left is shown as gone without
+///   its name, as one that died is (see `old_source` in the snapshots);
+/// - or, for a phased-out permanent, the states differ only in its card, in
+///   its owner's graveyard in the old engine alone, the trigger gone from
+///   both stacks.
 pub const KD_23: KnownDifference = KnownDifference {
     id: "KD-23",
     cr: "702.24a, 603.4, 702.26b",
-    summary: "old engine asks for or sacrifices a phased-out permanent's cumulative upkeep",
+    summary: "old engine asks for or sacrifices for the cumulative upkeep of a permanent that is phased out or gone",
     matches: kd_23,
 };
 
 fn kd_23(d: &Divergence) -> bool {
-    let (Some((name, owner, controller)), Some(before), Some(old), Some(new)) = (
-        &d.new_phased_upkeep,
-        &d.previous_summary,
-        &d.old_summary,
-        &d.new_summary,
-    ) else {
+    // The trigger's permanent, with its owner if it phased out; one that left
+    // the battlefield is not there for the old engine to sacrifice.
+    let (name, controller, phased_owner) = match (&d.new_phased_upkeep, &d.new_departed_upkeep) {
+        (Some((name, owner, controller)), _) => (name, controller, Some(*owner)),
+        (None, Some((name, controller))) => (name, controller, None),
+        (None, None) => return false,
+    };
+    let (Some(before), Some(old), Some(new)) =
+        (&d.previous_summary, &d.old_summary, &d.new_summary)
+    else {
         return false;
     };
     let its_trigger =
@@ -2670,8 +2707,13 @@ fn kd_23(d: &Divergence) -> bool {
             let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
                 return false;
             };
+            let shown = if phased_owner.is_some() {
+                name.as_str()
+            } else {
+                "?"
+            };
             let asked = matches!(&o.detail, DecisionDetail::Optional { source, kind }
-                if kind == "PayUnless" && source.zone == "gone" && source.name == *name);
+                if kind == "PayUnless" && source.zone == "gone" && source.name == shown);
             if !asked || o.player != *controller || n.tag != "Priority" {
                 return false;
             }
@@ -2681,7 +2723,8 @@ fn kd_23(d: &Divergence) -> bool {
         }
         DivergenceKind::Summary => {
             let below = &before.stack[..before.stack.len() - 1];
-            let Some(player) = same.players.get_mut(usize::from(*owner)) else {
+            let Some(player) = phased_owner.and_then(|o| same.players.get_mut(usize::from(o)))
+            else {
                 return false;
             };
             new.stack == below && player.graveyard.pop().as_ref() == Some(name) && same == *new
@@ -2714,6 +2757,62 @@ fn kd_24(d: &Divergence) -> bool {
         .any(|x| x.cause == Some(TriggerCause::Copy))
         && causes_hold(d)
         && shows_only_triggers(d)
+}
+
+/// KD-25. A phased-out permanent is treated as though it does not exist (CR
+/// 702.26b), so a player whose commander is phased out does not control a
+/// commander (CR 903.3d). The old engine counts it and offers the
+/// alternative cost that needs one (plan E4f, task 10).
+///
+/// Recognised only as that: the same priority in the same states, asked of a
+/// player who controls a phased-out commander and no other
+/// ([`Divergence::new_phased_commander`]), where the old engine's options
+/// are mettle-core's and casts of [`CONTROL_COMMANDER`] cards from that
+/// player's hand.
+///
+/// Together with KD-21 (Test Shelter locks the life total and phases out the
+/// commander) the old engine's extras can be of both kinds, which neither
+/// recogniser accepts: the divergence stays unexplained (it fails closed).
+pub const KD_25: KnownDifference = KnownDifference {
+    id: "KD-25",
+    cr: "702.26b, 903.3d",
+    summary: "old engine counts a phased-out commander as controlled",
+    matches: kd_25,
+};
+
+fn kd_25(d: &Divergence) -> bool {
+    let (Some(old), Some(new), Some(o), Some(n)) = (
+        &d.old_summary,
+        &d.new_summary,
+        &d.old_decision,
+        &d.new_decision,
+    ) else {
+        return false;
+    };
+    if d.kind != DivergenceKind::Decision
+        || old != new
+        || !d.new_phased_commander.contains(&o.player)
+        || (o.id, o.player, o.decider, &o.tag, &o.cr) != (n.id, n.player, n.decider, &n.tag, &n.cr)
+    {
+        return false;
+    }
+    let (DecisionDetail::Priority { actions: more }, DecisionDetail::Priority { actions: fewer }) =
+        (&o.detail, &n.detail)
+    else {
+        return false;
+    };
+    let hand = format!("Hand({})", PlayerId(o.player));
+    let needs_commander = |a: &&ActionSnapshot| {
+        matches!(a, ActionSnapshot::Cast(c)
+            if c.zone == hand && CONTROL_COMMANDER.contains(&c.name.as_str()))
+    };
+    extras(more, fewer).is_some_and(|x| x.iter().all(needs_commander))
+        && extras(&o.labels, &n.labels).is_some_and(|x| {
+            x.iter().all(|l| {
+                l.strip_prefix("Cast ")
+                    .is_some_and(|c| CONTROL_COMMANDER.contains(&c))
+            })
+        })
 }
 
 /// The id of the first known difference that explains `d`.

@@ -22,13 +22,15 @@ use crate::state::ZoneId;
 
 impl Game {
     /// CR 121.2: `p` draws `n` cards, one at a time. A card a replacement
-    /// effect would change is handed to a draw task above this effect,
-    /// with the replacements this effect carries, and the cards left are
-    /// drawn once that draw is done, the replacement's effect included
-    /// (CR 614.11a; decided 9, M7).
+    /// effect would change, or one of a commander (CR 903.9b), is handed to
+    /// a draw task above this effect, with the replacements this effect
+    /// carries, and the cards left are drawn once that draw is done, the
+    /// replacement's effect included (CR 614.11a; decided 9, M7).
     pub(super) fn draws(&mut self, t: &mut EffectTask, p: PlayerId, n: u32) -> Flow {
         for i in 0..n {
-            if self.draw_replacements(p, &t.ctx.applied).is_empty() {
+            if self.draw_replacements(p, &t.ctx.applied).is_empty()
+                && self.draw_question(p).is_none()
+            {
                 self.draw(p);
                 continue;
             }

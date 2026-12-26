@@ -9,6 +9,8 @@ mod attach;
 mod cast;
 mod cleanup;
 mod combat;
+#[cfg(test)]
+mod commander_tests;
 mod continuous;
 mod copy;
 mod costs;
@@ -28,10 +30,12 @@ pub(crate) mod replace;
 mod resolve;
 mod sba;
 mod setup;
+#[cfg(test)]
+mod shock_tests;
 mod statics;
 mod targets;
 mod triggers;
 mod turn;
 mod zone_move;
 
-pub(crate) use zone_move::{MoveCause, MoveRequest, Pipeline};
+pub(crate) use zone_move::{MoveCause, MoveOutcome, MoveRequest, Pipeline};

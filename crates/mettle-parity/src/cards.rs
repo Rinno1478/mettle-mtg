@@ -7,6 +7,7 @@
 //! cards with replacement effects and rule-modifying static abilities. E4d:
 //! made-up cards with continuous effects (layers), attachments and copies.
 //! E4e: made-up cards with player rules and remembered exile.
+//! E4f: made-up commanders, Test Tower and Test Guardianship.
 
 use std::sync::Arc;
 
@@ -14,6 +15,8 @@ use mettle_cards::defs::{SyntheticCard, parse_synthetic};
 use mettle_cards::ir::Ability;
 use mettle_core::{CardInput, FaceInput, Layout};
 use mettle_types::CardType;
+
+use crate::real::RealDeck;
 
 /// The E2 cards (decision 1); new DefId i is E2_CARDS[i]. Six lands, Test Wall
 /// (a defender never offered as an attacker, CR 702.3b) and six spells, all
@@ -41,6 +44,9 @@ pub struct CardSets {
     pub new: Arc<mettle_core::CardPool>,
     /// The old DefId of new DefId i.
     pub old_ids: Vec<kiln_engine::DefId>,
+    /// The verified decks of the real card sets
+    /// ([`crate::real::real_cards`]); empty for synthetic sets.
+    pub decks: Vec<RealDeck>,
 }
 
 /// Both pools; the new one is built from the old test set's definitions
@@ -61,6 +67,7 @@ pub fn card_sets() -> Result<CardSets, String> {
         old: Arc::new(old),
         new: Arc::new(new),
         old_ids,
+        decks: Vec::new(),
     })
 }
 
@@ -386,6 +393,36 @@ pub const E4E_CARDS: [&str; 136] = {
     cards
 };
 
+/// The E4f cards after the E4e ones (plan E4f, decided 2): the 6 commander
+/// cards of `tests/fixtures/synthetic-ir-cards.yaml` in the file's order
+/// (136 to 141). None makes a token.
+const E4F_ADDED: [&str; 6] = [
+    "Test Commander",
+    "Test Titan",
+    "Test Partner Red",
+    "Test Partner Blue",
+    "Test Tower",
+    "Test Guardianship",
+];
+
+/// Decided 2 (plan E4f): new DefId i is E4F_CARDS[i] (E4E_CARDS, then 6
+/// synthetic cards). The token definitions follow them in each pool as in
+/// [`E4D_CARDS`]'s.
+pub const E4F_CARDS: [&str; 142] = {
+    let mut cards = [""; 142];
+    let mut i = 0;
+    while i < E4E_CARDS.len() {
+        cards[i] = E4E_CARDS[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < E4F_ADDED.len() {
+        cards[E4E_CARDS.len() + j] = E4F_ADDED[j];
+        j += 1;
+    }
+    cards
+};
+
 /// [`E3B_CARDS`] and Test Rod (DefId 59), the one card only a parity test
 /// uses ([`card_sets_e3b_with_rod`]).
 const E3B_CARDS_WITH_ROD: [&str; 60] = {
@@ -466,6 +503,14 @@ pub fn card_sets_e4e() -> Result<CardSets, String> {
     sets_of(&E4E_CARDS)
 }
 
+/// Decided 2 (plan E4f): the E4e sets, then 6 synthetic cards, built as
+/// [`card_sets_e4e`] is. Each pool then has the same five tokens:
+/// mettle-core's after the 142 cards, the old engine's each right after the
+/// first card that makes it (K8, N14).
+pub fn card_sets_e4f() -> Result<CardSets, String> {
+    sets_of(&E4F_CARDS)
+}
+
 /// Both pools of `names`; new DefId i is `names[i]`, and its old DefId is
 /// `old_ids[i]`.
 fn sets_of(names: &[&str]) -> Result<CardSets, String> {
@@ -475,6 +520,7 @@ fn sets_of(names: &[&str]) -> Result<CardSets, String> {
         old: Arc::new(old),
         new: Arc::new(new),
         old_ids,
+        decks: Vec::new(),
     })
 }
 
@@ -564,6 +610,7 @@ fn new_input(def: &kiln_engine::CardDef) -> Result<CardInput, String> {
     Ok(CardInput {
         oracle_id: def.oracle_id,
         layout: Layout::Normal,
+        color_identity: def.color_identity,
         faces: vec![FaceInput {
             name: def.name.clone(),
             mana_cost: def.mana_cost.clone(),
@@ -580,7 +627,7 @@ fn new_input(def: &kiln_engine::CardDef) -> Result<CardInput, String> {
 /// An old definition's abilities without the intrinsic mana abilities of its
 /// basic land types, which the old definition appends after the printed ones
 /// and mettle-core adds by itself (CR 305.6).
-fn printed_abilities(def: &kiln_engine::CardDef) -> Result<Vec<Ability>, String> {
+pub(crate) fn printed_abilities(def: &kiln_engine::CardDef) -> Result<Vec<Ability>, String> {
     let intrinsic: Vec<Ability> = if def.type_line.has_type(CardType::Land) {
         def.type_line
             .basic_land_types()
@@ -1373,5 +1420,87 @@ mod tests {
         assert_eq!(c.new.card_name(mettle_core::DefId(59)), "Test Rod");
         assert_eq!(c.old.get(c.old_ids[59]).name, "Test Rod");
         assert_eq!(card_sets_e3b().map(|c| c.new.len()), Ok(59));
+    }
+
+    #[test] // plan E4f, decided 2
+    fn e4f_sets_line_up_142_cards() {
+        let c = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(&E4F_CARDS[..136], &E4E_CARDS[..]);
+        assert_eq!(
+            &E4F_CARDS[136..],
+            &[
+                "Test Commander",
+                "Test Titan",
+                "Test Partner Red",
+                "Test Partner Blue",
+                "Test Tower",
+                "Test Guardianship",
+            ]
+        );
+        // The 6 are in the synthetic YAML's order.
+        let yaml = parse_synthetic(
+            include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
+            "synthetic-ir-cards.yaml",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let at = |name: &str| {
+            yaml.iter()
+                .position(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no {name:?} in the YAML"))
+        };
+        let places: Vec<usize> = E4F_CARDS[136..].iter().map(|n| at(n)).collect();
+        assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
+
+        assert_eq!((c.new.len(), c.old_ids.len()), (147, 142));
+        assert!((142..147).all(|i| c.new.get(mettle_core::DefId(i)).is_token()));
+        let (old, old_ids, inputs) = inputs_of(&E4F_CARDS).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((old_ids.len(), inputs.len()), (142, 142));
+        assert_eq!(old_ids, c.old_ids);
+        for (i, name) in E4F_CARDS.iter().enumerate() {
+            let new = mettle_core::DefId(def_id(i));
+            assert_eq!(c.new.card_name(new), *name);
+            let def = c.old.get(c.old_ids[i]);
+            assert_eq!((def.name.as_str(), def.token), (*name, false));
+            // CR 903.4: the same color identity in both pools.
+            assert_eq!(
+                def.color_identity,
+                c.new.get(new).color_identity(),
+                "{name}"
+            );
+            // What mettle-core is given: the old definition's
+            // characteristics and printed abilities (the old engine appends
+            // abilities for some keywords).
+            let def = old.get(old_ids[i]);
+            let [face] = inputs[i].faces.as_slice() else {
+                panic!("{name}: one face")
+            };
+            assert_eq!(
+                (
+                    &face.name,
+                    &face.mana_cost,
+                    &face.type_line,
+                    face.colors,
+                    face.power,
+                    face.toughness,
+                    face.loyalty
+                ),
+                (
+                    &def.name,
+                    &def.mana_cost,
+                    &def.type_line,
+                    def.colors,
+                    def.power,
+                    def.toughness,
+                    def.loyalty
+                ),
+                "{name}"
+            );
+            let printed = printed_abilities(def).unwrap_or_else(|e| panic!("{e}"));
+            if i >= 136 {
+                assert_eq!(printed, face.abilities, "{name}");
+            } else {
+                assert!(printed.starts_with(&face.abilities), "{name}");
+            }
+        }
     }
 }

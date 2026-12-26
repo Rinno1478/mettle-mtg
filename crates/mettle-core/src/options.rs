@@ -57,6 +57,12 @@ pub struct GameSetup {
     pub decks: Vec<Vec<DefId>>,
     pub seed: u64,
     pub first_player: Option<PlayerId>,
+    /// Each seat's commanders (CR 903.3), not part of its deck; empty
+    /// outside Commander games. Only the lists of seats that have a deck
+    /// create commanders: any lists beyond the number of decks are checked
+    /// as the others are, but make nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commanders: Vec<Vec<DefId>>,
 }
 
 /// Why a setup was refused.
@@ -70,6 +76,8 @@ pub enum SetupError {
     UnknownDef { seat: usize, def: DefId },
     #[error("first player {0} is not a seat of this game")]
     BadFirstPlayer(PlayerId),
+    #[error("seat {seat} has {count} commanders; at most 2 are allowed (CR 903.3, 702.124)")]
+    TooManyCommanders { seat: usize, count: usize },
 }
 
 #[cfg(test)]

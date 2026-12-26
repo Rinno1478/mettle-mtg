@@ -207,7 +207,7 @@ mod tests {
     };
     use crate::testing::{
         BOLT, ISLAND, MOUNTAIN, MURDER, cast, choose, def_e4d, def_e4e, e4d, e4d_with, e4e,
-        e4e_with, main_phase_in, pass_until, pass_until_resolved, put, zone_names,
+        e4e_with, main_phase_in, pass_until, pass_until_resolved, put, stack_library, zone_names,
     };
     use mettle_types::CardType;
 
@@ -816,6 +816,32 @@ mod tests {
         instead: enters_tapped
 ";
 
+    /// A mimic that lives as itself, and a search that puts it onto the
+    /// battlefield tapped.
+    const TAPPED_MIMIC: &str = "
+- name: Test Tough Mimic
+  cost: \"{1}{U}\"
+  types: Creature — Shapeshifter
+  pt: [1, 1]
+  abilities:
+    - replacement:
+        event: { would_enter: { this: true } }
+        instead:
+          enter_as_copy:
+            of: { types: [creature] }
+            except: {}
+
+- name: Test Diver
+  cost: \"{U}\"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          seq:
+            - search: { who: you, filter: { types: [creature] }, count: 1, to: battlefield_tapped, reveal: false }
+            - shuffle: you
+";
+
     fn e4e_game(pool: Arc<CardPool>) -> Game {
         main_phase_in(pool, 2, vec![MURDER; 20])
     }
@@ -972,6 +998,40 @@ mod tests {
         assert_eq!(g.state().player(P2).map(PlayerState::life), Some(18));
         assert_eq!(name(&g, mimic), "Test Herald");
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 614.1c, CR 616.1f, decided 11 of plan E4f
+    fn an_outer_tapped_move_keeps_an_entering_copy_tapped() {
+        for (pick, enters_as) in [
+            ("Copy Test Wall (P2)", "Test Wall"),
+            ("Stop", "Test Tough Mimic"),
+        ] {
+            let mut g = e4e_game(e4e_with(TAPPED_MIMIC));
+            let wall = by_name(&g, "Test Wall");
+            put(&mut g, wall, P2, BF);
+            stack_library(&mut g, P1, &["Test Tough Mimic"]);
+            let diver = by_name(&g, "Test Diver");
+            put(&mut g, diver, P1, ZoneId::Hand(P1));
+            put(&mut g, ISLAND, P1, BF);
+            cast(&mut g, "Test Diver", &[]);
+            pass_until_resolved(&mut g);
+            choose(&mut g, "Find Test Tough Mimic");
+            let from = g.events().len();
+            choose(&mut g, pick);
+            let mimic = of_card(&g, by_name(&g, "Test Tough Mimic"));
+            assert_eq!(name(&g, mimic), enters_as);
+            assert!(
+                g.state().object(mimic).is_some_and(GameObject::tapped),
+                "{pick}"
+            );
+            // It never was untapped there: nothing tapped it.
+            assert!(
+                !g.events()[from..]
+                    .iter()
+                    .any(|e| matches!(e, Event::Tapped { .. }))
+            );
+            g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        }
     }
 
     #[test] // CR 614.12, CR 707.5: judged as the copy
