@@ -212,6 +212,16 @@ impl Commanders {
         self.offers.retain(|id| still_there(*id));
     }
 
+    /// A check of state-based actions is abandoned (the player it asked
+    /// left the game): the offers it had not made go with it, as the old
+    /// engine's, whose next check replaces the list. Without this they would
+    /// sit unasked while a player has priority, though a check comes first
+    /// (CR 117.5); CR 903.9a would still give the owner the choice (Q55).
+    pub(crate) fn abandon_offers(&mut self) {
+        self.offers.clear();
+        self.accepted.clear();
+    }
+
     /// The commander offered next.
     pub(crate) fn next_offer(&self) -> Option<ObjectId> {
         self.offers.first().copied()

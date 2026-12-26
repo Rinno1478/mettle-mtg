@@ -255,6 +255,7 @@ fn an_offer_not_yet_asked_is_lost_with_a_legend_rule_chooser_who_leaves() {
     die(&mut g, P1);
     assert_eq!(tag(&g), Some(("LegendRule", P2)));
     assert!(g.concede(P2));
+    sound(&g);
     // The check that asked is over, and the next one starts its own list, as
     // the old engine's: the offer it had not asked yet is not made. CR 903.9a
     // would still give the owner the choice; Q55 records the gap, to be
