@@ -7,7 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use mettle_parity::real::{DeckList, RealCards, load_real_cards, verified_decks};
+use mettle_data::CardDb;
+use mettle_parity::real::{DeckList, RealCards, load_real_cards, real_cards, verified_decks};
 use mettle_parity::run::{DEFAULT_MAX_DECISIONS, DeckKind, GameReport, GameSpec, Pilots, run_game};
 use mettle_parity::suite::{e4f_real_smoke, run_suite};
 
@@ -80,6 +81,21 @@ fn the_real_decks_keep_their_size() {
             .count();
         assert_eq!(replaced, count, "{}", list.name);
     }
+}
+
+#[test] // decided 12
+fn a_card_the_database_lacks_is_an_error() {
+    if real().is_none() {
+        return;
+    }
+    let cache = repo_root().join("data/cache");
+    let explicit = std::env::var_os("METTLE_CARD_DB").map(PathBuf::from);
+    let path = CardDb::locate(explicit.as_deref(), &cache).unwrap_or_else(|e| panic!("{e}"));
+    let db = CardDb::load(&path).unwrap_or_else(|e| panic!("{e}"));
+    let mut decks = lists();
+    decks[0].cards[0] = "No Such Card".to_owned();
+    let e = real_cards(&db, &[], &decks).err().unwrap_or_default();
+    assert_eq!(e, "No Such Card: not in the card database");
 }
 
 #[test] // decided 12, CR 903.4

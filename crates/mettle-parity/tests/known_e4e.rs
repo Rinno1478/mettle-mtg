@@ -17,7 +17,7 @@ use common::{
 };
 use kiln_engine::CardDef;
 use mettle_cards::ir::{Ability, CostPart, Effect, Keyword, StaticEffect, Timing, Trigger};
-use mettle_parity::cards::{CardSets, card_sets_e4e};
+use mettle_parity::cards::{CardSets, card_sets_e4e, card_sets_e4f};
 use mettle_parity::known::{
     BLUE_SOURCES, BONDER, LAND_TYPE_EFFECTS, LIFE_COST_SOURCES, MANA_SOURCES, PHYREXIAN_SPELLS,
     SORCERY_ABILITIES, SORCERY_SPEED_SPELLS, TYPELESS_LANDS, explain,
@@ -302,7 +302,7 @@ fn the_pool_walks_reach_nested_effects() {
 /// that add mana by a trigger and the sources that cost life are those listed.
 #[test] // CR 605.1a, CR 605.1b, CR 305.6, CR 119.8
 fn mana_sources_are_the_pools() {
-    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
     let (mut sources, mut typeless, mut typing) = (Vec::new(), Vec::new(), Vec::new());
     let (mut bonders, mut for_life) = (Vec::new(), Vec::new());
     let mut resolving = Vec::new();
@@ -310,7 +310,12 @@ fn mana_sources_are_the_pools() {
         let name = def.name.as_str();
         let mut most = 0;
         for a in &def.mana_abilities {
-            assert!(!a.dynamic, "{name} makes an amount the game decides");
+            // A dynamic ability (Test Tower's, one mana of the commander
+            // color identity) counts as 1.
+            if a.dynamic {
+                most = most.max(1);
+                continue;
+            }
             let bags = a.bags.iter().map(|b| b.iter().map(|n| u32::from(*n)).sum());
             most = bags.fold(most, u32::max);
         }
@@ -351,7 +356,7 @@ fn mana_sources_are_the_pools() {
 /// card, lands aside, that is no instant and has no flash.
 #[test] // CR 602.5d, CR 702.6a, CR 117.1a, CR 307.1, CR 702.8a
 fn sorcery_abilities_and_sorcery_speed_spells_are_the_pools() {
-    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
     let (mut abilities, mut spells) = (Vec::new(), Vec::new());
     for def in pool_defs(&cards) {
         for (i, ability) in def.abilities.iter().enumerate() {
@@ -964,7 +969,7 @@ fn kd_21_not_with_any_mana_under_an_overseer() {
 /// with a mana ability that can make blue (CR 605.1a).
 #[test] // CR 605.1a
 fn blue_sources_are_the_pools() {
-    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
     let blue: Vec<&str> = pool_defs(&cards)
         .filter(|def| {
             def.mana_abilities
@@ -976,11 +981,11 @@ fn blue_sources_are_the_pools() {
     assert_eq!(blue, BLUE_SOURCES);
 }
 
-/// The spells KD-21 is about are the E4e pool's cards with a Phyrexian mana
+/// The spells KD-21 is about are the E4f pool's cards with a Phyrexian mana
 /// symbol (CR 107.4f).
 #[test] // CR 107.4f
 fn the_phyrexian_spells_are_the_pools() {
-    let cards = card_sets_e4e().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
     let phyrexian: Vec<&str> = cards
         .old_ids
         .iter()

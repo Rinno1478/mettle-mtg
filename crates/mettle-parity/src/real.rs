@@ -189,6 +189,9 @@ pub fn real_cards(
     let mut cards: BTreeMap<String, Card> = BTreeMap::new();
     let mut refused = Vec::new();
     for name in names {
+        // A name the database lacks is a data error, not a card an engine
+        // refuses (decided 12).
+        record(db, name).map_err(|e| format!("{name}: {e}"))?;
         match accept(db, &files, name) {
             Ok(card) => {
                 cards.insert(name.to_owned(), card);
@@ -263,18 +266,43 @@ pub fn real_cards(
 
 /// [`real_cards`] of the local card database (`METTLE_CARD_DB`, else the one
 /// `data/cache/current` names), `cards/defs` and [`VERIFIED_DECKS`];
-/// `Ok(None)` when there is no database.
+/// `Ok(None)` when there is no database. A `METTLE_CARD_DB` or a `current`
+/// that names no database file, or a `current` that can't be read, is an
+/// error.
 pub fn load_real_cards(repo_root: &Path) -> Result<Option<RealCards>, String> {
     let explicit = std::env::var_os("METTLE_CARD_DB").map(PathBuf::from);
-    let Some(path) = CardDb::locate(explicit.as_deref(), &repo_root.join("data/cache"))
-        .ok()
-        .filter(|p| p.exists())
-    else {
+    let Some(path) = card_db_path(explicit.as_deref(), &repo_root.join("data/cache"))? else {
         return Ok(None);
     };
     let db = CardDb::load(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let files = load_dir(&repo_root.join("cards/defs")).map_err(|e| e.to_string())?;
     real_cards(&db, &files, &verified_decks(repo_root)?).map(Some)
+}
+
+/// The database file to load: `explicit` (`METTLE_CARD_DB`), else the one
+/// `cache/current` names. `Ok(None)` only when neither names one.
+fn card_db_path(explicit: Option<&Path>, cache: &Path) -> Result<Option<PathBuf>, String> {
+    let (path, source) = match explicit {
+        Some(path) => (path.to_owned(), "METTLE_CARD_DB".to_owned()),
+        None => {
+            let pointer = cache.join("current");
+            match std::fs::read_to_string(&pointer) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(format!("{}: {e}", pointer.display())),
+                Ok(_) => {}
+            }
+            let path =
+                CardDb::locate(None, cache).map_err(|e| format!("{}: {e}", pointer.display()))?;
+            (path, pointer.display().to_string())
+        }
+    };
+    if !path.is_file() {
+        return Err(format!(
+            "{source} names {}, which is not a card database file",
+            path.display()
+        ));
+    }
+    Ok(Some(path))
 }
 
 /// [`VERIFIED_DECKS`], read and parsed.
@@ -309,6 +337,19 @@ mod tests {
             assert_eq!(deck.commanders, want, "{name}");
             assert_eq!(deck.commanders.len() + deck.cards.len(), 100, "{name}");
         }
+    }
+
+    #[test] // decided 12
+    fn only_the_lack_of_any_database_is_no_database() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let missing = root.join("no-such-dir");
+        assert_eq!(card_db_path(None, &missing), Ok(None));
+        let e = card_db_path(Some(&missing), &missing).err();
+        let e = e.unwrap_or_default();
+        assert!(
+            e.contains("METTLE_CARD_DB") && e.contains("no-such-dir"),
+            "{e}"
+        );
     }
 
     #[test] // decided 12

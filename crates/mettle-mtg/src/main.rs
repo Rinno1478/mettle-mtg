@@ -618,6 +618,8 @@ fn parity(a: &ParityArgs) -> Result<ExitCode> {
             return Ok(ExitCode::from(2));
         }
     };
+    // The card DB of a real suite, for the JSON report.
+    let mut card_db = None;
     let cards = match cards {
         Some(cards) => cards().map_err(|e| anyhow::anyhow!(e))?,
         None => {
@@ -627,12 +629,12 @@ fn parity(a: &ParityArgs) -> Result<ExitCode> {
                 eprintln!("no card DB: set METTLE_CARD_DB or run `mettle data build`");
                 return Ok(ExitCode::from(2));
             };
+            let named = real.accepted + real.refused.len();
             eprintln!(
-                "card DB {}: {} of {} cards accepted",
-                real.db_id,
-                real.accepted,
-                real.accepted + real.refused.len()
+                "card DB {}: {} of {named} cards accepted",
+                real.db_id, real.accepted
             );
+            card_db = Some((real.db_id, real.accepted, named));
             real.sets
         }
     };
@@ -640,10 +642,13 @@ fn parity(a: &ParityArgs) -> Result<ExitCode> {
     let result = suite::run_suite(&cards, &configs, a.threads);
     let secs = started.elapsed().as_secs_f64();
     if a.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report::render_json(&result, &a.suite))?
-        );
+        let mut json = report::render_json(&result, &a.suite);
+        if let Some((id, accepted, named)) = card_db {
+            json["card_db"] = id.into();
+            json["cards_accepted"] = accepted.into();
+            json["cards_named"] = named.into();
+        }
+        println!("{}", serde_json::to_string_pretty(&json)?);
     } else {
         print!("{}", report::render_text(&result, &a.suite, a.show));
     }

@@ -2282,11 +2282,17 @@ fn same_without(
     moved(&mut a, places, drop_options).is_some() && a == b
 }
 
-/// The E4e pool's spells with a Phyrexian mana symbol (CR 107.4f); a test
+/// The E4f pool's spells with a Phyrexian mana symbol (CR 107.4f); a test
 /// checks the list against the pool.
+///
+/// The pool of real cards (`e4f-real`) needs no entry in this list or in the
+/// mana lists below: KD-18 is gated by name on Test Sentinel, and KD-21 on
+/// this list (Test Probe alone) together with a life total that can't
+/// change, which no accepted real card makes. KD-10 and KD-14 read lists
+/// that fail closed: a card not listed leaves a divergence unexplained.
 pub const PHYREXIAN_SPELLS: &[&str] = &["Test Probe"];
 
-/// The E4e pool's permanents, tokens included, with a mana ability that can
+/// The E4f pool's permanents, tokens included, with a mana ability that can
 /// make blue (CR 605.1a), each of which taps its source (CR 107.5); a test
 /// checks the list against the pool.
 pub const BLUE_SOURCES: &[&str] = &[
@@ -2297,9 +2303,10 @@ pub const BLUE_SOURCES: &[&str] = &[
     "Test Prism Bird",
     "Treasure",
     "Test Tapland",
+    "Test Tower",
 ];
 
-/// The E4e pool's permanents, tokens included, with a mana ability (CR
+/// The E4f pool's permanents, tokens included, with a mana ability (CR
 /// 605.1a), each with the most mana one activation adds; each of those
 /// abilities taps its source (CR 107.5). A test checks the list against the
 /// pool.
@@ -2320,17 +2327,18 @@ pub const MANA_SOURCES: &[(&str, u32)] = &[
     ("Treasure", 1),
     ("Test Tapland", 1),
     ("Test Vault", 3),
+    ("Test Tower", 1),
 ];
 
-/// The E4e pool's lands without a mana ability of their own, which have one
+/// The E4f pool's lands without a mana ability of their own, which have one
 /// once a land type effect of [`LAND_TYPE_EFFECTS`] gives them a type (CR
 /// 305.6); a test checks the list against the pool.
 pub const TYPELESS_LANDS: &[&str] = &["Test Fetch", "Test Crypt"];
 
-/// The E4e pool's cards that give lands a basic land type (CR 305.7).
+/// The E4f pool's cards that give lands a basic land type (CR 305.7).
 pub const LAND_TYPE_EFFECTS: &[&str] = &["Test Moon", "Test Crypt"];
 
-/// The E4e pool's permanent that adds one more mana when its controller taps
+/// The E4f pool's permanent that adds one more mana when its controller taps
 /// a nonland for mana (CR 605.1b).
 pub const BONDER: &str = "Test Bonder";
 
@@ -2339,12 +2347,12 @@ pub const BONDER: &str = "Test Bonder";
 /// against the pool.
 pub const LIFE_COST_SOURCES: &[&str] = &["Test Confluence"];
 
-/// The E4e pool's cards with an ability that may be activated only as a
+/// The E4f pool's cards with an ability that may be activated only as a
 /// sorcery, by name and ability index (CR 602.5d, 702.6a); a test checks the
 /// list against the pool.
 pub const SORCERY_ABILITIES: &[(&str, u8)] = &[("Test Totem", 0), ("Test Sword", 2)];
 
-/// The E4e pool's cards whose casting is sorcery-speed: the cards, lands
+/// The E4f pool's cards whose casting is sorcery-speed: the cards, lands
 /// aside, that are no instants and have no flash (CR 117.1a, 307.1, 702.8a);
 /// a test checks the list against the pool. A card not listed is not taken
 /// for one.
@@ -2438,6 +2446,10 @@ pub const SORCERY_SPEED_SPELLS: &[&str] = &[
     "Test Sentinel",
     "Test Scepter",
     "Test Mimic",
+    "Test Commander",
+    "Test Titan",
+    "Test Partner Red",
+    "Test Partner Blue",
 ];
 
 /// The names of `player`'s untapped permanents in `s`.
@@ -2500,6 +2512,12 @@ fn mana_to_hand(s: &PublicSummary, player: u8, not: &[&str]) -> u32 {
 /// - or the old engine asks that player how to pay a Phyrexian symbol of
 ///   such a spell, `TwoLife` among the options, and mettle-core, left with
 ///   mana only, asks nothing of the kind but that spell's `PayMana`.
+///
+/// KD-25 can apply at the same priority (Test Shelter locks the life total
+/// and phases out the commander together). A player who then holds both a
+/// Probe and a Test Guardianship is offered extras of both kinds, which
+/// neither recogniser accepts, so the divergence stays unexplained (it fails
+/// closed).
 pub const KD_21: KnownDifference = KnownDifference {
     id: "KD-21",
     cr: "119.8, 107.4f",
@@ -2751,6 +2769,10 @@ fn kd_24(d: &Divergence) -> bool {
 /// ([`Divergence::new_phased_commander`]), where the old engine's options
 /// are mettle-core's and casts of [`CONTROL_COMMANDER`] cards from that
 /// player's hand.
+///
+/// Together with KD-21 (Test Shelter locks the life total and phases out the
+/// commander) the old engine's extras can be of both kinds, which neither
+/// recogniser accepts: the divergence stays unexplained (it fails closed).
 pub const KD_25: KnownDifference = KnownDifference {
     id: "KD-25",
     cr: "702.26b, 903.3d",
