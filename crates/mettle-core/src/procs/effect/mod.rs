@@ -120,7 +120,7 @@ pub(crate) struct EffectCtx {
     /// CR 614.1c: the move this effect replaced was to put `source` onto the
     /// battlefield tapped, so this effect's move of it there does too
     /// (decided 11 of plan E4f).
-    pub(crate) enters_tapped: bool,
+    pub(crate) outer_tapped: bool,
 }
 
 impl EffectCtx {
@@ -141,7 +141,7 @@ impl EffectCtx {
             discarded: SmallVec::new(),
             trigger: None,
             applied: SmallVec::new(),
-            enters_tapped: false,
+            outer_tapped: false,
         }
     }
 

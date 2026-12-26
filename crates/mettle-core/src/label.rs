@@ -324,7 +324,7 @@ mod tests {
                 id: DecisionId(0),
                 player: P1,
                 kind: DecisionKind::CommanderZone { commander, to },
-                cr: cr::PRIORITY,
+                cr: cr::COMMANDER_INSTEAD,
             };
             assert_eq!(
                 [g.label(&d, 0), g.label(&d, 1)],

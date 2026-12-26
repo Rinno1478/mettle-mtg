@@ -189,6 +189,32 @@ impl Game {
             }
         }
 
+        // (9) The commander table refers to live cards of the listed owner
+        // and definition (CR 903.3); only an owner who left the game has an
+        // entry without one (CR 800.4a).
+        for c in state.commanders().list() {
+            let (owner, def) = (c.owner(), c.def());
+            let Some(id) = c.object() else {
+                if self.in_game(owner) {
+                    return Err(format!(
+                        "{owner} is in the game and their commander {def:?} is gone"
+                    ));
+                }
+                continue;
+            };
+            match state.object(id) {
+                Some(o) if o.owner() == owner && o.card() == def => {}
+                Some(o) => {
+                    return Err(format!(
+                        "commander {id} is {:?} owned by {}, the table says {def:?} owned by {owner}",
+                        o.card(),
+                        o.owner()
+                    ));
+                }
+                None => return Err(format!("commander {id} is not a live object")),
+            }
+        }
+
         // (10) A combat is only in the combat phase (CR 511.3), and every
         // creature it names is on the battlefield (CR 506.4).
         if let Some(combat) = state.combat() {
@@ -284,6 +310,18 @@ impl Game {
             return Err(format!(
                 "{} triggered abilities wait while {} has priority",
                 state.pending_triggers().len(),
+                d.player
+            ));
+        }
+
+        // (13b) No commander waits for its CR 903.9a offer while a player has
+        // priority: a check of state-based actions comes first (CR 117.5).
+        if let Some(d) = self.pending()
+            && matches!(d.kind, DecisionKind::Priority { .. })
+            && !state.commanders().offers_idle()
+        {
+            return Err(format!(
+                "a commander waits for its CR 903.9a offer while {} has priority",
                 d.player
             ));
         }
@@ -440,11 +478,11 @@ mod tests {
     use crate::counters::CounterKind;
     use crate::engine::Task;
     use crate::game::Game;
-    use crate::ids::{DefId, PlayerId, PlayerSet};
+    use crate::ids::{DefId, ObjectId, PlayerId, PlayerSet};
     use crate::state::{GameResult, Knowledge, LossReason, PhasedOut, PlayerStatus, ZoneId};
     use crate::testing::{
-        BOLT, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, cast, commander_pool, commander_setup,
-        lands, main_phase, mixed, pass_until_resolved, put, setup, zone_names,
+        BOLT, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, cast, commander_main, commander_pool,
+        commander_setup, lands, main_phase, mixed, pass_until_resolved, put, setup, zone_names,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -565,6 +603,33 @@ mod tests {
             e.contains("owns 10 objects; their deck has 10 and their commanders are 1"),
             "{e}"
         );
+    }
+
+    #[test] // CR 903.3
+    fn the_commander_table_refers_to_live_cards() {
+        let mut g = commander_main([&["Test Commander"], &[]]);
+        assert_eq!(g.check_invariants(), Ok(()));
+        let id = g.state().zone(ZoneId::Command)[0];
+        let dead = ObjectId {
+            index: u32::MAX,
+            generation: 0,
+        };
+        g.state_mut()
+            .commanders_mut()
+            .moved(id, Some(dead), ZoneId::Command);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("is not a live object"), "{e}");
+    }
+
+    #[test] // CR 903.9a, CR 117.5
+    fn no_commander_waits_for_its_offer_at_priority() {
+        let mut g = commander_main([&["Test Commander"], &[]]);
+        let id = g.state().zone(ZoneId::Command)[0];
+        g.state_mut()
+            .commanders_mut()
+            .moved(id, Some(id), ZoneId::Exile);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("waits for its CR 903.9a offer"), "{e}");
     }
 
     #[test]

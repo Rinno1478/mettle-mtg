@@ -1297,7 +1297,7 @@ mod tests {
                 e.reason
             );
         }
-        assert!(refused > 0);
+        assert_eq!(refused, 1, "only the made-up card is refused");
     }
 
     #[test] // J12, Task 3 review: X and open symbols in a payment frame are plan E4's

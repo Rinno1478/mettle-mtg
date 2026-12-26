@@ -361,7 +361,7 @@ impl Game {
         if face_down {
             req = req.face_down();
         }
-        let replaced_tapped = ctx.enters_tapped && id == ctx.source && zone == ZoneId::Battlefield;
+        let replaced_tapped = ctx.outer_tapped && id == ctx.source && zone == ZoneId::Battlefield;
         if to == Dest::BattlefieldTapped || replaced_tapped {
             req = req.tapped();
         }

@@ -190,9 +190,8 @@ impl Game {
     fn cast_to_stack(&mut self, p: PlayerId, card: ObjectId, face: u8) -> Option<ObjectId> {
         let cast = MoveCause::Cast { caster: p, face };
         // CR 903.8: the tax is read where the card is, before it moves.
-        let tax = (self.state().zone_of(card) == Some(ZoneId::Command))
-            .then(|| self.state().commanders().command_zone_tax(card))
-            .flatten();
+        let tax =
+            (self.state().zone_of(card) == Some(ZoneId::Command)).then(|| self.commander_tax(card));
         let moved = self.move_object(
             MoveRequest::new(card, ZoneId::Stack)
                 .controller(p)

@@ -61,6 +61,7 @@ pub struct GameSetup {
     /// outside Commander games. Only the lists of seats that have a deck
     /// create commanders: any lists beyond the number of decks are checked
     /// as the others are, but make nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commanders: Vec<Vec<DefId>>,
 }
 

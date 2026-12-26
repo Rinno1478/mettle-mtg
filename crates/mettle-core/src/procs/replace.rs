@@ -82,7 +82,7 @@ impl Game {
         }
         let mut ctx = EffectCtx::new(id, controller, r.ability);
         ctx.applied = applied.iter().copied().chain([r]).collect();
-        ctx.enters_tapped = tapped;
+        ctx.outer_tapped = tapped;
         self.log(Event::Replaced {
             source: id,
             ability: r.ability,

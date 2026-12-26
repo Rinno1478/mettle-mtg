@@ -644,9 +644,12 @@ impl Game {
     /// player draws in their draw step is marked as such: the one of the
     /// turn-based action (CR 504.1), or, when that draw was skipped (CR
     /// 103.8a), the first other one, as in the old engine. Only a card
-    /// drawn uses the mark up (M7). A draw a replacement effect changed
-    /// never comes here (CR 614.6), so it neither uses the mark nor flags
-    /// the player.
+    /// drawn uses the mark up (M7). A draw a draw replacement effect
+    /// changed (Thief's way) never comes here (CR 614.6), so it neither uses
+    /// the mark nor flags the player. CR 903.9b is applied inside the move,
+    /// so a draw it sends to the command zone does come here: it logs
+    /// [`Event::Drew`] and uses the mark, as in the old engine, though no
+    /// card was drawn (CR 121.1, CR 614.6; Q55).
     pub(crate) fn draw(&mut self, p: PlayerId) -> Option<ObjectId> {
         let Some(&top) = self.state().zone(ZoneId::Library(p)).last() else {
             self.state_mut().player_mut(p).flag_empty_draw();

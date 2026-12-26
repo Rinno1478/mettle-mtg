@@ -295,6 +295,11 @@ const COMMANDER_TEST_CARDS: &str = r#"
 /// commander tests, Test Warlord, a legendary instant with kicker, and the
 /// cards of [`COMMANDER_TEST_CARDS`].
 pub(crate) fn commander_pool() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(build_commander_pool).clone()
+}
+
+fn build_commander_pool() -> Arc<CardPool> {
     let mut cards = [
         "Test Commander",
         "Test Partner Red",

@@ -139,7 +139,7 @@ impl Game {
 
     /// CR 903.8: the tax `spell` pays: that of the casts so far while the
     /// card is in the command zone, else what was fixed as it left it.
-    fn commander_tax(&self, spell: ObjectId) -> u32 {
+    pub(crate) fn commander_tax(&self, spell: ObjectId) -> u32 {
         let commanders = self.state().commanders();
         if self.state().zone_of(spell) == Some(ZoneId::Command) {
             commanders.command_zone_tax(spell).unwrap_or(0)

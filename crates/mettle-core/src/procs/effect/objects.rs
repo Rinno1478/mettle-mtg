@@ -74,7 +74,7 @@ impl Game {
             let (card, face) = (ctx.ability.card, ctx.ability.face);
             req = req.copy(self.copy_values_with(of, except, card, face));
         }
-        if ctx.enters_tapped {
+        if ctx.outer_tapped {
             req = req.tapped();
         }
         self.move_object_with(req, &ctx.applied);
