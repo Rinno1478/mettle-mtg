@@ -7,14 +7,15 @@ use smallvec::SmallVec;
 use crate::card::Keywords;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
-use crate::state::{Duration, GameObject, LayerEffect, ZoneId};
+use crate::state::{Duration, GameObject, LayerEffect};
 
 impl Game {
     /// CR 611.2c: the objects of `set` that are on the battlefield now, in
-    /// the set's order.
+    /// the set's order; not a phased-out one, which is treated as though it
+    /// does not exist (CR 702.26b), as in the old engine.
     fn on_battlefield_now(&self, set: SmallVec<[ObjectId; 1]>) -> SmallVec<[ObjectId; 1]> {
         set.into_iter()
-            .filter(|&id| self.state().zone_of(id) == Some(ZoneId::Battlefield))
+            .filter(|&id| self.on_battlefield(id))
             .collect()
     }
 
@@ -46,8 +47,13 @@ impl Game {
     }
 
     /// CR 613.1b: `to` gains control of `id`: the effect remembers who
-    /// controlled it, to revert (decided 9). No event (N10).
+    /// controlled it, to revert (decided 9). No event (N10). Nothing for an
+    /// object that is not on the battlefield, or is phased out (CR 702.26b),
+    /// as in the old engine.
     pub(crate) fn gain_control(&mut self, id: ObjectId, to: PlayerId, duration: Duration) {
+        if !self.on_battlefield(id) {
+            return;
+        }
         let Some(from) = self.state().object(id).map(GameObject::controller) else {
             return;
         };
@@ -82,12 +88,14 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
+    use smallvec::SmallVec;
+
     use crate::card::Keywords;
     use crate::counters::CounterKind;
     use crate::events::Event;
     use crate::game::Game;
     use crate::ids::{ObjectId, PlayerId};
-    use crate::state::{Duration, GameObject, LayerEffect, ZoneId};
+    use crate::state::{Duration, GameObject, LayerEffect, Step, ZoneId};
     use crate::testing::{
         FOREST, MOUNTAIN, MURDER, cast, choose, def_e4d, e4d, e4d_with, main_phase_in, pass_until,
         pass_until_resolved, put,
@@ -279,6 +287,33 @@ mod tests {
         pass_until(&mut g, |g| g.state().turn().number() == 2);
         assert_eq!(controller(&g, stolen), Some(P1));
         assert!(g.state().continuous().effects().is_empty());
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 702.26b, CR 611.2c, CR 613.1b: Task 6c, as the old engine
+    fn a_phased_out_permanent_is_not_pumped_hastened_or_taken() {
+        let mut g = game(2);
+        let theirs = bear(&mut g, P2);
+        g.phase_out_all(&[theirs]);
+        g.ask_again();
+        let effects = |g: &Game| g.state().continuous().effects().len();
+        g.pump(SmallVec::from_elem(theirs, 1), 3, 3);
+        assert_eq!(effects(&g), 0, "pumped");
+        g.grant_keywords(SmallVec::from_elem(theirs, 1), Keywords::HASTE);
+        assert_eq!(effects(&g), 0, "hastened");
+        g.gain_control(theirs, P1, Duration::Permanent);
+        assert_eq!(effects(&g), 0, "taken");
+        assert_eq!(controller(&g, theirs), Some(P2));
+        assert!(g.state().phased_out().iter().any(|p| p.id == theirs));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        // It phases in in P2's untap step as it was, under P2's control.
+        pass_until(&mut g, |g| {
+            g.state().turn().number() == 2 && g.state().turn().step() == Step::Upkeep
+        });
+        assert!(g.state().zone(BF).contains(&theirs));
+        assert_eq!(controller(&g, theirs), Some(P2));
+        assert_eq!(pt(&g, theirs), (Some(2), Some(2)));
+        assert!(!has_haste(&g, theirs));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 

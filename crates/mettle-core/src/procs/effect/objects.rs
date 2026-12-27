@@ -362,11 +362,13 @@ impl Game {
     }
 
     /// CR 701.26b: each tapped permanent of the set untaps, in order;
-    /// `Untapped` only for those that change (H9).
+    /// `Untapped` only for those that change (H9). A phased-out one is
+    /// treated as though it does not exist (CR 702.26b), as in the old
+    /// engine.
     pub(super) fn untap_set(&mut self, ctx: &EffectCtx, set: &ObjSet) {
         for id in self.set_now(ctx, set) {
             let tapped = self.state().object(id).is_some_and(GameObject::tapped);
-            if tapped && self.state().zone_of(id) == Some(ZoneId::Battlefield) {
+            if tapped && self.on_battlefield(id) {
                 self.state_mut().set_tapped(id, false);
                 self.log(Event::Untapped { object: id });
             }

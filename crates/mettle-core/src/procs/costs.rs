@@ -214,7 +214,8 @@ impl Game {
                 .filter(|id| (f.this || **id != source) && self.matches(f, **id, payer, Some(ctx)))
                 .count()
         };
-        let on_battlefield = |id: &ObjectId| self.state().zone_of(*id) == Some(ZoneId::Battlefield);
+        // In the battlefield zone, phased out or not.
+        let in_zone = |id: &ObjectId| self.state().zone_of(*id) == Some(ZoneId::Battlefield);
         let untapped = |id: &ObjectId| self.state().object(*id).is_some_and(|o| !o.tapped());
         parts.iter().all(|part| match part {
             // CR 119.4: life can be paid only if the life total is at least
@@ -224,16 +225,19 @@ impl Game {
             // Q54 (i): the old `can_pay` checks only tapped or untapped.
             // CR 302.6, CR 702.10c: and a creature that is summoning sick
             // can't pay {T} or {Q}; what taps another creature (`TapUntapped`)
-            // is not so limited (K5).
-            CostPart::Tap => on_battlefield(&source) && untapped(&source) && !self.tap_sick(source),
-            CostPart::Untap => {
-                on_battlefield(&source) && !untapped(&source) && !self.tap_sick(source)
-            }
+            // is not so limited (K5). A phased-out source can still pay them,
+            // as in the old engine (Q55).
+            CostPart::Tap => in_zone(&source) && untapped(&source) && !self.tap_sick(source),
+            CostPart::Untap => in_zone(&source) && !untapped(&source) && !self.tap_sick(source),
             CostPart::Sacrifice(set) => match set {
                 ObjSet::ChosenFrom { filter, count, .. } => {
                     self.own_permanents(ctx, payer, filter).len() >= usize::from(*count)
                 }
-                other => self.set_now(ctx, other).iter().any(on_battlefield),
+                // CR 702.26b: not a phased-out one, as the old `can_pay`.
+                other => self
+                    .set_now(ctx, other)
+                    .iter()
+                    .any(|id| self.on_battlefield(*id)),
             },
             // A spell can't discard itself for its own cost: it is on the
             // stack by then (CR 601.2a); "discard this card" names a card
@@ -588,6 +592,20 @@ mod tests {
         let held = g.state().zone(ZoneId::Hand(P1)).len();
         assert!(held > 0, "the opening hand");
         assert!(can(&g, &[discard, CostPart::ExileFromHand(hand)]));
+    }
+
+    #[test] // CR 702.26b, CR 701.21a: Task 6c, as the old engine's `can_pay`
+    fn a_phased_out_source_cannot_be_sacrificed() {
+        let mut g = game();
+        let source = put(&mut g, WALL, P1, ZoneId::Battlefield);
+        let this = [CostPart::Sacrifice(ObjSet::One(
+            crate::card::effect::ObjRef::This,
+        ))];
+        assert!(g.can_pay_parts(P1, source, &this, 0));
+        g.phase_out_all(&[source]);
+        g.ask_again();
+        assert!(!g.can_pay_parts(P1, source, &this, 0));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
     #[test] // K7, CR 122.1: removing counters needs that many on the source

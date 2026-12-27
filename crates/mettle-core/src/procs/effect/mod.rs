@@ -662,9 +662,7 @@ impl Game {
                 };
                 let to = t.ctx.controller;
                 for id in self.set_now(&t.ctx, what) {
-                    if self.state().zone_of(id) == Some(ZoneId::Battlefield) {
-                        self.gain_control(id, to, duration);
-                    }
+                    self.gain_control(id, to, duration);
                 }
             }
             // CR 701.3a, CR 702.6a: the source attaches to the chosen target,

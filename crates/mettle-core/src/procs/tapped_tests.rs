@@ -386,6 +386,44 @@ fn strongbox_does_not_untap_and_offers_to_pay_four() {
     g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
 }
 
+#[test] // CR 702.26b, CR 701.26b, CR 502.1, CR 502.3: Task 6c (e4g seed 281)
+fn a_phased_out_strongbox_is_not_untapped() {
+    let (mut g, strongbox) = strongbox_game(true, 4);
+    pass_until(&mut g, priority_in(3, Step::Upkeep, P1));
+    assert_eq!(stack(&g), [(strongbox, triggered("Test Strongbox", 1))]);
+    // It phases out with its upkeep trigger waiting on the stack.
+    g.phase_out_all(&[strongbox]);
+    g.ask_again();
+    answer(&mut g, "Pass");
+    answer(&mut g, "Pass");
+    // The trigger resolves: {4} can still be paid, so P1 is asked, and pays.
+    assert_eq!(asked(&g), ("Optional", P1, "608.2d".to_owned()));
+    answer(&mut g, "Yes");
+    assert_eq!(asked(&g), ("PayMana", P1, "601.2h".to_owned()));
+    let from = g.events().len();
+    g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    // CR 702.26b: "untap this" does not see it; it stays tapped.
+    assert!(
+        g.events()[from..]
+            .iter()
+            .all(|e| !matches!(e, Event::Untapped { .. })),
+        "{:?}",
+        &g.events()[from..]
+    );
+    assert!(tapped(&g, strongbox));
+    assert_eq!(asked(&g).0, "Priority");
+    assert!(g.state().stack().is_empty());
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    // CR 502.1: it phases in in P1's next untap step, still tapped, and
+    // doesn't untap there (CR 502.3).
+    pass_until(&mut g, priority_in(5, Step::Upkeep, P1));
+    assert!(g.state().phased_out().is_empty());
+    assert!(g.state().zone(BF).contains(&strongbox));
+    assert!(tapped(&g, strongbox));
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+}
+
 #[test] // CR 603.2b, CR 603.4, CR 504.1: S10 (3)
 fn strongbox_deals_damage_in_the_draw_step_if_tapped() {
     for is_tapped in [true, false] {
