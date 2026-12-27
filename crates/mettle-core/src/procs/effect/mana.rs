@@ -17,7 +17,7 @@ use crate::decision::{DecisionKind, OptionalKind};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::PlayerId;
-use crate::state::ManaPool;
+use crate::state::{ManaPool, RestrictedMana};
 
 /// The outcomes of adding `n` mana of `kind` (CR 106.3), as the old engine's
 /// `dynamic_mana_bags`: in W U B R G order; none for 0 mana.
@@ -108,7 +108,8 @@ impl Game {
     /// CR 106.4: `bag` goes into `p`'s mana pool one mana at a time, in
     /// W U B R G C order, with one `ManaAdded` each (H12). A triggered
     /// ability that works only if unused this turn is used once it adds
-    /// mana (decided 17, L9).
+    /// mana (decided 17, L9). Each unit a mana ability with a restriction
+    /// adds is marked, in the same order (CR 106.6; decided 7 of plan E4g).
     pub(super) fn mana_added(&mut self, ctx: &EffectCtx, p: PlayerId, bag: &ManaBag) {
         if bag.iter().any(|n| *n > 0)
             && self
@@ -128,6 +129,23 @@ impl Game {
                     player: p,
                     mana: one,
                 });
+            }
+        }
+        let uncounterable = self
+            .mana_ability_def(ctx.ability)
+            .and_then(|m| m.restriction.as_ref())
+            .map(|r| r.uncounterable);
+        if let Some(uncounterable) = uncounterable {
+            for mana in ManaType::ALL {
+                for _ in 0..bag[mana.index()] {
+                    self.state_mut()
+                        .player_mut(p)
+                        .add_restricted(RestrictedMana {
+                            mana,
+                            ability: ctx.ability,
+                            uncounterable,
+                        });
+                }
             }
         }
         // CR 106.12a, L9: a mana ability with {T} in its cost tapped its

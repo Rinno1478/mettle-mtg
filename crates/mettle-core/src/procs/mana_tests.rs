@@ -439,11 +439,11 @@ fn conditional_mana_is_worked_out_now() {
     };
     // The plans see the source's bags in that order; they come out in the
     // old engine's order of plans (G4), one per color.
-    let plans = enumerate_plans(&one, &g.pool_of(P1), &g.mana_sources(P1));
+    let plans = enumerate_plans(&one, &g.usable_pool(P1, None), &g.mana_sources(P1));
     let planned: Vec<ManaBag> = plans.iter().map(|p| p.activations[0].2).collect();
     assert_eq!(planned, [W, U, B, R, G]);
     let steps: Vec<ManaBag> = g
-        .manual_steps(P1, &one, None)
+        .manual_steps(P1, &one, None, None)
         .iter()
         .map(|s| match *s {
             ManaStep::Activate { bag, .. } => bag,
@@ -471,12 +471,12 @@ fn a_plan_fixes_the_dynamic_bag() {
         colorless: 0,
         generic: 2,
     };
-    let plans = enumerate_plans(&two, &g.pool_of(P1), &g.mana_sources(P1));
+    let plans = enumerate_plans(&two, &g.usable_pool(P1, None), &g.mana_sources(P1));
     let [plan] = plans.as_slice() else {
         panic!("{plans:?}");
     };
     let before = g.events().len();
-    g.pay_with_plan(P1, plan);
+    g.pay_with_plan(P1, plan, None);
     run_pushed(&mut g);
     let green = Event::ManaAdded {
         player: P1,
@@ -499,13 +499,13 @@ fn a_plan_fixes_the_dynamic_bag() {
         colorless: 0,
         generic: 1,
     };
-    let plans = enumerate_plans(&one, &g.pool_of(P1), &g.mana_sources(P1));
+    let plans = enumerate_plans(&one, &g.usable_pool(P1, None), &g.mana_sources(P1));
     let blue = plans
         .iter()
         .find(|p| p.activations[0].2 == U)
         .unwrap_or_else(|| panic!("{plans:?}"));
     let before = g.events().len();
-    g.pay_with_plan(P1, blue);
+    g.pay_with_plan(P1, blue, None);
     run_pushed(&mut g);
     assert_eq!(
         g.events()[before..],

@@ -32,6 +32,8 @@ mod phasing;
 mod priority;
 pub(crate) mod replace;
 mod resolve;
+#[cfg(test)]
+mod restricted_tests;
 mod sba;
 mod setup;
 #[cfg(test)]

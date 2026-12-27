@@ -54,7 +54,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 10_565_384_304_897_406_949);
+    assert_eq!(g.state_hash(), 13_962_610_864_102_131_205);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -400,11 +400,26 @@ fn maybe() -> CardInput {
 
 /// The card `name` of the synthetic IR cards, as a pool input.
 fn synthetic(name: &str) -> CardInput {
-    let cards = parse_synthetic(
+    card_from(
         include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
         "synthetic-ir-cards.yaml",
+        name,
     )
-    .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The card `name` of plan E4g's synthetic mana cards, as a pool input.
+fn mana_card(name: &str) -> CardInput {
+    card_from(
+        include_str!("../../../tests/fixtures/synthetic-mana-cards.yaml"),
+        "synthetic-mana-cards.yaml",
+        name,
+    )
+}
+
+/// The card `name` of the synthetic YAML `text` (from `file`), as a pool
+/// input.
+fn card_from(text: &str, file: &str, name: &str) -> CardInput {
+    let cards = parse_synthetic(text, file).unwrap_or_else(|e| panic!("{e}"));
     let c = cards
         .iter()
         .find(|c| c.name == name)
@@ -558,6 +573,43 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
     assert_eq!(g.state_hash(), PINNED_WITH_EFFECTS);
 }
 
+#[test]
+fn state_hash_with_restricted_mana_in_a_pool_is_pinned() {
+    // P1 (Test Forest x7, Test Burrower) plays lands, casts the Burrower as
+    // soon as it can (CR 601.2) and, once it is no longer summoning sick
+    // (CR 302.6), activates its second ability for {G} with priority: mana
+    // that can be spent only on legendary spells (CR 106.6). The pool and
+    // its mark are hashed.
+    const BURROWER: DefId = DefId(9);
+    let pool = spells_with(vec![mana_card("Test Burrower")]);
+    let mut deck = vec![FOREST; 7];
+    deck.push(BURROWER);
+    let mut s = setup(
+        vec![deck, vec![PLAINS; 12]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    s.rules.starting_hand_size = 4;
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    let can = |g: &Game, label: &str| {
+        g.pending()
+            .is_some_and(|d| d.player == P1 && d.kind.tag() == "Priority")
+            && labels(g).iter().any(|l| l == label)
+    };
+    passive_playing_lands(&mut g, |g| can(g, "Cast Test Burrower"));
+    choose_label(&mut g, "Cast Test Burrower");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}")); // pay
+    passive_playing_lands(&mut g, |g| can(g, "Activate Test Burrower for mana"));
+    choose_label(&mut g, "Activate Test Burrower for mana");
+    choose_label(&mut g, "Add {G}");
+    assert_eq!(
+        g.state().player(P1).map(PlayerState::mana_pool),
+        Some(ManaPool([0, 0, 0, 0, 1, 0]))
+    );
+    assert!(g.check_invariants().is_ok());
+    assert_eq!(g.state_hash(), PINNED_WITH_RESTRICTED_MANA);
+}
+
 // Plan E4a: version 5 hashes GameObject.control_since and TurnState.last_turn
 // (task 1) and GameObject.counters (task 2). Task 3 (tokens) adds nothing to
 // the hashed bytes: a token is an ordinary object of the state, so these
@@ -636,19 +688,25 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
 // which every state hashes, and EffectCtx.moved_source (CR 400.7j, where a
 // mana ability's cost moved its source), hashed with every effect task; with
 // the version every value changed, the first one's too.
-const PINNED_COMMANDERS: u64 = 9_113_398_039_317_989_662;
-const PINNED_AT_DRAW_REPLACEMENT: u64 = 8_461_623_324_724_607_119;
-const PINNED_AFTER_IMPRINT: u64 = 14_231_556_991_364_670_360;
-const PINNED_AFTER_SHELTER: u64 = 5_195_461_053_606_604_533;
-const PINNED_WITH_EFFECTS: u64 = 1_791_184_512_057_665_965;
-const PINNED_AT_DIAMOND: u64 = 10_722_050_972_504_900_534;
-const PINNED_AT_MAY: u64 = 17_634_018_923_508_171_075;
-const PINNED_WITH_ACTIONS: u64 = 7_227_097_040_958_266_755;
-const PINNED_WITH_STACK: u64 = 14_949_708_773_096_264_415;
-const PINNED_MID_PAYMENT: u64 = 13_558_187_054_484_400_501;
-const PINNED_AFTER_CONCESSION: u64 = 14_220_868_467_025_231_453;
-const PINNED_AT_DISCARD: u64 = 3_998_091_805_140_991_568;
-const PINNED_WITH_MANA: u64 = 5_448_882_557_448_036_273;
+// Task 3 adds PlayerState's restricted mana (CR 106.6, the marks on the
+// pool) and StackItem's uncounterable (CR 101.2), which every state and
+// every stack item hashes (the version stays 12, decided 14): every value
+// changed, the first one's too. It adds PINNED_WITH_RESTRICTED_MANA (a
+// pool with a mark), new here.
+const PINNED_WITH_RESTRICTED_MANA: u64 = 4_710_535_056_516_219_791;
+const PINNED_COMMANDERS: u64 = 4_318_320_420_958_355_742;
+const PINNED_AT_DRAW_REPLACEMENT: u64 = 6_326_361_285_948_165_703;
+const PINNED_AFTER_IMPRINT: u64 = 369_584_747_393_401_592;
+const PINNED_AFTER_SHELTER: u64 = 1_545_321_064_524_644_565;
+const PINNED_WITH_EFFECTS: u64 = 156_078_971_521_371_149;
+const PINNED_AT_DIAMOND: u64 = 909_974_651_627_790_902;
+const PINNED_AT_MAY: u64 = 9_667_068_894_087_079_865;
+const PINNED_WITH_ACTIONS: u64 = 12_209_375_987_111_678_307;
+const PINNED_WITH_STACK: u64 = 136_020_218_059_284_123;
+const PINNED_MID_PAYMENT: u64 = 8_887_983_322_502_126_719;
+const PINNED_AFTER_CONCESSION: u64 = 8_629_125_879_529_934_557;
+const PINNED_AT_DISCARD: u64 = 9_420_630_771_160_900_400;
+const PINNED_WITH_MANA: u64 = 9_018_209_164_351_658_513;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

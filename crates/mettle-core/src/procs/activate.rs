@@ -80,11 +80,12 @@ impl Game {
             refusals.push(Refusal::ConditionFalse);
         }
         // CR 601.2h via CR 602.2b, with X = 0 and the open symbols chosen
-        // freely; the source's own {T} or {Q} keeps it from paying mana.
+        // freely; the source's own {T} or {Q} keeps it from paying mana, and
+        // no restricted mana pays for an ability (CR 106.6).
         if refusals.is_empty()
             && !self
                 .ability_shape(ability, source)
-                .is_some_and(|shape| self.shape_payable(p, source, &shape, 0, &[]))
+                .is_some_and(|shape| self.shape_payable(p, source, None, &shape, 0, &[]))
         {
             refusals.push(Refusal::CannotPay);
         }

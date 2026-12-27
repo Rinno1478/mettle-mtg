@@ -236,14 +236,20 @@ impl Game {
                 .any(|(_, _, rule)| matches!(rule, RuleStatic::CreaturesEnteringDontTrigger))
     }
 
-    /// CR 113.6g: whether the spell on the stack can't be countered, by its
-    /// own definition.
+    /// The one judge of whether the spell on the stack can't be countered
+    /// (CR 101.2): by its own definition (CR 113.6g), or because mana spent
+    /// on it said so (CR 106.6; decided 7 of plan E4g). The spell's own
+    /// item is read, not an ability of it above it.
     pub(crate) fn cant_be_countered(&self, spell: ObjectId) -> bool {
         self.chars(spell).is_some_and(|c| {
             c.statics()
                 .iter()
                 .any(|s| matches!(s.rule, RuleStatic::CantBeCountered))
-        })
+        }) || self
+            .state()
+            .stack()
+            .iter()
+            .any(|i| i.is_spell() && i.object() == spell && i.uncounterable())
     }
 }
 

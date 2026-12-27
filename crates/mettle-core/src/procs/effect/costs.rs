@@ -164,8 +164,8 @@ impl Game {
     }
 
     /// Asks `who` how to pay the mana `req` (H12, CR 601.2h): a plan from
-    /// their pool and sources not kept for a {T} of `except`, or "Pay
-    /// manually". The frame goes back before asking, so another player's
+    /// their pool (no restricted mana pays for an effect, CR 106.6) and
+    /// sources not kept for a {T} of `except`, or "Pay manually". The frame goes back before asking, so another player's
     /// concession asks the same payment again (decided 7, KD-3). A payer who
     /// left is not asked: they pay nothing (CR 800.4f), and an "unless" is
     /// then not paid (decided 6). The old engine asks nothing there either,
@@ -182,7 +182,7 @@ impl Game {
             return Flow::Continue;
         }
         let sources = self.mana_sources_except(who, except);
-        let plans = enumerate_plans(&req, &self.pool_of(who), &sources);
+        let plans = enumerate_plans(&req, &self.usable_pool(who, None), &sources);
         let kind = DecisionKind::PayMana {
             spell: t.ctx.source,
             plans,

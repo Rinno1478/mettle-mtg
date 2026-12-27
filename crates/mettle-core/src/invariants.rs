@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::card::ManaType;
 use crate::decision::DecisionKind;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId, PlayerSet};
@@ -391,6 +392,24 @@ impl Game {
             }
         }
 
+        // (18) Restricted mana is part of the pool (CR 106.6; decided 7 of
+        // plan E4g, the old engine's invariant 10): of each type, a player
+        // has no more marks than units.
+        for p in state.seats() {
+            let Some(s) = state.player(p) else {
+                continue;
+            };
+            for t in ManaType::ALL {
+                let marked = s.restricted().iter().filter(|r| r.mana == t).count();
+                let units = s.mana_pool().get(t);
+                if u32::try_from(marked).unwrap_or(u32::MAX) > units {
+                    return Err(format!(
+                        "{p} has {marked} restricted {t:?} but {units} in the pool"
+                    ));
+                }
+            }
+        }
+
         // (9) The game is over or waiting for a player who is in it.
         match (state.result(), self.pending()) {
             (None, None) => return Err("the game is not over and asks nothing".to_owned()),
@@ -581,6 +600,30 @@ mod tests {
         // A face-up card in exile is still known to all.
         let public = broken(ZoneId::Exile, only(P1), DefId(0));
         assert!(public.contains("public zone"), "{public}");
+    }
+
+    #[test] // CR 106.6, decided 7 of plan E4g: the old engine's invariant 10
+    fn restricted_mana_never_exceeds_the_pool() {
+        use crate::card::{AbilityRef, AbilitySlot, ManaType};
+        use crate::state::RestrictedMana;
+        let mut g = game();
+        let mark = RestrictedMana {
+            mana: ManaType::Green,
+            ability: AbilityRef {
+                card: DefId(0),
+                face: 0,
+                slot: AbilitySlot::Printed(0),
+            },
+            uncounterable: true,
+        };
+        let p1 = g.state_mut().player_mut(P1);
+        p1.add_mana([0, 0, 0, 0, 1, 0]);
+        p1.add_restricted(mark);
+        assert_eq!(g.check_invariants(), Ok(()));
+        // A second mark on the one {G}.
+        g.state_mut().player_mut(P1).add_restricted(mark);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("2 restricted Green but 1"), "{e}");
     }
 
     #[test]

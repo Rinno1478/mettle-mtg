@@ -1204,6 +1204,13 @@ fn synthetic_mana_cards() -> &'static [SyntheticCard] {
     })
 }
 
+/// The card `name` of `tests/fixtures/synthetic-mana-cards.yaml`, as a
+/// pool input.
+pub(crate) fn synthetic_mana(name: &str) -> CardInput {
+    let card = synthetic_mana_cards().iter().find(|c| c.name == name);
+    synthetic_input(card.unwrap_or_else(|| panic!("no {name:?} in the synthetic mana YAML")))
+}
+
 /// The inputs of the E4g pool (decided 2 of plan E4g): the E4e pool, the 6
 /// E4f cards (to DefId 141), then the cards of the E4g fixture (DefId 142
 /// on). The token definitions follow the inputs.
@@ -1259,6 +1266,27 @@ pub(crate) fn luck_land(name: &str) -> CardInput {
     let cards = parse_synthetic(&yaml, "testing.rs (luck land)").unwrap_or_else(|e| panic!("{e}"));
     let [card] = cards.as_slice() else {
         panic!("one luck land, not {}", cards.len());
+    };
+    synthetic_input(card)
+}
+
+/// A made-up `{1}` artifact named `name` with "{G}: Draw a card." (plan
+/// E4g, Task 3): an ability whose cost restricted mana can't pay (CR
+/// 106.6).
+pub(crate) fn green_drawer(name: &str) -> CardInput {
+    let yaml = format!(
+        r#"
+- name: {name}
+  cost: "{{1}}"
+  types: Artifact
+  abilities:
+    - activated: {{ cost: [{{ mana: "{{G}}" }}], effect: {{ draw: {{ who: you, amount: 1 }} }} }}
+"#
+    );
+    let cards =
+        parse_synthetic(&yaml, "testing.rs (green drawer)").unwrap_or_else(|e| panic!("{e}"));
+    let [card] = cards.as_slice() else {
+        panic!("one green drawer, not {}", cards.len());
     };
     synthetic_input(card)
 }
@@ -1391,9 +1419,11 @@ pub(crate) fn run_pushed(g: &mut Game) {
     loop {
         match g.state_mut().procedure_mut().pop_task() {
             Some(Task::Effect(t)) => g.effect_step(t),
-            Some(Task::SpendMana { player, spend }) => {
-                g.state_mut().player_mut(player).spend_mana(spend);
-            }
+            Some(Task::SpendMana {
+                player,
+                spend,
+                spell,
+            }) => g.spend_mana_for(player, spend, spell),
             Some(other) => {
                 g.push_task(other);
                 break;

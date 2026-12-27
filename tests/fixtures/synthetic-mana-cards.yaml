@@ -135,3 +135,20 @@
         cost: [{ discard: hand }, { sacrifice: { one: this } }]
         effect: { add_mana: { mana: { any_one_color: 3 } } }
         timing: instant
+
+# The abilities of `cards/defs/delighted-halfling.yaml`: the second adds
+# mana that can be spent only on some spells and makes them uncounterable
+# (CR 106.6).
+- name: Test Burrower
+  cost: "{G}"
+  types: Creature — Halfling Citizen
+  pt: [1, 2]
+  abilities:
+    - activated: { cost: [tap], effect: { add_mana: { mana: { fixed: "{C}" } } } }
+    - activated:
+        cost: [tap]
+        effect:
+          add_mana:
+            mana: { any_color: 1 }
+            spend_only_on: { supertypes: [legendary] }
+            uncounterable: true

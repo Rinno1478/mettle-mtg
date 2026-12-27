@@ -73,10 +73,12 @@ pub(crate) enum Task {
         ability: AbilityRef,
     },
     /// CR 601.2h: a payment plan's last step, after its mana abilities have
-    /// run (decided 8): `player` spends `spend` from their pool.
+    /// run (decided 8): `player` spends `spend` from their pool, for the
+    /// spell being cast if there is one (CR 106.6).
     SpendMana {
         player: PlayerId,
         spend: [u32; 6],
+        spell: Option<ObjectId>,
     },
     /// CR 508.1: the active player declares their attackers, one creature
     /// at a time (K2).
@@ -273,9 +275,11 @@ impl Game {
                 Task::Effect(t) => self.effect_step(t),
                 Task::FinishSpell { spell } => self.finish_spell(spell),
                 Task::FinishAbility { source, ability } => self.finish_ability(source, ability),
-                Task::SpendMana { player, spend } => {
-                    self.state_mut().player_mut(player).spend_mana(spend);
-                }
+                Task::SpendMana {
+                    player,
+                    spend,
+                    spell,
+                } => self.spend_mana_for(player, spend, spell),
                 Task::DeclareAttackers(t) => self.attack_step(t),
                 Task::DeclareBlockers(t) => self.block_step(t),
                 Task::CombatDamage(t) => self.damage_step(t),

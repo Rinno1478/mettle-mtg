@@ -548,7 +548,7 @@ mod tests {
             colorless: 0,
             generic: 3,
         };
-        let pool_now = g.pool_of(P1);
+        let pool_now = g.usable_pool(P1, None);
         let sources = g.mana_sources(P1);
         // The floating {C} and the Rock's {C}{C} pay {3} ...
         assert!(payable(&req, &pool_now, &sources));
@@ -650,7 +650,7 @@ mod tests {
         let tap_elf = "Tap Test Elf for {G}".to_owned();
         // This turn: not a payment source in a plan or by hand, and not offered.
         assert!(g.mana_sources(P1).is_empty());
-        assert!(g.manual_steps(P1, &req, None).is_empty());
+        assert!(g.manual_steps(P1, &req, None, None).is_empty());
         assert!(!g.option_labels().contains(&tap_elf));
         assert_eq!(g.check_action(P1, &cast), [Refusal::CannotPay]);
         assert_eq!(
@@ -665,7 +665,7 @@ mod tests {
         pass_until(&mut g, |g| g.state().turn().number() == 3);
         let sources: Vec<ObjectId> = g.mana_sources(P1).iter().map(|s| s.object).collect();
         assert_eq!(sources, [elf, bird]);
-        assert!(!g.manual_steps(P1, &req, None).is_empty());
+        assert!(!g.manual_steps(P1, &req, None, None).is_empty());
         assert!(g.option_labels().contains(&tap_elf));
         assert!(g.check_action(P1, &cast).is_empty());
         assert!(g.check_action(P1, &mana_action(&g, bird)).is_empty());

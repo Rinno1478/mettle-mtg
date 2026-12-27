@@ -485,6 +485,7 @@ pub(super) fn basic_land_mana(slot: AbilitySlot, t: ManaType) -> ManaAbilityDef 
         },
         zone: AbilityZone::Battlefield,
         condition: None,
+        restriction: None,
     }
 }
 
@@ -608,7 +609,7 @@ mod tests {
         BLAST, BOLT, INSIGHT, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, WALL, card, damage_any,
         def, def_a, def_b, def_e4b, def_e4d, def_e4e, def_e4g, e3, e3b, e4a, e4b, e4d, e4e,
         e4e_with, e4g, extra, extra_def, gain_life, keyword, land, luck_land, main_phase_in, put,
-        spells, synthetic, synthetic_cards, synthetic_input, tap_for,
+        spells, synthetic, synthetic_cards, synthetic_input, synthetic_mana, tap_for,
     };
 
     fn spell_of(name: &str) -> SpellDef {
@@ -685,7 +686,7 @@ mod tests {
             assert_eq!(def_e4g(name), id);
         }
         assert_eq!(pool.card_name(DefId(141)), "Test Guardianship");
-        assert!(pool.get(DefId(152)).is_token());
+        assert!(pool.get(DefId(153)).is_token());
         // The one mana ability of each, Test Chrome's ability 1: {T} only,
         // its outcomes the game's to work out.
         let mana = |name: &str| {
@@ -739,6 +740,77 @@ mod tests {
         };
         assert_eq!(*controller, PlayerSel::Target(0));
         assert_eq!((filter.controller, filter.subtypes.len()), (None, 1));
+    }
+
+    #[test] // decided 2 and 7 of plan E4g, CR 106.6, CR 605.1a
+    fn the_restricted_mana_card_lowers() {
+        let pool = e4g();
+        assert_eq!(pool.card_name(DefId(152)), "Test Burrower");
+        assert_eq!(def_e4g("Test Burrower"), DefId(152));
+        let face = pool.get(DefId(152)).front();
+        let [plain, marked] = face.mana_abilities.as_slice() else {
+            panic!("{:?}", face.mana_abilities);
+        };
+        // {T}: Add {C}: a payment source, with no restriction.
+        assert!(plain.tap_only && plain.restriction.is_none());
+        // The second: any color, spent only on legendary spells, which it
+        // makes uncounterable; never a payment source.
+        assert_eq!(marked.slot, AbilitySlot::Printed(1));
+        assert!(!marked.tap_only && !marked.is_dynamic());
+        assert_eq!(marked.bags.len(), 5);
+        let Some(r) = &marked.restriction else {
+            panic!("no restriction");
+        };
+        assert_eq!(
+            r.spells,
+            Filter {
+                supertypes: supertype_bit(Supertype::Legendary),
+                ..Filter::default()
+            }
+        );
+        assert!(r.uncounterable);
+        // The mana the effect adds carries no restriction of its own.
+        assert!(matches!(marked.effect, Eff::AddMana { .. }));
+    }
+
+    #[test] // CR 106.6, decided 7 of plan E4g: only a mana ability's whole effect
+    fn restricted_mana_lowers_only_as_a_mana_abilitys_whole_effect() {
+        let restricted = |uncounterable| ir::Effect::AddMana {
+            mana: ir::ManaSpec::AnyColor(ir::Quantity::Fixed(1)),
+            spend_only_on: Some(ir::ObjectFilter::default()),
+            uncounterable,
+            to: None,
+        };
+        // Inside a sequence of a mana ability.
+        let mut nested = synthetic_mana("Test Burrower");
+        let Some(Ability::Activated(a)) = nested.faces[0].abilities.get_mut(1) else {
+            panic!("Test Burrower's second ability is not activated");
+        };
+        a.effect = ir::Effect::Seq(vec![restricted(false)]);
+        assert_eq!(reason(nested), "ability 1: restricted mana (plan E4)");
+        // An uncounterable rider without a restriction.
+        let mut rider = synthetic_mana("Test Burrower");
+        let Some(Ability::Activated(a)) = rider.faces[0].abilities.get_mut(1) else {
+            panic!("Test Burrower's second ability is not activated");
+        };
+        a.effect = ir::Effect::AddMana {
+            mana: ir::ManaSpec::AnyColor(ir::Quantity::Fixed(1)),
+            spend_only_on: None,
+            uncounterable: true,
+            to: None,
+        };
+        assert_eq!(reason(rider), "ability 1: restricted mana (plan E4)");
+        // An activated ability that isn't a mana ability (it targets).
+        let mut targeted = synthetic_mana("Test Burrower");
+        let Some(Ability::Activated(a)) = targeted.faces[0].abilities.get_mut(1) else {
+            panic!("Test Burrower's second ability is not activated");
+        };
+        a.targets = vec![ir::TargetSpec {
+            what: ir::TargetKind::Player(ir::PlayerRel::Any),
+            up_to: None,
+        }];
+        a.effect = restricted(true);
+        assert_eq!(reason(targeted), "ability 1: restricted mana (plan E4)");
     }
 
     #[test] // decided 6 of plan E4g: a condition picks the mana (CR 106.7)

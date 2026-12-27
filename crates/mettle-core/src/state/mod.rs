@@ -35,7 +35,7 @@ pub(crate) use objects::Objects;
 pub use objects::{FaceState, GameObject, Knowledge};
 pub(crate) use players::Players;
 pub use players::{Elimination, LossReason, ManaPool, PlayerState, PlayerStatus};
-pub(crate) use players::{PlayerRule, RuleEnd};
+pub(crate) use players::{PlayerRule, RestrictedMana, RuleEnd};
 pub use procedure::{AbortReason, DrawReason, GameResult};
 pub(crate) use procedure::{LoopTracker, Procedure};
 pub(crate) use stack::Stack;

@@ -4,6 +4,8 @@
 //! the plans so far use lowers; anything else is refused with the plan that
 //! brings it.
 
+use std::borrow::Cow;
+
 use mettle_cards::ir::{
     self, Ability, ActivatedAbility, ChoiceSpec, Condition, CostPart, Destination, DiscardSpec,
     Effect, ManaSpec, ObjectFilter, ObjectRef, ObjectSet, PlayerRef, PlayerRel, Quantity,
@@ -21,8 +23,8 @@ use super::lower::{Plan, cost_req, keyword_bit, lower, mana_shape, words};
 use super::tokens::{army_token, token_def_input};
 use super::{
     ANY_COLOR, AbilitySlot, AbilityZone, ActivatedDef, AltCostDef, Keywords, ManaAbilityDef,
-    ManaBag, ManaType, Names, SpellDef, StepName, TriggerWhen, TriggeredDef, expand_bags,
-    supertype_bit, type_bit,
+    ManaBag, ManaRestriction, ManaType, Names, SpellDef, StepName, TriggerWhen, TriggeredDef,
+    expand_bags, supertype_bit, type_bit,
 };
 use crate::cost::{CostPart as Part, CostShape, ManaSym, symbol_options};
 use crate::counters::CounterKind;
@@ -407,7 +409,31 @@ impl<'a> Lowering<'a> {
                 Plan::E4,
             );
         }
-        let effect = self.effect(effect)?;
+        // CR 106.6 (decided 7 of plan E4g): what the mana may be spent on,
+        // when adding it is the whole effect. The ability keeps it and the
+        // effect adds the mana as any other; anywhere else "spend this mana
+        // only" is refused, as `effect` refuses it.
+        let (effect, restriction) = match effect {
+            Effect::AddMana {
+                mana,
+                spend_only_on: Some(spells),
+                uncounterable,
+                to,
+            } => (
+                Cow::Owned(Effect::AddMana {
+                    mana: mana.clone(),
+                    spend_only_on: None,
+                    uncounterable: false,
+                    to: to.clone(),
+                }),
+                Some(ManaRestriction {
+                    spells: self.filter(spells)?,
+                    uncounterable: *uncounterable,
+                }),
+            ),
+            other => (Cow::Borrowed(other), None),
+        };
+        let effect = self.effect(&effect)?;
         let Some(bags) = mana_outcomes(&effect) else {
             return self.refuse(
                 "a mana ability that doesn't add mana exactly once",
@@ -416,9 +442,13 @@ impl<'a> Lowering<'a> {
         };
         // CR 602.5, CR 602.1b (decided 5 of plan E4g).
         let condition = condition.as_ref().map(|c| self.cond(c)).transpose()?;
-        // CR 605.1a: the old engine's `tap_only`: its cost is exactly {T}.
-        let tap_only =
-            cost.mana.is_empty() && cost.parts.as_slice() == [Part::Tap] && choice_free(&effect);
+        // CR 605.1a: the old engine's `tap_only`: its cost is exactly {T},
+        // and its mana pays for anything (a payment knows no spell to judge
+        // restricted mana by).
+        let tap_only = cost.mana.is_empty()
+            && cost.parts.as_slice() == [Part::Tap]
+            && choice_free(&effect)
+            && restriction.is_none();
         Ok(ManaAbilityDef {
             slot: self.slot(),
             bags,
@@ -427,6 +457,7 @@ impl<'a> Lowering<'a> {
             effect,
             zone,
             condition,
+            restriction,
         })
     }
 

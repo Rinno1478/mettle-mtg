@@ -167,6 +167,16 @@ pub(crate) enum AbilityZone {
     Hand,
 }
 
+/// What mana a mana ability adds may be spent on (CR 106.6; decided 7 of
+/// plan E4g): only spells its filter matches, read with the mana's player
+/// as "you", and whether a spell it pays for can't be countered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ManaRestriction {
+    pub(crate) spells: Filter,
+    /// "... and that spell can't be countered" (CR 101.2).
+    pub(crate) uncounterable: bool,
+}
+
 /// A mana ability (CR 605.1a) with its outcomes precomputed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManaAbilityDef {
@@ -175,8 +185,9 @@ pub struct ManaAbilityDef {
     /// game's to work out (`is_dynamic`), which `Game::mana_ability_bags`
     /// does.
     pub bags: SmallVec<[ManaBag; 1]>,
-    /// J12: the cost is exactly {T} and the effect is only mana and life or
-    /// damage for its controller; only these pay for costs (decided 7).
+    /// J12: the cost is exactly {T}, the effect is only mana and life or
+    /// damage for its controller, and the mana has no restriction; only
+    /// these pay for costs (decided 7).
     pub tap_only: bool,
     /// What activating it costs (CR 605.3b): paid first, over the effect.
     pub(crate) cost: CostShape,
@@ -188,6 +199,9 @@ pub struct ManaAbilityDef {
     /// plan E4g): judged as it is offered, as a payment source and as a
     /// spell's cost is judged payable, not as it is activated.
     pub(crate) condition: Option<Cond>,
+    /// What the mana it adds may be spent on (CR 106.6; decided 7 of plan
+    /// E4g): `None` for mana that pays for anything.
+    pub(crate) restriction: Option<ManaRestriction>,
 }
 
 impl ManaAbilityDef {

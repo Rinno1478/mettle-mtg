@@ -78,7 +78,7 @@ impl Game {
             })
             .filter(|c| {
                 self.spell_shape(card, *c, false)
-                    .is_some_and(|shape| self.shape_payable(p, card, &shape, 0, &[]))
+                    .is_some_and(|shape| self.shape_payable(p, card, Some(card), &shape, 0, &[]))
             })
             .collect()
     }
@@ -272,8 +272,9 @@ impl Game {
     }
 
     /// J7, the old engine's effect `can_pay`: whether `payer` can pay the
-    /// mana of `shape` (with the pool and the sources not kept for its {T}),
-    /// and each other part on its own, in the context of the effect that asks.
+    /// mana of `shape` (with the pool, which has no spell to spend restricted
+    /// mana on, CR 106.6, and the sources not kept for its {T}), and each
+    /// other part on its own, in the context of the effect that asks.
     /// Each life part is judged on its own (copied from the old `can_pay`),
     /// while `shape_payable` sums them (CR 119.4); the two judges merge at the
     /// switch (Q54 (i)).
@@ -286,7 +287,7 @@ impl Game {
             let except = shape.taps_source().then_some(ctx.source);
             payable(
                 &req,
-                &self.pool_of(payer),
+                &self.usable_pool(payer, None),
                 &self.mana_sources_except(payer, except),
             )
         };
@@ -310,11 +311,14 @@ impl Game {
     /// open symbols paid as `pays` so far, the rest chosen freely: the other
     /// parts can be paid, and some way to pay the rest of the symbols has
     /// mana that can be paid (CR 601.2g, CR 601.2h) and life that can be
-    /// (CR 119.4, CR 119.4b).
+    /// (CR 119.4, CR 119.4b). `spell` is `source` when `shape` is the cost
+    /// of casting it, whose restricted mana may pay (CR 106.6); an
+    /// ability's cost has none.
     pub(crate) fn shape_payable(
         &self,
         payer: PlayerId,
         source: ObjectId,
+        spell: Option<ObjectId>,
         shape: &CostShape,
         x: u32,
         pays: &[SymbolPay],
@@ -340,7 +344,7 @@ impl Game {
             .skip(pays.len())
             .map(symbol_options)
             .collect();
-        let pool = self.pool_of(payer);
+        let pool = self.usable_pool(payer, spell);
         let except = shape.taps_source().then_some(source);
         let sources = self.mana_sources_except(payer, except);
         // Try every completion of the open symbols (a spell has only a few).
@@ -370,10 +374,17 @@ impl Game {
 
     /// J4: the largest X `payer` could pay for `shape` (CR 107.3a);
     /// payability is monotonic in X, so it counts up from 0 to a cap: 1000,
-    /// or what the pool and 16 mana from each source could come to.
-    pub(crate) fn max_x(&self, payer: PlayerId, source: ObjectId, shape: &CostShape) -> u32 {
+    /// or what the pool `spell` may use (see [`Game::shape_payable`]) and 16
+    /// mana from each source could come to.
+    pub(crate) fn max_x(
+        &self,
+        payer: PlayerId,
+        source: ObjectId,
+        spell: Option<ObjectId>,
+        shape: &CostShape,
+    ) -> u32 {
         let except = shape.taps_source().then_some(source);
-        let pool: u32 = self.pool_of(payer).0.iter().sum();
+        let pool: u32 = self.usable_pool(payer, spell).0.iter().sum();
         let sources =
             u32::try_from(self.mana_sources_except(payer, except).len()).unwrap_or(u32::MAX);
         let cap = if shape.parts.contains(&CostPart::PayLife(Qty::X)) {
@@ -382,7 +393,7 @@ impl Game {
             pool.saturating_add(sources.saturating_mul(16)).min(1_000)
         };
         let mut x = 0;
-        while x < cap && self.shape_payable(payer, source, shape, x + 1, &[]) {
+        while x < cap && self.shape_payable(payer, source, spell, shape, x + 1, &[]) {
             x += 1;
         }
         x
@@ -444,7 +455,7 @@ mod tests {
             .iter()
             .map(|l| put(g, *l, P1, ZoneId::Battlefield))
             .collect();
-        let ok = g.shape_payable(P1, source, &shape_of(name), 0, &[]);
+        let ok = g.shape_payable(P1, source, Some(source), &shape_of(name), 0, &[]);
         for id in made {
             g.state_mut().set_tapped(id, true);
         }
@@ -471,10 +482,17 @@ mod tests {
         let source = put(&mut g, extra_def("Test Mite"), P1, ZoneId::Hand(P1));
         let mite = shape_of("Test Mite");
         use crate::cost::SymbolPay;
-        assert!(g.shape_payable(P1, source, &mite, 0, &[SymbolPay::TwoLife]));
+        assert!(g.shape_payable(P1, source, Some(source), &mite, 0, &[SymbolPay::TwoLife]));
         set_life(&mut g, P1, 1);
-        assert!(!g.shape_payable(P1, source, &mite, 0, &[SymbolPay::TwoLife]));
-        assert!(!g.shape_payable(P1, source, &mite, 0, &[SymbolPay::Mana(ManaType::Blue)]));
+        assert!(!g.shape_payable(P1, source, Some(source), &mite, 0, &[SymbolPay::TwoLife]));
+        assert!(!g.shape_payable(
+            P1,
+            source,
+            Some(source),
+            &mite,
+            0,
+            &[SymbolPay::Mana(ManaType::Blue)]
+        ));
     }
 
     #[test] // CR 107.3a: the largest X that can be paid
@@ -482,18 +500,18 @@ mod tests {
         let mut g = game();
         let source = put(&mut g, extra_def("Test Burn"), P1, ZoneId::Hand(P1));
         let burn = shape_of("Test Burn");
-        assert_eq!(g.max_x(P1, source, &burn), 0);
+        assert_eq!(g.max_x(P1, source, Some(source), &burn), 0);
         let mountains: Vec<ObjectId> = (0..4)
             .map(|_| put(&mut g, MOUNTAIN, P1, ZoneId::Battlefield))
             .collect();
-        assert_eq!(g.max_x(P1, source, &burn), 3);
+        assert_eq!(g.max_x(P1, source, Some(source), &burn), 3);
         for m in &mountains[1..] {
             g.state_mut().set_tapped(*m, true);
         }
-        assert_eq!(g.max_x(P1, source, &burn), 0);
+        assert_eq!(g.max_x(P1, source, Some(source), &burn), 0);
         // {R}{R} floating with one Mountain: {R} for the symbol, X = 2.
         g.state_mut().player_mut(P1).add_mana([0, 0, 0, 2, 0, 0]);
-        assert_eq!(g.max_x(P1, source, &burn), 2);
+        assert_eq!(g.max_x(P1, source, Some(source), &burn), 2);
     }
 
     #[test] // CR 119.4: "pay X life" caps X by the life total
@@ -506,7 +524,7 @@ mod tests {
             mana_times: None,
             parts: SmallVec::from_elem(CostPart::PayLife(Qty::X), 1),
         };
-        assert_eq!(g.max_x(P1, source, &shape), 5);
+        assert_eq!(g.max_x(P1, source, Some(source), &shape), 5);
     }
 
     fn creature() -> Filter {
