@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use mettle_data::CardDb;
 use mettle_parity::real::{DeckList, RealCards, load_real_cards, real_cards, verified_decks};
 use mettle_parity::run::{DEFAULT_MAX_DECISIONS, DeckKind, GameReport, GameSpec, Pilots, run_game};
-use mettle_parity::suite::{e4f_real_smoke, run_suite};
+use mettle_parity::suite::{e4f_real_smoke, e4g_real_smoke, run_suite};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -145,6 +145,31 @@ fn the_accepted_count_is_printed() {
         println!("  refused {card}: {reason}");
         *reasons.entry(reason).or_default() += 1;
     }
+    // The cards of plan E4g (the verified decks' mana and lands) are all
+    // accepted.
+    for card in [
+        "Exotic Orchard",
+        "Fellwar Stone",
+        "Gaea's Cradle",
+        "Chrome Mox",
+        "Mox Amber",
+        "Carpet of Flowers",
+        "Boseiju, Who Endures",
+        "Otawara, Soaring City",
+        "Elvish Spirit Guide",
+        "Mox Opal",
+        "Lion's Eye Diamond",
+        "Delighted Halfling",
+        "Gemstone Caverns",
+        "City of Brass",
+        "Mana Vault",
+    ] {
+        assert!(distinct.contains(card), "{card} is in no deck");
+        assert!(
+            !real.refused.iter().any(|(c, _)| c == card),
+            "{card} is refused"
+        );
+    }
     println!("refusal reasons:");
     for (reason, n) in reasons {
         println!("  {n:>3}  {reason}");
@@ -225,5 +250,41 @@ fn e4f_real_smoke_has_no_unexplained_divergence() {
         sum(|g| g.commander_redirects),
         sum(|g| g.commander_damage_losses),
         sum(|g| g.shock_questions),
+    );
+}
+
+#[test] // plan E4g, Task 7
+fn e4g_real_smoke_has_no_unexplained_divergence() {
+    let Some(real) = real() else {
+        return;
+    };
+    let r = run_suite(&real.sets, &e4g_real_smoke(), None);
+    assert_eq!(r.games.len(), 40);
+    let unexplained: Vec<String> = r
+        .games
+        .iter()
+        .filter_map(|g| {
+            let d = g.report.divergence.as_ref()?;
+            d.explained.is_none().then(|| {
+                format!(
+                    "{} game {}: {:?} at decision {}: old {} / new {}",
+                    g.config, g.index, d.kind, d.decision, d.old, d.new
+                )
+            })
+        })
+        .collect();
+    assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
+    // The counts depend on the database's version: printed, not pinned.
+    let sum = |f: fn(&GameReport) -> u64| r.games.iter().map(|g| f(&g.report)).sum::<u64>();
+    println!(
+        "e4g-real-smoke: {} decisions, {} explained, {} capped, hand activations {}, opening \
+         hand actions {}, restricted mana {}, tapped triggers {}",
+        r.decisions(),
+        r.explained(),
+        r.capped(),
+        sum(|g| g.hand_activations),
+        sum(|g| g.opening_hand_actions),
+        sum(|g| g.restricted_mana),
+        sum(|g| g.tapped_triggers),
     );
 }
