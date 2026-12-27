@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::run::{Divergence, DivergenceKind, Input, Owner, TriggerCause};
 use crate::snapshot::{
     ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, PermanentSummary, PlanSnapshot,
-    PublicSummary, StackSummary, TargetRef,
+    PublicSummary, StackSummary, StepSnapshot, TargetRef,
 };
 
 /// One explained difference and how to recognise its divergence.
@@ -2982,15 +2982,35 @@ const COLOR_SYMBOLS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
 /// the summaries do not show the cost. The plans both list come in the same
 /// order, and each label is its plan's.
 ///
+/// The sixth form (plan E4g, Task 8a) is a `PayMana` of the same kind, rule,
+/// spell and last option that the steps of paying by hand tell apart
+/// ([`Divergence::old_manual_steps`], [`Divergence::new_manual_steps`]): the
+/// old engine's are mettle-core's with extras, in order. Each extra taps such
+/// a permanent of the player's for its first mana ability for one mana of a
+/// color, or, with the old engine's list below the cap (so it lists every
+/// plan), taps another source in a way that only those colors complete: some
+/// old plan makes it, and every old plan that does also makes one of those
+/// activations. Each plan only the old engine lists makes one of those
+/// activations; plans only mettle-core lists come only with the old list at
+/// the cap ([`paid_with_more_colors`]). Every such plan pays the cost from its
+/// engine's steps as in the fifth form, the plans both list come in the same
+/// order, and each label is its plan's.
+///
+/// The seventh form (plan E4g, Task 8a): a `ManaStep` of the same kind, rule
+/// and spell. Paying by hand, a player may take any step that leaves the cost
+/// payable (CR 601.2g, 601.2h), so the old engine offers to tap such a
+/// permanent of the player's for colors that mettle-core's does not add even
+/// when every plan agrees. The old engine's steps are mettle-core's with
+/// extras, in order, each of which taps such a permanent for its first mana
+/// ability for one mana of a color, labelled as that step.
+///
 /// The other shapes the same cause could give were not seen and stay
-/// unexplained (it fails closed): a manual payment step (`ManaStep`), a plan
-/// that also spends other mana in a list below the cap, a list only one
-/// engine cut at the cap, a plan only mettle-core lists with an activation
-/// the old engine's list does not show, and the fourth form after an
-/// activation during a payment, or with mettle-core adding mana or asking
-/// anything but priority. A KD-25 extra (a [`CONTROL_COMMANDER`] card)
-/// together with a KD-26 one stays unexplained too, as do extras whose mana
-/// cost needs no color.
+/// unexplained (it fails closed): a step by hand that only the reader's colors
+/// make payable at a later step or with a list at the cap, a spend from the
+/// pool among the extra steps, and the fourth form after an activation during
+/// a payment, or with mettle-core adding mana or asking anything but priority.
+/// A KD-25 extra (a [`CONTROL_COMMANDER`] card) together with a KD-26 one
+/// stays unexplained too, as do extras whose mana cost needs no color.
 ///
 /// Two limits are known (ruling R-6b-3). The colors an extra's cost needs
 /// are not matched against the colors the old engine adds: the summaries do
@@ -3116,11 +3136,143 @@ fn kd_26(d: &Divergence) -> bool {
                         extras(&more, &fewer).is_some_and(|x| x.iter().all(one_color))
                             || old.players.get(usize::from(o.player)).is_some_and(|p| {
                                 capped_with_fewer_colors(&reader, p.mana_pool, &more, &fewer)
+                                    || paid_with_more_colors(
+                                        &reader,
+                                        p.mana_pool,
+                                        &more,
+                                        &fewer,
+                                        (&d.old_manual_steps, &d.new_manual_steps),
+                                    )
                             })
+                    })
+        }
+        (
+            DecisionDetail::ManaStep { spell, steps: more },
+            DecisionDetail::ManaStep {
+                spell: same,
+                steps: fewer,
+            },
+        ) => {
+            same_ask
+                && spell == same
+                && labelled(&o.labels, more)
+                    .zip(labelled(&n.labels, fewer))
+                    .is_some_and(|(more, fewer)| {
+                        extras(&more, &fewer).is_some_and(|x| {
+                            x.iter().all(|(label, step)| {
+                                reader_color_step(&reader, step)
+                                    && **label == step_label(step).unwrap_or_default()
+                            })
+                        })
                     })
         }
         _ => false,
     }
+}
+
+/// Whether `step` taps one of the player's `reader` permanents for its first
+/// mana ability for one mana of a color (KD-26).
+fn reader_color_step(reader: &dyn Fn(&ObjRef) -> bool, step: &StepSnapshot) -> bool {
+    matches!(step, StepSnapshot::Activate { source, ability: 0, bag }
+        if reader(source) && ONE_OF_EACH_COLOR.contains(bag))
+}
+
+/// The label both engines give a step of paying by hand that taps a source
+/// for one mana of a color (`Tap Test Orchard for {U}`); `None` for another
+/// step.
+fn step_label(step: &StepSnapshot) -> Option<String> {
+    let StepSnapshot::Activate { source, bag, .. } = step else {
+        return None;
+    };
+    let at = ONE_OF_EACH_COLOR.iter().position(|b| b == bag)?;
+    Some(format!("Tap {} for {{{}}}", source.name, COLOR_SYMBOLS[at]))
+}
+
+/// KD-26's sixth form, a payment the steps by hand tell apart (plan E4g, Task
+/// 8a). If the player chose to pay by hand, the old engine would offer
+/// mettle-core's steps (`steps.1`) and more, in order (CR 601.2g). Some of
+/// those extras tap one of the player's `reader` permanents for its first
+/// mana ability for one mana of a color: the activations that the colors only
+/// the old engine counts give (CR 106.7). Any other extra is an activation
+/// that only those colors complete: with the old list below the cap of plans
+/// (`MAX_PLANS`, which mettle-core's equals) the old engine lists every plan,
+/// so some old plan makes it and each old plan that does also makes one of
+/// those activations. Each plan only the old engine lists (`more`) makes one
+/// of them too. Each plan only mettle-core lists (`fewer`) is one the old
+/// engine's search could have found but left out at the cap, so it comes
+/// only with the old list at the cap, made of activations mettle-core's steps
+/// offer. Every plan only one engine lists pays the cost from its engine's
+/// steps: activations of distinct permanents (CR 107.5), as much mana in all
+/// as every old plan, and of each type no more than the asker's `pool` (the
+/// same in both engines) and its activations give (CR 601.2h, 118.3). The
+/// plans both list come in the same order, and each label is its plan's.
+fn paid_with_more_colors(
+    reader: &dyn Fn(&ObjRef) -> bool,
+    pool: [u32; 6],
+    more: &[(&String, &PlanSnapshot)],
+    fewer: &[(&String, &PlanSnapshot)],
+    (old_steps, new_steps): (&[StepSnapshot], &[StepSnapshot]),
+) -> bool {
+    let Some(extra) = extras(old_steps, new_steps) else {
+        return false;
+    };
+    let step = |a: &(ObjRef, u8, [u8; 6])| StepSnapshot::Activate {
+        source: a.0.clone(),
+        ability: a.1,
+        bag: a.2,
+    };
+    type Plans<'a> = Vec<&'a (&'a String, &'a PlanSnapshot)>;
+    let (old_only, old_shared): (Plans, Plans) = more.iter().partition(|x| !fewer.contains(x));
+    let (new_only, new_shared): (Plans, Plans) = fewer.iter().partition(|x| !more.contains(x));
+    let own_label = |(label, plan): &&(&String, &PlanSnapshot)| **label == plan_label(plan);
+    let total = |p: &PlanSnapshot| p.spend.iter().sum::<u32>();
+    let Some(cost) = more.first().map(|(_, p)| total(p)) else {
+        return false;
+    };
+    // A payment of that cost from `steps`: distinct permanents, the cost's
+    // amount, no type beyond the pool and the bags.
+    let pays = |p: &PlanSnapshot, steps: &[StepSnapshot]| {
+        let mut supply = pool;
+        for a in &p.activations {
+            for (s, n) in supply.iter_mut().zip(a.2) {
+                *s += u32::from(n);
+            }
+        }
+        p.activations.iter().enumerate().all(|(i, a)| {
+            steps.contains(&step(a))
+                && p.activations[..i]
+                    .iter()
+                    .all(|b| (&b.0.zone, b.0.index) != (&a.0.zone, a.0.index))
+        }) && total(p) == cost
+            && p.spend.iter().zip(supply).all(|(s, n)| *s <= n)
+    };
+    // The reader's colors, and the activations only they complete: some old
+    // plan makes one, and every old plan that does makes a color too.
+    let (colors, others): (Vec<&StepSnapshot>, Vec<&StepSnapshot>) = extra
+        .into_iter()
+        .partition(|s| reader_color_step(reader, s));
+    let completed = |s: &&StepSnapshot| {
+        let with = || {
+            more.iter()
+                .filter(move |(_, p)| p.activations.iter().any(|a| step(a) == **s))
+        };
+        matches!(s, StepSnapshot::Activate { .. })
+            && with().next().is_some()
+            && with().all(|(_, p)| p.activations.iter().any(|a| colors.contains(&&step(a))))
+    };
+    !colors.is_empty()
+        && (others.is_empty() || more.len() < kiln_engine::mana::MAX_PLANS)
+        && others.iter().all(completed)
+        && more.iter().all(|(_, p)| total(p) == cost)
+        && !old_only.is_empty()
+        && old_only.iter().all(own_label)
+        && new_only.iter().all(own_label)
+        && old_only.iter().all(|(_, p)| {
+            pays(p, old_steps) && p.activations.iter().any(|a| colors.contains(&&step(a)))
+        })
+        && (new_only.is_empty() || more.len() == kiln_engine::mana::MAX_PLANS)
+        && new_only.iter().all(|(_, p)| pays(p, new_steps))
+        && old_shared == new_shared
 }
 
 /// KD-26's fifth form, a capped payment (ruling R-7a): both engines list the

@@ -21,7 +21,9 @@ use mettle_parity::run::{
 };
 use mettle_parity::snapshot::{
     ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, PlanSnapshot, PublicSummary,
+    StepSnapshot,
 };
+use mettle_parity::suite::{e4g, select};
 use mettle_types::CardType;
 
 const ORCHARD: &str = "Test Orchard";
@@ -948,7 +950,9 @@ fn kd_26_a_capped_payment_with_an_orchards_color_is_explained() {
     refused_outside_the_shape(&d);
     let (first_old, first_new) = (old_only[0], new_only[0]);
     // A list below the cap: both without a plan they share, or one engine's
-    // without one of its own.
+    // without one of its own. mettle-core's list below the cap is the sixth
+    // form's (plan E4g, Task 8a) when the steps by hand are known, and stays
+    // unexplained without them.
     refused_from(&d, |d| {
         let shared = more
             .iter()
@@ -969,12 +973,19 @@ fn kd_26_a_capped_payment_with_an_orchards_color_is_explained() {
             labels.remove(theirs);
         });
     });
-    refused_from(&d, |d| {
+    let without_its_own = |d: &mut Divergence| {
         new_now(d, |x| {
             let (plans, labels) = plans_of(x);
             plans.remove(first_new);
             labels.remove(first_new);
         });
+    };
+    let mut shorter = d.clone();
+    without_its_own(&mut shorter);
+    assert_eq!(explain(&shorter), Some("KD-26"));
+    refused_from(&d, |d| {
+        without_its_own(d);
+        d.old_manual_steps.clear();
     });
     refused_from(&d, |d| {
         old_now(d, |x| {
@@ -1125,6 +1136,378 @@ fn kd_26_a_capped_payment_with_an_orchards_color_is_explained() {
     });
     // Without the Caverns' luck counter both engines offer the same plans.
     agrees_when_lucky(&capped_game(true));
+}
+
+/// Game `index` of the E4g gate's configuration `name`, which must stop at a
+/// divergence that `id` explains.
+fn gate_divergence(name: &str, index: u64, id: &str) -> Divergence {
+    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let c = select(e4g(), Some(name), Some(index)).unwrap_or_else(|e| panic!("{e}"));
+    let r = run_game(&cards, &c[0].spec(0), &[]);
+    let d = r.divergence.unwrap_or_else(|| panic!("no divergence"));
+    assert_eq!(d.explained, Some(id), "{d:#?}");
+    d
+}
+
+/// Both engines' plans of a payment divergence, the old engine's first.
+fn plans(d: &Divergence) -> (&[PlanSnapshot], &[PlanSnapshot]) {
+    match (
+        d.old_decision.as_ref().map(|o| &o.detail),
+        d.new_decision.as_ref().map(|n| &n.detail),
+    ) {
+        (
+            Some(DecisionDetail::PayMana { plans: more, .. }),
+            Some(DecisionDetail::PayMana { plans: fewer, .. }),
+        ) => (more, fewer),
+        _ => panic!("{d:#?}"),
+    }
+}
+
+/// The steps by hand only the old engine offers, when mettle-core's are the
+/// old engine's with some taken out, in order.
+fn extra_steps(d: &Divergence) -> Vec<StepSnapshot> {
+    let mut kept = d.new_manual_steps.iter().peekable();
+    let mut out = Vec::new();
+    for s in &d.old_manual_steps {
+        if kept.peek() == Some(&s) {
+            kept.next();
+        } else {
+            out.push(s.clone());
+        }
+    }
+    assert!(kept.next().is_none(), "{d:#?}");
+    out
+}
+
+/// The step that taps a Test Orchard for its first mana ability for one
+/// mana of the color `bag`.
+fn orchard_step(at: usize, bag: [u8; 6]) -> StepSnapshot {
+    StepSnapshot::Activate {
+        source: obj(ORCHARD, "Battlefield", at),
+        ability: 0,
+        bag,
+    }
+}
+
+/// `plan` with its activations in the other order: a plan of the same
+/// sources and mana that neither engine lists.
+fn reversed(plan: &PlanSnapshot) -> PlanSnapshot {
+    let mut p = plan.clone();
+    p.activations.reverse();
+    p
+}
+
+/// Adds `plan` with its label at the end of the plans of `x`, before "Pay
+/// manually".
+fn push_plan(x: &mut DecisionSnapshot, plan: PlanSnapshot) {
+    let label = plan_label(&plan);
+    let (plans, labels) = plans_of(x);
+    let at = plans.len();
+    plans.push(plan);
+    labels.insert(at, label);
+}
+
+#[test] // CR 106.7, CR 601.2h, plan E4g Task 8a: a gate game that reproduces it
+fn kd_26_a_payment_with_other_mana_is_explained_by_the_steps_by_hand() {
+    let d = gate_divergence(
+        "p4-c40-land400-pass300-keep700-concede0-random",
+        31,
+        "KD-26",
+    );
+    let (more, fewer) = plans(&d);
+    // Below the cap the old engine lists every plan, mettle-core's among them.
+    assert_eq!((more.len(), fewer.len()), (6, 4));
+    assert!(only_in(fewer, more).is_empty());
+    // By hand the old engine also taps P2's Orchard (place 8) for {W} and
+    // {G}, which only P4's Caverns with no luck counter gives it.
+    let (w, g) = (five()[0], five()[4]);
+    assert_eq!(extra_steps(&d), [orchard_step(8, g), orchard_step(8, w)]);
+    // The plans only the old engine lists tap a Test Crypt and the Orchard
+    // for one of those: they spend other mana than the Orchard's.
+    let old_only = only_in(more, fewer);
+    assert_eq!(old_only, [1, 5]);
+    for (i, color) in old_only.iter().zip([w, g]) {
+        let names: Vec<&str> = more[*i]
+            .activations
+            .iter()
+            .map(|a| a.0.name.as_str())
+            .collect();
+        assert_eq!(names, ["Test Crypt", ORCHARD]);
+        assert_eq!(more[*i].activations[1].2, color);
+    }
+    refused_outside_the_shape(&d);
+    // Without the steps by hand no form takes it: those plans spend other
+    // mana, and the lists are below the cap.
+    refused_from(&d, |d| d.old_manual_steps.clear());
+    // The old engine's steps without the {W} one: its plan does not pay from
+    // them.
+    refused_from(&d, |d| {
+        d.old_manual_steps.retain(|s| *s != orchard_step(8, w));
+    });
+    // An extra step of another permanent, or for {C}, or of another ability.
+    for change in [
+        |s: &mut StepSnapshot| {
+            if let StepSnapshot::Activate { source, .. } = s {
+                "Test Prism Bird".clone_into(&mut source.name);
+            }
+        },
+        |s: &mut StepSnapshot| {
+            if let StepSnapshot::Activate { bag, .. } = s {
+                *bag = [0, 0, 0, 0, 0, 1];
+            }
+        },
+        |s: &mut StepSnapshot| {
+            if let StepSnapshot::Activate { ability, .. } = s {
+                *ability = 2;
+            }
+        },
+    ] {
+        refused_from(&d, |d| {
+            for s in &mut d.old_manual_steps {
+                if *s == orchard_step(8, w) {
+                    change(s);
+                }
+            }
+        });
+    }
+    // mettle-core's steps the old engine's with others taken out: not a
+    // subsequence.
+    refused_from(&d, |d| {
+        std::mem::swap(&mut d.old_manual_steps, &mut d.new_manual_steps);
+    });
+    // A plan only the old engine lists that makes none of those activations.
+    let shared = more[2].clone();
+    refused_from(&d, |d| old_now(d, |x| push_plan(x, reversed(&shared))));
+    // A plan only mettle-core lists while the old engine's list is below the
+    // cap: the old engine lists every plan it can find.
+    refused_from(&d, |d| new_now(d, |x| push_plan(x, reversed(&shared))));
+}
+
+#[test] // CR 106.7, CR 601.2h, plan E4g Task 8a: a gate game that reproduces it
+fn kd_26_a_capped_payment_is_explained_by_the_steps_by_hand() {
+    let d = gate_divergence("p2-c40-land400-concede0-greedy", 22, "KD-26");
+    let (more, fewer) = plans(&d);
+    let cap = kiln_engine::mana::MAX_PLANS;
+    assert_eq!((more.len(), fewer.len()), (cap, cap));
+    // By hand the old engine also taps P2's Orchard (place 2) for {R}.
+    assert_eq!(extra_steps(&d), [orchard_step(2, five()[3])]);
+    // A plan only mettle-core lists makes an activation that no plan of the
+    // old engine's makes, so the fifth form does not take it.
+    let ours: Vec<&(ObjRef, u8, [u8; 6])> = more.iter().flat_map(|p| &p.activations).collect();
+    let new_only = only_in(fewer, more);
+    assert!(
+        new_only
+            .iter()
+            .any(|i| fewer[*i].activations.iter().any(|a| !ours.contains(&a)))
+    );
+    refused_outside_the_shape(&d);
+    refused_from(&d, |d| d.new_manual_steps.clear());
+    // A plan only mettle-core lists that makes an activation its steps do not
+    // offer: the Orchard's for {R}.
+    let (at, k) = new_only
+        .iter()
+        .find_map(|i| {
+            let k = fewer[*i]
+                .activations
+                .iter()
+                .position(|a| a.0.name == ORCHARD)?;
+            Some((*i, k))
+        })
+        .unwrap_or_else(|| panic!("{fewer:#?}"));
+    refused_from(&d, |d| {
+        new_now(d, |x| {
+            let (plans, labels) = plans_of(x);
+            plans[at].activations[k].2 = five()[3];
+            plans[at].spend = produced(&plans[at]);
+            labels[at] = plan_label(&plans[at]);
+        });
+    });
+    // With a step that only the old engine offers and is not the Orchard's,
+    // as the capped list does not show every plan it is in.
+    refused_from(&d, |d| {
+        let last = d.new_manual_steps.len() - 1;
+        d.new_manual_steps.remove(last);
+    });
+}
+
+#[test] // CR 106.7, CR 601.2h, plan E4g Task 8a: a gate game that reproduces it
+fn kd_26_a_step_only_the_orchards_colors_complete_is_explained() {
+    let d = gate_divergence("p3-x100-land400-concede0-greedy", 10, "KD-26");
+    let (more, fewer) = plans(&d);
+    assert_eq!((more.len(), fewer.len()), (9, 2));
+    // P3 has a Test Caverns with a luck counter (place 0), which adds any
+    // color in both engines, and its Orchard (place 6). Only the old engine
+    // has the Orchard add {B}, {R} or {G} (P2's Caverns has no luck counter),
+    // so only it can tap the Caverns for another color than {B} and still
+    // pay the cost.
+    let caverns = |bag| StepSnapshot::Activate {
+        source: obj(CAVERNS, "Battlefield", 0),
+        ability: 0,
+        bag,
+    };
+    let [w, u, b, r, g] = [0, 1, 2, 3, 4].map(|i| five()[i]);
+    assert_eq!(
+        extra_steps(&d),
+        [
+            caverns(g),
+            caverns(r),
+            caverns(u),
+            caverns(w),
+            orchard_step(6, g),
+            orchard_step(6, r),
+            orchard_step(6, b),
+        ]
+    );
+    refused_outside_the_shape(&d);
+    refused_from(&d, |d| d.old_manual_steps.clear());
+    // A step of the Caverns that no plan makes.
+    refused_from(&d, |d| {
+        d.old_manual_steps.push(caverns([0, 0, 0, 0, 0, 1]));
+    });
+    // A plan both engines list that taps the Caverns for {W} and the Orchard
+    // for {U}: that color of the Caverns does not need the Orchard's extra
+    // ones, so mettle-core would have offered the step.
+    let plan = PlanSnapshot {
+        activations: vec![
+            (obj(CAVERNS, "Battlefield", 0), 0, w),
+            (obj(ORCHARD, "Battlefield", 6), 0, u),
+        ],
+        spend: [1, 1, 0, 0, 0, 0],
+    };
+    refused_from(&d, |d| {
+        old_now(d, |x| push_plan(x, plan.clone()));
+        new_now(d, |x| push_plan(x, plan.clone()));
+    });
+    // The same with the old engine's list at the cap, where a step need not
+    // be in a listed plan.
+    refused_from(&d, |d| {
+        let filler = more[2].clone();
+        old_now(d, |x| {
+            while plans_of(x).0.len() < kiln_engine::mana::MAX_PLANS {
+                push_plan(x, reversed(&filler));
+            }
+        });
+    });
+}
+
+/// P1 plays a Test Island, then casts Test Scry and chooses to pay by hand.
+fn scry_by_hand(d: &DecisionSnapshot, s: &PublicSummary) -> Option<u32> {
+    if d.tag == "PayMana" {
+        return labelled(d, "Pay manually");
+    }
+    if !own_main(d, s) {
+        return None;
+    }
+    if controls(s, 0, "Test Island") {
+        labelled(d, "Cast Test Scry")
+    } else {
+        labelled(d, "Play Test Island")
+    }
+}
+
+#[test] // CR 106.7, CR 601.2g, plan E4g Task 8a: a test that reproduces it
+fn kd_26_a_step_by_hand_with_an_orchards_color_is_explained() {
+    let p1 = [ORCHARD, "Test Wastes", "Test Island", "Test Scry"];
+    let p2 = ["Test Island", "Test Swamp"];
+    let d = first_divergence(orchard_game(&p1, &p2, false, scry_by_hand), "KD-26");
+    let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+        panic!("{d:?}")
+    };
+    let (
+        DecisionDetail::ManaStep { steps: more, .. },
+        DecisionDetail::ManaStep { steps: fewer, .. },
+    ) = (&o.detail, &n.detail)
+    else {
+        panic!("{d:#?}")
+    };
+    // Paying {U} by hand, either engine may tap any source as long as the
+    // rest can still pay: the old engine has the Orchard add the five colors,
+    // mettle-core {U} and {B} (P2's Test Island and Test Swamp).
+    let orchard = |steps: &[StepSnapshot]| -> Vec<[u8; 6]> {
+        steps
+            .iter()
+            .filter_map(|s| match s {
+                StepSnapshot::Activate { source, bag, .. } if source.name == ORCHARD => Some(*bag),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut all = five();
+    all.reverse();
+    assert_eq!(orchard(more), all);
+    assert_eq!(orchard(fewer), [five()[2], five()[1]]);
+    refused_outside_the_shape(&d);
+    // The old engine's extra step for {W}, changed by `f`.
+    let extra = |f: fn(&mut StepSnapshot, &mut String)| {
+        move |d: &mut Divergence| {
+            old_now(d, |x| {
+                if let DecisionDetail::ManaStep { steps, .. } = &mut x.detail
+                    && let Some(i) = steps.iter().position(|s| {
+                        matches!(s, StepSnapshot::Activate { source, bag, .. }
+                            if source.name == ORCHARD && *bag == five()[0])
+                    })
+                {
+                    f(&mut steps[i], &mut x.labels[i]);
+                }
+            });
+        }
+    };
+    // Its label is not its step's.
+    refused_from(&d, extra(|_, l| "Tap Test Orchard for {U}".clone_into(l)));
+    // It taps another permanent, for {C}, for two mana or another ability.
+    refused_from(
+        &d,
+        extra(|s, l| {
+            if let StepSnapshot::Activate { source, .. } = s {
+                "Test Wastes".clone_into(&mut source.name);
+            }
+            "Tap Test Wastes for {W}".clone_into(l);
+        }),
+    );
+    refused_from(
+        &d,
+        extra(|s, l| {
+            if let StepSnapshot::Activate { bag, .. } = s {
+                *bag = [0, 0, 0, 0, 0, 1];
+            }
+            "Tap Test Orchard for {C}".clone_into(l);
+        }),
+    );
+    refused_from(
+        &d,
+        extra(|s, l| {
+            if let StepSnapshot::Activate { bag, .. } = s {
+                *bag = [2, 0, 0, 0, 0, 0];
+            }
+            "Tap Test Orchard for {W}{W}".clone_into(l);
+        }),
+    );
+    refused_from(
+        &d,
+        extra(|s, _| {
+            if let StepSnapshot::Activate { ability, .. } = s {
+                *ability = 1;
+            }
+        }),
+    );
+    // A step to spend mana from the pool.
+    refused_from(
+        &d,
+        extra(|s, l| {
+            *s = StepSnapshot::Spend("{W}".to_owned());
+            "Spend {W}".clone_into(l);
+        }),
+    );
+    // The spells differ.
+    refused_from(&d, |d| {
+        old_now(d, |x| {
+            if let DecisionDetail::ManaStep { spell, .. } = &mut x.detail {
+                spell.index += 1;
+            }
+        });
+    });
+    // Without the Caverns' luck counter both engines offer the same steps.
+    agrees_when_lucky(&orchard_game(&p1, &p2, true, scry_by_hand));
 }
 
 /// The game of the 4-player E4g scan of plan E4g's Task 6b (60-card decks

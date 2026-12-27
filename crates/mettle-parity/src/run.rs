@@ -26,7 +26,7 @@ use crate::known::{
 };
 use crate::real::RealDeck;
 use crate::snapshot::{
-    DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, new_option_for_old,
+    DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, StepSnapshot, new_option_for_old,
     old_eliminations,
 };
 
@@ -322,6 +322,14 @@ pub struct Divergence {
     /// printed abilities (a reduction lowers only its generic part, CR
     /// 601.2f). Empty unless that decision is priority. KD-26 reads it.
     pub old_colored_costs: Vec<bool>,
+    /// When both engines' pending decisions at the divergence are `PayMana`:
+    /// the steps the old engine would offer if the player chose to pay by
+    /// hand (the option after the plans, CR 601.2h), read from a copy of its
+    /// game; empty otherwise, or when the copy asks something else. KD-26
+    /// reads it.
+    pub old_manual_steps: Vec<StepSnapshot>,
+    /// The same of mettle-core, read from a fork of its game.
+    pub new_manual_steps: Vec<StepSnapshot>,
     /// The dies triggers that only one engine's log holds, each with what
     /// the logs show made it ([`trigger_extras`]). KD-14 and KD-24 read it.
     pub trigger_extras: Vec<TriggerExtra>,
@@ -662,6 +670,9 @@ pub fn run_game_with_decks(
         d.new_departed_upkeep = played.departed_upkeep.take();
         if let (Some(o), Some(n)) = (old, new) {
             d.trigger_extras = trigger_extras(o, n, cards);
+            // A copy of a game that panicked may panic too: under a guard.
+            (d.old_manual_steps, d.new_manual_steps) =
+                catch_unwind(AssertUnwindSafe(|| manual_steps(o, n))).unwrap_or_default();
         }
         d.explained = explain(d);
     }
@@ -782,6 +793,39 @@ fn colored_costs(g: &kiln_engine::Game) -> Vec<bool> {
             _ => false,
         })
         .collect()
+}
+
+/// [`Divergence::old_manual_steps`] and [`Divergence::new_manual_steps`]:
+/// when both games ask `PayMana`, the steps each offers once that player
+/// chooses to pay by hand (the option after its plans), from copies of the
+/// games; empty when either does not.
+fn manual_steps(
+    old: &kiln_engine::Game,
+    new: &mettle_core::Game,
+) -> (Vec<StepSnapshot>, Vec<StepSnapshot>) {
+    let by_hand = |d: Option<DecisionSnapshot>| match d.map(|d| d.detail) {
+        Some(DecisionDetail::PayMana { plans, .. }) => u32::try_from(plans.len()).ok(),
+        _ => None,
+    };
+    let steps = |d: Option<DecisionSnapshot>| match d.map(|d| d.detail) {
+        Some(DecisionDetail::ManaStep { steps, .. }) => steps,
+        _ => Vec::new(),
+    };
+    let (Some(o), Some(n)) = (
+        by_hand(DecisionSnapshot::of_old(old)),
+        by_hand(DecisionSnapshot::of_new(new)),
+    ) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut old = old.clone();
+    let mut new = new.fork();
+    if old.apply_option(o).is_err() || new.apply_option(n).is_err() {
+        return (Vec::new(), Vec::new());
+    }
+    (
+        steps(DecisionSnapshot::of_old(&old)),
+        steps(DecisionSnapshot::of_new(&new)),
+    )
 }
 
 /// [`Divergence::new_phased_commander`] of the game `new`.
@@ -1921,6 +1965,8 @@ fn diverge(
         new_departed_upkeep: None,
         new_phased_commander: Vec::new(),
         old_colored_costs: Vec::new(),
+        old_manual_steps: Vec::new(),
+        new_manual_steps: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }
