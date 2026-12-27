@@ -953,6 +953,7 @@ git commit -m "docs: plan E4g done; the E4g gates, the verified decks' mana and 
 - **R-7a**：Task 7 が見つけた `e4g-real-smoke` の2つのずれは Task 7b にし、Task 7 のコードはそのままレビューした。順序だけの判断で、原因の診断を別の課題でするため。
 - 8a と 8b は裁定を足していない。
 - **R-8c-1**：計画の終わりの日付と、触れたノートの `updated:` を 2026-12-28 にする（作業の終わった日）。
+- **R-F1**、**R-F2**：最後のレビューの直しで何を入れ、何を残すか（下の最後のレビュー）。
 
 ### コントローラーが足した課題
 
@@ -973,9 +974,38 @@ git commit -m "docs: plan E4g done; the E4g gates, the verified decks' mana and 
 
 照合で見えないもの（決めたことの 13 の5つと、Task 6c の6つ）、mettle-core だけの2つの隙間（M1-1 の `opponent_land_colors`、M4-1 の移った源）、`ManaRepeated` の E5 への移し、分割秒の下の手札のマナ能力（E4i のまま）は Q55 の **From plan E4g** に書いた。M4-1 は、4つの検証済みのデッキのどのカードも、効果で自身の源を移してから、名前の選択、`Optional`、ダメージ、「これ」「ほか」の絞り込みでそれを読まない（`cards/defs` の定義を読んで確かめた）ので、E4h や E4i ではなく E5 にした。フェイズ・アウトしたものの破壊と生け贄の候補は Q55 の **From plan E4e** の項目に足した。Q56 の、墓地にある判断の源の古い側の写しの文は、今の照合の動きに書き直した。
 
+最後のレビュー（下）が残した軽微な指摘と、その行き先。ID は SDD の台帳（git の外）のもの。
+
+- M1-2：試していない端（`Times` の 255 での飽和、フェイズ・アウトしたものも数える `ColorsAmong`、去ったプレイヤーの `opponent_land_colors`）。また `lower_effect.rs` の `ManaSpec::Times` の変換は、一つの種類の 255 を超えるシンボルを黙って 0 にする（届かない）→ E4h。
+- M1-3：`DynMana::Times` と `ColorsAmong` の doc に CR の引用がない → 次に `effect.rs` に触れるとき。
+- M1-4：`lower_effect.rs` の `dynamic_mana` の、届かない `other =>` の拒否の腕 → 閉じて失敗する既定として残す。
+- M1-5：`opponent_land_colors` が土地ごとに特性を2回計算する → E5（比 0.838 で予算の内）。
+- M2-6：マナ能力の条件の確かめが2か所にある（`procs/mana.rs` と `procs/pay.rs`）→ 乗り換え（古いエンジンの源の走査を写している）。
+- M2-7：`activation_tests.rs` の4つのテストが不変条件を確かめない → E4h（テストの整え）。
+- M2-9：`card/lower.rs` の大きさ → E4h。次に触れるとき、E4g の変換のテストを外に出す。
+- M3-1：`spend_mana_for` が、種類を問わずその物の一番上の項目に印を付ける（`stack_item_mut`）→ 届かない（支払いの間は呪文が一番上で、`paying_for_spell` が呪文を要る）。次に `pay.rs` に触れるとき、呪文だけを引く。
+- M3-2：使い道の制限を持つマナのテストの隙間（打ち消されない印のない呪文、`max_x` が数える制限つきのマナ、効果の `PayMana` が印を残すこと）→ 次の、使い道の制限を持つマナのカードとともに。
+- M3-3：`restricted_tests.rs` のモジュールの doc が、確かめの再実行を言い過ぎる（`answer()` の助けは確かめるが、`cast()` と `apply_option` の道は確かめない）→ E4h。
+- M3-4、M3-5：`effect/costs.rs` の 121 字の doc の行と、`players.rs` のループの鍵と印の言葉 → 見た目だけ。次に触れるとき。
+- M4-3：開始時の手札の行動で起きた誘発が、最初の優先権の前にスタックに置かれることのテストがない → 何かを誘発させる最初の開始時の手札の行動とともに。
+- M5-1：`lower_effect.rs` の拒否の文（クリーチャーの絞り込みは源にも合うので、「ほかのパーマネント」は正確でない）→ 見た目だけ。次に触れるとき。
+- M5-2：テストの助け（`answer`、`asked`、`mana_pool`、確かめつきの `pass_until`）が5つの `*_tests.rs` に写されている → E4h。`testing.rs` に移す。
+- M5-5：fork のピンが、最後に知られた情報をパワーでしか確かめない → 次に `Known` に値を足すとき。
+- M6-1、M6-4、M6-5：カウンターを1試合で 0 より大きいとしか確かめない、`the_pool_walks_reach_nested_effects` が `mana_specs` と `per_creature` を歩かない、`activation` が名のない `(bool, bool)` を返す → E4h（parity のものなので、それまでに触れなければ乗り換えで消える）。
+- M6-2：`kd_18` の Cradle のテストに、タップ状態の Cradle と KD-21 の Overseer の場合がない → E4h。
+- M6-3、M6b-6、M7b-1、M8a-5：写し（`e4g_sets_line_up_156_cards` が E4f のテストを繰り返す、`known_e4g.rs` が `deck`、`refused_from`、`plan_label` を写す、kd_27 と kd_28 が KD-26 の始めの確かめを繰り返す、など）→ E4h。`known/` の分割とともに。
+- M7b-2、M8a-6：ファイルの大きさ（`known.rs` 約 3,900 行、`known_e4g.rs` 約 2,500 行、テスト戦略の KD-26 の項）→ E4h。`known/e4g.rs` に分ける。
+- M6b-3、M6b-4、M6b-5：KD-26 の `source == same` をテストが留めない、`CONDITIONAL_MANA_LANDS` の一覧のテストが条件を運カウンターと確かめず、Moon の確かめが `MOON` だけを使う、形 (a) と (b) の再現が4人のランダムの種に頼る → E4h。
+- M6c-1：mettle-core の破壊と生け贄が、移さないフェイズ・アウトしたものにも `Destroyed` と `Sacrificed` を記録し、最後に知られた情報を残す → Q55 の **From plan E4e**（E5。R-F2）。
+- M6c-3、M6c-4：修整、キーワード、コントロールのテストが効果の腕を通らない、`tapped_tests.rs` の CR 502.3 のコメントが Strongbox 自身の「アンタップしない」を名指さない → E4h。
+- M7b-3：上限で切った形の、種類ごとの使う量の下限 → 最後の直しで試し、実在のカードの7つのずれを拒んだので外した（下の最後のレビュー）。KD-26 の doc とテスト戦略に書き、乗り換えまで今の形のまま。
+- M8a-1、M8a-2：KD-27 と、KD-26 の色の要らない余分（M6b-7）の余分が払えるかを確かめない。6つ目と7つ目の形が、読み手の余分な色が mettle-core の読み手の加えられない色かを確かめない → 残る限界として KD-26 と KD-27 の doc とテスト戦略に書いた（乗り換えまで）。
+- M8a-3：6つ目の形の「古い方が 32、mettle-core がそれ未満」の場合を留める再現がない（e4g の `p4-x100-land400-concede0-greedy` game 8、e4f-real の `p4-real-greedy` game 76）→ E4h。
+- m-5：`CantActivate` の `sources` の絞り込みの `zone` と `named` を、変換が拒まず、`activation_blocker` も読まない → Q55 の **From plan E4g**（E4h、またはそういう最初のカードとともに E5。R-F2）。
+
 ### ゲートの数
 
-release、`--threads 16`、1つずつ。表は 8a の最後の回（6aed863）のもので、どれも説明のつかないずれは 0。8a のレビューの直しの後（22d1a0c）に回し直したゲートも同じ数だった（下の直しの項）。最初の回（1e8138e）の数は下に書く。
+release、`--threads 16`、1つずつ。表は 8a の最後の回（6aed863）のもので、どれも説明のつかないずれは 0。8a のレビューの直しの後（22d1a0c）に回し直したゲートも同じ数だった（下の直しの項）。最後の直しの後に回し直した6つの組も同じ数だった（最後のレビュー）。最初の回（1e8138e）の数は下に書く。
 
 | 組 | 試合 | 判断 | 説明のついたずれ | 上限で止めた試合 | 秒 |
 | --- | --- | --- | --- | --- | --- |
@@ -1016,3 +1046,31 @@ release、`--threads 16`、1つずつ。表は 8a の最後の回（6aed863）�
 - e2 の遅い設定（`p3-x100-land400-pass300-keep700-concede0-random`、`--threads 1`、論理 CPU 4 のマスク 0x10、交互、静かな機械）：6aed863 は 88.7 s と 88.1 s、64ea875 は 104.8 s と 106.3 s。どれも 313,251 判断、説明のつかないずれ 0。**比 0.838**（予算は 1.10 以下。E4f の終わりは 0.844）。8a のレビューの直しの後は測り直していない（直しが足したのは、スタックの一番上が `TAPPED_TRIGGERS` の誘発で、その源が戦場にあるときに、源のタップ状態を1回読むことと、源が離れたその誘発が一番上にある間だけ、記録した時からの mettle-core の出来事の記録を見ることだけ）。
 - ゲートの時間（`--threads 16`、予算はない）：e4g 137.3 s、e4g-real 157.0 s、e4f-real 167.4 s。e3 はひとりで測り直して 367.3 s。
 - 6aed863 で、`cargo fmt --all --check` と `cargo clippy --workspace --all-targets -- -D warnings` は通る。`cargo test --workspace` は Windows（カード DB あり）で 1,348 通過、0 失敗、4 無視。WSL（DB なし）も同じ数。cr-check は 8,296 の引用がすべて有効、リンクの確かめは出力が空。E4g は `expect(dead_code)` も `allow(dead_code)` も足していない。22d1a0c の直しの後、`cargo test -p mettle-core` は 883 通過、`cargo test -p mettle-parity` は 291 通過、0 失敗、3 無視、cr-check は 8,305 の引用がすべて有効。文書を書いた後（8c）の cr-check は 8,344 の引用がすべて有効、リンクの確かめは出力が空。
+
+### 最後のレビュー
+
+79e8f4e..e52063f を Opus が通して読んだ。判定は「直せばマージできる」で、Critical は 0、コードの誤りもない。Important は1つ（I-1：残した限界のうち、既知の違いが mettle-core の誤りを覆いうるもの（M8a-1、M8a-2、M6b-1）が、git の外の台帳にしかない）。Minor は m-1〜m-6（`suite.rs` の古いコメント、`snapshot.rs` の `old_source` の古い doc、分割秒の doc、状態のハッシュの版 12 のコメント、`CantActivate` の絞り込みの領域、CR 113.6b と 113.6m）。
+
+- **R-F1**：最後の直しで、照合の任意の締め付け M6b-1（KD-26 の ChooseMana の形は mettle-core の選択肢が2つ以上）、M7b-3（上限で切った形の種類ごとの下限）と、テスト M8a-4（足りない否定）、M8a-8（「その後にアンタップしていない」が偽になる）も入れる。理由：この枝の「説明のつかないずれ 0」は KD の狭さに支えられ、どれも安い。誤りなら：ゲートの再実行 10 分ほど。ゲートのずれを拒む締め付けは外し、文書に書く。
+- **R-F2**：M6c-1、m-5、known.rs の分割と重複、lower.rs の大きさは直しに入れず、持ち越しと Q55（E4h、E5）へ。理由：mettle-core の論理を変えるとすべてのゲートの再実行が要り、作り直しは次にそのファイルに触れる計画のもの。誤りなら：一つの計画だけ待つ。
+
+直しは1回にまとめた。mettle-core はコメントだけを変え、論理は変えていない。
+
+- 59ebde8：parity。KD-26 の `ChooseMana` の形は、mettle-core の選択肢が2つ以上であることを要る（M6b-1。mettle-core は1つの結果を聞かずに加える）。足りない否定（KD-29 の対象のある誘発、KD-27 の mettle-core だけの選択肢と、Cradle をタップする選択肢のない盤面。M8a-4）と、Test Reversal がアンタップしてから Test Channel Shoal が戻した Test Strongbox について `departed_tapped` が「タップ状態で離れた」と言わない runner のテスト（M8a-8）。KD-26 と KD-27 の doc に残る限界（M8a-1、M8a-2）。
+- ccc89f1：コメントと CR の引用。手札で働く仕組み（`AbilityZone`、`works_from_here`）は「CR 113.6b、113.6m」、Channel と Spirit Guide のコストは CR 113.6m を引く（m-6、M8a-7）。分割秒の doc（m-3）、版 12 の欄の一覧（m-4）、`old_source` の doc（m-2）、`suite.rs` の使い道の制限を持つマナのコメント（m-1）。
+- 続く文書のコミット：テスト戦略の KD-26、KD-27、KD-29 の項（I-1、M8a-8）、Q55 の m-5 の行（A6）、この計画の持ち越しの一覧と、この節。
+
+M7b-3（上限で切った形の、種類ごとの使う量の下限）は試して外した。5つ目と6つ目の形の両方に入れると、e4g は同じ数だったが、e4g-real に説明のつかないずれが 1（`p4-real-greedy` game 32、Grim Monolith のアンタップの {4}）、e4f-real に 6（Mana Vault のアップキープの支払いが4つ、Basalt Monolith のアンタップ、Otawara の Channel）出た（e4g-real は 176 と 1、e4f-real は 170 と 6）。どれも、古い方のどの計画も、汎用のコストに要らない種類（Mana Vault や Grim Monolith の {C} など）を使う支払いで、下限は色のシンボルを表さない。R-F1 のとおり外し、KD-26 の doc とテスト戦略に書いた。
+
+直した後のゲート（release、`--threads 16`、1つずつ）は、どれも説明のつかないずれが 0 で、判断の数、説明のついたずれとその KD ごとの数、上限で止めた試合は 22d1a0c と同じ。
+
+| 組 | 試合 | 判断 | 説明のついたずれ | 上限で止めた試合 | 秒 |
+| --- | --- | --- | --- | --- | --- |
+| e4g | 3,460 | 3,335,094 | 425 | 0 | 128.5 |
+| e4g-real | 800 | 3,080,892 | 177 | 0 | 160.4 |
+| e4f-real | 800 | 3,155,459 | 176 | 1 | 166.4 |
+| e4g-smoke | 120 | 52,618 | 7 | 0 | 1.8 |
+| e4g-real-smoke | 40 | 113,425 | 10 | 0 | 6.5 |
+| e4f-real-smoke | 40 | 129,403 | 7 | 0 | 12.5 |
+
+KD-24 と KD-14 の照合は変えていないので、e4e は回し直していない。最後の確かめ（文書を書いた後）：fmt と clippy が通り、`cargo test -p mettle-core` は 883 通過、0 失敗、`cargo test -p mettle-parity` は 292 通過、0 失敗、3 無視（22d1a0c より1つ多いのは M8a-8 の runner のテスト）、cr-check は 8,378 の引用がすべて有効、リンクの確かめは出力が空。
