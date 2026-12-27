@@ -1430,7 +1430,7 @@ fn kd_14_in_the_logs(d: &Divergence) -> bool {
         .iter()
         .all(|x| x.cause != Some(TriggerCause::Copy))
         && causes_hold(d)
-        && shows_only_triggers(d)
+        && shows_only_triggers(d, true)
 }
 
 /// Whether every dies trigger only one engine logged has a cause, on the
@@ -1456,11 +1456,12 @@ fn causes_hold(d: &Divergence) -> bool {
 /// of those names on the stack; a decision one is between priorities and
 /// orders of triggers; only one engine logged any; and the triggers it shows
 /// (on its stack or to be ordered), by name and controller, are the other
-/// engine's and exactly the logged ones more. When the engine with them asks
-/// their controller to order them and the other is at priority, the other
-/// engine's own triggers of that controller in the order are on top of its
-/// stack instead, as it had nothing to order (CR 603.3b).
-fn shows_only_triggers(d: &Divergence) -> bool {
+/// engine's and exactly the logged ones more. With `put_on_stack` (KD-14's,
+/// the shape the gate showed for it), when the engine with them asks their
+/// controller to order them and the other is at priority, the other engine's
+/// own triggers of that controller in the order may be on top of its stack
+/// instead, as it had nothing to order (CR 603.3b).
+fn shows_only_triggers(d: &Divergence, put_on_stack: bool) -> bool {
     let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
         return false;
     };
@@ -1484,7 +1485,8 @@ fn shows_only_triggers(d: &Divergence) -> bool {
     // order, by name, ability and controller (the order numbers abilities
     // from 1). They are left out of both (plan E4g, Task 8a).
     let (mut put_old, mut put_new) = (Vec::new(), Vec::new());
-    if let (DivergenceKind::Decision, Some(o), Some(n)) = (d.kind, &d.old_decision, &d.new_decision)
+    if let (true, DivergenceKind::Decision, Some(o), Some(n)) =
+        (put_on_stack, d.kind, &d.old_decision, &d.new_decision)
         && o.tag != n.tag
     {
         let (order, list, put) = if old_has {
@@ -2867,7 +2869,9 @@ fn kd_23(d: &Divergence) -> bool {
 /// Recognised only as that, from the engines' logs: every dies trigger only
 /// one of them logged ([`Divergence::trigger_extras`]) has a cause as for
 /// KD-14, at least one of them a copy that had left first, and the
-/// divergence shows exactly those triggers ([`shows_only_triggers`]).
+/// divergence shows exactly those triggers ([`shows_only_triggers`]; not
+/// KD-14's order against triggers put on a stack, which no gate showed for
+/// it).
 pub const KD_24: KnownDifference = KnownDifference {
     id: "KD-24",
     cr: "603.10a, 707.2",
@@ -2880,7 +2884,7 @@ fn kd_24(d: &Divergence) -> bool {
         .iter()
         .any(|x| x.cause == Some(TriggerCause::Copy))
         && causes_hold(d)
-        && shows_only_triggers(d)
+        && shows_only_triggers(d, false)
 }
 
 /// KD-25. A phased-out permanent is treated as though it does not exist (CR

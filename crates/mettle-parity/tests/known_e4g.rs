@@ -24,7 +24,7 @@ use mettle_parity::known::{
 };
 use mettle_parity::run::{
     DEFAULT_MAX_DECISIONS, DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input,
-    Pilots, run_game, run_game_with_decks,
+    Pilots, TriggerCause, run_game, run_game_with_decks,
 };
 use mettle_parity::snapshot::{
     ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, PlanSnapshot, PublicSummary,
@@ -1999,6 +1999,14 @@ fn kd_14_an_order_against_a_trigger_put_on_the_stack_is_explained() {
     // The old engine logged the extra trigger, or none at all.
     refused_from(&d, |d| d.trigger_extras[0].old_only = true);
     refused_from(&d, |d| d.trigger_extras.clear());
+    // The same shape with KD-24's cause, a copy that left first: KD-24 does
+    // not take an order against triggers put on a stack, which no gate
+    // showed for it.
+    refused_from(&d, |d| {
+        for x in &mut d.trigger_extras {
+            x.cause = Some(TriggerCause::Copy);
+        }
+    });
 }
 
 /// P1 plays a Test Island, then casts Test Scry and chooses to pay by hand.
