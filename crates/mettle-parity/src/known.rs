@@ -2378,7 +2378,7 @@ pub const BLUE_SOURCES: &[&str] = &[
 /// 605.1a), each with the most mana one activation adds; each of those
 /// abilities taps its source (CR 107.5). A test checks the list against the
 /// pool. Only the `{T}` abilities that pay for costs are counted: an
-/// ability that works from a hand (CR 113.6b), one whose cost sacrifices
+/// ability that works from a hand (CR 113.6m), one whose cost sacrifices
 /// its source without tapping it, and one whose mana can be spent only on
 /// some spells (CR 106.6) are left out, as neither engine counts them when
 /// it judges what a player can pay. A dynamic ability counts as 1, but one
@@ -2993,7 +2993,8 @@ const COLOR_SYMBOLS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
 /// decisions have the same kind and rule, and the old engine's options are
 /// mettle-core's, in order, with extras the colors could explain:
 /// - `ChooseMana` for such a permanent of the player's: the old engine
-///   offers the five colors, mettle-core some of them;
+///   offers the five colors, mettle-core two or more of them (it adds a
+///   single outcome without asking, so one would be its own error);
 /// - priority: an extra option casts a card the player holds or activates
 ///   an ability of one (CR 601.2h): a card in their hand, or a commander of
 ///   theirs in the command zone (CR 903.8; ruling R-6b-1); whose mana cost
@@ -3040,6 +3041,19 @@ const COLOR_SYMBOLS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
 /// the summaries do not show the cost. The plans both list come in the same
 /// order, and each label is its plan's.
 ///
+/// This form and the sixth must take plans only mettle-core lists that spend
+/// less of a type than every old plan does. A floor of each type (no less
+/// than every old plan spends of it, standing for the cost's colored symbols
+/// as the cost is locked in before it is paid, CR 601.2f; M7b-3) was tried
+/// in plan E4g's final fix wave, in both, and dropped: it refused 7
+/// divergences of real cards that they explain, 1 in the e4g-real gate and 6
+/// in e4f-real, all payments in which the old plans spend more of some type
+/// than a plan only mettle-core lists. In e4g-real's `p4-real-greedy` game
+/// 32, a {4} payment for Grim Monolith's ability, each old plan taps a Mana
+/// Vault or a Grim Monolith and spends {C}, which the generic cost does not
+/// need, while plans only mettle-core lists tap Mountains and an Exotic
+/// Orchard.
+///
 /// The sixth form (plan E4g, Task 8a) is a `PayMana` of the same kind, rule,
 /// spell and last option that the steps of paying by hand tell apart
 /// ([`Divergence::old_manual_steps`], [`Divergence::new_manual_steps`]): the
@@ -3082,6 +3096,14 @@ const COLOR_SYMBOLS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
 /// command zone are told apart only by place and ownership: the place must
 /// hold that name and the player must own a commander of that name, not
 /// necessarily the card at that place.
+///
+/// Two more were left open by the final review of plan E4g (M8a-1, M8a-2).
+/// An extra whose mana cost needs no color (M6b-7) is not checked to be
+/// payable only with the one mana the dry reader adds in the old engine. And
+/// the sixth and seventh forms do not check that the reader's extra colors
+/// are ones mettle-core's reader cannot add: the summaries do not show its
+/// colors, so a step mettle-core left out for a color its reader does add
+/// would be taken for KD-26.
 pub const KD_26: KnownDifference = KnownDifference {
     id: "KD-26",
     cr: "106.7",
@@ -3127,10 +3149,13 @@ fn kd_26(d: &Divergence) -> bool {
                 options: fewer,
             },
         ) => {
+            // mettle-core asks only between two outcomes or more: one it
+            // adds without asking (CR 106.4; M6b-1).
             same_ask
                 && source == same
                 && reader(source)
                 && *more == ONE_OF_EACH_COLOR
+                && fewer.len() >= 2
                 && labelled(&o.labels, more)
                     .zip(labelled(&n.labels, fewer))
                     .is_some_and(|(more, fewer)| extras(&more, &fewer).is_some())
@@ -3347,9 +3372,11 @@ fn paid_with_more_colors(
 /// what every old plan spends, since every plan pays the one cost (CR
 /// 601.2h), and of each type no more than the asker's `pool` (the same in
 /// both engines) and its activations give. The cost's colored symbols are
-/// not matched, as the summaries do not show the cost. The plans both list
-/// come in the same order: both engines sort their plans by one key, which a
-/// color neither plan uses does not change. And each label is its plan's.
+/// not matched, as the summaries do not show the cost; no floor of each type
+/// stands for them, as one refused a real form (see [`KD_26`]). The plans
+/// both list come in the same order: both engines sort their plans by one
+/// key, which a color neither plan uses does not change. And each label is
+/// its plan's.
 fn capped_with_fewer_colors(
     reader: &dyn Fn(&ObjRef) -> bool,
     pool: [u32; 6],
@@ -3613,7 +3640,11 @@ pub const CREATURE_COUNT_LANDS: &[&str] = &["Test Cradle", "Gaea's Cradle"];
 /// shapes the same cause could give were not seen and stay unexplained (it
 /// fails closed): a payment, a choice, a Cradle of another player's, and a
 /// count that differs by another number, such as a phased-out permanent
-/// that only an effect makes a creature.
+/// that only an effect makes a creature. A limit is known (M8a-1, left open
+/// by the final review of plan E4g): the extras are not checked to be
+/// payable only with the `k` {G} more the old engine's Cradle adds, so
+/// another old-engine difference that adds such an option in exactly this
+/// state would be taken for KD-27.
 pub const KD_27: KnownDifference = KnownDifference {
     id: "KD-27",
     cr: "702.26b",

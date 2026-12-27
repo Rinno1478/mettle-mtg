@@ -28,7 +28,7 @@ use mettle_parity::run::{
 };
 use mettle_parity::snapshot::{
     ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, PlanSnapshot, PublicSummary,
-    StepSnapshot,
+    StepSnapshot, TargetRef,
 };
 use mettle_parity::suite::{e4g, select};
 use mettle_types::CardType;
@@ -375,6 +375,17 @@ fn kd_26_the_colors_an_orchard_adds_are_explained() {
             l.push("Add {C}".to_owned());
         });
     });
+    // mettle-core asks with one option, or none: it adds a single outcome
+    // without asking (CR 106.4), so such a question would be its own error
+    // (M6b-1).
+    for keep in [1, 0] {
+        refused_from(&d, |d| {
+            mana(d, false, &move |o, l| {
+                o.truncate(keep);
+                l.truncate(keep);
+            });
+        });
+    }
     // The labels are not those of the options.
     refused_from(&d, |d| mana(d, false, &|_, l| l[0] = "Add {W}".to_owned()));
     // Another source, on one side or both.
@@ -663,7 +674,7 @@ fn kd_26_a_spell_payable_with_an_orchards_color_is_explained() {
 
 #[test] // CR 106.7, CR 602.2b, ruling R-6b-3: a test that reproduces it
 fn kd_26_a_hand_ability_payable_with_an_orchards_color_is_explained() {
-    // Test Channel Grove's channel ability costs {1}{G} (CR 113.6b): the old
+    // Test Channel Grove's channel ability costs {1}{G} (CR 113.6m): the old
     // engine counts {G} from the Orchard, mettle-core only {U} and {B}.
     let d = first_divergence(
         orchard_game(
@@ -1497,6 +1508,15 @@ fn kd_27_a_cradle_that_counts_phased_out_creatures_is_explained() {
             "Tap Test Cradle for {G}".clone_into(&mut n.labels[1]);
         });
     });
+    // mettle-core offers an option the old engine does not (M8a-4).
+    refused_from(&d, |d| {
+        new_now(d, |n| {
+            if let DecisionDetail::Priority { actions } = &mut n.detail {
+                actions.push(ActionSnapshot::PlayLand(obj("Test Forest", "Hand(P1)", 0)));
+                n.labels.push("Play Test Forest".to_owned());
+            }
+        });
+    });
     // The states differ, another asker, or another kind of divergence.
     refused_from(&d, |d| {
         if let Some(s) = &mut d.new_summary {
@@ -1551,6 +1571,18 @@ fn kd_27_a_cradle_that_counts_phased_out_creatures_is_explained() {
         }),
     );
     refused_from(&d, extra(|_, l| "Cast Test Brute".clone_into(l)));
+    // No option taps the Cradle (M8a-4): the extra cast alone does not show
+    // the count of creatures.
+    refused_from(&d, |d| {
+        for (x, at) in [(&mut d.old_decision, 2), (&mut d.new_decision, 1)] {
+            if let Some(x) = x
+                && let DecisionDetail::Priority { actions } = &mut x.detail
+            {
+                actions.remove(at);
+                x.labels.remove(at);
+            }
+        }
+    });
 }
 
 /// The cards of `cards` and of `cards/defs` whose mana ability adds mana for
@@ -1872,6 +1904,14 @@ fn kd_29_a_strongbox_that_left_tapped_is_explained() {
     refused_from(&d, then_top(|t| "Test Tower".clone_into(&mut t.name)));
     refused_from(&d, then_top(|t| t.triggered = false));
     refused_from(&d, then_top(|t| t.modes.push(0)));
+    refused_from(&d, then_top(|t| t.targets.push(TargetRef::Player(2))));
+    refused_from(
+        &d,
+        then_top(|t| {
+            t.targets
+                .push(TargetRef::Object(obj("Test Bear", "Battlefield", 0)));
+        }),
+    );
     // The last input did not pass, or the trigger is still on a stack.
     refused_from(&d, |d| {
         then_now(d, |x| {

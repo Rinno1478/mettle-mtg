@@ -483,7 +483,7 @@ pub struct GameReport {
     /// card sets have such a land. Not in the report's bytes either.
     #[serde(skip)]
     pub shock_questions: u64,
-    /// Abilities activated from a hand (CR 113.6b), mana abilities
+    /// Abilities activated from a hand (CR 113.6b, 113.6m), mana abilities
     /// included: a chosen priority action, or step of paying by hand, that
     /// activates an ability of a card in a hand ([`activation`]). Not in the
     /// report's bytes; the E4g smoke test is to read it, and the three
@@ -1523,9 +1523,9 @@ fn printed_ir<'a>(
 
 /// What the answer `option` to mettle-core's pending decision activates,
 /// for [`GameReport::hand_activations`] and [`GameReport::restricted_mana`]:
-/// whether it is an ability of a card in a hand (CR 113.6b), and whether it
-/// is a mana ability whose mana can be spent only on some spells (CR
-/// 106.6). Only a priority action or a step of paying by hand activates
+/// whether it is an ability of a card in a hand (CR 113.6b, 113.6m), and
+/// whether it is a mana ability whose mana can be spent only on some spells
+/// (CR 106.6). Only a priority action or a step of paying by hand activates
 /// one: a payment plan uses only abilities that cost {T} alone and add mana
 /// that pays for anything (J12 of plan E3b). Their options are the old
 /// engine's, in the same order.
@@ -2415,6 +2415,108 @@ mod tests {
     fn only_a_departed_permanents_upkeep_trigger_is_named() {
         assert_eq!(departed_hoarder(true), Some(("Test Hoarder".to_owned(), 0)));
         assert_eq!(departed_hoarder(false), None);
+    }
+
+    /// What [`departed_tapped`] says and keeps in an E4g game of mettle-core
+    /// alone: its answer and the source it last saw.
+    type DepartedTapped = (
+        Option<(String, u8, bool)>,
+        Option<(mettle_core::ObjectId, bool, usize)>,
+    );
+
+    /// Plays an E4g game in which P1 taps its Test Strongbox for mana, so
+    /// that it stays tapped (CR 502.3), and P2, once it can, returns it to
+    /// P1's hand with a Test Channel Shoal while its draw-step trigger is on
+    /// the stack. If `untap`, P1 casts a Test Reversal in response, which
+    /// untaps the Strongbox before it leaves. [`departed_tapped`] is read at
+    /// every decision, as the runner reads it at each decision both engines
+    /// agree on; returns what it says once that trigger is on top of the
+    /// stack with its source gone, and what it kept.
+    fn departed_strongbox(untap: bool) -> DepartedTapped {
+        let cards = crate::cards::card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+        let (mut said, mut seen) = (None, None);
+        let (mut bounced, mut reversed) = (false, false);
+        play_pool(
+            &cards.new,
+            [
+                &[
+                    "Test Island",
+                    "Test Strongbox",
+                    "Test Island",
+                    "Test Reversal",
+                ],
+                &["Test Island", "Test Island", "Test Channel Shoal"],
+            ],
+            |g, d, s| {
+                said = departed_tapped(g, g.events().len(), &mut seen);
+                if said.is_some() {
+                    return None;
+                }
+                let top = s.stack.last();
+                let on_top = |name: &str, triggered: bool| {
+                    top.is_some_and(|i| i.name == name && i.triggered == triggered)
+                };
+                let untapped = |p: u8, name: &str| {
+                    s.battlefield
+                        .iter()
+                        .filter(|x| x.controller == p && x.name == name && !x.tapped)
+                        .count()
+                };
+                let holds = |p: usize, name: &str| s.players[p].hand.iter().any(|c| c == name);
+                let ready = untapped(1, "Test Island") >= 4
+                    && holds(1, "Test Channel Shoal")
+                    && (!untap || untapped(0, "Test Island") >= 2 && holds(0, "Test Reversal"));
+                let option = match (&d.detail, d.player) {
+                    (DecisionDetail::ChooseTarget { .. }, 1) => {
+                        starting(d, "Target Test Strongbox")
+                    }
+                    (DecisionDetail::Priority { .. }, 0) if main_phase(d, s) => {
+                        starting(d, "Play Test Island")
+                            .or_else(|| {
+                                (count(s, "Test Strongbox") == 0)
+                                    .then(|| starting(d, "Cast Test Strongbox"))
+                                    .flatten()
+                            })
+                            .or_else(|| starting(d, "Tap Test Strongbox"))
+                    }
+                    (DecisionDetail::Priority { .. }, 0)
+                        if untap && !reversed && on_top("Test Channel Shoal", false) =>
+                    {
+                        reversed = true;
+                        starting(d, "Cast Test Reversal")
+                    }
+                    (DecisionDetail::Priority { .. }, 1) if main_phase(d, s) => {
+                        starting(d, "Play Test Island")
+                    }
+                    (DecisionDetail::Priority { .. }, 1)
+                        if !bounced && ready && on_top("Test Strongbox", true) =>
+                    {
+                        bounced = true;
+                        starting(d, "Activate Test Channel Shoal ability 2")
+                    }
+                    _ => None,
+                };
+                Some(option.unwrap_or(0))
+            },
+        );
+        assert!(bounced && reversed == untap, "{bounced} {reversed}");
+        (said, seen)
+    }
+
+    #[test] // CR 603.4, CR 608.2h: KD-29's fact (plan E4g, M8a-8)
+    fn a_strongbox_untapped_before_it_left_is_not_named_tapped() {
+        // Seen tapped with its draw-step trigger on top, and returned to its
+        // owner's hand tapped.
+        let (said, seen) = departed_strongbox(false);
+        assert_eq!(said, Some(("Test Strongbox".to_owned(), 0, true)));
+        assert!(seen.is_some_and(|(_, tapped, _)| tapped), "{seen:?}");
+        // Seen tapped the same way, then untapped by the Reversal, which
+        // resolved over the Shoal's ability with no decision between in which
+        // the trigger was on top: the log's `Untapped` since says it left
+        // untapped.
+        let (said, seen) = departed_strongbox(true);
+        assert_eq!(said, Some(("Test Strongbox".to_owned(), 0, false)));
+        assert!(seen.is_some_and(|(_, tapped, _)| tapped), "{seen:?}");
     }
 
     #[test] // CR 702.26b, CR 707.2
