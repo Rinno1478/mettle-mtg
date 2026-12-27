@@ -2,7 +2,7 @@
 type: hub
 status: living
 tags: [hub, moc]
-updated: 2026-12-26
+updated: 2026-12-27
 ---
 
 # Mettle: Home
@@ -12,7 +12,7 @@ updated: 2026-12-26
 
 Mettle is a fork of Kiln (https://github.com/SeanMcKeen/kiln-mtg); see [[ADR-0017 Project Name Mettle]] and [[Legal & Licensing]].
 
-**Phase:** engine-core rewrite in progress (plans E1, E2, E3a (definitions and execution), E3b (costs and activation), E4a (creatures and combat), E4b (triggers and loops), E4c (replacement effects and rule-modifying static abilities), E4d (continuous effects and layers), E4e (player rules and remembered exile) and E4f (commander and real cards) done, the E4f gates matching the old engine over 3,460 games on synthetic cards and 800 games of the four verified decks on real cards with 0 unexplained divergences (`mettle dev parity --suite e4f`, `--suite e4f-real`); E4g (the verified decks' mana and lands) next, then E4h (their commanders and combat) and E4i (their remaining cards and E4's exit)). Renamed from Kiln to Mettle on 2026-12-09 ([[ADR-0017 Project Name Mettle]]). See [[Roadmap]].
+**Phase:** engine-core rewrite in progress (plans E1, E2, E3a (definitions and execution), E3b (costs and activation), E4a (creatures and combat), E4b (triggers and loops), E4c (replacement effects and rule-modifying static abilities), E4d (continuous effects and layers), E4e (player rules and remembered exile), E4f (commander and real cards) and E4g (the verified decks' mana and lands) done, the E4g gates matching the old engine over 3,460 games on synthetic cards and 800 games of the four verified decks on real cards with 0 unexplained divergences (`mettle dev parity --suite e4g`, `--suite e4g-real`); E4h (the verified decks' commanders and combat) next, then E4i (their remaining cards and E4's exit)). Renamed from Kiln to Mettle on 2026-12-09 ([[ADR-0017 Project Name Mettle]]). See [[Roadmap]].
 **Comprehensive Rules baseline:** effective **2026-06-19** (see [[CR Structure]]).
 
 ## The headline user story
