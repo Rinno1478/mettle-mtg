@@ -3716,8 +3716,9 @@ fn kd_27(d: &Divergence) -> bool {
 pub const ABOLISHERS: &[&str] = &["Test Abolisher", "Grand Abolisher"];
 
 /// The E4g pool's and the real artifact, creature and enchantment cards with
-/// an activated ability that works from a hand (CR 113.6b); a test checks the
-/// list against that pool and, with a card database, the verified decks'.
+/// an activated ability that works from a hand, as its cost exiles the card
+/// from there (CR 113.6m); a test checks the list against that pool and,
+/// with a card database, the verified decks'.
 pub const HAND_ABILITY_CARDS: &[&str] = &[
     "Test Spirit Guide",
     "Elvish Spirit Guide",
@@ -3729,7 +3730,7 @@ pub const HAND_ABILITY_CARDS: &[&str] = &[
 /// Abolisher or Grand Abolisher, whose controller's opponents can't activate
 /// the abilities of artifacts, creatures and enchantments during that
 /// player's turn, does not stop an ability that works from a hand (CR
-/// 113.6b), such as a Test Spirit Guide's. The old engine judges the card in
+/// 113.6m), such as a Test Spirit Guide's. The old engine judges the card in
 /// the hand by its card type and stops it (plan E4g, decided 3 and Task 8a;
 /// candidate (b)).
 ///
@@ -3737,10 +3738,11 @@ pub const HAND_ABILITY_CARDS: &[&str] = &[
 /// that are the same, with the same id, asker, kind and rule: the active
 /// player controls a permanent of [`ABOLISHERS`] and is not the asker, and
 /// mettle-core's options are the old engine's, in order, with extras that
-/// each activate an ability of a [`HAND_ABILITY_CARDS`] card in the asker's
-/// hand, labelled as such. The other shapes the same cause could give were
-/// not seen and stay unexplained (it fails closed): such an ability during a
-/// payment, another card that stops abilities, and a card of another type.
+/// each activate the mana ability of a [`HAND_ABILITY_CARDS`] card in the
+/// asker's hand, labelled as such. The other shapes the same cause could give
+/// were not seen and stay unexplained (it fails closed): such an ability
+/// during a payment, an ability that is not a mana ability, another card that
+/// stops abilities, and a card of another type.
 pub const KD_28: KnownDifference = KnownDifference {
     id: "KD-28",
     cr: "109.2",
@@ -3779,16 +3781,6 @@ fn kd_28(d: &Divergence) -> bool {
             source.zone == hand
                 && HAND_ABILITY_CARDS.contains(&source.name.as_str())
                 && label.starts_with(&format!("Activate {} for ", source.name))
-        }
-        ActionSnapshot::Activate { source, ability } => {
-            source.zone == hand
-                && HAND_ABILITY_CARDS.contains(&source.name.as_str())
-                && **label
-                    == format!(
-                        "Activate {} ability {}",
-                        source.name,
-                        u16::from(*ability) + 1
-                    )
         }
         _ => false,
     };

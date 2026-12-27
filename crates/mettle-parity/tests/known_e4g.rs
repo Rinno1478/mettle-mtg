@@ -1618,7 +1618,7 @@ fn the_cradles_are_the_synthetic_and_real_ones() {
     assert_eq!(listed, found);
 }
 
-#[test] // CR 109.2, CR 113.6b, plan E4g Task 8a: gate games that reproduce it
+#[test] // CR 109.2, CR 113.6m, plan E4g Task 8a: gate games that reproduce it
 fn kd_28_an_ability_from_a_hand_under_an_abolisher_is_explained() {
     // P3's turn, and it controls a Test Abolisher: mettle-core lets P2
     // activate the Test Spirit Guide in its hand, the old engine does not.
@@ -1681,8 +1681,19 @@ fn kd_28_an_ability_from_a_hand_under_an_abolisher_is_explained() {
             "Activate Test Elf for {G}".clone_into(l);
         }),
     );
-    // A label that is not its own, or a cast of the card.
+    // A label that is not its own, an ability that is not a mana ability
+    // (no hand ability card has one), or a cast of the card.
     refused_from(&d, extra(|_, l| "Activate Test Elf for {G}".clone_into(l)));
+    refused_from(
+        &d,
+        extra(|a, l| {
+            *a = ActionSnapshot::Activate {
+                source: obj("Test Spirit Guide", "Hand(P2)", 0),
+                ability: 0,
+            };
+            "Activate Test Spirit Guide ability 1".clone_into(l);
+        }),
+    );
     refused_from(
         &d,
         extra(|a, l| {
@@ -1769,7 +1780,7 @@ fn hand_ability_cards(cards: &CardSets) -> BTreeSet<String> {
         .collect()
 }
 
-#[test] // CR 109.2, CR 113.6b, the card lists KD-28 names
+#[test] // CR 109.2, CR 113.6m, the card lists KD-28 names
 fn the_abolishers_and_hand_abilities_are_the_synthetic_and_real_ones() {
     let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
     let listed = |l: &[&str]| -> BTreeSet<String> { l.iter().map(|n| (*n).to_owned()).collect() };
