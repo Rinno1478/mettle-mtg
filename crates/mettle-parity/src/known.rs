@@ -1313,7 +1313,9 @@ fn kd_13_damage(d: &Divergence) -> bool {
 /// ([`Divergence::trigger_extras`]) is mettle-core's for an animated
 /// enchantment card, with a Test Opal on the battlefield, or the old engine's
 /// for a creature, with a Test Humbler there, and the divergence shows
-/// exactly those triggers ([`shows_only_triggers`]).
+/// exactly those triggers ([`shows_only_triggers`]). That includes an order
+/// of triggers that only the extra ones make: the other engine put the same
+/// controller's other triggers on its stack (plan E4g, Task 8a).
 pub const KD_14: KnownDifference = KnownDifference {
     id: "KD-14",
     cr: "603.10a",
@@ -1454,7 +1456,10 @@ fn causes_hold(d: &Divergence) -> bool {
 /// of those names on the stack; a decision one is between priorities and
 /// orders of triggers; only one engine logged any; and the triggers it shows
 /// (on its stack or to be ordered), by name and controller, are the other
-/// engine's and exactly the logged ones more.
+/// engine's and exactly the logged ones more. When the engine with them asks
+/// their controller to order them and the other is at priority, the other
+/// engine's own triggers of that controller in the order are on top of its
+/// stack instead, as it had nothing to order (CR 603.3b).
 fn shows_only_triggers(d: &Divergence) -> bool {
     let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
         return false;
@@ -1463,14 +1468,6 @@ fn shows_only_triggers(d: &Divergence) -> bool {
         return false;
     }
     let theirs = |name: &str| d.trigger_extras.iter().any(|x| x.watcher == name);
-    let without = |s: &PublicSummary| {
-        let mut s = s.clone();
-        s.stack.retain(|i| !(i.triggered && theirs(&i.name)));
-        s
-    };
-    if without(old) != without(new) {
-        return false;
-    }
     // Which engine has the extra triggers: one of them, for all of them.
     let old_has = d.trigger_extras.iter().all(|x| x.old_only);
     if !old_has && d.trigger_extras.iter().any(|x| x.old_only) {
@@ -1480,6 +1477,52 @@ fn shows_only_triggers(d: &Divergence) -> bool {
         Some(DecisionDetail::OrderTriggers { triggers }) => triggers.clone(),
         _ => Vec::new(),
     };
+    // When the engine with the extra triggers asks their controller to order
+    // them and the other asks something else, the other's triggers of that
+    // controller that are no watcher's were put on its stack with nothing to
+    // order (CR 603.3b): they top its stack, one for each of them in the
+    // order, by name, ability and controller (the order numbers abilities
+    // from 1). They are left out of both (plan E4g, Task 8a).
+    let (mut put_old, mut put_new) = (Vec::new(), Vec::new());
+    if let (DivergenceKind::Decision, Some(o), Some(n)) = (d.kind, &d.old_decision, &d.new_decision)
+        && o.tag != n.tag
+    {
+        let (order, list, put) = if old_has {
+            (o, listed(&d.old_decision), &mut put_new)
+        } else {
+            (n, listed(&d.new_decision), &mut put_old)
+        };
+        *put = list
+            .into_iter()
+            .filter(|t| order.tag == "OrderTriggers" && !theirs(&t.0))
+            .map(|(name, ability)| StackSummary {
+                name,
+                controller: order.player,
+                targets: Vec::new(),
+                ability: ability.checked_sub(1).and_then(|a| u8::try_from(a).ok()),
+                triggered: true,
+                modes: Vec::new(),
+            })
+            .collect();
+    }
+    // A state without the watchers' triggers, and without `put` on top.
+    let without = |s: &PublicSummary, put: &[StackSummary]| {
+        let mut s = s.clone();
+        let top = s.stack.len().checked_sub(put.len())?;
+        let mut on_top = s.stack.split_off(top);
+        let mut put = put.to_vec();
+        on_top.sort_by(|a, b| (&a.name, a.ability).cmp(&(&b.name, b.ability)));
+        put.sort_by(|a, b| (&a.name, a.ability).cmp(&(&b.name, b.ability)));
+        if on_top != put {
+            return None;
+        }
+        s.stack.retain(|i| !(i.triggered && theirs(&i.name)));
+        Some(s)
+    };
+    match (without(old, &put_old), without(new, &put_new)) {
+        (Some(a), Some(b)) if a == b => {}
+        _ => return false,
+    }
     let (mut old_list, mut new_list) = (Vec::new(), Vec::new());
     match d.kind {
         DivergenceKind::Summary => {}
@@ -1516,10 +1559,17 @@ fn shows_only_triggers(d: &Divergence) -> bool {
         }
         _ => return false,
     }
-    let others = |l: &[(String, u16)]| -> Vec<(String, u16)> {
-        l.iter().filter(|t| !theirs(&t.0)).cloned().collect()
+    // The triggers no watcher's that each engine shows to be ordered, and
+    // those `put` on top of the other's stack.
+    let others = |l: &[(String, u16)], put: &[StackSummary]| -> Vec<(String, u16)> {
+        let mut out: Vec<(String, u16)> = l.iter().filter(|t| !theirs(&t.0)).cloned().collect();
+        out.extend(
+            put.iter()
+                .map(|i| (i.name.clone(), i.ability.map_or(0, |a| u16::from(a) + 1))),
+        );
+        out
     };
-    if others(&old_list) != others(&new_list) {
+    if others(&old_list, &put_old) != others(&new_list, &put_new) {
         return false;
     }
     // The watchers' triggers an engine shows, as sorted (name, controller):

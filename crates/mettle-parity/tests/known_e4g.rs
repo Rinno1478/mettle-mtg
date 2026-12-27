@@ -4,7 +4,8 @@
 //! or Fellwar Stone) and those the E4g gate found (Task 8a): KD-27 (a Cradle
 //! that counts phased-out creatures), KD-28 (an Abolisher that stops an
 //! ability working from a hand) and KD-29 (a Mana Vault's trigger after it
-//! left the battlefield), each recognised as exactly its shapes
+//! left the battlefield), and a shape of KD-14 it found, each recognised as
+//! exactly its shapes
 //! and nothing else and reproduced by E4g games on made-up cards against the
 //! old engine (spec §5.9). A scripted game's inputs come from a pilot played
 //! on the old engine alone ([`common::pilot_to_end`]).
@@ -1925,6 +1926,73 @@ fn the_tapped_triggers_are_the_synthetic_and_real_ones() {
         .map(|(n, i)| ((*n).to_owned(), *i))
         .collect();
     assert_eq!(listed, found);
+}
+
+#[test] // CR 603.10a, CR 603.3b, plan E4g Task 8a: a gate game that reproduces it
+fn kd_14_an_order_against_a_trigger_put_on_the_stack_is_explained() {
+    // An enchantment that Test Opal made a creature dies with another
+    // creature that Test Blood watches: mettle-core has P1's Test Mourner
+    // trigger too and asks P1 to order it with Test Blood's; the old engine,
+    // with Test Blood's alone, put it on the stack and asks P2, the active
+    // player.
+    let d = gate_divergence("p4-x100-land400-concede0-greedy", 18, "KD-14");
+    let (Some(o), Some(n), Some(old)) = (&d.old_decision, &d.new_decision, &d.old_summary) else {
+        panic!("{d:#?}")
+    };
+    assert_eq!((o.tag.as_str(), o.player, old.active), ("Priority", 1, 1));
+    assert_eq!(
+        n.detail,
+        DecisionDetail::OrderTriggers {
+            triggers: vec![("Test Blood".to_owned(), 1), ("Test Mourner".to_owned(), 1)]
+        }
+    );
+    let top = old
+        .stack
+        .last()
+        .map(|t| (t.name.as_str(), t.ability, t.controller));
+    assert_eq!(top, Some(("Test Blood", Some(0), 0)));
+    // The old engine's stack top changed by `f`.
+    let old_top = |f: fn(&mut mettle_parity::snapshot::StackSummary)| {
+        move |d: &mut Divergence| {
+            if let Some(t) = d.old_summary.as_mut().and_then(|s| s.stack.last_mut()) {
+                f(t);
+            }
+        }
+    };
+    refused_from(&d, old_top(|t| t.ability = Some(1)));
+    refused_from(&d, old_top(|t| t.controller = 1));
+    refused_from(&d, old_top(|t| "Test Bond".clone_into(&mut t.name)));
+    refused_from(
+        &d,
+        old_top(|t| {
+            t.targets
+                .push(mettle_parity::snapshot::TargetRef::Player(2));
+        }),
+    );
+    // Without it, or with one more of it.
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.stack.pop();
+        }
+    });
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.stack.extend(s.stack.last().cloned());
+        }
+    });
+    // The order shows another trigger no watcher's.
+    refused_from(&d, |d| {
+        new_now(d, |n| {
+            if let DecisionDetail::OrderTriggers { triggers } = &mut n.detail {
+                triggers.push(("Test Bond".to_owned(), 1));
+                n.labels
+                    .push("Put Test Bond ability 1 on the stack".to_owned());
+            }
+        });
+    });
+    // The old engine logged the extra trigger, or none at all.
+    refused_from(&d, |d| d.trigger_extras[0].old_only = true);
+    refused_from(&d, |d| d.trigger_extras.clear());
 }
 
 /// P1 plays a Test Island, then casts Test Scry and chooses to pay by hand.
