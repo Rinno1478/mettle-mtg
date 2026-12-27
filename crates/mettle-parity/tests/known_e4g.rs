@@ -2,8 +2,9 @@
 //! KD-26 (an opponent's land with a conditional mana ability, which the old
 //! engine reads with both of its branches for a Test Orchard, Exotic Orchard
 //! or Fellwar Stone) and those the E4g gate found (Task 8a): KD-27 (a Cradle
-//! that counts phased-out creatures) and KD-28 (an Abolisher that stops an
-//! ability working from a hand), each recognised as exactly its shapes
+//! that counts phased-out creatures), KD-28 (an Abolisher that stops an
+//! ability working from a hand) and KD-29 (a Mana Vault's trigger after it
+//! left the battlefield), each recognised as exactly its shapes
 //! and nothing else and reproduced by E4g games on made-up cards against the
 //! old engine (spec §5.9). A scripted game's inputs come from a pilot played
 //! on the old engine alone ([`common::pilot_to_end`]).
@@ -18,7 +19,7 @@ use mettle_parity::cards::{CardSets, card_sets_e4g};
 use mettle_parity::decks::e4f_commanders;
 use mettle_parity::known::{
     ABOLISHERS, CONDITIONAL_MANA_LANDS, CREATURE_COUNT_LANDS, HAND_ABILITY_CARDS,
-    OPPONENT_LAND_COLOR_SOURCES, explain,
+    OPPONENT_LAND_COLOR_SOURCES, TAPPED_TRIGGERS, explain,
 };
 use mettle_parity::run::{
     DEFAULT_MAX_DECISIONS, DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input,
@@ -1798,6 +1799,132 @@ fn the_abolishers_and_hand_abilities_are_the_synthetic_and_real_ones() {
         }
         None => eprintln!("skipping the verified decks' pool: no card DB"),
     }
+}
+
+#[test] // CR 603.4, CR 608.2h, plan E4g Task 8a: gate games that reproduce it
+fn kd_29_a_strongbox_that_left_tapped_is_explained() {
+    // P3's Test Strongbox left the battlefield tapped with its draw-step
+    // trigger on the stack: mettle-core deals the damage, the old engine not.
+    let d = gate_divergence(
+        "p3-x100-land600-pass700-keep700-concede0-random",
+        32,
+        "KD-29",
+    );
+    assert_eq!(
+        d.new_departed_tapped,
+        Some(("Test Strongbox".to_owned(), 2))
+    );
+    let life = |s: &Option<PublicSummary>| s.as_ref().map(|s| s.players[2].life);
+    assert_eq!(life(&d.new_summary), life(&d.old_summary).map(|l| l - 1));
+    assert_eq!(life(&d.previous_summary), life(&d.old_summary));
+    // The source had not left, or the trigger is another player's.
+    refused_from(&d, |d| d.new_departed_tapped = None);
+    refused_from(&d, |d| {
+        d.new_departed_tapped = Some(("Test Strongbox".to_owned(), 1));
+    });
+    // Two damage, the old engine's life changed too, or another difference.
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.new_summary {
+            s.players[2].life -= 1;
+        }
+    });
+    refused_from(&d, |d| {
+        for s in [&mut d.old_summary, &mut d.new_summary]
+            .into_iter()
+            .flatten()
+        {
+            s.players[2].life -= 1;
+        }
+    });
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.new_summary {
+            s.players[2].hand.push("Test Bear".to_owned());
+        }
+    });
+    // The trigger then was another ability, another card's, or targeted.
+    let then_top = |f: fn(&mut mettle_parity::snapshot::StackSummary)| {
+        move |d: &mut Divergence| {
+            if let Some(top) = d.previous_summary.as_mut().and_then(|s| s.stack.last_mut()) {
+                f(top);
+            }
+        }
+    };
+    refused_from(&d, then_top(|t| t.ability = Some(1)));
+    refused_from(&d, then_top(|t| "Test Tower".clone_into(&mut t.name)));
+    refused_from(&d, then_top(|t| t.triggered = false));
+    refused_from(&d, then_top(|t| t.modes.push(0)));
+    // The last input did not pass, or the trigger is still on a stack.
+    refused_from(&d, |d| {
+        then_now(d, |x| {
+            "Tap Test Brass for mana".clone_into(&mut x.labels[0]);
+        });
+    });
+    refused_from(&d, |d| {
+        let top = d
+            .previous_summary
+            .as_ref()
+            .and_then(|s| s.stack.last().cloned());
+        for s in [&mut d.old_summary, &mut d.new_summary]
+            .into_iter()
+            .flatten()
+        {
+            s.stack.extend(top.clone());
+        }
+    });
+    refused_from(&d, |d| d.kind = DivergenceKind::Decision);
+    // A Strongbox returned to its owner's hand with its trigger on the stack.
+    let d = gate_divergence(
+        "p5-x100-land600-pass700-keep700-concede0-random",
+        27,
+        "KD-29",
+    );
+    assert_eq!(
+        d.new_departed_tapped,
+        Some(("Test Strongbox".to_owned(), 4))
+    );
+}
+
+/// The cards of `cards` and `cards/defs` with a triggered ability whose
+/// intervening "if" asks whether the card is tapped, each with that
+/// ability's place among its abilities.
+fn tapped_triggers(cards: &CardSets) -> BTreeSet<(String, u8)> {
+    let at = |abilities: &[Ability]| -> Vec<u8> {
+        (0..abilities.len())
+            .filter(|i| {
+                matches!(&abilities[*i], Ability::Triggered(x)
+                    if serde_json::to_value(x).ok().and_then(|v| v.get("condition").cloned())
+                        == Some(serde_json::json!("this_tapped")))
+            })
+            .filter_map(|i| u8::try_from(i).ok())
+            .collect()
+    };
+    let mut out = BTreeSet::new();
+    for (_, def) in cards.old.iter() {
+        for i in at(&def.abilities) {
+            out.insert((def.name.clone(), i));
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let files =
+        mettle_cards::defs::load_dir(&root.join("cards/defs")).unwrap_or_else(|e| panic!("{e}"));
+    for file in &files {
+        for face in &file.faces {
+            for i in at(&face.abilities) {
+                out.insert((file.card.clone(), i));
+            }
+        }
+    }
+    out
+}
+
+#[test] // CR 603.4, the card list KD-29 names
+fn the_tapped_triggers_are_the_synthetic_and_real_ones() {
+    let found = tapped_triggers(&card_sets_e4g().unwrap_or_else(|e| panic!("{e}")));
+    let listed: BTreeSet<(String, u8)> = TAPPED_TRIGGERS
+        .iter()
+        .map(|(n, i)| ((*n).to_owned(), *i))
+        .collect();
+    assert_eq!(listed, found);
 }
 
 /// P1 plays a Test Island, then casts Test Scry and chooses to pay by hand.

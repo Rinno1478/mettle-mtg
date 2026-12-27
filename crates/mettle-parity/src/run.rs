@@ -23,7 +23,7 @@ use crate::decks::{
 };
 use crate::known::{
     CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES, OPPONENT_LAND_COLOR_SOURCES,
-    SENTINEL, SHELTER, explain,
+    SENTINEL, SHELTER, TAPPED_TRIGGERS, explain,
 };
 use crate::real::RealDeck;
 use crate::snapshot::{
@@ -311,6 +311,11 @@ pub struct Divergence {
     /// mettle-core's stack at the last decision both engines agreed on, whose
     /// permanent had left the battlefield by then. KD-23 reads it.
     pub new_departed_upkeep: Option<(String, u8)>,
+    /// The card name and controller of a triggered ability of a
+    /// [`TAPPED_TRIGGERS`] card on top of mettle-core's stack at the last
+    /// decision both engines agreed on, whose source had left the battlefield
+    /// by then (a phased-out one has not). KD-29 reads it.
+    pub new_departed_tapped: Option<(String, u8)>,
     /// The players who, in mettle-core's state at the divergence, control a
     /// phased-out commander and no other (CR 702.26b, 903.3d). KD-25 reads
     /// it.
@@ -680,6 +685,7 @@ pub fn run_game_with_decks(
         }
         d.new_phased_upkeep = played.phased_upkeep.take();
         d.new_departed_upkeep = played.departed_upkeep.take();
+        d.new_departed_tapped = played.departed_tapped.take();
         if let (Some(o), Some(n)) = (old, new) {
             d.trigger_extras = trigger_extras(o, n, cards);
             // A copy of a game that panicked may panic too: under a guard.
@@ -777,6 +783,18 @@ fn departed_upkeep(new: &mettle_core::Game) -> Option<(String, u8)> {
     let (id, name, controller) = upkeep_on_top(new)?;
     (new.state().zone_of(id) != Some(mettle_core::ZoneId::Battlefield))
         .then(|| (name.to_owned(), controller))
+}
+
+/// [`Divergence::new_departed_tapped`] of the game `new` now.
+fn departed_tapped(new: &mettle_core::Game) -> Option<(String, u8)> {
+    let top = new.state().stack().last()?;
+    let mettle_core::StackItemKind::Triggered { ability } = top.kind() else {
+        return None;
+    };
+    let name = new.pool().card_name(ability.card);
+    (TAPPED_TRIGGERS.iter().any(|(n, _)| *n == name)
+        && new.state().zone_of(top.object()) != Some(mettle_core::ZoneId::Battlefield))
+    .then(|| (name.to_owned(), top.controller().0))
 }
 
 /// [`Divergence::old_colored_costs`] of the old game `g`.
@@ -1424,6 +1442,8 @@ struct Played {
     phased_upkeep: Option<(String, u8, u8)>,
     /// [`Divergence::new_departed_upkeep`] at that decision.
     departed_upkeep: Option<(String, u8)>,
+    /// [`Divergence::new_departed_tapped`] at that decision.
+    departed_tapped: Option<(String, u8)>,
 }
 
 /// Whether mettle-core asks a shock land's "you may pay 2 life" (CR 614.1c,
@@ -1701,6 +1721,7 @@ fn lockstep(
         played.departed_sentinel = calling(owner, MettleCore, || departed_sentinel(new));
         played.phased_upkeep = calling(owner, MettleCore, || phased_upkeep(new));
         played.departed_upkeep = calling(owner, MettleCore, || departed_upkeep(new));
+        played.departed_tapped = calling(owner, MettleCore, || departed_tapped(new));
         // The decision cap: both engines' decisions and states matched up to
         // here, and the game stops without a divergence.
         if report.decisions >= spec.max_decisions {
@@ -2044,6 +2065,7 @@ fn diverge(
         new_rejoined: Vec::new(),
         new_phased_upkeep: None,
         new_departed_upkeep: None,
+        new_departed_tapped: None,
         new_phased_commander: Vec::new(),
         old_colored_costs: Vec::new(),
         old_manual_steps: Vec::new(),

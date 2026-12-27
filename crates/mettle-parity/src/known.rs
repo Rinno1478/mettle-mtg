@@ -26,6 +26,7 @@ pub struct KnownDifference {
 pub const KNOWN: &[KnownDifference] = &[
     KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10, KD_11, KD_12, KD_13, KD_14, KD_15,
     KD_16, KD_17, KD_18, KD_19, KD_20, KD_21, KD_22, KD_23, KD_24, KD_25, KD_26, KD_27, KD_28,
+    KD_29,
 ];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
@@ -3740,6 +3741,83 @@ fn kd_28(d: &Divergence) -> bool {
     labelled(&n.labels, more)
         .zip(labelled(&o.labels, fewer))
         .is_some_and(|(more, fewer)| extras(&more, &fewer).is_some_and(|x| x.iter().all(from_hand)))
+}
+
+/// The E4g pool's and the real cards with a triggered ability whose
+/// intervening "if" asks whether the card is tapped (CR 603.4), with that
+/// ability's place among the card's abilities; a test checks the list
+/// against that pool and `cards/defs`.
+pub const TAPPED_TRIGGERS: &[(&str, u8)] = &[("Test Strongbox", 2), ("Mana Vault", 2)];
+
+/// KD-29. A triggered ability with an intervening "if" checks the condition
+/// again as it resolves (CR 603.4), and an effect that needs information from
+/// its source once the source has left the battlefield uses the source's last
+/// known information (CR 608.2h). So the draw-step trigger of a Test
+/// Strongbox or Mana Vault that was tapped when it left the battlefield still
+/// deals 1 damage to its controller. The old engine finds such a source
+/// untapped, and the ability does nothing (plan E4g, decided 10 and Task 8a;
+/// candidate (c)).
+///
+/// Recognised only as that, in a state divergence. The last input passed
+/// priority (the option labelled `Pass`) with that trigger on top of the
+/// stack: in the state then, a triggered ability of a [`TAPPED_TRIGGERS`]
+/// card at its place, with no targets or modes, whose source had left the
+/// battlefield in mettle-core ([`Divergence::new_departed_tapped`], by name
+/// and controller). Both stacks now are the stack then without it, and the
+/// states now are the same but for that controller's life: one less in
+/// mettle-core, and in the old engine what it was then. The other shapes the
+/// same cause could give were not seen and stay unexplained (it fails
+/// closed): a source that phased out (Q55), and the trigger resolving with
+/// other things happening at once.
+pub const KD_29: KnownDifference = KnownDifference {
+    id: "KD-29",
+    cr: "603.4",
+    summary: "old engine finds a Mana Vault that left the battlefield untapped for its draw-step trigger",
+    matches: kd_29,
+};
+
+fn kd_29(d: &Divergence) -> bool {
+    let (Some(old), Some(new), Some(then), Some(previous), Some(Input::Choose(i))) = (
+        &d.old_summary,
+        &d.new_summary,
+        &d.previous_summary,
+        &d.previous,
+        d.last_input,
+    ) else {
+        return false;
+    };
+    let Some((name, controller)) = &d.new_departed_tapped else {
+        return false;
+    };
+    let Some((top, rest)) = then.stack.split_last() else {
+        return false;
+    };
+    let c = usize::from(*controller);
+    // mettle-core's state with the damage undone.
+    let mut undone = new.clone();
+    let Some(p) = undone.players.get_mut(c) else {
+        return false;
+    };
+    p.life += 1;
+    let life = |s: &PublicSummary| s.players.get(c).map(|p| p.life);
+    d.kind == DivergenceKind::Summary
+        && previous.tag == "Priority"
+        && usize::try_from(i)
+            .ok()
+            .and_then(|i| previous.labels.get(i))
+            .is_some_and(|l| l == "Pass")
+        && top.triggered
+        && top.name == *name
+        && top.controller == *controller
+        && top.targets.is_empty()
+        && top.modes.is_empty()
+        && top
+            .ability
+            .is_some_and(|a| TAPPED_TRIGGERS.contains(&(name.as_str(), a)))
+        && old.stack == rest
+        && new.stack == rest
+        && undone == *old
+        && life(then) == life(old)
 }
 
 /// The id of the first known difference that explains `d`.
