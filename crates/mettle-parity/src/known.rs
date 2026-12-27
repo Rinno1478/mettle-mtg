@@ -25,7 +25,7 @@ pub struct KnownDifference {
 /// Every explained difference.
 pub const KNOWN: &[KnownDifference] = &[
     KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10, KD_11, KD_12, KD_13, KD_14, KD_15,
-    KD_16, KD_17, KD_18, KD_19, KD_20, KD_21, KD_22, KD_23, KD_24, KD_25, KD_26,
+    KD_16, KD_17, KD_18, KD_19, KD_20, KD_21, KD_22, KD_23, KD_24, KD_25, KD_26, KD_27,
 ];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
@@ -3060,18 +3060,7 @@ fn kd_26(d: &Divergence) -> bool {
                 .get(at.index)
                 .is_some_and(|p| p.name == at.name && p.controller == o.player)
     };
-    // A card the player may cast or activate an ability of where it is: in
-    // their hand, or a commander of theirs in the command zone (CR 903.8).
-    let hand = format!("Hand({})", PlayerId(o.player));
-    let held = |at: &ObjRef| {
-        at.zone == hand
-            || at.zone == "Command"
-                && old.command.get(at.index) == Some(&at.name)
-                && old
-                    .commanders
-                    .iter()
-                    .any(|c| c.name == at.name && c.owner == usize::from(o.player))
-    };
+    let held = |at: &ObjRef| holds(old, o.player, at);
     match (&o.detail, &n.detail) {
         (
             DecisionDetail::ChooseMana {
@@ -3530,6 +3519,139 @@ fn added_nothing(
         && labelled(&previous.labels, offered)
             .zip(labelled(&n.labels, actions))
             .is_some_and(|(then, now)| then.into_iter().filter(|(_, a)| !of_source(a)).eq(now))
+}
+
+/// Whether `player` holds the card at `at` in `s` where they may cast it or
+/// activate its abilities: in their hand, or a commander of theirs in the
+/// command zone (CR 903.8).
+fn holds(s: &PublicSummary, player: u8, at: &ObjRef) -> bool {
+    at.zone == format!("Hand({})", PlayerId(player))
+        || at.zone == "Command"
+            && s.command.get(at.index) == Some(&at.name)
+            && s.commanders
+                .iter()
+                .any(|c| c.name == at.name && c.owner == usize::from(player))
+}
+
+/// The cards whose mana ability adds {G} for each creature its controller
+/// controls: the E4g pool's and the real one; a test checks the list
+/// against that pool and `cards/defs`.
+pub const CREATURE_COUNT_LANDS: &[&str] = &["Test Cradle", "Gaea's Cradle"];
+
+/// KD-27. A phased-out permanent is treated as though it does not exist (CR
+/// 702.26b), so a Test Cradle or Gaea's Cradle adds {G} for each creature
+/// its controller controls that is phased in. The old engine counts the
+/// phased-out ones too, so its Cradle adds more mana, and the player can cast
+/// more (plan E4g, Task 8a; candidate (a)).
+///
+/// Recognised only as that, in a priority decision divergence between states
+/// that are the same, with the same id, asker, kind and rule. The player
+/// controls `k` phased-out creatures in mettle-core, at least one
+/// ([`Divergence::new_phased_creatures`]). The old options are mettle-core's,
+/// in order, with extras that each cast a card the player holds or activate
+/// an ability of one (a card in their hand, or a commander of theirs in the
+/// command zone, CR 903.8), and that is no [`CONTROL_COMMANDER`] card. Each
+/// option that taps a [`CREATURE_COUNT_LANDS`] land of the player's for its
+/// first mana ability adds `m` {G} for the old engine and `m - k` for
+/// mettle-core, which labels it `for mana` when that is none; there is at
+/// least one such option, and every other label is the same. The other
+/// shapes the same cause could give were not seen and stay unexplained (it
+/// fails closed): a payment, a choice, a Cradle of another player's, and a
+/// count that differs by another number, such as a phased-out permanent
+/// that only an effect makes a creature.
+pub const KD_27: KnownDifference = KnownDifference {
+    id: "KD-27",
+    cr: "702.26b",
+    summary: "old engine counts phased-out creatures for a Cradle's mana",
+    matches: kd_27,
+};
+
+fn kd_27(d: &Divergence) -> bool {
+    let (Some(old), Some(new), Some(o), Some(n)) = (
+        &d.old_summary,
+        &d.new_summary,
+        &d.old_decision,
+        &d.new_decision,
+    ) else {
+        return false;
+    };
+    let Some(&k) = d.new_phased_creatures.get(usize::from(o.player)) else {
+        return false;
+    };
+    let (DecisionDetail::Priority { actions: more }, DecisionDetail::Priority { actions: fewer }) =
+        (&o.detail, &n.detail)
+    else {
+        return false;
+    };
+    if d.kind != DivergenceKind::Decision
+        || old != new
+        || k == 0
+        || (o.id, o.player, o.decider, &o.tag, &o.cr) != (n.id, n.player, n.decider, &n.tag, &n.cr)
+    {
+        return false;
+    }
+    let Some((more, fewer)) = labelled(&o.labels, more).zip(labelled(&n.labels, fewer)) else {
+        return false;
+    };
+    let cradle = |at: &ObjRef| {
+        at.zone == "Battlefield"
+            && CREATURE_COUNT_LANDS.contains(&at.name.as_str())
+            && old
+                .battlefield
+                .get(at.index)
+                .is_some_and(|p| p.name == at.name && p.controller == o.player)
+    };
+    // The number of {G} a label `for {G}{G}…` names.
+    let greens = |text: &str| -> Option<u32> {
+        let n = u32::try_from(text.len() / 3).ok()?;
+        (n > 0 && text == "{G}".repeat(text.len() / 3)).then_some(n)
+    };
+    let mut rest = fewer.iter().peekable();
+    let mut tapped = false;
+    for (label, action) in &more {
+        match rest.peek() {
+            Some((same, kept)) if kept == action => {
+                if let ActionSnapshot::ActivateMana { source, ability: 0 } = action
+                    && cradle(source)
+                {
+                    let tap = format!("Tap {} for ", source.name);
+                    let Some(m) = label.strip_prefix(&tap).and_then(greens) else {
+                        return false;
+                    };
+                    let fewer_label = match m.checked_sub(k) {
+                        Some(0) => format!("{tap}mana"),
+                        Some(left) => format!("{tap}{}", "{G}".repeat(left as usize)),
+                        None => return false,
+                    };
+                    if **same != fewer_label {
+                        return false;
+                    }
+                    tapped = true;
+                } else if label != same {
+                    return false;
+                }
+                rest.next();
+            }
+            _ => {
+                let held = match action {
+                    ActionSnapshot::Cast(c) => {
+                        Some(c).filter(|c| **label == format!("Cast {}", c.name))
+                    }
+                    ActionSnapshot::Activate { source, ability } => Some(source).filter(|s| {
+                        **label
+                            == format!("Activate {} ability {}", s.name, u16::from(*ability) + 1)
+                    }),
+                    _ => None,
+                };
+                if !held.is_some_and(|c| {
+                    holds(old, o.player, c) && !CONTROL_COMMANDER.contains(&c.name.as_str())
+                }) {
+                    return false;
+                }
+            }
+        }
+    }
+    rest.next().is_none() && tapped
 }
 
 /// The id of the first known difference that explains `d`.

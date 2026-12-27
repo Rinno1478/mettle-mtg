@@ -12,7 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use kiln_engine::rng::{GameRng, splitmix64};
 use mettle_cards::ir::{Ability, CostPart, Effect, Quantity, ReplaceEvent};
 use mettle_policy::{GreedyPolicy, Policy, RandomPolicy};
-use mettle_types::PlayerId;
+use mettle_types::{CardType, PlayerId};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -338,6 +338,10 @@ pub struct Divergence {
     /// 106.7): a fork of its game that activates one gives the same player
     /// priority again with the same mana pool (CR 117.3c). KD-26 reads it.
     pub new_dry_readers: Vec<usize>,
+    /// For each seat, the number of mettle-core's phased-out permanents it
+    /// controls whose card (by name, in the old engine's card pool) is a
+    /// creature by its printed type line (CR 702.26b). KD-27 reads it.
+    pub new_phased_creatures: Vec<u32>,
     /// The dies triggers that only one engine's log holds, each with what
     /// the logs show made it ([`trigger_extras`]). KD-14 and KD-24 read it.
     pub trigger_extras: Vec<TriggerExtra>,
@@ -683,6 +687,7 @@ pub fn run_game_with_decks(
                 catch_unwind(AssertUnwindSafe(|| manual_steps(o, n))).unwrap_or_default();
             d.new_dry_readers =
                 catch_unwind(AssertUnwindSafe(|| dry_readers(n))).unwrap_or_default();
+            d.new_phased_creatures = phased_creatures(o, n);
         }
         d.explained = explain(d);
     }
@@ -836,6 +841,36 @@ fn manual_steps(
         steps(DecisionSnapshot::of_old(&old)),
         steps(DecisionSnapshot::of_new(&new)),
     )
+}
+
+/// [`Divergence::new_phased_creatures`] of the games `old` and `new`: the
+/// permanents that phased out in `new`'s log and are phased out now.
+fn phased_creatures(old: &kiln_engine::Game, new: &mettle_core::Game) -> Vec<u32> {
+    let pool = old.card_pool();
+    let ids: ObjectIds = new
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            mettle_core::Event::PhasedOut { object } => Some(*object),
+            _ => None,
+        })
+        .collect();
+    let mut counts = vec![0; new.state().player_count()];
+    for id in ids.into_iter().filter(|id| phased_out(new, *id)) {
+        let (Some(o), Some(def)) = (new.state().object(id), new.copiable_def(id)) else {
+            continue;
+        };
+        let creature = pool
+            .by_name(new.pool().card_name(def))
+            .is_some_and(|c| pool.get(c).type_line.has_type(CardType::Creature));
+        if let Some(n) = counts
+            .get_mut(usize::from(o.controller().0))
+            .filter(|_| creature)
+        {
+            *n += 1;
+        }
+    }
+    counts
 }
 
 /// [`Divergence::new_dry_readers`] of the game `new`.
@@ -2014,6 +2049,7 @@ fn diverge(
         old_manual_steps: Vec::new(),
         new_manual_steps: Vec::new(),
         new_dry_readers: Vec::new(),
+        new_phased_creatures: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }

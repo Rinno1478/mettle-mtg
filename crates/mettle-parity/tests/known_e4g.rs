@@ -1,10 +1,11 @@
 //! The known differences of the verified decks' mana and lands (plan E4g):
 //! KD-26 (an opponent's land with a conditional mana ability, which the old
 //! engine reads with both of its branches for a Test Orchard, Exotic Orchard
-//! or Fellwar Stone), recognised as exactly its shapes and nothing else and
-//! reproduced by E4g games on made-up cards against the old engine (spec
-//! §5.9). The game's inputs come from a pilot played on the old engine alone
-//! ([`common::pilot_to_end`]).
+//! or Fellwar Stone) and those the E4g gate found (Task 8a): KD-27 (a Cradle
+//! that counts phased-out creatures), each recognised as exactly its shapes
+//! and nothing else and reproduced by E4g games on made-up cards against the
+//! old engine (spec §5.9). A scripted game's inputs come from a pilot played
+//! on the old engine alone ([`common::pilot_to_end`]).
 
 mod common;
 
@@ -14,7 +15,9 @@ use common::{e3_spec, labelled, obj, old_commander_game, permanent, pilot_to_end
 use mettle_cards::ir::{Ability, Effect, ManaSpec};
 use mettle_parity::cards::{CardSets, card_sets_e4g};
 use mettle_parity::decks::e4f_commanders;
-use mettle_parity::known::{CONDITIONAL_MANA_LANDS, OPPONENT_LAND_COLOR_SOURCES, explain};
+use mettle_parity::known::{
+    CONDITIONAL_MANA_LANDS, CREATURE_COUNT_LANDS, OPPONENT_LAND_COLOR_SOURCES, explain,
+};
 use mettle_parity::run::{
     DEFAULT_MAX_DECISIONS, DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input,
     Pilots, run_game, run_game_with_decks,
@@ -1419,6 +1422,196 @@ fn kd_26_a_spell_of_no_color_and_an_orchard_that_adds_no_mana_are_explained() {
             }
         });
     });
+}
+
+/// The labels of both engines' decisions, the old engine's first.
+fn labels(d: &Divergence) -> (Vec<&str>, Vec<&str>) {
+    fn of(x: Option<&DecisionSnapshot>) -> Vec<&str> {
+        x.map(|x| x.labels.iter().map(String::as_str).collect())
+            .unwrap_or_default()
+    }
+    (of(d.old_decision.as_ref()), of(d.new_decision.as_ref()))
+}
+
+#[test] // CR 702.26b, CR 106.7, plan E4g Task 8a: gate games that reproduce it
+fn kd_27_a_cradle_that_counts_phased_out_creatures_is_explained() {
+    // P1's two creatures are phased out: its Cradle (place 10) adds no mana in
+    // mettle-core, {G}{G} in the old engine.
+    let d = gate_divergence(
+        "p2-x100-land600-pass300-keep700-concede0-random",
+        24,
+        "KD-27",
+    );
+    assert_eq!(d.new_phased_creatures, [2, 0]);
+    assert_eq!(
+        labels(&d),
+        (
+            vec!["Pass", "Tap Test Cradle for {G}{G}"],
+            vec!["Pass", "Tap Test Cradle for mana"]
+        )
+    );
+    // No phased-out creature, one, or three: the counts do not differ by
+    // that many.
+    for k in [0, 1, 3] {
+        refused_from(&d, |d| d.new_phased_creatures[0] = k);
+    }
+    refused_from(&d, |d| d.new_phased_creatures.clear());
+    // The Cradle is P2's, or another card.
+    refused_from(&d, |d| {
+        each_named(d, "Test Cradle", |s, i| s.battlefield[i].controller = 1);
+    });
+    refused_from(&d, |d| {
+        each_named(d, "Test Cradle", |s, i| {
+            "Test Tower".clone_into(&mut s.battlefield[i].name);
+        });
+    });
+    // Its first mana ability but another one, or a label of another number.
+    refused_from(&d, |d| {
+        old_now(d, |o| {
+            if let DecisionDetail::Priority { actions } = &mut o.detail
+                && let Some(ActionSnapshot::ActivateMana { ability, .. }) = actions.get_mut(1)
+            {
+                *ability = 1;
+            }
+        });
+        new_now(d, |n| {
+            if let DecisionDetail::Priority { actions } = &mut n.detail
+                && let Some(ActionSnapshot::ActivateMana { ability, .. }) = actions.get_mut(1)
+            {
+                *ability = 1;
+            }
+        });
+    });
+    refused_from(&d, |d| {
+        old_now(d, |o| {
+            "Tap Test Cradle for {G}{G}{G}".clone_into(&mut o.labels[1]);
+        });
+    });
+    refused_from(&d, |d| {
+        new_now(d, |n| {
+            "Tap Test Cradle for {G}".clone_into(&mut n.labels[1]);
+        });
+    });
+    // The states differ, another asker, or another kind of divergence.
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.new_summary {
+            s.players[0].life -= 1;
+        }
+    });
+    refused_from(&d, |d| new_now(d, |n| (n.player, n.decider) = (1, 1)));
+    refused_from(&d, |d| d.kind = DivergenceKind::Summary);
+    // With one creature phased in, mettle-core names the {G} it adds; and the
+    // old engine has P2 cast its commander from the command zone with the
+    // extra mana.
+    let d = gate_divergence("p4-x100-land400-concede0-greedy", 9, "KD-27");
+    assert_eq!(d.new_phased_creatures, [0, 1, 0, 0]);
+    assert_eq!(
+        labels(&d),
+        (
+            vec!["Pass", "Cast Test Titan", "Tap Test Cradle for {G}"],
+            vec!["Pass", "Tap Test Cradle for mana"]
+        )
+    );
+    // The extra is a card the player does not hold, an action of another
+    // kind, or a KD-25 card.
+    let extra = |f: fn(&mut ActionSnapshot, &mut String)| {
+        move |d: &mut Divergence| {
+            old_now(d, |o| {
+                if let DecisionDetail::Priority { actions } = &mut o.detail {
+                    f(&mut actions[1], &mut o.labels[1]);
+                }
+            });
+        }
+    };
+    refused_from(
+        &d,
+        extra(|a, _| {
+            if let ActionSnapshot::Cast(c) = a {
+                "Graveyard(P2)".clone_into(&mut c.zone);
+            }
+        }),
+    );
+    refused_from(
+        &d,
+        extra(|a, l| {
+            *a = ActionSnapshot::PlayLand(obj("Test Forest", "Hand(P2)", 0));
+            "Play Test Forest".clone_into(l);
+        }),
+    );
+    refused_from(
+        &d,
+        extra(|a, l| {
+            *a = ActionSnapshot::Cast(obj("Test Guardianship", "Hand(P2)", 0));
+            "Cast Test Guardianship".clone_into(l);
+        }),
+    );
+    refused_from(&d, extra(|_, l| "Cast Test Brute".clone_into(l)));
+}
+
+/// The cards of `cards` and of `cards/defs` whose mana ability adds mana for
+/// each creature its controller controls.
+fn per_creature_lands(cards: &CardSets) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (_, def) in cards.old.iter() {
+        for a in &def.mana_abilities {
+            if let Some(Ability::Activated(x)) = def.abilities.get(usize::from(a.ability))
+                && counts_creatures(&x.effect)
+            {
+                out.insert(def.name.clone());
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let files =
+        mettle_cards::defs::load_dir(&root.join("cards/defs")).unwrap_or_else(|e| panic!("{e}"));
+    for file in &files {
+        for ability in file.faces.iter().flat_map(|f| &f.abilities) {
+            if let Ability::Activated(x) = ability
+                && counts_creatures(&x.effect)
+            {
+                out.insert(file.card.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Whether `effect` adds mana in an amount that counts creatures anywhere in
+/// its tree.
+fn counts_creatures(effect: &Effect) -> bool {
+    fn creatures(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(o) => {
+                o.get("count")
+                    .and_then(|c| c.get("types"))
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|t| t.iter().any(|x| x == "creature"))
+                    || o.values().any(creatures)
+            }
+            serde_json::Value::Array(a) => a.iter().any(creatures),
+            _ => false,
+        }
+    }
+    fn holds(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(o) => {
+                o.get("add_mana").is_some_and(creatures) || o.values().any(holds)
+            }
+            serde_json::Value::Array(a) => a.iter().any(holds),
+            _ => false,
+        }
+    }
+    holds(&tree(effect))
+}
+
+#[test] // CR 702.26b, the card list KD-27 names
+fn the_cradles_are_the_synthetic_and_real_ones() {
+    let found = per_creature_lands(&card_sets_e4g().unwrap_or_else(|e| panic!("{e}")));
+    let listed: BTreeSet<String> = CREATURE_COUNT_LANDS
+        .iter()
+        .map(|n| (*n).to_owned())
+        .collect();
+    assert_eq!(listed, found);
 }
 
 /// P1 plays a Test Island, then casts Test Scry and chooses to pay by hand.
