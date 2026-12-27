@@ -2,7 +2,7 @@
 type: plan
 status: complete
 tags: [engine, fork]
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 
 # エンジンのコアの作り直し E4g「検証済みのデッキのマナと土地」 実装計画
@@ -952,6 +952,7 @@ git commit -m "docs: plan E4g done; the E4g gates, the verified decks' mana and 
 - **R-6b-3**：KD-26 の唱える形を狭めた。古い方だけの Cast と Activate のそれぞれについて、マナ・コストに色のシンボルがあるかをエンジンの事実として Divergence に記録し、KD-25 の統率者のコントロールのカードを除き、残る限界を文書に書いた。広いままでは mettle-core の誤りや KD-25 との混ざりを隠しうるため。
 - **R-7a**：Task 7 が見つけた `e4g-real-smoke` の2つのずれは Task 7b にし、Task 7 のコードはそのままレビューした。順序だけの判断で、原因の診断を別の課題でするため。
 - 8a と 8b は裁定を足していない。
+- **R-8c-1**：計画の終わりの日付と、触れたノートの `updated:` を 2026-12-28 にする（作業の終わった日）。
 
 ### コントローラーが足した課題
 
@@ -963,6 +964,7 @@ git commit -m "docs: plan E4g done; the E4g gates, the verified decks' mana and 
 
 - R-1a と R-1b。
 - 決めたことの 11 の「古いエンジンも聞かない移動（手札からライブラリーの一番上への直の移動）は、その所を通らないので数えない」は誤り。古いエンジンのその移動（Sylvan Library の手続きの `place`）も `commander_destination` を通る（kiln `effects.rs` 2757-2759 → `engine.rs` 922）ので数える。mettle-core にはまだその直の移動がないが、作れば `move_object_with` を通って同じく数え、古いエンジンと一致する（M2-1）。また mettle-core は、統率者が今ある領域への移動を数えない（`state/commander.rs` の `choice_needed` の `zone != to`）。古いエンジンの `commander_destination` にはその確かめがない（M2-2）。どちらも Q55 に書いた。
+- 決めたことの 4 の「支払いの途中で数を変えられるのは `tap_only` のマナ能力だけなので、照合では見えない」は理由が逆。支払いの途中で起動できるのが `tap_only` のマナ能力だけで（`procs/pay.rs`）、それをタップしても軽減が数えるもの（E4g の軽減は、コントローラーの伝説のクリーチャーの数）は変わらないので、照合では見えない（Q55）。
 - 決めたことの 14 の一覧のほかに、`EffectCtx.moved_source` もハッシュに入る（状態のハッシュの版 12 は、プールの印、打ち消されない印、`Task::Pregame`、`Known.tapped`、`Commanders.unasked`、`EffectCtx.moved_source`）。
 - Task 4 は、運カウンターが戦場のパーマネントに置かれるよう、`This` と効果の `ChooseCard` の源が、その効果が移した先を追うようにした（CR 400.7j。計画のファイルの一覧の外の `procs/effect/refs.rs`、`procs/effect/pick.rs`）。
 - 決めたことの 13 の KD 候補のうち、Orchard と条件で分かれる土地は KD-26（Task 6b、7b、8a で広げた）、Gaea's Cradle とフェイズ・アウトしたクリーチャーは KD-27、「起動できない」と手札の能力は KD-28、Mana Vault の形の誘発は KD-29 になった。古いエンジンが「これ」「それ」「覚えたもの」のフェイズ・アウトしたパーマネントを破壊、追放、生け贄にする候補（Task 6c が見つけた。KD-23 の近く）は、どのゲートにも出ず、Q55 に潜在するものとして残した。
@@ -973,7 +975,7 @@ git commit -m "docs: plan E4g done; the E4g gates, the verified decks' mana and 
 
 ### ゲートの数
 
-release、`--threads 16`、1つずつ。最初の確かめは 6aed863 で、どれも説明のつかないずれは 0。
+release、`--threads 16`、1つずつ。表は 8a の最後の回（6aed863）のもので、どれも説明のつかないずれは 0。8a のレビューの直しの後（22d1a0c）に回し直したゲートも同じ数だった（下の直しの項）。最初の回（1e8138e）の数は下に書く。
 
 | 組 | 試合 | 判断 | 説明のついたずれ | 上限で止めた試合 | 秒 |
 | --- | --- | --- | --- | --- | --- |
@@ -1011,6 +1013,6 @@ release、`--threads 16`、1つずつ。最初の確かめは 6aed863 で、ど�
 
 ### 速さと確かめ
 
-- e2 の遅い設定（`p3-x100-land400-pass300-keep700-concede0-random`、`--threads 1`、論理 CPU 4 のマスク 0x10、交互、静かな機械）：6aed863 は 88.7 s と 88.1 s、64ea875 は 104.8 s と 106.3 s。どれも 313,251 判断、説明のつかないずれ 0。**比 0.838**（予算は 1.10 以下。E4f の終わりは 0.844）。8a のレビューの直しの後は測り直していない（直しは、スタックの一番上が `TAPPED_TRIGGERS` の誘発のときだけ、源のタップ状態を1回読むことを足した）。
+- e2 の遅い設定（`p3-x100-land400-pass300-keep700-concede0-random`、`--threads 1`、論理 CPU 4 のマスク 0x10、交互、静かな機械）：6aed863 は 88.7 s と 88.1 s、64ea875 は 104.8 s と 106.3 s。どれも 313,251 判断、説明のつかないずれ 0。**比 0.838**（予算は 1.10 以下。E4f の終わりは 0.844）。8a のレビューの直しの後は測り直していない（直しが足したのは、スタックの一番上が `TAPPED_TRIGGERS` の誘発で、その源が戦場にあるときに、源のタップ状態を1回読むことと、源が離れたその誘発が一番上にある間だけ、記録した時からの mettle-core の出来事の記録を見ることだけ）。
 - ゲートの時間（`--threads 16`、予算はない）：e4g 137.3 s、e4g-real 157.0 s、e4f-real 167.4 s。e3 はひとりで測り直して 367.3 s。
-- 6aed863 で、`cargo fmt --all --check` と `cargo clippy --workspace --all-targets -- -D warnings` は通る。`cargo test --workspace` は Windows（カード DB あり）で 1,348 通過、0 失敗、4 無視。WSL（DB なし）も同じ数。cr-check は 8,296 の引用がすべて有効、リンクの確かめは出力が空。E4g は `expect(dead_code)` も `allow(dead_code)` も足していない。22d1a0c の直しの後、`cargo test -p mettle-core` は 883 通過、`cargo test -p mettle-parity` は 291 通過、0 失敗、3 無視、cr-check は 8,305 の引用がすべて有効。
+- 6aed863 で、`cargo fmt --all --check` と `cargo clippy --workspace --all-targets -- -D warnings` は通る。`cargo test --workspace` は Windows（カード DB あり）で 1,348 通過、0 失敗、4 無視。WSL（DB なし）も同じ数。cr-check は 8,296 の引用がすべて有効、リンクの確かめは出力が空。E4g は `expect(dead_code)` も `allow(dead_code)` も足していない。22d1a0c の直しの後、`cargo test -p mettle-core` は 883 通過、`cargo test -p mettle-parity` は 291 通過、0 失敗、3 無視、cr-check は 8,305 の引用がすべて有効。文書を書いた後（8c）の cr-check は 8,344 の引用がすべて有効、リンクの確かめは出力が空。

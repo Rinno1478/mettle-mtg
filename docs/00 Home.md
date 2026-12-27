@@ -2,7 +2,7 @@
 type: hub
 status: living
 tags: [hub, moc]
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 
 # Mettle: Home
