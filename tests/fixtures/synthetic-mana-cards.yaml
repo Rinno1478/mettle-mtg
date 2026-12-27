@@ -1,0 +1,68 @@
+# Made-up cards (not real Magic cards) with the mana and land mechanisms of
+# plan E4g (decided 2). Each one's abilities are the card IR of a real
+# card's `cards/defs` file, copied as they are; the name, cost, types and
+# power/toughness are made up. mettle-core's E4g pool and the parity suites
+# put them after the E4f pool's 142 cards, in this order (DefId 142 on).
+# Every card here is one both mettle-core and the old engine accept.
+
+# The abilities of `cards/defs/exotic-orchard.yaml` (CR 106.7).
+- name: Test Orchard
+  types: Land
+  abilities:
+    - activated: { cost: [tap], effect: { add_mana: { mana: opponent_land_colors } } }
+
+# The abilities of `cards/defs/gaea-s-cradle.yaml`.
+- name: Test Cradle
+  types: Legendary Land
+  abilities:
+    - activated:
+        cost: [tap]
+        effect: { add_mana: { mana: { times: { mana: "{G}", times: { count: { types: [creature], controller: you } } } } } }
+
+# The abilities of `cards/defs/chrome-mox.yaml`: the two abilities are
+# linked (CR 607.2a).
+- name: Test Chrome
+  cost: "{0}"
+  types: Artifact
+  abilities:
+    - triggered:
+        trigger: { enters: { this: true } }
+        effect:
+          may:
+            exile:
+              what:
+                chosen_from:
+                  who: you
+                  zone: hand
+                  filter: { not_types: [artifact, land] }
+                  count: 1
+              remember: imprinted
+    - activated:
+        cost: [tap]
+        effect: { add_mana: { mana: { color_of: { remembered: imprinted } } } }
+
+# The abilities of `cards/defs/mox-amber.yaml`.
+- name: Test Amber
+  cost: "{0}"
+  types: Legendary Artifact
+  abilities:
+    - activated:
+        cost: [tap]
+        effect:
+          add_mana:
+            mana: { colors_among: { types: [creature, planeswalker], supertypes: [legendary], controller: you } }
+
+# The abilities of `cards/defs/carpet-of-flowers.yaml`: it targets, so it is
+# no mana ability (CR 605.1b).
+- name: Test Carpet
+  cost: "{G}"
+  types: Enchantment
+  abilities:
+    - triggered:
+        trigger: { beginning_of: { step: main, whose: you } }
+        condition: unused_this_turn
+        targets: [{ what: { player: opponent } }]
+        effect:
+          may:
+            add_mana:
+              mana: { any_one_color: { count_of: { filter: { subtypes: [Island] }, controller: { target: 0 } } } }

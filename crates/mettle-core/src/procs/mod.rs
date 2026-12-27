@@ -22,6 +22,8 @@ pub(crate) mod escapes;
 mod links;
 pub(crate) mod loops;
 mod mana;
+#[cfg(test)]
+mod mana_tests;
 mod mulligan;
 mod pay;
 mod phasing;

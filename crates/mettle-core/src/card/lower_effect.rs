@@ -13,8 +13,8 @@ use mettle_types::{CardType, Color, Colors, ManaCost, ManaSymbol, Supertype};
 use smallvec::SmallVec;
 
 use super::effect::{
-    Cond, Dest, DiscardSel, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty, Recipient, RestOrder,
-    Take,
+    Cond, Dest, DiscardSel, DynMana, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty, Recipient,
+    RestOrder, Take,
 };
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
 use super::lower::{Plan, cost_req, keyword_bit, lower, mana_shape, words};
@@ -966,15 +966,21 @@ impl<'a> Lowering<'a> {
                     to: to.as_ref().map(|p| self.player(p)).transpose()?,
                 }
             }
-            // CR 903.4: dynamic, so no outcomes are precomputed (decided 9
-            // of plan E4f).
+            // S5, decided 6 of plan E4g: mana whose outcomes depend on the
+            // game (CR 106.7, CR 607.2a, CR 903.4f), so none is precomputed.
             Effect::AddMana {
-                mana: ManaSpec::CommanderIdentity,
+                mana:
+                    mana @ (ManaSpec::CommanderIdentity
+                    | ManaSpec::OpponentLandColors
+                    | ManaSpec::Times { .. }
+                    | ManaSpec::ColorOf(_)
+                    | ManaSpec::ColorsAmong(_)),
                 spend_only_on: None,
                 uncounterable: false,
                 to,
-            } => Eff::AddManaIdentity {
+            } => Eff::AddManaDynamic {
                 to: to.as_ref().map(|p| self.player(p)).transpose()?,
+                spec: self.dynamic_mana(mana)?,
             },
             Effect::AddMana {
                 mana,
@@ -1278,6 +1284,15 @@ impl<'a> Lowering<'a> {
             QuantityExpr::CountersOn { what, counter } => {
                 Qty::CountersOn(self.obj(what)?, CounterKind::of_ir(*counter))
             }
+            // S11: the filter's own controller is not looked at, as in the
+            // old engine's `CountOf`; the player says whose they are.
+            QuantityExpr::CountOf { filter, controller } => Qty::CountOf {
+                filter: Filter {
+                    controller: None,
+                    ..self.filter(filter)?
+                },
+                controller: self.player(controller)?,
+            },
             other => return self.refuse(&format!("quantity {}", words(other)), Plan::E4),
         })
     }
@@ -1604,6 +1619,30 @@ impl<'a> Lowering<'a> {
         Ok(expand_bags(&alternatives))
     }
 
+    /// The kind of mana an [`Eff::AddManaDynamic`] adds (S5, decided 6 of
+    /// plan E4g). `Times`' mana is counted by type, as the old engine's
+    /// (`dynamic_mana_bags`).
+    fn dynamic_mana(&mut self, mana: &ManaSpec) -> Lowered<DynMana> {
+        Ok(match mana {
+            ManaSpec::CommanderIdentity => DynMana::CommanderIdentity,
+            ManaSpec::OpponentLandColors => DynMana::OpponentLandColors,
+            ManaSpec::Times { mana, times } => {
+                let units = self.units(mana)?;
+                let per = ManaType::ALL.map(|t| {
+                    let n = units.iter().filter(|u| **u == 1 << t.index()).count();
+                    u8::try_from(n).unwrap_or(0)
+                });
+                DynMana::Times {
+                    per,
+                    times: self.qty(times)?,
+                }
+            }
+            ManaSpec::ColorOf(r) => DynMana::ColorOf(self.obj(r)?),
+            ManaSpec::ColorsAmong(f) => DynMana::ColorsAmong(self.filter(f)?),
+            other => return self.refuse(&format!("mana {}", words(other)), Plan::E4),
+        })
+    }
+
     /// One unit per symbol of mana such as `{B}{B}{B}`: bit i is `ManaType::ALL[i]`.
     fn units(&self, s: &str) -> Lowered<Vec<u8>> {
         let cost: ManaCost = s
@@ -1621,9 +1660,10 @@ impl<'a> Lowering<'a> {
 }
 
 /// The outcomes of a mana ability's effect (J12, the old engine's
-/// `ability_mana_output`): those of the one `AddMana` of the effect, which
-/// is the effect or a step of its sequence; none if it adds mana otherwise.
-/// Mana of the commander's identity has none here: its outcomes are dynamic.
+/// `ability_mana_output`): those of the one mana step of the effect (see
+/// [`Eff::mana_steps`]); none if it adds mana otherwise. Mana that depends
+/// on the game, or that a condition picks, has none here: its outcomes are
+/// the game's to work out (S5, decided 6 of plan E4g).
 fn mana_outcomes(e: &Eff) -> Option<SmallVec<[ManaBag; 1]>> {
     let mut adds = e.mana_steps();
     let only = adds.next()?;
@@ -1632,7 +1672,6 @@ fn mana_outcomes(e: &Eff) -> Option<SmallVec<[ManaBag; 1]>> {
     }
     match only {
         Eff::AddMana { bags, .. } => Some(bags.clone()),
-        // The identity's outcomes are the game's to work out.
         _ => Some(SmallVec::new()),
     }
 }
@@ -1642,7 +1681,7 @@ fn mana_outcomes(e: &Eff) -> Option<SmallVec<[ManaBag; 1]>> {
 /// life lost for its controller (CR 605.1a; Ancient Tomb, the Talismans).
 fn choice_free(e: &Eff) -> bool {
     match e {
-        Eff::AddMana { .. } | Eff::AddManaIdentity { .. } => true,
+        Eff::AddMana { .. } | Eff::AddManaDynamic { .. } => true,
         Eff::Seq(steps) => steps.iter().all(choice_free),
         Eff::If {
             then, otherwise, ..

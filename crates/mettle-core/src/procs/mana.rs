@@ -3,49 +3,160 @@
 //! stack (CR 605.3b), and the cost's mana is paid by a nested `PayMana`
 //! (CR 601.2h). Only the {T}-only ones are payment sources (decided 7).
 
-use smallvec::SmallVec;
+use mettle_types::{Color, Colors};
+use smallvec::{SmallVec, smallvec};
 
+use crate::card::effect::{DynMana, Eff};
 use crate::card::{AbilityRef, AbilitySlot, EngineAbility, ManaAbilityDef, ManaBag, ManaType};
+use crate::chars::Chars;
 use crate::engine::Task;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::effect::{EffectCtx, EffectTask};
 use crate::procs::priority::Refusal;
-use crate::state::GameObject;
+use crate::state::{GameObject, ZoneId};
+
+/// One bag of one mana of each of `colors`, in W U B R G order.
+fn one_each(colors: Colors) -> SmallVec<[ManaBag; 5]> {
+    colors
+        .iter()
+        .map(|c| {
+            let mut bag = [0; 6];
+            bag[ManaType::of_color(c).index()] = 1;
+            bag
+        })
+        .collect()
+}
 
 impl Game {
-    /// Every distinct outcome of one activation of `m` controlled by `p`, the
-    /// old engine's `mana_ability_bags`: precomputed, or, for mana of the
-    /// commander's identity, computed now and sorted.
+    /// Every distinct outcome of one activation of `m`, an ability of
+    /// `source` controlled by `p`, the old engine's `mana_ability_bags`:
+    /// precomputed, or, when it is dynamic (S5, decided 6 of plan E4g),
+    /// what it would add now, sorted and without repeats. Labels, payment
+    /// sources and what a payment may fix all read it.
     pub(crate) fn mana_ability_bags(
         &self,
         m: &ManaAbilityDef,
+        source: ObjectId,
         p: PlayerId,
     ) -> SmallVec<[ManaBag; 1]> {
-        if !m.adds_identity_mana() {
+        if !m.is_dynamic() {
             return m.bags.clone();
         }
-        let mut bags = self.identity_bags(p);
+        let Some(ability) = self.chars(source).map(|c| c.ability(m.slot)) else {
+            return SmallVec::new();
+        };
+        // The old engine's context: nothing chosen, nothing remembered by
+        // a resolution, no X.
+        let ctx = EffectCtx::new(source, p, ability);
+        let mut bags = SmallVec::new();
+        self.effect_bags(&m.effect, &ctx, &mut bags);
         bags.sort_unstable();
         bags.dedup();
         bags
     }
 
-    /// CR 903.4: one mana of each color of `p`'s commander identity, in
-    /// W U B R G order; none with no commander (CR 903.4f) or a colorless
-    /// identity.
-    pub(crate) fn identity_bags(&self, p: PlayerId) -> SmallVec<[ManaBag; 1]> {
-        let Some(colors) = self.commander_identity(p) else {
-            return SmallVec::new();
-        };
-        colors
-            .iter()
-            .map(|c| {
-                let mut bag = [0; 6];
-                bag[ManaType::of_color(c).index()] = 1;
-                bag
-            })
-            .collect()
+    /// The mana `e` would add now (the old engine's `mana_effect_bags`): an
+    /// "if" adds what the branch its condition picks now adds (CR 106.7),
+    /// and a sequence what its steps add.
+    fn effect_bags(&self, e: &Eff, ctx: &EffectCtx, out: &mut SmallVec<[ManaBag; 1]>) {
+        match e {
+            Eff::AddMana { bags, .. } => out.extend_from_slice(bags),
+            Eff::AddManaDynamic { spec, .. } => out.extend(self.dynamic_bags(ctx, spec)),
+            Eff::Seq(steps) => {
+                for step in steps {
+                    self.effect_bags(step, ctx, out);
+                }
+            }
+            Eff::If {
+                cond,
+                then,
+                otherwise,
+            } => {
+                if self.condition(ctx, cond) {
+                    self.effect_bags(then, ctx, out);
+                } else if let Some(o) = otherwise {
+                    self.effect_bags(o, ctx, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// S5, decided 6 of plan E4g: the outcomes of `spec` for the ability of
+    /// `ctx` now, the one place they are worked out (the old engine's
+    /// `dynamic_mana_bags`): distinct bags in W U B R G order; none if it
+    /// adds no mana.
+    pub(crate) fn dynamic_bags(&self, ctx: &EffectCtx, spec: &DynMana) -> SmallVec<[ManaBag; 5]> {
+        match spec {
+            // CR 903.4f: none with no commander or a colorless identity.
+            DynMana::CommanderIdentity => one_each(
+                self.commander_identity(ctx.controller)
+                    .unwrap_or(Colors::COLORLESS),
+            ),
+            DynMana::OpponentLandColors => one_each(self.opponent_land_colors(ctx.controller)),
+            // The old engine's `u8` amount and saturating product.
+            DynMana::Times { per, times } => {
+                let n = u8::try_from(self.amount(ctx, times)).unwrap_or(u8::MAX);
+                let bag = per.map(|k| k.saturating_mul(n));
+                if bag.iter().all(|k| *k == 0) {
+                    SmallVec::new()
+                } else {
+                    smallvec![bag]
+                }
+            }
+            // CR 607.2a: what the linked ability remembered; a card that
+            // left exile is a new object (CR 400.7) and has no color here.
+            DynMana::ColorOf(r) => one_each(
+                self.object_refs(ctx, r)
+                    .iter()
+                    .filter_map(|id| self.chars(*id))
+                    .fold(Colors::COLORLESS, |all, c| all.union(c.colors())),
+            ),
+            // CR 702.26b: the battlefield's list has no phased-out permanent.
+            DynMana::ColorsAmong(f) => one_each(
+                self.state()
+                    .zone(ZoneId::Battlefield)
+                    .iter()
+                    .filter(|id| self.matches(f, **id, ctx.controller, Some(ctx)))
+                    .filter_map(|id| self.chars(*id))
+                    .fold(Colors::COLORLESS, |all, c| all.union(c.colors())),
+            ),
+        }
+    }
+
+    /// CR 106.7, decided 6 of plan E4g: the colors of the mana the lands of
+    /// `p`'s opponents still in the game could produce: what each of their
+    /// mana abilities would add now (`mana_ability_bags`), tapped or not,
+    /// whatever its cost. An ability that adds this kind of mana is passed
+    /// over: such abilities define no type of mana for each other. Colorless
+    /// mana is no color.
+    pub(crate) fn opponent_land_colors(&self, p: PlayerId) -> Colors {
+        let mut out = Colors::COLORLESS;
+        for &id in self.state().zone(ZoneId::Battlefield) {
+            let Some(controller) = self.state().object(id).map(GameObject::controller) else {
+                continue;
+            };
+            if controller == p || !self.in_game(controller) {
+                continue;
+            }
+            let Some(c) = self.chars(id).filter(Chars::is_land) else {
+                continue;
+            };
+            for m in c.mana_abilities() {
+                if m.effect.adds_opponent_land_colors() {
+                    continue;
+                }
+                for bag in self.mana_ability_bags(m, id, controller) {
+                    for color in Color::ALL {
+                        if bag[ManaType::of_color(color).index()] > 0 {
+                            out.insert(color);
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// J12, the old engine's `can_activate_mana`: why `source`'s mana ability
@@ -95,7 +206,9 @@ impl Game {
         let Some(cost) = self
             .chars(source)
             .and_then(|c| c.mana_ability(ability))
-            .filter(|m| forced.is_none_or(|b| self.mana_ability_bags(m, controller).contains(&b)))
+            .filter(|m| {
+                forced.is_none_or(|b| self.mana_ability_bags(m, source, controller).contains(&b))
+            })
             .map(|m| m.cost.clone())
         else {
             return;
@@ -475,6 +588,35 @@ mod tests {
         g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(pool(&g), [1, 2, 0, 0, 1, 0]);
+    }
+
+    #[test] // CR 903.4, decided 6 of plan E4g: E4f's identity mana is dynamic mana
+    fn the_tower_still_adds_the_identity() {
+        use crate::card::effect::{DynMana, Eff};
+        use crate::testing::{commander_main, def_cmd};
+        let mut g = commander_main([&["Test Partner Red", "Test Partner Blue"], &[]]);
+        let tower = put(&mut g, def_cmd("Test Tower"), P1, ZoneId::Battlefield);
+        let c = g.chars(tower).unwrap_or_else(|| panic!("no chars"));
+        let [m] = c.mana_abilities().collect::<Vec<_>>()[..] else {
+            panic!("Test Tower has one mana ability");
+        };
+        assert_eq!(
+            m.effect,
+            Eff::AddManaDynamic {
+                to: None,
+                spec: DynMana::CommanderIdentity
+            }
+        );
+        assert!(m.is_dynamic() && m.bags.is_empty());
+        // Sorted, as the old engine's: {R} before {U}.
+        assert_eq!(
+            g.mana_ability_bags(m, tower, P1).as_slice(),
+            [[0, 0, 0, 1, 0, 0], [0, 1, 0, 0, 0, 0]]
+        );
+        answer(&mut g, "Tap Test Tower for mana");
+        assert_eq!(g.option_labels(), ["Add {U}", "Add {R}"]);
+        answer(&mut g, "Add {U}");
+        assert_eq!(pool(&g), [0, 1, 0, 0, 0, 0]);
     }
 
     #[test] // CR 302.6, CR 605.3a (K5)

@@ -483,7 +483,8 @@ mod tests {
         )));
         assert_eq!(r.card, FOREST);
         assert_eq!(
-            c.mana_ability(r).map(|m| m.bags.to_vec()),
+            c.mana_ability(r)
+                .map(|m| g.mana_ability_bags(m, forest, P1).to_vec()),
             Some(vec![[0, 0, 0, 0, 1, 0]])
         );
         let other = AbilityRef {

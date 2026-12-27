@@ -1170,6 +1170,86 @@ pub(crate) fn def_e4e(name: &str) -> DefId {
         .unwrap_or_else(|| panic!("no {name:?} in the E4e pool"))
 }
 
+/// Decided 2 (plan E4f): the 6 commander cards of the E4f pool (DefId 136 to
+/// 141), in the order of `tests/fixtures/synthetic-ir-cards.yaml`.
+const E4F_SYNTHETIC: [&str; 6] = [
+    "Test Commander",
+    "Test Titan",
+    "Test Partner Red",
+    "Test Partner Blue",
+    "Test Tower",
+    "Test Guardianship",
+];
+
+/// Every card of `tests/fixtures/synthetic-mana-cards.yaml` (plan E4g,
+/// decided 2), in the file's order.
+fn synthetic_mana_cards() -> &'static [SyntheticCard] {
+    static CARDS: OnceLock<Vec<SyntheticCard>> = OnceLock::new();
+    CARDS.get_or_init(|| {
+        let text = include_str!("../../../tests/fixtures/synthetic-mana-cards.yaml");
+        parse_synthetic(text, "synthetic-mana-cards.yaml").unwrap_or_else(|e| panic!("{e}"))
+    })
+}
+
+/// The inputs of the E4g pool (decided 2 of plan E4g): the E4e pool, the 6
+/// E4f cards (to DefId 141), then the cards of the E4g fixture (DefId 142
+/// on). The token definitions follow the inputs.
+fn e4g_inputs() -> Vec<CardInput> {
+    let mut inputs = e4e_inputs();
+    inputs.extend(E4F_SYNTHETIC.iter().map(|name| synthetic(name)));
+    inputs.extend(synthetic_mana_cards().iter().map(synthetic_input));
+    inputs
+}
+
+/// The E4g pool (decided 2 of plan E4g), built once.
+pub(crate) fn e4g() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e4g_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// [`e4g`]'s cards, then `extra` before the token definitions: a test's own
+/// made-up cards. Built each time, not cached.
+pub(crate) fn e4g_with(extra: Vec<CardInput>) -> Arc<CardPool> {
+    let mut inputs = e4g_inputs();
+    inputs.extend(extra);
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// The DefId of `name` in [`e4g`]; panics if absent.
+pub(crate) fn def_e4g(name: &str) -> DefId {
+    e4g()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E4g pool"))
+}
+
+/// A made-up land named `name` whose one ability is ability 1 of
+/// `cards/defs/gemstone-caverns.yaml`, copied as it is: {C}, or one mana of
+/// any color while it has a luck counter (decided 6 of plan E4g).
+pub(crate) fn luck_land(name: &str) -> CardInput {
+    let yaml = format!(
+        r#"
+- name: {name}
+  types: Land
+  abilities:
+    - activated:
+        cost: [tap]
+        effect:
+          if:
+            condition: {{ at_least: [{{ counters_on: {{ what: this, counter: luck }} }}, 1] }}
+            then: {{ add_mana: {{ mana: {{ any_color: 1 }} }} }}
+            otherwise: {{ add_mana: {{ mana: {{ fixed: "{{C}}" }} }} }}
+"#
+    );
+    let cards = parse_synthetic(&yaml, "testing.rs (luck land)").unwrap_or_else(|e| panic!("{e}"));
+    let [card] = cards.as_slice() else {
+        panic!("one luck land, not {}", cards.len());
+    };
+    synthetic_input(card)
+}
+
 /// Makes `id` not summoning sick (CR 302.6): it came under its controller's
 /// control on turn 0. A player who has had no turn yet has last turn 0, so a
 /// creature of theirs stays sick whatever it is given (K5): start from a turn

@@ -161,7 +161,9 @@ pub struct AbilityRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManaAbilityDef {
     pub slot: AbilitySlot,
-    /// Every distinct outcome of one activation.
+    /// Every distinct outcome of one activation; empty when they are the
+    /// game's to work out (`is_dynamic`), which `Game::mana_ability_bags`
+    /// does.
     pub bags: SmallVec<[ManaBag; 1]>,
     /// J12: the cost is exactly {T} and the effect is only mana and life or
     /// damage for its controller; only these pay for costs (decided 7).
@@ -173,12 +175,13 @@ pub struct ManaAbilityDef {
 }
 
 impl ManaAbilityDef {
-    /// Whether its mana is of the commander's identity (CR 903.4), so that
-    /// its outcomes are the game's to work out and `bags` is empty.
-    pub(crate) fn adds_identity_mana(&self) -> bool {
+    /// Whether its outcomes are the game's to work out (S5, decided 6 of
+    /// plan E4g): its mana depends on the game, or a condition picks it.
+    /// Then `bags` is empty and `Game::mana_ability_bags` works them out.
+    pub(crate) fn is_dynamic(&self) -> bool {
         self.effect
             .mana_steps()
-            .any(|e| matches!(e, Eff::AddManaIdentity { .. }))
+            .any(|e| !matches!(e, Eff::AddMana { .. }))
     }
 }
 

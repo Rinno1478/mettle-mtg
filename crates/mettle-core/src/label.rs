@@ -50,9 +50,11 @@ impl Game {
                     } else {
                         "Activate"
                     };
-                    // The mana, when one activation has only one outcome.
+                    // The mana, when one activation has only one outcome now.
                     let controller = self.state().object(source).map(GameObject::controller);
-                    let bags = m.zip(controller).map(|(m, p)| self.mana_ability_bags(m, p));
+                    let bags = m
+                        .zip(controller)
+                        .map(|(m, p)| self.mana_ability_bags(m, source, p));
                     let what = match bags.as_deref() {
                         Some([bag]) => bag_text(bag),
                         _ => "mana".to_owned(),

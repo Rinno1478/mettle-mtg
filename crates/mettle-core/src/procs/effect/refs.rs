@@ -62,6 +62,26 @@ impl Game {
                 .first()
                 .and_then(|id| self.state().object(*id))
                 .map_or(0, |o| i64::from(o.counter(*k))),
+            // S11: the permanents the player controls matching the filter
+            // (lowering took the filter's own controller away); the
+            // battlefield's list has no phased-out one (CR 702.26b).
+            Qty::CountOf { filter, controller } => {
+                let Some(p) = self.player_ref(ctx, controller) else {
+                    return 0;
+                };
+                let n = self
+                    .state()
+                    .zone(ZoneId::Battlefield)
+                    .iter()
+                    .filter(|id| {
+                        self.state()
+                            .object(**id)
+                            .is_some_and(|o| o.controller() == p)
+                            && self.matches(filter, **id, ctx.controller, Some(ctx))
+                    })
+                    .count();
+                i64::try_from(n).unwrap_or(i64::MAX)
+            }
         }
     }
 

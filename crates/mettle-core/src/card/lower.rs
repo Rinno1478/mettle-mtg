@@ -588,7 +588,9 @@ mod tests {
     use smallvec::SmallVec;
 
     use crate::ZoneId;
-    use crate::card::effect::{Cond, Dest, Eff, ObjRef, ObjSet, PlayerSel, Qty, Recipient};
+    use crate::card::effect::{
+        Cond, Dest, DynMana, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty, Recipient,
+    };
     use crate::card::filter::{Filter, Rel, TargetKind, TargetSpec};
     use crate::card::lower_effect::lower_cost;
     use crate::card::{
@@ -602,9 +604,9 @@ mod tests {
     use crate::state::PlayerRule;
     use crate::testing::{
         BLAST, BOLT, INSIGHT, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, WALL, card, damage_any,
-        def, def_a, def_b, def_e4b, def_e4d, def_e4e, e3, e3b, e4a, e4b, e4d, e4e, e4e_with, extra,
-        extra_def, gain_life, keyword, land, main_phase_in, put, spells, synthetic,
-        synthetic_cards, synthetic_input, tap_for,
+        def, def_a, def_b, def_e4b, def_e4d, def_e4e, def_e4g, e3, e3b, e4a, e4b, e4d, e4e,
+        e4e_with, e4g, extra, extra_def, gain_life, keyword, land, luck_land, main_phase_in, put,
+        spells, synthetic, synthetic_cards, synthetic_input, tap_for,
     };
 
     fn spell_of(name: &str) -> SpellDef {
@@ -645,8 +647,14 @@ mod tests {
         let [m] = pool.get(tower).front().mana_abilities.as_slice() else {
             panic!("Test Tower has one mana ability");
         };
-        assert_eq!(m.effect, Eff::AddManaIdentity { to: None });
-        assert!(m.bags.is_empty() && m.tap_only);
+        assert_eq!(
+            m.effect,
+            Eff::AddManaDynamic {
+                to: None,
+                spec: DynMana::CommanderIdentity
+            }
+        );
+        assert!(m.bags.is_empty() && m.tap_only && m.is_dynamic());
         // CR 903.3d
         let guard = pool
             .by_name("Test Guardianship")
@@ -657,6 +665,90 @@ mod tests {
             panic!("alternatives: {:?}", spell.alternatives);
         };
         assert_eq!(alt.condition, Some(Cond::ControlCommander));
+    }
+
+    #[test] // decided 2 and 6 of plan E4g, CR 106.7, CR 607.2a
+    fn the_e4g_mana_cards_lower() {
+        let pool = e4g();
+        let names = [
+            "Test Orchard",
+            "Test Cradle",
+            "Test Chrome",
+            "Test Amber",
+            "Test Carpet",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            let id = DefId(142 + u32::try_from(i).unwrap_or_else(|e| panic!("{e}")));
+            assert_eq!(pool.card_name(id), *name);
+            assert_eq!(def_e4g(name), id);
+        }
+        assert_eq!(pool.card_name(DefId(141)), "Test Guardianship");
+        assert!(pool.get(DefId(147)).is_token());
+        // The one mana ability of each, Test Chrome's ability 1: {T} only,
+        // its outcomes the game's to work out.
+        let mana = |name: &str| {
+            let face = pool.get(def_e4g(name)).front();
+            let [m] = face.mana_abilities.as_slice() else {
+                panic!("{name}: {:?}", face.mana_abilities);
+            };
+            assert!(m.tap_only && m.is_dynamic() && m.bags.is_empty(), "{name}");
+            m.clone()
+        };
+        for name in ["Test Orchard", "Test Cradle", "Test Amber"] {
+            assert_eq!(mana(name).slot, AbilitySlot::Printed(0), "{name}");
+        }
+        let chrome = mana("Test Chrome");
+        assert_eq!(chrome.slot, AbilitySlot::Printed(1));
+        let imprinted = pool
+            .remember_name("imprinted")
+            .unwrap_or_else(|| panic!("nothing remembers \"imprinted\""));
+        assert_eq!(
+            chrome.effect,
+            Eff::AddManaDynamic {
+                to: None,
+                spec: DynMana::ColorOf(ObjRef::Remembered(imprinted))
+            }
+        );
+        let Eff::AddManaDynamic {
+            spec: DynMana::Times { per, .. },
+            ..
+        } = mana("Test Cradle").effect
+        else {
+            panic!("Test Cradle adds no mana times a count");
+        };
+        assert_eq!(per, [0, 0, 0, 0, 1, 0]);
+        // S11: the Carpet's trigger adds as much as a count of P1's target.
+        let carpet = pool.get(def_e4g("Test Carpet")).front();
+        assert!(carpet.mana_abilities.is_empty());
+        let [t] = carpet.triggered.as_slice() else {
+            panic!("{:?}", carpet.triggered);
+        };
+        assert_eq!(t.cond, Some(Cond::UnusedThisTurn));
+        let Eff::May(add) = &t.effect else {
+            panic!("{:?}", t.effect);
+        };
+        let Eff::AddManaX {
+            kind: ManaCount::AnyOneColor,
+            amount: Qty::CountOf { filter, controller },
+            ..
+        } = &**add
+        else {
+            panic!("{add:?}");
+        };
+        assert_eq!(*controller, PlayerSel::Target(0));
+        assert_eq!((filter.controller, filter.subtypes.len()), (None, 1));
+    }
+
+    #[test] // decided 6 of plan E4g: a condition picks the mana (CR 106.7)
+    fn a_conditional_mana_land_lowers() {
+        let pool =
+            CardPool::from_inputs(&[luck_land("Test Luck Land")]).unwrap_or_else(|e| panic!("{e}"));
+        let face = pool.get(DefId(0)).front();
+        let [m] = face.mana_abilities.as_slice() else {
+            panic!("{:?}", face.mana_abilities);
+        };
+        assert!(m.tap_only && m.is_dynamic() && m.bags.is_empty());
+        assert!(matches!(m.effect, Eff::If { .. }), "{:?}", m.effect);
     }
 
     #[test] // CR 614.1c, decided 11 of plan E4f
