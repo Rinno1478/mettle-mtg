@@ -16,7 +16,8 @@ use mettle_parity::cards::{CardSets, card_sets_e4g};
 use mettle_parity::decks::e4f_commanders;
 use mettle_parity::known::{CONDITIONAL_MANA_LANDS, OPPONENT_LAND_COLOR_SOURCES, explain};
 use mettle_parity::run::{
-    DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, run_game_with_decks,
+    DEFAULT_MAX_DECISIONS, DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input,
+    Pilots, run_game, run_game_with_decks,
 };
 use mettle_parity::snapshot::{
     ActionSnapshot, DecisionDetail, DecisionSnapshot, PlanSnapshot, PublicSummary,
@@ -147,11 +148,17 @@ fn refused_from(d: &Divergence, change: impl Fn(&mut Divergence)) {
     assert_eq!(explain(&d), None, "{d:#?}");
 }
 
-/// Changes both engines' states now, which the shape needs to be the same.
+/// Changes both engines' states now, which the shapes need to be the same,
+/// and the state before the last input, which the form where mettle-core
+/// adds no mana compares with them.
 fn both_now(d: &mut Divergence, f: impl Fn(&mut PublicSummary)) {
-    for s in [&mut d.old_summary, &mut d.new_summary]
-        .into_iter()
-        .flatten()
+    for s in [
+        &mut d.old_summary,
+        &mut d.new_summary,
+        &mut d.previous_summary,
+    ]
+    .into_iter()
+    .flatten()
     {
         f(s);
     }
@@ -171,6 +178,13 @@ fn new_now(d: &mut Divergence, f: impl Fn(&mut DecisionSnapshot)) {
     }
 }
 
+/// Changes the decision the last input answered.
+fn then_now(d: &mut Divergence, f: impl Fn(&mut DecisionSnapshot)) {
+    if let Some(x) = &mut d.previous {
+        f(x);
+    }
+}
+
 /// Changes the permanents named `name` in both states.
 fn each_named(d: &mut Divergence, name: &'static str, f: impl Fn(&mut PublicSummary, usize)) {
     both_now(d, |s| {
@@ -186,8 +200,19 @@ fn each_named(d: &mut Divergence, name: &'static str, f: impl Fn(&mut PublicSumm
 /// The negative cases every form of KD-26 shares: the land must be an
 /// opponent's, with no luck counter, its controller still in the game, no
 /// Test Moon (CR 305.7), the reading permanent the deciding player's, and the
-/// states and the decisions' kind, asker and rule the same.
+/// states and the decisions' asker the same, with their kind and rule as
+/// the form has them.
 fn refused_outside_the_shape(d: &Divergence) {
+    let (Some(o), Some(s)) = (&d.old_decision, &d.old_summary) else {
+        panic!("{d:#?}")
+    };
+    // The deciding player, and the opponent whose Caverns is read.
+    let p = o.player;
+    let q = s
+        .battlefield
+        .iter()
+        .find(|x| x.name == CAVERNS && x.controller != p)
+        .map_or_else(|| panic!("{s:#?}"), |x| x.controller);
     // A luck counter (CR 122.1): mettle-core counts any color too.
     refused_from(d, |d| {
         each_named(d, CAVERNS, |s, i| {
@@ -197,17 +222,29 @@ fn refused_outside_the_shape(d: &Divergence) {
     // Another opponent's land with a luck counter gives every color as well.
     refused_from(d, |d| {
         both_now(d, |s| {
-            let mut lucky = permanent(CAVERNS, 1);
+            let mut lucky = permanent(CAVERNS, q);
             lucky.counters.push(("luck".to_owned(), 1));
             s.battlefield.push(lucky);
         });
     });
     // The land is the deciding player's own.
     refused_from(d, |d| {
-        each_named(d, CAVERNS, |s, i| s.battlefield[i].controller = 0);
+        each_named(d, CAVERNS, |s, i| s.battlefield[i].controller = p);
     });
     // Its controller has left the game.
-    refused_from(d, |d| both_now(d, |s| s.players[1].in_game = false));
+    refused_from(d, |d| {
+        both_now(d, |s| {
+            let gone: Vec<u8> = s
+                .battlefield
+                .iter()
+                .filter(|x| x.name == CAVERNS && x.controller != p)
+                .map(|x| x.controller)
+                .collect();
+            for c in gone {
+                s.players[usize::from(c)].in_game = false;
+            }
+        });
+    });
     // A land with no conditional mana ability.
     refused_from(d, |d| {
         each_named(d, CAVERNS, |s, i| {
@@ -216,20 +253,20 @@ fn refused_outside_the_shape(d: &Divergence) {
     });
     // A Test Moon makes it a Mountain with no ability of its own (CR 305.7).
     refused_from(d, |d| {
-        both_now(d, |s| s.battlefield.push(permanent("Test Moon", 1)));
+        both_now(d, |s| s.battlefield.push(permanent("Test Moon", q)));
     });
     // The reading permanent is the opponent's.
     refused_from(d, |d| {
-        each_named(d, ORCHARD, |s, i| s.battlefield[i].controller = 1);
+        each_named(d, ORCHARD, |s, i| s.battlefield[i].controller = q);
     });
     // The states differ.
     refused_from(d, |d| {
         if let Some(s) = &mut d.new_summary {
-            s.players[0].life -= 1;
+            s.players[usize::from(p)].life -= 1;
         }
     });
     // Another asker, kind or rule.
-    refused_from(d, |d| new_now(d, |n| (n.player, n.decider) = (1, 1)));
+    refused_from(d, |d| new_now(d, |n| (n.player, n.decider) = (q, q)));
     refused_from(d, |d| new_now(d, |n| "Other".clone_into(&mut n.tag)));
     refused_from(d, |d| new_now(d, |n| "117.1a".clone_into(&mut n.cr)));
     // mettle-core offering more than the old engine.
@@ -472,7 +509,8 @@ fn kd_26_a_spell_payable_with_an_orchards_color_is_explained() {
     );
     refused_outside_the_shape(&d);
     let cast = |name: &str, zone: &str| ActionSnapshot::Cast(obj(name, zone, 0));
-    // A cast from the command zone or another player's hand.
+    // A cast from the command zone of a card that is no commander of the
+    // player's there (no seat has one), or from another player's hand.
     refused_from(
         &d,
         extra_option("Cast Test Bolt", cast("Test Bolt", "Command")),
@@ -692,6 +730,272 @@ fn kd_26_a_payment_with_an_orchards_color_is_explained() {
         true,
         cast_strongbox,
     ));
+}
+
+/// The game of the 4-player E4g scan of plan E4g's Task 6b (60-card decks
+/// of the E4g pool with the seed's commanders, 40 life, random pilots) with
+/// this seed. A pinned seed stops reproducing its form when either engine
+/// plays the game otherwise; pin another one from a new scan then.
+fn seeded(seed: u64) -> GameReport {
+    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let spec = GameSpec {
+        players: 4,
+        deck_size: 60,
+        starting_life: 40,
+        max_turns: 60,
+        max_decisions: DEFAULT_MAX_DECISIONS,
+        pass_permille: 300,
+        keep_permille: 700,
+        concede_permille: 0,
+        checks: true,
+        seed,
+        deck: DeckKind::E4g { land_permille: 400 },
+        pilots: Pilots::Random,
+        concede_other_permille: 0,
+        game: 0,
+    };
+    run_game(&cards, &spec, &[])
+}
+
+const PARTNER: &str = "Test Partner Red";
+
+#[test] // CR 106.7, CR 903.8, ruling R-6b-1: seeds that reproduce it
+fn kd_26_a_commander_payable_with_an_orchards_color_is_explained() {
+    // Seed 142: a commander is the only extra option; seed 125: a card in
+    // the hand is one too, and mettle-core names the Orchard's one color.
+    for seed in [142, 125] {
+        let d = first_divergence(seeded(seed), "KD-26");
+        let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+            panic!("{d:?}")
+        };
+        let DecisionDetail::Priority { actions } = &o.detail else {
+            panic!("{d:#?}")
+        };
+        let cast = format!("Cast {PARTNER}");
+        let at = o
+            .labels
+            .iter()
+            .position(|l| *l == cast)
+            .unwrap_or_else(|| panic!("{o:#?}"));
+        let ActionSnapshot::Cast(card) = &actions[at] else {
+            panic!("{o:#?}")
+        };
+        assert_eq!(card.zone, "Command");
+        assert!(!n.labels.contains(&cast), "{n:#?}");
+        refused_outside_the_shape(&d);
+        let p = o.player;
+        // A commander of another player's (CR 903.8).
+        refused_from(&d, |d| {
+            both_now(d, |s| {
+                for c in &mut s.commanders {
+                    if c.name == PARTNER && c.owner == usize::from(p) {
+                        c.owner = usize::from((p + 1) % 4);
+                    }
+                }
+            });
+        });
+        // Another card at that place of the command zone.
+        refused_from(&d, |d| {
+            both_now(d, |s| {
+                "Test Commander".clone_into(&mut s.command[card.index]);
+            });
+        });
+        // A card in another zone.
+        refused_from(&d, |d| {
+            old_now(d, |o| {
+                if let DecisionDetail::Priority { actions } = &mut o.detail
+                    && let ActionSnapshot::Cast(c) = &mut actions[at]
+                {
+                    "Exile".clone_into(&mut c.zone);
+                }
+            });
+        });
+        // A label that is another card's.
+        refused_from(&d, |d| {
+            old_now(d, |o| {
+                "Cast Test Partner Blue".clone_into(&mut o.labels[at]);
+            });
+        });
+        // An ability of that commander activated there is one too, with its
+        // label.
+        let ability = |label: &'static str| {
+            move |d: &mut Divergence| {
+                old_now(d, |o| {
+                    if let DecisionDetail::Priority { actions } = &mut o.detail {
+                        actions[at] = ActionSnapshot::Activate {
+                            source: card.clone(),
+                            ability: 0,
+                        };
+                    }
+                    label.clone_into(&mut o.labels[at]);
+                });
+            }
+        };
+        let mut activated = d.clone();
+        ability("Activate Test Partner Red ability 1")(&mut activated);
+        assert_eq!(explain(&activated), Some("KD-26"), "{activated:#?}");
+        refused_from(&d, ability("Activate Test Partner Red ability 2"));
+        refused_from(&d, |d| {
+            ability("Activate Test Partner Red ability 1")(d);
+            both_now(d, |s| {
+                for c in &mut s.commanders {
+                    if c.name == PARTNER && c.owner == usize::from(p) {
+                        c.owner = usize::from((p + 1) % 4);
+                    }
+                }
+            });
+        });
+    }
+}
+
+#[test] // CR 106.7, CR 106.4, CR 117.3c, ruling R-6b-1: a seed that reproduces it
+fn kd_26_an_orchard_that_adds_no_mana_is_explained() {
+    let d = first_divergence(seeded(297), "KD-26");
+    let (Some(o), Some(n), Some(previous), Some(Input::Choose(i))) =
+        (&d.old_decision, &d.new_decision, &d.previous, d.last_input)
+    else {
+        panic!("{d:#?}")
+    };
+    let i = usize::try_from(i).unwrap_or_else(|e| panic!("{e}"));
+    let DecisionDetail::ChooseMana { source, options } = &o.detail else {
+        panic!("{d:#?}")
+    };
+    assert_eq!(source.name, ORCHARD);
+    assert_eq!(*options, five());
+    assert_eq!(n.tag, "Priority");
+    assert_eq!(previous.labels[i], "Tap Test Orchard for mana");
+    assert!(!n.labels.contains(&previous.labels[i]), "{n:#?}");
+    assert_eq!(d.old_summary, d.new_summary);
+    refused_outside_the_shape(&d);
+    let (p, at) = (usize::from(o.player), source.index);
+    let other = (o.player + 1) % 4;
+    // mettle-core added a color after all.
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.new_summary {
+            s.players[p].mana_pool[1] += 1;
+        }
+    });
+    // The state then differs otherwise, or had the Orchard tapped already.
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.previous_summary {
+            s.players[p].life -= 1;
+        }
+    });
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.previous_summary {
+            s.battlefield[at].tapped = true;
+        }
+    });
+    // Another option chosen, a concession, or no input.
+    refused_from(&d, |d| d.last_input = Some(Input::Choose(0)));
+    refused_from(&d, |d| d.last_input = Some(Input::Concede));
+    refused_from(&d, |d| d.last_input = None);
+    // The option chosen named a color, or was the Orchard's second ability.
+    refused_from(&d, |d| {
+        then_now(d, |x| {
+            "Tap Test Orchard for {U}".clone_into(&mut x.labels[i]);
+        });
+    });
+    refused_from(&d, |d| {
+        then_now(d, |x| {
+            if let DecisionDetail::Priority { actions } = &mut x.detail
+                && let ActionSnapshot::ActivateMana { ability, .. } = &mut actions[i]
+            {
+                *ability = 1;
+            }
+        });
+    });
+    // The decision then was another player's, of another kind or rule, not
+    // priority, or not known.
+    refused_from(&d, |d| {
+        then_now(d, |x| (x.player, x.decider) = (other, other));
+    });
+    refused_from(&d, |d| then_now(d, |x| "PayMana".clone_into(&mut x.tag)));
+    refused_from(&d, |d| then_now(d, |x| "601.2h".clone_into(&mut x.cr)));
+    refused_from(&d, |d| {
+        let asked = d.old_decision.clone();
+        if let (Some(x), Some(asked)) = (&mut d.previous, asked) {
+            x.detail = asked.detail;
+        }
+    });
+    refused_from(&d, |d| d.previous = None);
+    // mettle-core's options: the Orchard's kept, another one missing, an
+    // extra one, or another label.
+    refused_from(&d, |d| {
+        let orchard = ActionSnapshot::ActivateMana {
+            source: source.clone(),
+            ability: 0,
+        };
+        new_now(d, |n| {
+            if let DecisionDetail::Priority { actions } = &mut n.detail {
+                actions.push(orchard.clone());
+                n.labels.push("Tap Test Orchard for mana".to_owned());
+            }
+        });
+    });
+    refused_from(&d, |d| {
+        new_now(d, |n| {
+            if let DecisionDetail::Priority { actions } = &mut n.detail {
+                actions.remove(1);
+                n.labels.remove(1);
+            }
+        });
+    });
+    refused_from(&d, |d| {
+        new_now(d, |n| {
+            if let DecisionDetail::Priority { actions } = &mut n.detail {
+                actions.push(ActionSnapshot::Cast(obj("Test Rhino", "Hand(P4)", 1)));
+                n.labels.push("Cast Test Rhino".to_owned());
+            }
+        });
+    });
+    refused_from(&d, |d| {
+        new_now(d, |n| {
+            "Tap Test Chrome for {C}".clone_into(&mut n.labels[1]);
+        });
+    });
+    // The old engine's ask: fewer colors, another option or label, another
+    // kind or rule.
+    refused_from(&d, |d| {
+        old_now(d, |o| {
+            if let DecisionDetail::ChooseMana { options, .. } = &mut o.detail {
+                options.remove(3);
+                o.labels.remove(3);
+            }
+        });
+    });
+    refused_from(&d, |d| {
+        old_now(d, |o| {
+            if let DecisionDetail::ChooseMana { options, .. } = &mut o.detail {
+                options[0] = [0, 0, 0, 0, 0, 1];
+            }
+        });
+    });
+    refused_from(&d, |d| {
+        old_now(d, |o| "Add {C}".clone_into(&mut o.labels[0]));
+    });
+    refused_from(&d, |d| old_now(d, |o| "Other".clone_into(&mut o.tag)));
+    refused_from(&d, |d| old_now(d, |o| "106.4a".clone_into(&mut o.cr)));
+    // A permanent that reads no opponent's lands, tapped the same way.
+    refused_from(&d, |d| {
+        const BIRD: &str = "Test Prism Bird";
+        each_named(d, ORCHARD, |s, i| {
+            BIRD.clone_into(&mut s.battlefield[i].name);
+        });
+        old_now(d, |o| {
+            if let DecisionDetail::ChooseMana { source, .. } = &mut o.detail {
+                BIRD.clone_into(&mut source.name);
+            }
+        });
+        then_now(d, |x| {
+            if let DecisionDetail::Priority { actions } = &mut x.detail
+                && let ActionSnapshot::ActivateMana { source, .. } = &mut actions[i]
+            {
+                BIRD.clone_into(&mut source.name);
+            }
+            format!("Tap {BIRD} for mana").clone_into(&mut x.labels[i]);
+        });
+    });
 }
 
 /// The cards of a parity pool whose mana ability adds one mana of a color a

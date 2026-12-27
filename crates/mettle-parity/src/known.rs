@@ -2916,6 +2916,10 @@ const ONE_OF_EACH_COLOR: [[u8; 6]; 5] = [
     [0, 0, 0, 0, 1, 0],
 ];
 
+/// The colors' symbols, W U B R G (CR 105.1), in the order of
+/// [`ONE_OF_EACH_COLOR`].
+const COLOR_SYMBOLS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
+
 /// KD-26. The mana a land could produce is what its abilities would produce
 /// if they resolved now (CR 106.7), so a Test Caverns or Gemstone Caverns
 /// with no luck counter could produce only {C}, and gives no color to a Test
@@ -2925,30 +2929,45 @@ const ONE_OF_EACH_COLOR: [[u8; 6]; 5] = [
 /// and 13; S6).
 ///
 /// Recognised only as that, in a decision divergence between states that
-/// are the same: the decisions have the same id, kind, asker and rule; the
-/// player asked controls a permanent of [`OPPONENT_LAND_COLOR_SOURCES`]; an
-/// opponent of theirs still in the game controls a
-/// [`CONDITIONAL_MANA_LANDS`] land with no luck counter, and none controls
-/// one with a luck counter (mettle-core would count every color too); no
-/// Test Moon makes those lands Mountains without their own abilities (CR
-/// 305.7). The old engine's options are mettle-core's, in order, with extras
-/// the colors could explain:
+/// are the same: the decisions have the same id and asker; the player asked
+/// controls a permanent of [`OPPONENT_LAND_COLOR_SOURCES`]; an opponent of
+/// theirs still in the game controls a [`CONDITIONAL_MANA_LANDS`] land with
+/// no luck counter, and none controls one with a luck counter (mettle-core
+/// would count every color too); no Test Moon makes those lands Mountains
+/// without their own abilities (CR 305.7). In the first three forms the
+/// decisions have the same kind and rule, and the old engine's options are
+/// mettle-core's, in order, with extras the colors could explain:
 /// - `ChooseMana` for such a permanent of the player's: the old engine
 ///   offers the five colors, mettle-core some of them;
-/// - priority: an extra option casts a card in the player's hand or
-///   activates an ability of one there (CR 601.2h), or the option that taps
-///   such a permanent of the player's for its first mana ability is labelled
-///   `for mana` by the old engine and `for` one color by mettle-core; and
-///   the player can tap such a permanent so in both engines (the old label
-///   `for mana`);
+/// - priority: an extra option casts a card the player holds or activates
+///   an ability of one (CR 601.2h): a card in their hand, or a commander of
+///   theirs in the command zone (CR 903.8; ruling R-6b-1); or the option
+///   that taps such a permanent of the player's for its first mana ability
+///   is labelled `for mana` by the old engine and `for` one color by
+///   mettle-core; and the player can tap such a permanent so in both engines
+///   (the old label `for mana`);
 /// - `PayMana`: an extra plan activates the first mana ability of such a
 ///   permanent of the player's for one mana of a color, and spends that mana
 ///   alone.
 ///
+/// The fourth form (ruling R-6b-1): the player tapped such a permanent of
+/// theirs for its first mana ability at priority (the option labelled `for
+/// mana` in both engines). The old engine asks which of the five colors to
+/// add (CR 106.4); for mettle-core no opponent's land could produce a color,
+/// so the ability added no mana (CR 106.7) and the player has priority again
+/// (CR 117.3c). Checked: the state then and now differ only in that
+/// permanent being tapped, both engines' states now are the same (no mana
+/// was added), and mettle-core's options are the ones before but that
+/// permanent's mana abilities. Had mettle-core been able to add one color, it
+/// would have labelled the option `for` that color, and the engines would
+/// have parted one decision earlier (the priority form), so that case cannot
+/// come here.
+///
 /// The other shapes the same cause could give were not seen and stay
-/// unexplained (it fails closed): a manual payment step (`ManaStep`), a cast
-/// from the command zone, a plan that also spends other mana, and an old
-/// `ChooseMana` where mettle-core, left with one color or none, asks nothing.
+/// unexplained (it fails closed): a manual payment step (`ManaStep`), a plan
+/// that also spends other mana, and the fourth form after an activation
+/// during a payment, or with mettle-core adding mana or asking anything but
+/// priority.
 pub const KD_26: KnownDifference = KnownDifference {
     id: "KD-26",
     cr: "106.7",
@@ -2967,11 +2986,12 @@ fn kd_26(d: &Divergence) -> bool {
     };
     if d.kind != DivergenceKind::Decision
         || old != new
-        || (o.id, o.player, o.decider, &o.tag, &o.cr) != (n.id, n.player, n.decider, &n.tag, &n.cr)
+        || (o.id, o.player, o.decider) != (n.id, n.player, n.decider)
         || !opponent_counts_both_branches(old, o.player)
     {
         return false;
     }
+    let same_ask = (&o.tag, &o.cr) == (&n.tag, &n.cr);
     // A permanent of the player's that reads its opponents' lands, at `at`.
     let reader = |at: &ObjRef| {
         at.zone == "Battlefield"
@@ -2980,6 +3000,18 @@ fn kd_26(d: &Divergence) -> bool {
                 .battlefield
                 .get(at.index)
                 .is_some_and(|p| p.name == at.name && p.controller == o.player)
+    };
+    // A card the player may cast or activate an ability of where it is: in
+    // their hand, or a commander of theirs in the command zone (CR 903.8).
+    let hand = format!("Hand({})", PlayerId(o.player));
+    let held = |at: &ObjRef| {
+        at.zone == hand
+            || at.zone == "Command"
+                && old.command.get(at.index) == Some(&at.name)
+                && old
+                    .commanders
+                    .iter()
+                    .any(|c| c.name == at.name && c.owner == usize::from(o.player))
     };
     match (&o.detail, &n.detail) {
         (
@@ -2992,7 +3024,8 @@ fn kd_26(d: &Divergence) -> bool {
                 options: fewer,
             },
         ) => {
-            source == same
+            same_ask
+                && source == same
                 && reader(source)
                 && *more == ONE_OF_EACH_COLOR
                 && labelled(&o.labels, more)
@@ -3002,9 +3035,21 @@ fn kd_26(d: &Divergence) -> bool {
         (
             DecisionDetail::Priority { actions: more },
             DecisionDetail::Priority { actions: fewer },
-        ) => labelled(&o.labels, more)
-            .zip(labelled(&n.labels, fewer))
-            .is_some_and(|(more, fewer)| more_colors_at_priority(o.player, &reader, &more, &fewer)),
+        ) => {
+            same_ask
+                && labelled(&o.labels, more)
+                    .zip(labelled(&n.labels, fewer))
+                    .is_some_and(|(more, fewer)| {
+                        more_colors_at_priority(&reader, &held, &more, &fewer)
+                    })
+        }
+        (DecisionDetail::ChooseMana { source, options }, DecisionDetail::Priority { actions }) => {
+            (o.tag.as_str(), o.cr.as_str()) == ("ChooseMana", "106.4")
+                && reader(source)
+                && *options == ONE_OF_EACH_COLOR
+                && o.labels == COLOR_SYMBOLS.map(|c| format!("Add {{{c}}}"))
+                && added_nothing(d, old, n, source, actions)
+        }
         (
             DecisionDetail::PayMana { spell, plans: more },
             DecisionDetail::PayMana {
@@ -3027,7 +3072,8 @@ fn kd_26(d: &Divergence) -> bool {
                     && plan.spend == bag.map(u32::from)
                     && **label == format!("Pay with {}", source.name)
             };
-            spell == same
+            same_ask
+                && spell == same
                 && last == same_last
                 && labelled(ours, more)
                     .zip(labelled(theirs, fewer))
@@ -3066,18 +3112,17 @@ fn opponent_counts_both_branches(s: &PublicSummary, player: u8) -> bool {
 }
 
 /// KD-26's priority shape: the old options `more` are `fewer` with extras
-/// that each cast a card in `player`'s hand or activate an ability of one
-/// there, the label of tapping one of `player`'s `reader` permanents for its
+/// that each cast a card the player holds (`held`) or activate an ability of
+/// one, the label of tapping one of the player's `reader` permanents for its
 /// first mana ability `for mana` in the old engine where mettle-core may
 /// name one color, every other option the same; something differs, and one
 /// such permanent can be tapped so in both engines.
 fn more_colors_at_priority(
-    player: u8,
     reader: &dyn Fn(&ObjRef) -> bool,
+    held: &dyn Fn(&ObjRef) -> bool,
     more: &[(&String, &ActionSnapshot)],
     fewer: &[(&String, &ActionSnapshot)],
 ) -> bool {
-    let hand = format!("Hand({})", PlayerId(player));
     let mut rest = fewer.iter().peekable();
     let (mut differs, mut tappable) = (false, false);
     for (label, action) in more {
@@ -3088,7 +3133,7 @@ fn more_colors_at_priority(
                 {
                     let one = |c: &char| **same == format!("Tap {} for {{{c}}}", source.name);
                     if **label != format!("Tap {} for mana", source.name)
-                        || label != same && !['W', 'U', 'B', 'R', 'G'].iter().any(one)
+                        || label != same && !COLOR_SYMBOLS.iter().any(one)
                     {
                         return false;
                     }
@@ -3101,11 +3146,9 @@ fn more_colors_at_priority(
             }
             _ => {
                 let payable = match action {
-                    ActionSnapshot::Cast(c) => {
-                        c.zone == hand && **label == format!("Cast {}", c.name)
-                    }
+                    ActionSnapshot::Cast(c) => held(c) && **label == format!("Cast {}", c.name),
                     ActionSnapshot::Activate { source, ability } => {
-                        source.zone == hand
+                        held(source)
                             && **label
                                 == format!(
                                     "Activate {} ability {}",
@@ -3123,6 +3166,58 @@ fn more_colors_at_priority(
         }
     }
     rest.next().is_none() && differs && tappable
+}
+
+/// KD-26's form where mettle-core adds no mana (ruling R-6b-1): the last
+/// input chose, at the player's priority, the option labelled `for mana`
+/// that taps `source` for its first mana ability; the state then (`d`'s
+/// previous state) is the state now (`old`, the same in both engines) with
+/// `source` untapped; mettle-core's decision `n` is the same kind of
+/// decision for the same player under the same rule (CR 117.3c), and its
+/// options `actions` are the ones offered then, in order, but those that
+/// activate a mana ability of `source`.
+fn added_nothing(
+    d: &Divergence,
+    old: &PublicSummary,
+    n: &DecisionSnapshot,
+    source: &ObjRef,
+    actions: &[ActionSnapshot],
+) -> bool {
+    let (Some(Input::Choose(i)), Some(previous), Some(before)) =
+        (d.last_input, &d.previous, &d.previous_summary)
+    else {
+        return false;
+    };
+    let DecisionDetail::Priority { actions: offered } = &previous.detail else {
+        return false;
+    };
+    let i = usize::try_from(i).unwrap_or(usize::MAX);
+    let picked = ActionSnapshot::ActivateMana {
+        source: source.clone(),
+        ability: 0,
+    };
+    let mut tapped = before.clone();
+    let untapped_then = match tapped.battlefield.get_mut(source.index) {
+        Some(p) if !p.tapped => {
+            p.tapped = true;
+            true
+        }
+        _ => false,
+    };
+    let of_source = |a: &ActionSnapshot| matches!(a, ActionSnapshot::ActivateMana { source: s, .. } if s == source);
+    untapped_then
+        && tapped == *old
+        && (
+            previous.player,
+            previous.decider,
+            &previous.tag,
+            &previous.cr,
+        ) == (n.player, n.decider, &n.tag, &n.cr)
+        && offered.get(i) == Some(&picked)
+        && previous.labels.get(i) == Some(&format!("Tap {} for mana", source.name))
+        && labelled(&previous.labels, offered)
+            .zip(labelled(&n.labels, actions))
+            .is_some_and(|(then, now)| then.into_iter().filter(|(_, a)| !of_source(a)).eq(now))
 }
 
 /// The id of the first known difference that explains `d`.
