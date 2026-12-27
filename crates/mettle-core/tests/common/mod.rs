@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use mettle_cards::defs::parse_synthetic;
 use mettle_cards::ir::{self, Ability, ActivatedAbility, CostPart, ManaSpec};
 use mettle_core::{
     CardInput, CardPool, DefId, FaceInput, Game, GameLimits, GameOptions, GameRules, GameSetup,
@@ -276,4 +277,45 @@ pub fn choose_label(g: &mut Game, label: &str) {
     };
     g.apply_option(u32::try_from(i).unwrap_or(u32::MAX))
         .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The card `name` of plan E4g's synthetic mana cards, as a pool input.
+pub fn mana_card(name: &str) -> CardInput {
+    card_from(
+        include_str!("../../../../tests/fixtures/synthetic-mana-cards.yaml"),
+        "synthetic-mana-cards.yaml",
+        name,
+    )
+}
+
+/// The card `name` of the synthetic YAML `text` (from `file`), as a pool
+/// input.
+pub fn card_from(text: &str, file: &str, name: &str) -> CardInput {
+    let cards = parse_synthetic(text, file).unwrap_or_else(|e| panic!("{e}"));
+    let c = cards
+        .iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no {name}"));
+    let cost: Option<ManaCost> = c.cost.as_deref().map(|s| {
+        s.parse()
+            .unwrap_or_else(|e| panic!("{name}: cost {s:?}: {e:?}"))
+    });
+    CardInput {
+        oracle_id: None,
+        layout: Layout::Normal,
+        color_identity: Colors::COLORLESS,
+        faces: vec![FaceInput {
+            name: c.name.clone(),
+            colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
+            mana_cost: cost,
+            type_line: c
+                .types
+                .parse()
+                .unwrap_or_else(|e| panic!("{name}: types {:?}: {e:?}", c.types)),
+            power: c.pt.map(|[p, _]| p),
+            toughness: c.pt.map(|[_, t]| t),
+            loyalty: None,
+            abilities: c.abilities.clone(),
+        }],
+    }
 }

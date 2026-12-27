@@ -12,8 +12,8 @@ use smallvec::smallvec;
 
 use super::effect::{Cond, Eff, ObjRef};
 use super::lower_effect::{
-    activated_def, enchant_kind, equip_def, lower_cost, mana_ability_def, protection_filter,
-    spell_def, triggered_def,
+    activated_def, enchant_kind, equip_def, lower_cost, mana_ability_def, opening_hand_def,
+    protection_filter, spell_def, triggered_def,
 };
 use super::lower_static::{ReplacementLowered, StaticLowered, replacement_def, static_def};
 use super::{
@@ -136,6 +136,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     let mut spell = None;
     let mut search_exile = None;
     let mut granted = Vec::new();
+    let mut opening_hand = Vec::new();
     // L1: where the abilities keywords make start: after the printed
     // abilities and the mana abilities a land's basic land types give it
     // (CR 305.6).
@@ -219,7 +220,14 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             Ability::Escape(e) => {
                 return refuse(&format!("escape {:?} as an ability", e.function), Plan::E4);
             }
-            Ability::OpeningHand(_) => return refuse("opening-hand action", Plan::E4),
+            // CR 103.6 (decided 8 of plan E4g): the old engine reads a
+            // card's first; a second is refused rather than left out.
+            Ability::OpeningHand(o) => {
+                if !opening_hand.is_empty() {
+                    return refuse("a second opening-hand action", Plan::E4);
+                }
+                opening_hand.push(opening_hand_def(i, o, names).map_err(unsupported)?);
+            }
             Ability::AsEnters { .. } => return refuse("\"as this enters, choose\"", Plan::E4),
         }
     }
@@ -321,7 +329,8 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
         .chain(mana_abilities.iter().map(|m| &m.effect))
         .chain(triggered.iter().map(|t| &t.effect))
         .chain(replacements.iter().filter_map(|r| r.kind.effect()))
-        .chain(granted.iter().map(|t| &t.effect));
+        .chain(granted.iter().map(|t| &t.effect))
+        .chain(opening_hand.iter().map(|o| &o.effect));
     for effect in effects {
         effect.tokens_created(names, &mut creates);
     }
@@ -359,6 +368,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
             enchant,
             search_exile,
             granted,
+            opening_hand,
         }],
     })
 }
@@ -686,7 +696,7 @@ mod tests {
             assert_eq!(def_e4g(name), id);
         }
         assert_eq!(pool.card_name(DefId(141)), "Test Guardianship");
-        assert!(pool.get(DefId(153)).is_token());
+        assert!(pool.get(DefId(154)).is_token());
         // The one mana ability of each, Test Chrome's ability 1: {T} only,
         // its outcomes the game's to work out.
         let mana = |name: &str| {
@@ -811,6 +821,58 @@ mod tests {
         }];
         a.effect = restricted(true);
         assert_eq!(reason(targeted), "ability 1: restricted mana (plan E4)");
+    }
+
+    #[test] // CR 103.6, decided 2 and 8 of plan E4g
+    fn the_opening_hand_card_lowers() {
+        let pool = e4g();
+        assert_eq!(pool.card_name(DefId(153)), "Test Caverns");
+        assert_eq!(def_e4g("Test Caverns"), DefId(153));
+        let face = pool.get(DefId(153)).front();
+        let [action] = face.opening_hand.as_slice() else {
+            panic!("{:?}", face.opening_hand);
+        };
+        assert_eq!(action.slot, AbilitySlot::Printed(0));
+        assert!(action.not_starting_player);
+        // It moves itself, puts a luck counter on itself, then exiles one
+        // card its controller chooses from their hand.
+        let Eff::Seq(steps) = &action.effect else {
+            panic!("{:?}", action.effect);
+        };
+        let [
+            Eff::Move {
+                what: ObjSet::One(ObjRef::This),
+                to: Dest::Battlefield,
+            },
+            Eff::PutCounters {
+                what: ObjSet::One(ObjRef::This),
+                counter,
+                amount: Qty::Fixed(1),
+            },
+            Eff::Exile {
+                what: ObjSet::ChosenFrom { count: 1, .. },
+                face_down: false,
+                remember: None,
+            },
+        ] = &steps[..]
+        else {
+            panic!("{steps:?}");
+        };
+        assert_eq!(counter.name(), "luck");
+        // Its mana ability is ability 1, whose mana a luck counter picks.
+        let [m] = face.mana_abilities.as_slice() else {
+            panic!("{:?}", face.mana_abilities);
+        };
+        assert_eq!(m.slot, AbilitySlot::Printed(1));
+        assert!(m.tap_only && m.is_dynamic());
+        // A second action from an opening hand is refused.
+        let mut twice = synthetic_mana("Test Caverns");
+        let first = twice.faces[0].abilities[0].clone();
+        twice.faces[0].abilities.push(first);
+        assert_eq!(
+            reason(twice),
+            "ability 2: a second opening-hand action (plan E4)"
+        );
     }
 
     #[test] // decided 6 of plan E4g: a condition picks the mana (CR 106.7)

@@ -11,7 +11,7 @@ use mettle_types::{CardType, Colors, ManaSymbol};
 use crate::card::filter::{Filter, TargetKind, TargetSpec};
 use crate::card::{
     AbilityRef, AbilitySlot, ActivatedDef, CardPool, FaceDef, Keywords, ManaAbilityDef, ManaType,
-    ReplacementDef, SpellDef, StaticDef, TriggeredDef, type_bit,
+    OpeningHandDef, ReplacementDef, SpellDef, StaticDef, TriggeredDef, type_bit,
 };
 use crate::cost::ManaShape;
 use crate::counters::CounterKind;
@@ -66,6 +66,7 @@ static NO_CHARACTERISTICS: FaceDef = FaceDef {
     enchant: None,
     search_exile: None,
     granted: Vec::new(),
+    opening_hand: Vec::new(),
 };
 
 /// The characteristics an object last had on the battlefield, as `Known`
@@ -404,6 +405,15 @@ impl<'g> Chars<'g> {
     pub(crate) fn search_exile(&self) -> Option<u8> {
         if self.has_abilities() {
             self.def.search_exile()
+        } else {
+            None
+        }
+    }
+
+    /// Its action from an opening hand (CR 103.6; decided 8 of plan E4g).
+    pub(crate) fn opening_hand(&self) -> Option<&'g OpeningHandDef> {
+        if self.has_abilities() {
+            self.def.opening_hand.first()
         } else {
             None
         }

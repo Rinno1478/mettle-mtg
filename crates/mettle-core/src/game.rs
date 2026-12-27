@@ -31,8 +31,13 @@ impl Game {
     /// Sets up a game (CR 103) and runs it to the first decision.
     pub fn new(pool: Arc<CardPool>, setup: &GameSetup) -> Result<Game, SetupError> {
         let mut game = Game::setup(pool, setup)?;
-        // The last pushed runs first: the opening hands, the mulligans, then the first turn.
+        // The last pushed runs first: the opening hands, the mulligans, the
+        // actions from the opening hands (CR 103.6; only when a card of the
+        // pool has one, decided 8 of plan E4g), then the first turn.
         game.push_task(Task::BeginTurn);
+        if game.pool().has_opening_hand_actions() {
+            game.push_task(Task::Pregame { next: 0 });
+        }
         game.push_task(Task::MulliganRound);
         game.push_task(Task::OpeningHands);
         game.run();

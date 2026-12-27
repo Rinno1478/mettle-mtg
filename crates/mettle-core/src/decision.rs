@@ -106,6 +106,9 @@ pub enum Purpose {
     PutCounters,
     /// Enter as a copy of it (CR 707.5).
     Copy,
+    /// Take its action from an opening hand: begin the game with it on the
+    /// battlefield (CR 103.6, CR 103.6a; decided 8 of plan E4g).
+    BeginOnBattlefield,
 }
 
 /// One replacement effect that would apply to an event (CR 616.1): the
@@ -172,7 +175,9 @@ pub enum DecisionKind {
     },
     /// The next card for `purpose` while `source`'s effect resolves (H5):
     /// one card per decision. `cards[0]` is `None` (stop) only when the
-    /// pick may stop; an ordered pick chooses the next card to place.
+    /// pick may stop; an ordered pick chooses the next card to place. For
+    /// `BeginOnBattlefield` it is the next card of the opening hand to take
+    /// an action with (CR 103.6), `source` the first of them.
     ChooseCard {
         source: ObjectId,
         purpose: Purpose,

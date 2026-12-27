@@ -23,8 +23,8 @@ use super::lower::{Plan, cost_req, keyword_bit, lower, mana_shape, words};
 use super::tokens::{army_token, token_def_input};
 use super::{
     ANY_COLOR, AbilitySlot, AbilityZone, ActivatedDef, AltCostDef, Keywords, ManaAbilityDef,
-    ManaBag, ManaRestriction, ManaType, Names, SpellDef, StepName, TriggerWhen, TriggeredDef,
-    expand_bags, supertype_bit, type_bit,
+    ManaBag, ManaRestriction, ManaType, Names, OpeningHandDef, SpellDef, StepName, TriggerWhen,
+    TriggeredDef, expand_bags, supertype_bit, type_bit,
 };
 use crate::cost::{CostPart as Part, CostShape, ManaSym, symbol_options};
 use crate::counters::CounterKind;
@@ -73,6 +73,16 @@ pub(super) fn triggered_def(
         ..Lowering::new(ability, names)
     }
     .triggered(t)
+}
+
+/// Compiles the action from an opening hand of ability `ability` (its index
+/// on the face; CR 103.6, decided 8 of plan E4g), or says why it can't yet.
+pub(super) fn opening_hand_def(
+    ability: usize,
+    o: &ir::OpeningHand,
+    names: &mut Names,
+) -> Result<OpeningHandDef, String> {
+    Lowering::new(ability, names).opening_hand(o)
 }
 
 /// Compiles the filter of a protection keyword (CR 702.16a) of ability
@@ -458,6 +468,20 @@ impl<'a> Lowering<'a> {
             zone,
             condition,
             restriction,
+        })
+    }
+
+    /// An action from an opening hand (CR 103.6): no target and no mode,
+    /// since it is neither cast nor activated.
+    fn opening_hand(&mut self, o: &ir::OpeningHand) -> Lowered<OpeningHandDef> {
+        if matches!(o.effect, Effect::Modal { .. }) {
+            return self.refuse("a modal action from an opening hand", Plan::E4);
+        }
+        let (_, effect, _) = self.body(&[], &o.effect)?;
+        Ok(OpeningHandDef {
+            slot: self.slot(),
+            not_starting_player: o.not_starting_player,
+            effect,
         })
     }
 

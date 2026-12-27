@@ -100,6 +100,12 @@ pub(crate) enum Task {
     /// CR 121.2, CR 614.11: one card drawn that a replacement effect may
     /// change (decided 9).
     Draw(DrawTask),
+    /// CR 103.6: the actions from an opening hand, once the mulligans are
+    /// done: the player `next` seats after the starting player takes theirs
+    /// (decided 8 of plan E4g).
+    Pregame {
+        next: u8,
+    },
     // The test-only variants come last, so the production variants number
     // the same in every build (the derived hash counts them).
     /// Test only: changes the game (P1 gains 1 life), then asks. It breaks the
@@ -286,6 +292,7 @@ impl Game {
                 Task::PutTriggers(t) => self.put_triggers_step(t),
                 Task::Shortcut(t) => self.shortcut_step(t),
                 Task::Draw(t) => self.draw_task_step(t),
+                Task::Pregame { next } => self.pregame(next),
                 #[cfg(test)]
                 Task::TestBumpThenAsk => self.test_bump_then_ask(),
                 #[cfg(test)]
@@ -318,6 +325,7 @@ impl Game {
             Task::PutTriggers(t) => self.put_triggers_answer(t.clone(), &decision, option),
             Task::Shortcut(t) => self.shortcut_answer(t.clone(), &decision, option),
             Task::Draw(t) => self.draw_answer(t, &decision.kind, option),
+            Task::Pregame { next } => self.pregame_answer(*next, decision, option),
             #[cfg(test)]
             Task::TestBumpThenAsk | Task::TestLogThenAsk => {}
             Task::OpeningHands

@@ -152,3 +152,24 @@
             mana: { any_color: 1 }
             spend_only_on: { supertypes: [legendary] }
             uncounterable: true
+
+# The abilities of `cards/defs/gemstone-caverns.yaml`: an action from an
+# opening hand for a player who is not the starting player (CR 103.6), and
+# a mana ability whose mana a luck counter picks (CR 106.7).
+- name: Test Caverns
+  types: Legendary Land
+  abilities:
+    - opening_hand:
+        not_starting_player: true
+        effect:
+          seq:
+            - move: { what: { one: this }, to: battlefield }
+            - put_counters: { what: { one: this }, counter: luck, amount: 1 }
+            - exile: { what: { chosen_from: { who: you, zone: hand, filter: {}, count: 1 } } }
+    - activated:
+        cost: [tap]
+        effect:
+          if:
+            condition: { at_least: [{ counters_on: { what: this, counter: luck } }, 1] }
+            then: { add_mana: { mana: { any_color: 1 } } }
+            otherwise: { add_mana: { mana: { fixed: "{C}" } } }

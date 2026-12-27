@@ -29,6 +29,7 @@ mod mana_tests;
 mod mulligan;
 mod pay;
 mod phasing;
+mod pregame;
 mod priority;
 pub(crate) mod replace;
 mod resolve;

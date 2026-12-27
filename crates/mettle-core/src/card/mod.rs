@@ -215,6 +215,18 @@ impl ManaAbilityDef {
     }
 }
 
+/// An action a player may take with the card from their opening hand once
+/// the mulligans are done (CR 103.6; decided 8 of plan E4g): its effect runs
+/// with the card in the hand as its source, outside the stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpeningHandDef {
+    pub(crate) slot: AbilitySlot,
+    /// "... and you're not the starting player": the starting player can't
+    /// take it.
+    pub(crate) not_starting_player: bool,
+    pub(crate) effect: Eff,
+}
+
 /// One compiled face. Types and subtypes are small integers; names are ids.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaceDef {
@@ -263,6 +275,9 @@ pub struct FaceDef {
     /// The triggered abilities a copy effect of this face grants (CR 707.9a),
     /// slots `Granted`; the face itself doesn't have them.
     pub(crate) granted: Vec<TriggeredDef>,
+    /// Its action from an opening hand (CR 103.6; decided 8 of plan E4g):
+    /// at most one, as the old engine reads one (lowering refuses a second).
+    pub(crate) opening_hand: Vec<OpeningHandDef>,
 }
 
 /// A static ability that changes characteristics (CR 613.1), compiled: one
@@ -458,7 +473,8 @@ impl FaceDef {
     }
 
     /// Every effect of every ability of the face, mana abilities,
-    /// replacements and granted abilities included.
+    /// replacements, granted abilities and actions from an opening hand
+    /// included.
     pub(crate) fn effects(&self) -> impl Iterator<Item = &Eff> {
         self.spell
             .iter()
@@ -468,6 +484,7 @@ impl FaceDef {
             .chain(self.triggered.iter().map(|t| &t.effect))
             .chain(self.replacements.iter().filter_map(|r| r.kind.effect()))
             .chain(self.granted.iter().map(|t| &t.effect))
+            .chain(self.opening_hand.iter().map(|o| &o.effect))
     }
 
     pub fn name(&self) -> NameId {

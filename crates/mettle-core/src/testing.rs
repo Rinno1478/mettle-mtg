@@ -1211,12 +1211,29 @@ pub(crate) fn synthetic_mana(name: &str) -> CardInput {
     synthetic_input(card.unwrap_or_else(|| panic!("no {name:?} in the synthetic mana YAML")))
 }
 
-/// The inputs of the E4g pool (decided 2 of plan E4g): the E4e pool, the 6
-/// E4f cards (to DefId 141), then the cards of the E4g fixture (DefId 142
-/// on). The token definitions follow the inputs.
-fn e4g_inputs() -> Vec<CardInput> {
+/// The inputs of the E4f pool (decided 2 of plan E4f): the E4e pool, then
+/// the 6 E4f cards (to DefId 141). The token definitions follow the inputs.
+fn e4f_inputs() -> Vec<CardInput> {
     let mut inputs = e4e_inputs();
     inputs.extend(E4F_SYNTHETIC.iter().map(|name| synthetic(name)));
+    inputs
+}
+
+/// The E4f pool (decided 2 of plan E4f), built once: a pool with no card
+/// that has an action from an opening hand.
+pub(crate) fn e4f() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e4f_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// The inputs of the E4g pool (decided 2 of plan E4g): the E4f pool's (to
+/// DefId 141), then the cards of the E4g fixture (DefId 142 on). The token
+/// definitions follow the inputs.
+fn e4g_inputs() -> Vec<CardInput> {
+    let mut inputs = e4f_inputs();
     inputs.extend(synthetic_mana_cards().iter().map(synthetic_input));
     inputs
 }

@@ -323,7 +323,8 @@ fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p 
         .faces()
         .get(usize::from(ability.face))?;
     // A spell's effect, an activated ability's (J11), a mana ability's (J12),
-    // a triggered ability's (E4b decided 4) or what a replacement effect does
+    // a triggered ability's (E4b decided 4), an action from an opening hand
+    // (CR 103.6, decided 8 of plan E4g) or what a replacement effect does
     // instead (decided 8): the slots of a face's abilities are all different.
     let slot = ability.slot;
     let root = if let Some(spell) = face.spell.as_ref().filter(|s| s.slot == slot) {
@@ -334,6 +335,8 @@ fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p 
         &m.effect
     } else if let Some(t) = pool.triggered_ability(ability) {
         &t.effect
+    } else if let Some(o) = face.opening_hand.iter().find(|o| o.slot == slot) {
+        &o.effect
     } else {
         face.replacements()
             .iter()

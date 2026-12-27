@@ -115,7 +115,10 @@ impl Game {
     /// The objects `r` names: the source, or a slot's legal object targets.
     pub(crate) fn object_refs(&self, ctx: &EffectCtx, r: &ObjRef) -> SmallVec<[ObjectId; 2]> {
         match r {
-            ObjRef::This => smallvec![ctx.source],
+            // CR 400.7j: where this effect moved it to, as in the old engine
+            // ("this" is the Gemstone Caverns it put onto the battlefield,
+            // decided 8 of plan E4g).
+            ObjRef::This => smallvec![ctx.source_now()],
             ObjRef::Target(n) => ctx
                 .targets
                 .iter()

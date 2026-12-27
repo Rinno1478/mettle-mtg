@@ -137,6 +137,9 @@ pub struct CardPool {
     /// (CR 303.4a): without one and with nothing attached, the attachment
     /// checks have nothing to look at.
     has_auras: bool,
+    /// Whether a card of the pool has an action from an opening hand (CR
+    /// 103.6): only then does a game ask for them (decided 8 of plan E4g).
+    has_opening_hand: bool,
 }
 
 impl CardPool {
@@ -208,6 +211,9 @@ impl CardPool {
         let has_auras = defs
             .iter()
             .any(|d| d.faces().iter().any(|f| f.enchant().is_some()));
+        let has_opening_hand = defs
+            .iter()
+            .any(|d| d.faces().iter().any(|f| !f.opening_hand.is_empty()));
         Ok(CardPool {
             defs,
             names,
@@ -216,6 +222,7 @@ impl CardPool {
                 .map(|t| basic_land_mana(AbilitySlot::Engine(EngineAbility::BasicLandMana(t)), t)),
             copy_token,
             has_auras,
+            has_opening_hand,
         })
     }
 
@@ -250,6 +257,12 @@ impl CardPool {
     /// Whether a card of the pool enchants something (CR 303.4a).
     pub(crate) fn has_auras(&self) -> bool {
         self.has_auras
+    }
+
+    /// Whether a card of the pool has an action from an opening hand (CR
+    /// 103.6; decided 8 of plan E4g, the old engine's check of its pool).
+    pub(crate) fn has_opening_hand_actions(&self) -> bool {
+        self.has_opening_hand
     }
 
     /// Test only: the number of the remembered name `name`, if a card of the

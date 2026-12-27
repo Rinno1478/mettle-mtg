@@ -3,13 +3,11 @@
 mod common;
 
 use common::*;
-use mettle_cards::defs::parse_synthetic;
 use mettle_cards::ir::{self, Ability};
 use mettle_core::{
-    CardInput, DecisionKind, DefId, Event, FaceInput, Game, GameLimits, GameObject, Layout,
-    ManaPool, OptionalKind, PlayerState, Step, ZoneId,
+    CardInput, DecisionKind, DefId, Event, Game, GameLimits, GameObject, ManaPool, OptionalKind,
+    PlayerState, Step, ZoneId,
 };
-use mettle_types::{Colors, ManaCost};
 
 #[test]
 fn fork_copies_the_state_but_not_the_events() {
@@ -407,47 +405,6 @@ fn synthetic(name: &str) -> CardInput {
     )
 }
 
-/// The card `name` of plan E4g's synthetic mana cards, as a pool input.
-fn mana_card(name: &str) -> CardInput {
-    card_from(
-        include_str!("../../../tests/fixtures/synthetic-mana-cards.yaml"),
-        "synthetic-mana-cards.yaml",
-        name,
-    )
-}
-
-/// The card `name` of the synthetic YAML `text` (from `file`), as a pool
-/// input.
-fn card_from(text: &str, file: &str, name: &str) -> CardInput {
-    let cards = parse_synthetic(text, file).unwrap_or_else(|e| panic!("{e}"));
-    let c = cards
-        .iter()
-        .find(|c| c.name == name)
-        .unwrap_or_else(|| panic!("no {name}"));
-    let cost: Option<ManaCost> = c.cost.as_deref().map(|s| {
-        s.parse()
-            .unwrap_or_else(|e| panic!("{name}: cost {s:?}: {e:?}"))
-    });
-    CardInput {
-        oracle_id: None,
-        layout: Layout::Normal,
-        color_identity: Colors::COLORLESS,
-        faces: vec![FaceInput {
-            name: c.name.clone(),
-            colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
-            mana_cost: cost,
-            type_line: c
-                .types
-                .parse()
-                .unwrap_or_else(|e| panic!("{name}: types {:?}: {e:?}", c.types)),
-            power: c.pt.map(|[p, _]| p),
-            toughness: c.pt.map(|[_, t]| t),
-            loyalty: None,
-            abilities: c.abilities.clone(),
-        }],
-    }
-}
-
 #[test]
 fn state_hash_after_a_shelter_resolved_is_pinned() {
     // P1 opens with exactly Test Plains and Test Shelter, plays the land in
@@ -610,6 +567,29 @@ fn state_hash_with_restricted_mana_in_a_pool_is_pinned() {
     assert_eq!(g.state_hash(), PINNED_WITH_RESTRICTED_MANA);
 }
 
+#[test]
+fn state_hash_at_an_opening_hand_action_is_pinned() {
+    // P1 starts; P2 opens with exactly Test Caverns and three Test Plains
+    // (four-card decks, four-card hands). Once both keep, P2 is asked
+    // whether to begin the game with Test Caverns on the battlefield (CR
+    // 103.6): the pregame task waits under the question.
+    const CAVERNS: DefId = DefId(9);
+    let pool = spells_with(vec![mana_card("Test Caverns")]);
+    let mut s = setup(
+        vec![vec![PLAINS; 4], vec![CAVERNS, PLAINS, PLAINS, PLAINS]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    s.rules.starting_hand_size = 4;
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    until(&mut g, |g| {
+        g.pending().is_some_and(|d| d.kind.tag() == "ChooseCard")
+    });
+    assert_eq!(labels(&g), ["Stop", "Begin the game with Test Caverns"]);
+    assert!(g.check_invariants().is_ok());
+    assert_eq!(g.state_hash(), PINNED_AT_PREGAME);
+}
+
 // Plan E4a: version 5 hashes GameObject.control_since and TurnState.last_turn
 // (task 1) and GameObject.counters (task 2). Task 3 (tokens) adds nothing to
 // the hashed bytes: a token is an ordinary object of the state, so these
@@ -693,6 +673,11 @@ fn state_hash_with_restricted_mana_in_a_pool_is_pinned() {
 // every stack item hashes (the version stays 12, decided 14): every value
 // changed, the first one's too. It adds PINNED_WITH_RESTRICTED_MANA (a
 // pool with a mark), new here.
+// Task 4 adds Task::Pregame (CR 103.6, decided 8), which only a game whose
+// pool has a card with an action from an opening hand pushes: no other
+// game here has one, so no value changed (the version stays 12). It adds
+// PINNED_AT_PREGAME (the task waiting under its question), new here.
+const PINNED_AT_PREGAME: u64 = 13_261_448_941_168_423_215;
 const PINNED_WITH_RESTRICTED_MANA: u64 = 4_710_535_056_516_219_791;
 const PINNED_COMMANDERS: u64 = 4_318_320_420_958_355_742;
 const PINNED_AT_DRAW_REPLACEMENT: u64 = 6_326_361_285_948_165_703;
