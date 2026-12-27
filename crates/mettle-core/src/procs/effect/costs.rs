@@ -114,14 +114,18 @@ impl Game {
                 let pick = Pick::exact(who, Purpose::Tap, candidates, *count, AfterPick::Tap);
                 t.frames.push(Frame::Pick(pick));
             }
-            // CR 608.2d: the card is chosen, not the spell itself.
+            // CR 608.2d: the card is chosen, not the spell itself, unless
+            // the filter names the source, a card in the hand whose ability
+            // this is (CR 113.6b; decided 3 of plan E4g).
             CostPart::ExileFromHand(f) => {
                 let candidates = self
                     .state()
                     .zone(ZoneId::Hand(who))
                     .iter()
                     .copied()
-                    .filter(|id| *id != source && self.matches(f, *id, who, Some(&t.ctx)))
+                    .filter(|id| {
+                        (f.this || *id != source) && self.matches(f, *id, who, Some(&t.ctx))
+                    })
                     .collect();
                 let pick = Pick::exact(
                     who,

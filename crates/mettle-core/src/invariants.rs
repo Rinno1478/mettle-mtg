@@ -214,6 +214,14 @@ impl Game {
                 None => return Err(format!("commander {id} is not a live object")),
             }
         }
+        // (9b) No commander went into its owner's hand or library without
+        // its owner being asked (CR 903.9b; decided 11 of plan E4g).
+        let unasked = state.commanders().unasked();
+        if unasked > 0 {
+            return Err(format!(
+                "{unasked} commander moves into a hand or library were made unasked"
+            ));
+        }
 
         // (10) A combat is only in the combat phase (CR 511.3), and every
         // creature it names is on the battlefield (CR 506.4).

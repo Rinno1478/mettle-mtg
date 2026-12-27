@@ -5,6 +5,8 @@
 //! `escapes` holds the card-specific procedures.
 
 mod activate;
+#[cfg(test)]
+mod activation_tests;
 mod attach;
 mod cast;
 mod cleanup;

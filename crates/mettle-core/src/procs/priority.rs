@@ -1,7 +1,7 @@
 //! Priority (CR 117): the actions a player may take, the one judge of
 //! whether they may take one now, and the answer.
 
-use crate::card::StaticKinds;
+use crate::card::{AbilityZone, StaticKinds};
 use crate::cr;
 use crate::decision::{Action, DecisionKind, PendingDecision};
 use crate::engine::{PutTriggersTask, SbaTask, Task};
@@ -10,7 +10,7 @@ use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::cast::CastWhen;
 use crate::procs::{MoveOutcome, MoveRequest};
-use crate::state::{GameObject, ZoneId};
+use crate::state::ZoneId;
 
 /// Why a player may not take an action now (design §5.4). An action is
 /// legal when [`Game::check_action`] finds no refusal: the priority action
@@ -45,7 +45,9 @@ pub(crate) enum Refusal {
     NoManaCost,
     /// CR 601.2h, CR 118.3: the mana pool and the mana sources can't pay the cost.
     CannotPay,
-    /// CR 602.2: only a permanent's controller activates its abilities.
+    /// CR 602.2: only a permanent's controller activates its abilities;
+    /// an ability that works from a hand is activated only from its owner's
+    /// hand (CR 113.6b).
     NotYourPermanent,
     /// CR 605.1a: the permanent has no such mana ability (the cost of one it
     /// has that can't be paid is `CannotPay`).
@@ -113,12 +115,23 @@ impl Game {
                 self.activate_refusals(p, source, ability, &mut refusals);
             }
             Action::ActivateMana { source, ability } => {
-                // CR 702.26b: a phased-out permanent is no one's to tap.
-                let yours = self.on_battlefield(source)
-                    && self.state().object(source).map(GameObject::controller) == Some(p);
-                if !yours {
+                // CR 113.6b: where the ability works; a phased-out permanent
+                // is no one's to tap (CR 702.26b).
+                let zone = self
+                    .chars(source)
+                    .and_then(|c| c.mana_ability(ability))
+                    .map_or(AbilityZone::Battlefield, |m| m.zone);
+                if !self.works_from_here(p, source, zone) {
                     refusals.push(Refusal::NotYourPermanent);
-                } else if let Some(why) = self.mana_refusal(source, ability) {
+                    return refusals;
+                }
+                // Decided 3 of plan E4g: a mana ability that works from a
+                // hand is not activated under split second, as in the old
+                // engine (CR 702.61b allows it; plan E4i).
+                if zone == AbilityZone::Hand && self.split_second_on_stack() {
+                    refusals.push(Refusal::SplitSecond);
+                }
+                if let Some(why) = self.mana_refusal(source, ability) {
                     refusals.push(why);
                 }
             }
@@ -184,7 +197,10 @@ impl Game {
 
     /// The actions `p` may take, those [`Game::check_action`] does not
     /// refuse, in the old engine's order (G1): Pass; then the hand in hand
-    /// order, a land as `PlayLand` and any other card as `Cast`; then their
+    /// order, a land as `PlayLand` and any other card as `Cast`, each card
+    /// followed by its abilities that work from a hand (CR 113.6b; its mana
+    /// abilities, then its other activated abilities, in definition order;
+    /// decided 3 of plan E4g); then their
     /// commanders in the command zone, in its order (CR 903.8); then the
     /// cards in exile they may play (exile order; P12), alike; then each
     /// permanent `p` controls (battlefield order) with each of its mana
@@ -224,12 +240,41 @@ impl Game {
             .iter()
             .filter(|&&id| self.is_own_commander_in_command_zone(p, id));
         let permitted = exile.iter().filter(|&&id| self.may_play_from_here(p, id));
-        for &id in hand.iter().chain(commanders).chain(permitted) {
+        let play = |id: ObjectId, offer: &mut dyn FnMut(Action)| {
             if self.chars(id).is_some_and(|c| c.is_land()) {
                 offer(Action::PlayLand(id));
             } else {
                 offer(Action::Cast { card: id, face: 0 });
             }
+        };
+        for &id in hand {
+            play(id, &mut offer);
+            // CR 113.6b: the abilities that work from a hand come right
+            // after their card (decided 3 of plan E4g).
+            let Some(o) = self.state().object(id) else {
+                continue;
+            };
+            if !self.pool().get(o.card()).has_hand_abilities() {
+                continue;
+            }
+            let Some(c) = self.chars(id) else {
+                continue;
+            };
+            for m in c.mana_abilities().filter(|m| m.zone == AbilityZone::Hand) {
+                offer(Action::ActivateMana {
+                    source: id,
+                    ability: c.ability(m.slot),
+                });
+            }
+            for a in c.activated().iter().filter(|a| a.zone == AbilityZone::Hand) {
+                offer(Action::Activate {
+                    source: id,
+                    ability: c.ability(a.slot),
+                });
+            }
+        }
+        for &id in commanders.chain(permitted) {
+            play(id, &mut offer);
         }
         for &id in self.state().zone(ZoneId::Battlefield) {
             if self.state().object(id).is_none_or(|o| o.controller() != p) {

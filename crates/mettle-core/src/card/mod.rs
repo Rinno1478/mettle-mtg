@@ -157,6 +157,16 @@ pub struct AbilityRef {
     pub slot: AbilitySlot,
 }
 
+/// The zone an activated ability works from (CR 113.6b; decided 3 of plan
+/// E4g): the battlefield, unless it says otherwise. The other zones an
+/// ability can work from are plan E4's (lowering refuses them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum AbilityZone {
+    Battlefield,
+    /// Its controller's hand: a card's channel ability, a Spirit Guide's.
+    Hand,
+}
+
 /// A mana ability (CR 605.1a) with its outcomes precomputed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManaAbilityDef {
@@ -172,6 +182,12 @@ pub struct ManaAbilityDef {
     pub(crate) cost: CostShape,
     /// What it does: adds mana (CR 106.3) and maybe more.
     pub(crate) effect: Eff,
+    /// Where it works from (CR 113.6b; decided 3 of plan E4g).
+    pub(crate) zone: AbilityZone,
+    /// "Activate only if [condition]" (CR 602.5, CR 602.1b; decided 5 of
+    /// plan E4g): judged as it is offered, as a payment source and as a
+    /// spell's cost is judged payable, not as it is activated.
+    pub(crate) condition: Option<Cond>,
 }
 
 impl ManaAbilityDef {
@@ -563,6 +579,12 @@ pub struct ActivatedDef {
     pub(crate) once_per_turn: bool,
     /// "Activate only if [condition]" (CR 602.1b).
     pub(crate) condition: Option<Cond>,
+    /// Where it works from (CR 113.6b; decided 3 of plan E4g).
+    pub(crate) zone: AbilityZone,
+    /// "This ability costs {1} less to activate for each [quantity]"
+    /// (CR 602.2b, CR 601.2f; decided 4 of plan E4g): `Game::ability_shape`
+    /// takes it from the cost's generic mana.
+    pub(crate) reduction: Option<Qty>,
 }
 
 /// An alternative cost (CR 118.9): a cost that may be paid rather than the
@@ -824,6 +846,16 @@ impl CardDef {
     /// The token definitions this card can create (decided 7).
     pub fn creates(&self) -> &[DefId] {
         &self.creates
+    }
+
+    /// Whether a face has an activated ability, mana ability or not, that
+    /// works from a hand (CR 113.6b; the old engine's `has_hand_abilities`):
+    /// only then are a card's abilities looked at in its owner's hand.
+    pub(crate) fn has_hand_abilities(&self) -> bool {
+        self.faces.iter().any(|f| {
+            f.mana_abilities.iter().any(|m| m.zone == AbilityZone::Hand)
+                || f.activated.iter().any(|a| a.zone == AbilityZone::Hand)
+        })
     }
 
     /// The kinds of trigger its faces have, the ones keywords make and copy

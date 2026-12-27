@@ -367,6 +367,7 @@ impl Game {
         }
         let new = self.move_object_with(req, &ctx.applied).moved()?;
         ctx.lki.extend(known.map(|k| (id, k)));
+        ctx.follow_source(id, new, zone);
         Some(new)
     }
 }

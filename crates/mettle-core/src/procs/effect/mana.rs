@@ -97,8 +97,9 @@ impl Game {
         who: PlayerId,
         options: SmallVec<[ManaBag; 5]>,
     ) -> Flow {
+        // S4 of plan E4g: a source its cost moved asks from where it went.
         let kind = DecisionKind::ChooseMana {
-            source: t.ctx.source,
+            source: t.ctx.source_now(),
             options: options.to_vec(),
         };
         self.effect_ask(t, Frame::Mana { who, options }, who, kind, cr::ADD_MANA)

@@ -64,6 +64,10 @@ pub struct Commanders {
     /// Spells being cast from the command zone and the tax they pay (CR
     /// 903.8).
     taxed: Vec<(ObjectId, u32)>,
+    /// The moves of a commander into its owner's hand or library made
+    /// without its owner's answer (CR 903.9b; the old engine's `unasked`,
+    /// decided 11 of plan E4g). Always 0 in a legal game.
+    unasked: u32,
 }
 
 impl Commanders {
@@ -173,6 +177,18 @@ impl Commanders {
             && matches!(to, ZoneId::Hand(p) | ZoneId::Library(p) if p == owner)
             && self.is_commander(id)
             && !self.answers.iter().any(|(x, _)| *x == id)
+    }
+
+    /// How many moves of a commander into its owner's hand or library were
+    /// made without its owner's answer (CR 903.9b); 0 in a legal game.
+    pub(crate) fn unasked(&self) -> u32 {
+        self.unasked
+    }
+
+    /// Counts a move of a commander into its owner's hand or library that
+    /// no one asked its owner about (CR 903.9b).
+    pub(crate) fn note_unasked(&mut self) {
+        self.unasked += 1;
     }
 
     /// Records the owner's CR 903.9b answer for the coming move of `id`.

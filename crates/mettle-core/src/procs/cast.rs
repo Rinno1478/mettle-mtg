@@ -898,7 +898,7 @@ impl Game {
             StackItemKind::Spell => {
                 self.spell_shape(item.object(), item.cast().cost(), item.cast().kicked())
             }
-            StackItemKind::Ability { ability } => self.ability_shape(ability),
+            StackItemKind::Ability { ability } => self.ability_shape(ability, item.object()),
             // CR 603.3d: a triggered ability has no cost.
             StackItemKind::Triggered { .. } => None,
         }

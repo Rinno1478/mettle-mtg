@@ -6,12 +6,13 @@
 
 use smallvec::SmallVec;
 
-use crate::card::ManaType;
+use crate::card::{AbilityZone, ManaType};
 use crate::cost::{CostReq, Source, payable};
 use crate::decision::{ManaStep, PaymentPlan};
 use crate::engine::{ManualPayTask, Task};
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
+use crate::procs::effect::EffectCtx;
 use crate::state::{ManaPool, PlayerState, ZoneId};
 
 impl Game {
@@ -48,7 +49,14 @@ impl Game {
             };
             let abilities: SmallVec<[_; 2]> = c
                 .mana_abilities()
-                .filter(|m| m.tap_only)
+                .filter(|m| m.tap_only && m.zone == AbilityZone::Battlefield)
+                // CR 602.5, CR 602.1b: an ability whose condition is false
+                // can't be activated (decided 5 of plan E4g).
+                .filter(|m| {
+                    m.condition.as_ref().is_none_or(|cond| {
+                        self.condition(&EffectCtx::new(id, p, c.ability(m.slot)), cond)
+                    })
+                })
                 .map(|m| (c.ability(m.slot), self.mana_ability_bags(m, id, p)))
                 // Mana that makes nothing now can't help pay.
                 .filter(|(_, bags)| !bags.is_empty())

@@ -121,6 +121,11 @@ pub(crate) struct EffectCtx {
     /// battlefield tapped, so this effect's move of it there does too
     /// (decided 11 of plan E4f).
     pub(crate) outer_tapped: bool,
+    /// CR 400.7j: the object `source` became when this effect moved it to a
+    /// public zone, which the rest of the effect can find (the old engine's
+    /// `follow_source`). A mana ability whose cost sacrificed or exiled its
+    /// source asks for its mana from there (S4 of plan E4g).
+    pub(crate) moved_source: Option<ObjectId>,
 }
 
 impl EffectCtx {
@@ -142,7 +147,23 @@ impl EffectCtx {
             trigger: None,
             applied: SmallVec::new(),
             outer_tapped: false,
+            moved_source: None,
         }
+    }
+
+    /// CR 400.7j: notes that this effect moved `old` to `to` as `new`; if
+    /// `old` is the source and `to` a public zone, the source is found there.
+    pub(crate) fn follow_source(&mut self, old: ObjectId, new: ObjectId, to: ZoneId) {
+        let public = !matches!(to, ZoneId::Hand(_) | ZoneId::Library(_));
+        if public && (old == self.source || Some(old) == self.moved_source) {
+            self.moved_source = Some(new);
+        }
+    }
+
+    /// The object the source is now, where this effect can still find it
+    /// (CR 400.7j).
+    pub(crate) fn source_now(&self) -> ObjectId {
+        self.moved_source.unwrap_or(self.source)
     }
 
     /// The context of a triggered ability that saw `info` as it triggered

@@ -363,6 +363,19 @@ pub(crate) fn commander_table(commanders: &[&[&str]]) -> Game {
     g
 }
 
+/// Two players over [`e4g`] with these commanders and 20 Test Wastes each,
+/// at P1's first priority in turn 1's precombat main phase (plan E4g).
+pub(crate) fn e4g_commander_main(commanders: [&[&str]; 2]) -> Game {
+    let mut s = setup(vec![vec![WASTES; 20]; 2], Some(PlayerId(0)));
+    s.commanders = commanders
+        .iter()
+        .map(|c| c.iter().map(|name| def_e4g(name)).collect())
+        .collect();
+    let mut g = Game::new(e4g(), &s).unwrap_or_else(|e| panic!("{e}"));
+    to_main_phase(&mut g);
+    g
+}
+
 /// Three players with `mixed(10)` each, seed 7, no fixed first player: P1's
 /// commander is Test Commander, P3's the two partners, P2 has none.
 pub(crate) fn commander_setup() -> GameSetup {

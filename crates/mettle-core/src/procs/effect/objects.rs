@@ -257,7 +257,13 @@ impl Game {
             };
             self.log(Event::Sacrificed { object: id });
             self.record_known(ctx, id);
-            self.move_object_with(MoveRequest::new(id, ZoneId::Graveyard(owner)), &ctx.applied);
+            let to = ZoneId::Graveyard(owner);
+            if let Some(new) = self
+                .move_object_with(MoveRequest::new(id, to), &ctx.applied)
+                .moved()
+            {
+                ctx.follow_source(id, new, to);
+            }
         }
         self.end_leaving();
     }

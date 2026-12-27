@@ -17,8 +17,8 @@ use super::lower_effect::{
 };
 use super::lower_static::{ReplacementLowered, StaticLowered, replacement_def, static_def};
 use super::{
-    AbilitySlot, CardDef, CardInput, EngineAbility, FaceDef, Keywords, Layout, ManaAbilityDef,
-    ManaBag, ManaType, Names, Unsupported, supertype_bit, type_bit,
+    AbilitySlot, AbilityZone, CardDef, CardInput, EngineAbility, FaceDef, Keywords, Layout,
+    ManaAbilityDef, ManaBag, ManaType, Names, Unsupported, supertype_bit, type_bit,
 };
 use crate::cost::{CostPart as Part, CostReq, CostShape, ManaShape, ManaSym, requirement};
 
@@ -483,6 +483,8 @@ pub(super) fn basic_land_mana(slot: AbilitySlot, t: ManaType) -> ManaAbilityDef 
             to: None,
             bags: smallvec![bag],
         },
+        zone: AbilityZone::Battlefield,
+        condition: None,
     }
 }
 
@@ -589,14 +591,14 @@ mod tests {
 
     use crate::ZoneId;
     use crate::card::effect::{
-        Cond, Dest, DynMana, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty, Recipient,
+        Cond, Dest, DiscardSel, DynMana, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty, Recipient,
     };
     use crate::card::filter::{Filter, Rel, TargetKind, TargetSpec};
     use crate::card::lower_effect::lower_cost;
     use crate::card::{
-        AbilityRef, AbilitySlot, CardInput, CardPool, Keywords, Names, Replacement, RuleStatic,
-        SpellDef, StaticKinds, StepName, TriggerKinds, TriggerWhen, TriggeredDef, supertype_bit,
-        type_bit,
+        AbilityRef, AbilitySlot, AbilityZone, CardInput, CardPool, Keywords, Names, Replacement,
+        RuleStatic, SpellDef, StaticKinds, StepName, TriggerKinds, TriggerWhen, TriggeredDef,
+        supertype_bit, type_bit,
     };
     use crate::cost::{CostPart as Part, CostShape, ManaShape, ManaSym, requirement};
     use crate::ids::{DefId, PlayerId};
@@ -683,7 +685,7 @@ mod tests {
             assert_eq!(def_e4g(name), id);
         }
         assert_eq!(pool.card_name(DefId(141)), "Test Guardianship");
-        assert!(pool.get(DefId(147)).is_token());
+        assert!(pool.get(DefId(152)).is_token());
         // The one mana ability of each, Test Chrome's ability 1: {T} only,
         // its outcomes the game's to work out.
         let mana = |name: &str| {
@@ -1935,25 +1937,179 @@ mod tests {
         );
     }
 
-    #[test] // decided 1: what only E4's cards use
-    fn activated_abilities_needing_e4_name_plan_e4() {
-        let with = |change: &dyn Fn(&mut ir::ActivatedAbility)| {
-            let mut input = synthetic("Test Totem");
-            let Some(Ability::Activated(a)) = input.faces[0].abilities.get_mut(0) else {
-                panic!("Test Totem's first ability is activated");
-            };
-            change(a);
-            reason(input)
+    /// Why `name`'s first ability, an activated one, changed by `change`,
+    /// is refused.
+    fn first_activated_refused(name: &str, change: &dyn Fn(&mut ir::ActivatedAbility)) -> String {
+        let mut input = synthetic(name);
+        let Some(Ability::Activated(a)) = input.faces[0].abilities.get_mut(0) else {
+            panic!("{name}'s first ability is not activated");
         };
-        // CR 113.6b: an ability that works from the hand.
-        let hand = with(&|a| a.zone = Some(ir::ZoneName::Hand));
-        assert_eq!(
-            hand,
-            "ability 0: an ability that works outside the battlefield (plan E4)"
+        change(a);
+        reason(input)
+    }
+
+    #[test] // decided 3 to 5 of plan E4g, CR 113.6b, CR 602.5, CR 602.5e
+    fn the_hand_and_condition_cards_lower() {
+        let pool = e4g();
+        let names = [
+            "Test Channel Grove",
+            "Test Channel Shoal",
+            "Test Spirit Guide",
+            "Test Metal Mox",
+            "Test Lens",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            let id = DefId(147 + u32::try_from(i).unwrap_or_else(|e| panic!("{e}")));
+            assert_eq!(pool.card_name(id), *name);
+            assert_eq!(def_e4g(name), id);
+        }
+        let face = |name: &str| pool.get(def_e4g(name)).front();
+        // The channel lands: {T} for mana on the battlefield, and ability 1,
+        // which works from a hand and costs less for each legendary
+        // creature its controller controls (CR 601.2f via CR 602.2b).
+        for (name, mana) in [
+            ("Test Channel Grove", "{1}{G}"),
+            ("Test Channel Shoal", "{3}{U}"),
+        ] {
+            let land = face(name);
+            let [m] = land.mana_abilities.as_slice() else {
+                panic!("{name}: {:?}", land.mana_abilities);
+            };
+            assert!(m.tap_only && m.zone == AbilityZone::Battlefield, "{name}");
+            assert!(m.condition.is_none(), "{name}");
+            let [channel] = land.activated.as_slice() else {
+                panic!("{name}: {:?}", land.activated);
+            };
+            assert_eq!(channel.slot, AbilitySlot::Printed(1), "{name}");
+            assert_eq!(channel.zone, AbilityZone::Hand, "{name}");
+            let Some(Qty::Count(legendary)) = &channel.reduction else {
+                panic!("{name}: {:?}", channel.reduction);
+            };
+            assert_eq!(
+                (legendary.types, legendary.supertypes, legendary.controller),
+                (
+                    type_bit(CardType::Creature),
+                    supertype_bit(Supertype::Legendary),
+                    Some(Rel::You)
+                ),
+                "{name}"
+            );
+            let shape = lower_cost(
+                1,
+                &[ir::CostPart::Mana(mana.to_owned())],
+                &mut Names::default(),
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(channel.cost.mana, shape.mana, "{name}");
+            let [Part::Discard(DiscardSel::Chosen { count, filter })] =
+                channel.cost.parts.as_slice()
+            else {
+                panic!("{name}: {:?}", channel.cost.parts);
+            };
+            assert_eq!(*count, Qty::Fixed(1), "{name}");
+            assert!(filter.this, "{name}");
+            assert_eq!(channel.targets.len(), 1, "{name}");
+        }
+        // Test Spirit Guide: a mana ability that works from a hand, its cost
+        // exiling the card itself; not {T} only, so no payment taps it.
+        let guide = face("Test Spirit Guide");
+        assert!(guide.activated.is_empty());
+        let [m] = guide.mana_abilities.as_slice() else {
+            panic!("{:?}", guide.mana_abilities);
+        };
+        assert_eq!((m.zone, m.tap_only), (AbilityZone::Hand, false));
+        let [Part::ExileFromHand(f)] = m.cost.parts.as_slice() else {
+            panic!("{:?}", m.cost.parts);
+        };
+        assert!(f.this);
+        assert_eq!(m.bags.len(), 1);
+        // Test Metal Mox: {T} only, with its condition (CR 602.5).
+        let mox = face("Test Metal Mox");
+        let [m] = mox.mana_abilities.as_slice() else {
+            panic!("{:?}", mox.mana_abilities);
+        };
+        assert!(m.tap_only && m.zone == AbilityZone::Battlefield);
+        assert!(
+            matches!(
+                m.condition,
+                Some(Cond::AtLeast(Qty::Count(_), Qty::Fixed(3)))
+            ),
+            "{:?}",
+            m.condition
         );
-        // CR 601.2f via CR 602.2b: the cost reduction.
-        let reduced = with(&|a| a.cost_reduction = Some(ir::Quantity::Fixed(1)));
+        assert_eq!(m.bags.len(), 5);
+        // Test Lens: "only as an instant" limits nothing (CR 602.5e); its
+        // cost discards the hand and sacrifices it, so it is not {T} only.
+        let lens = face("Test Lens");
+        let [m] = lens.mana_abilities.as_slice() else {
+            panic!("{:?}", lens.mana_abilities);
+        };
+        assert_eq!((m.zone, m.tap_only), (AbilityZone::Battlefield, false));
+        assert!(m.condition.is_none());
+        assert!(
+            matches!(
+                m.cost.parts.as_slice(),
+                [Part::Discard(DiscardSel::Hand), Part::Sacrifice(_)]
+            ),
+            "{:?}",
+            m.cost.parts
+        );
+        assert_eq!(m.bags.len(), 5);
+        for name in names {
+            let from_hand = name.contains("Channel") || name == "Test Spirit Guide";
+            assert_eq!(
+                pool.get(def_e4g(name)).has_hand_abilities(),
+                from_hand,
+                "{name}"
+            );
+        }
+    }
+
+    #[test] // decided 5 of plan E4g: CR 602.5b, CR 602.5d are plan E4's
+    fn once_per_turn_and_sorcery_mana_abilities_are_still_refused() {
+        let limit = "ability 0: a mana ability with a limit on when it is activated (plan E4)";
+        let once = first_activated_refused("Test Rock", &|a| a.once_per_turn = true);
+        assert_eq!(once, limit);
+        let sorcery = first_activated_refused("Test Rock", &|a| a.timing = ir::Timing::Sorcery);
+        assert_eq!(sorcery, limit);
+        // A mana ability's cost reduction is too.
+        let reduced = first_activated_refused("Test Rock", &|a| {
+            a.cost_reduction = Some(ir::Quantity::Fixed(1));
+        });
         assert_eq!(reduced, "ability 0: cost reduction (plan E4)");
+        // "Only as an instant" lowers (CR 602.5e).
+        let mut input = synthetic("Test Rock");
+        let Some(Ability::Activated(a)) = input.faces[0].abilities.get_mut(0) else {
+            panic!("Test Rock's first ability is not activated");
+        };
+        a.timing = ir::Timing::Instant;
+        CardPool::from_inputs(&[input]).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test] // CR 113.6b: only the hand is plan E4g's (decided 3)
+    fn graveyard_abilities_are_still_refused() {
+        let outside = "ability 0: an ability that works outside the battlefield (plan E4)";
+        let graveyard = first_activated_refused("Test Totem", &|a| {
+            a.zone = Some(ir::ZoneName::Graveyard);
+        });
+        assert_eq!(graveyard, outside);
+        let mana =
+            first_activated_refused("Test Rock", &|a| a.zone = Some(ir::ZoneName::Graveyard));
+        assert_eq!(
+            mana,
+            "ability 0: a mana ability that works outside the battlefield (plan E4)"
+        );
+        // A hand ability and a cost reduction lower now (decided 3 and 4).
+        let mut input = synthetic("Test Totem");
+        let Some(Ability::Activated(a)) = input.faces[0].abilities.get_mut(0) else {
+            panic!("Test Totem's first ability is not activated");
+        };
+        a.zone = Some(ir::ZoneName::Hand);
+        a.cost_reduction = Some(ir::Quantity::Fixed(1));
+        let pool = CardPool::from_inputs(&[input]).unwrap_or_else(|e| panic!("{e}"));
+        let totem = &pool.get(DefId(0)).front().activated[0];
+        assert_eq!(totem.zone, AbilityZone::Hand);
+        assert_eq!(totem.reduction, Some(Qty::Fixed(1)));
     }
 
     #[test] // decided 5, K6: the 15 combat keywords and flash, shroud, hexproof are bits

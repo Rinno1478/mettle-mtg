@@ -66,3 +66,72 @@
           may:
             add_mana:
               mana: { any_one_color: { count_of: { filter: { subtypes: [Island] }, controller: { target: 0 } } } }
+
+# The abilities of `cards/defs/boseiju-who-endures.yaml`: the second works
+# from a hand (CR 113.6b) and costs {1} less for each legendary creature its
+# controller controls.
+- name: Test Channel Grove
+  types: Legendary Land
+  abilities:
+    - activated: { cost: [tap], effect: { add_mana: { mana: { fixed: "{G}" } } } }
+    - activated:
+        zone: hand
+        cost: [{ mana: "{1}{G}" }, { discard: { chosen: { count: 1, filter: { this: true } } } }]
+        cost_reduction: { count: { types: [creature], supertypes: [legendary], controller: you } }
+        targets: [{ what: { object: { types: [artifact, enchantment, land], not_supertypes: [basic], controller: opponent } } }]
+        effect:
+          seq:
+            - destroy: { one: { target: 0 } }
+            - if_does:
+                who: { controller_of: { target: 0 } }
+                action:
+                  seq:
+                    - search: { who: { controller_of: { target: 0 } }, filter: { types: [land], subtypes: [Plains, Island, Swamp, Mountain, Forest] }, count: 1, to: battlefield, reveal: false }
+                    - shuffle: { controller_of: { target: 0 } }
+                then: { seq: [] }
+
+# The abilities of `cards/defs/otawara-soaring-city.yaml`.
+- name: Test Channel Shoal
+  types: Legendary Land
+  abilities:
+    - activated: { cost: [tap], effect: { add_mana: { mana: { fixed: "{U}" } } } }
+    - activated:
+        zone: hand
+        cost: [{ mana: "{3}{U}" }, { discard: { chosen: { count: 1, filter: { this: true } } } }]
+        cost_reduction: { count: { types: [creature], supertypes: [legendary], controller: you } }
+        targets: [{ what: { object: { types: [artifact, creature, enchantment, planeswalker] } } }]
+        effect: { move: { what: { one: { target: 0 } }, to: hand } }
+
+# The abilities of `cards/defs/elvish-spirit-guide.yaml`: a mana ability
+# that works from a hand.
+- name: Test Spirit Guide
+  cost: "{2}{G}"
+  types: Creature — Elf Spirit
+  pt: [2, 2]
+  abilities:
+    - activated:
+        zone: hand
+        cost: [{ exile_from_hand: { this: true } }]
+        effect: { add_mana: { mana: { fixed: "{G}" } } }
+
+# The abilities of `cards/defs/mox-opal.yaml`: a mana ability with a
+# condition (CR 602.5).
+- name: Test Metal Mox
+  cost: "{0}"
+  types: Legendary Artifact
+  abilities:
+    - activated:
+        cost: [tap]
+        condition: { at_least: [{ count: { types: [artifact], controller: you } }, 3] }
+        effect: { add_mana: { mana: { any_color: 1 } } }
+
+# The abilities of `cards/defs/lions-eye-diamond.yaml`: a mana ability
+# activated only as an instant (CR 602.5e).
+- name: Test Lens
+  cost: "{0}"
+  types: Artifact
+  abilities:
+    - activated:
+        cost: [{ discard: hand }, { sacrifice: { one: this } }]
+        effect: { add_mana: { mana: { any_one_color: 3 } } }
+        timing: instant

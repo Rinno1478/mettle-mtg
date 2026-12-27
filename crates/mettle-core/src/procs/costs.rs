@@ -148,11 +148,32 @@ impl Game {
         }
     }
 
-    /// J6: an activated ability's cost (CR 602.2b): its activation cost
-    /// only. `None` for an ability that isn't an activated ability of its
+    /// J6: the total cost of activating `ability` of `source` (CR 602.2b,
+    /// CR 601.2f): its activation cost, less its own reduction (S2, decided
+    /// 4 of plan E4g; the old engine's `spell_shape`). The reduction is
+    /// worked out for `source`'s controller now, whenever the cost is asked
+    /// for (each stage of the activation asks again, as in the old engine),
+    /// and takes generic mana only, from the left, never below nothing;
+    /// a `{0}` it leaves is dropped. A source that no longer exists reduces
+    /// nothing. `None` for an ability that isn't an activated ability of its
     /// face.
-    pub(crate) fn ability_shape(&self, ability: AbilityRef) -> Option<CostShape> {
-        self.activated_def(ability).map(|a| a.cost.clone())
+    pub(crate) fn ability_shape(&self, ability: AbilityRef, source: ObjectId) -> Option<CostShape> {
+        let def = self.activated_def(ability)?;
+        let mut shape = def.cost.clone();
+        if let Some(q) = &def.reduction
+            && let Some(o) = self.state().object(source)
+        {
+            let mut left = self.amount(&EffectCtx::new(source, o.controller(), ability), q);
+            for s in &mut shape.mana {
+                if let ManaSym::Generic(n) = s {
+                    let cut = (*n).min(left);
+                    *n -= cut;
+                    left -= cut;
+                }
+            }
+            shape.mana.retain(|s| *s != ManaSym::Generic(0));
+        }
+        Some(shape)
     }
 
     /// J7: whether `payer` can pay each of `parts` for `source` with X = `x`;
@@ -186,9 +207,11 @@ impl Game {
             .any(|p| matches!(p, CostPart::Tap | CostPart::Untap))
             .then_some(source);
         let hand = self.state().zone(ZoneId::Hand(payer));
+        // Not the source, unless the filter is "this card" (a channel
+        // ability's, a Spirit Guide's; decided 3 of plan E4g).
         let in_hand = |f: &crate::card::filter::Filter| {
             hand.iter()
-                .filter(|id| **id != source && self.matches(f, **id, payer, Some(ctx)))
+                .filter(|id| (f.this || **id != source) && self.matches(f, **id, payer, Some(ctx)))
                 .count()
         };
         let on_battlefield = |id: &ObjectId| self.state().zone_of(*id) == Some(ZoneId::Battlefield);
@@ -213,7 +236,8 @@ impl Game {
                 other => self.set_now(ctx, other).iter().any(on_battlefield),
             },
             // A spell can't discard itself for its own cost: it is on the
-            // stack by then (CR 601.2a).
+            // stack by then (CR 601.2a); "discard this card" names a card
+            // whose ability works from the hand (CR 113.6b).
             CostPart::Discard(sel) => match sel {
                 DiscardSel::Chosen { count, filter } => {
                     in_hand(filter) >= to_usize(self.amount(ctx, count))

@@ -161,10 +161,12 @@ impl Game {
 
     /// J12, the old engine's `can_activate_mana`: why `source`'s mana ability
     /// `ability` can't be activated by its controller now, if it can't: the
-    /// permanent has no such ability, or its cost can't be paid (CR 118.3,
-    /// CR 119.4 for life, CR 602.2b through CR 601.2h for the rest). The
-    /// timing of a sorcery and "once each turn" are not looked at, as in the
-    /// old engine.
+    /// object has no such ability, a static ability stops it (CR 101.2), its
+    /// condition is false (CR 602.5, CR 602.1b; decided 5 of plan E4g), or
+    /// it is not where the ability works or its cost can't be paid (CR
+    /// 118.3, CR 119.4 for life, CR 602.2b through CR 601.2h for the rest).
+    /// The timing of a sorcery and "once each turn" are not looked at, as in
+    /// the old engine.
     pub(crate) fn mana_refusal(&self, source: ObjectId, ability: AbilityRef) -> Option<Refusal> {
         let (Some(c), Some(o)) = (self.chars(source), self.state().object(source)) else {
             return Some(Refusal::CannotActivate);
@@ -172,7 +174,8 @@ impl Game {
         let Some(m) = c.mana_ability(ability) else {
             return Some(Refusal::CannotActivate);
         };
-        // CR 101.2: no exception for mana abilities (decided 12).
+        // CR 101.2: no exception for mana abilities (decided 12); only a
+        // permanent's are stopped (CR 109.2).
         if let Some(blocker) = self.activation_blocker(o.controller(), source) {
             return Some(Refusal::CantActivate { source: blocker });
         }
@@ -180,11 +183,20 @@ impl Game {
         if m.cost.taps_source() && self.tap_sick(source) {
             return Some(Refusal::SummoningSick);
         }
-        // CR 113.6b: it works from the battlefield (E3b's mana abilities),
-        // where a phased-out permanent doesn't count (CR 702.26b).
         let controller = o.controller();
         let ctx = EffectCtx::new(source, controller, ability);
-        let payable = self.on_battlefield(source) && self.can_pay_in(&ctx, controller, &m.cost);
+        // CR 602.5, CR 602.1b: "activate only if" (Mox Opal's metalcraft).
+        if m.condition
+            .as_ref()
+            .is_some_and(|c| !self.condition(&ctx, c))
+        {
+            return Some(Refusal::ConditionFalse);
+        }
+        // CR 113.6b: it works from the battlefield, where a phased-out
+        // permanent doesn't count (CR 702.26b), or from its controller's
+        // hand (decided 3 of plan E4g).
+        let payable = self.works_from_here(controller, source, m.zone)
+            && self.can_pay_in(&ctx, controller, &m.cost);
         (!payable).then_some(Refusal::CannotPay)
     }
 
