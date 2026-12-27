@@ -2975,8 +2975,12 @@ const COLOR_SYMBOLS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
 /// permanent of the player's for one mana of a color that no plan of
 /// mettle-core's gets from that ability, and may also tap other sources or
 /// take mana from the pool. Each plan only mettle-core lists is made of
-/// activations the old engine's plans make too. The plans both list come in
-/// the same order, and each label is its plan's.
+/// activations the old engine's plans make too, each of another permanent
+/// (CR 107.5), and pays the cost: as much mana in all as every old plan, and
+/// of each type no more than the player's pool and its activations give (CR
+/// 601.2h, 118.3). The cost's colored symbols are not matched against it, as
+/// the summaries do not show the cost. The plans both list come in the same
+/// order, and each label is its plan's.
 ///
 /// The other shapes the same cause could give were not seen and stay
 /// unexplained (it fails closed): a manual payment step (`ManaStep`), a plan
@@ -3110,7 +3114,9 @@ fn kd_26(d: &Divergence) -> bool {
                     .zip(labelled(theirs, fewer))
                     .is_some_and(|(more, fewer)| {
                         extras(&more, &fewer).is_some_and(|x| x.iter().all(one_color))
-                            || capped_with_fewer_colors(&reader, &more, &fewer)
+                            || old.players.get(usize::from(o.player)).is_some_and(|p| {
+                                capped_with_fewer_colors(&reader, p.mana_pool, &more, &fewer)
+                            })
                     })
         }
         _ => false,
@@ -3123,14 +3129,18 @@ fn kd_26(d: &Divergence) -> bool {
 /// which plans make the list, not its length (CR 601.2h). The plans only the
 /// old engine lists (`more`) each activate the first mana ability of one of
 /// the player's `reader` permanents for one mana of a color that no plan of
-/// mettle-core's (`fewer`) gets from that ability of that permanent. The
-/// plans only mettle-core lists are each made of activations the old
-/// engine's plans make too, so the old engine could list them and its search
-/// stopped at the cap before it found them. The plans both list come in the
-/// same order: both engines sort their plans by one key, which a color
-/// neither plan uses does not change. And each label is its plan's.
+/// mettle-core's (`fewer`) gets from that ability of that permanent. Each
+/// plan only mettle-core lists is made of activations the old engine's plans
+/// make too, each of another permanent (CR 107.5, 118.3). It spends in all
+/// what every old plan spends, since every plan pays the one cost (CR
+/// 601.2h), and of each type no more than the asker's `pool` (the same in
+/// both engines) and its activations give. The cost's colored symbols are
+/// not matched, as the summaries do not show the cost. The plans both list
+/// come in the same order: both engines sort their plans by one key, which a
+/// color neither plan uses does not change. And each label is its plan's.
 fn capped_with_fewer_colors(
     reader: &dyn Fn(&ObjRef) -> bool,
+    pool: [u32; 6],
     more: &[(&String, &PlanSnapshot)],
     fewer: &[(&String, &PlanSnapshot)],
 ) -> bool {
@@ -3142,8 +3152,30 @@ fn capped_with_fewer_colors(
     let (old_only, old_shared): (Plans, Plans) = more.iter().partition(|x| !fewer.contains(x));
     let (new_only, new_shared): (Plans, Plans) = fewer.iter().partition(|x| !more.contains(x));
     let own_label = |(label, plan): &&(&String, &PlanSnapshot)| **label == plan_label(plan);
+    let total = |p: &PlanSnapshot| p.spend.iter().sum::<u32>();
+    let Some(cost) = more.first().map(|(_, p)| total(p)) else {
+        return false;
+    };
+    // A payment of that cost from the old engine's activations: distinct
+    // permanents, the cost's amount, no type beyond the pool and the bags.
+    let pays = |p: &PlanSnapshot| {
+        let mut supply = pool;
+        for a in &p.activations {
+            for (s, n) in supply.iter_mut().zip(a.2) {
+                *s += u32::from(n);
+            }
+        }
+        p.activations.iter().enumerate().all(|(i, a)| {
+            ours.contains(&a)
+                && p.activations[..i]
+                    .iter()
+                    .all(|b| (&b.0.zone, b.0.index) != (&a.0.zone, a.0.index))
+        }) && total(p) == cost
+            && p.spend.iter().zip(supply).all(|(s, n)| *s <= n)
+    };
     more.len() == kiln_engine::mana::MAX_PLANS
         && fewer.len() == kiln_engine::mana::MAX_PLANS
+        && more.iter().all(|(_, p)| total(p) == cost)
         && !old_only.is_empty()
         && old_only.iter().all(own_label)
         && new_only.iter().all(own_label)
@@ -3153,9 +3185,7 @@ fn capped_with_fewer_colors(
                 reader(&a.0) && a.1 == 0 && ONE_OF_EACH_COLOR.contains(&a.2) && !theirs.contains(&a)
             })
         })
-        && new_only
-            .iter()
-            .all(|(_, p)| p.activations.iter().all(|a| ours.contains(&a)))
+        && new_only.iter().all(|(_, p)| pays(p))
         && old_shared == new_shared
 }
 

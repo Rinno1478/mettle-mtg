@@ -875,6 +875,17 @@ fn plan_label(plan: &PlanSnapshot) -> String {
     format!("Pay with {}", parts.join(", "))
 }
 
+/// The mana `plan`'s activations add, by type.
+fn produced(plan: &PlanSnapshot) -> [u32; 6] {
+    let mut out = [0; 6];
+    for a in &plan.activations {
+        for (o, n) in out.iter_mut().zip(a.2) {
+            *o += u32::from(n);
+        }
+    }
+    out
+}
+
 /// The plans of a `PayMana` and its labels, "Pay manually" the last one.
 fn plans_of(x: &mut DecisionSnapshot) -> (&mut Vec<PlanSnapshot>, &mut Vec<String>) {
     let DecisionDetail::PayMana { plans, .. } = &mut x.detail else {
@@ -900,7 +911,14 @@ fn kd_26_a_capped_payment_with_an_orchards_color_is_explained() {
         panic!("{d:#?}")
     };
     // Both engines cut the list at the most plans they offer.
-    assert_eq!((more.len(), fewer.len()), (32, 32));
+    let cap = kiln_engine::mana::MAX_PLANS;
+    assert_eq!((more.len(), fewer.len()), (cap, cap));
+    // P1's pool is empty: each plan spends what its activations add.
+    assert_eq!(
+        d.old_summary.as_ref().map(|s| s.players[0].mana_pool),
+        Some([0; 6])
+    );
+    assert!(more.iter().chain(fewer).all(|p| p.spend == produced(p)));
     let colors = |plans: &[PlanSnapshot]| -> BTreeSet<[u8; 6]> {
         plans
             .iter()
@@ -929,7 +947,7 @@ fn kd_26_a_capped_payment_with_an_orchards_color_is_explained() {
     );
     refused_outside_the_shape(&d);
     let (first_old, first_new) = (old_only[0], new_only[0]);
-    // A list below the cap: both without a plan they share, or mettle-core's
+    // A list below the cap: both without a plan they share, or one engine's
     // without one of its own.
     refused_from(&d, |d| {
         let shared = more
@@ -958,6 +976,34 @@ fn kd_26_a_capped_payment_with_an_orchards_color_is_explained() {
             labels.remove(first_new);
         });
     });
+    refused_from(&d, |d| {
+        old_now(d, |x| {
+            let (plans, labels) = plans_of(x);
+            plans.remove(first_old);
+            labels.remove(first_old);
+        });
+    });
+    // The old engine's plans do not all spend the same: the last one both
+    // list also takes {C} from the pool.
+    refused_from(&d, |d| {
+        let shared = more
+            .iter()
+            .rposition(|p| fewer.contains(p))
+            .unwrap_or_else(|| panic!("{more:#?}"));
+        let theirs = fewer
+            .iter()
+            .position(|p| *p == more[shared])
+            .unwrap_or_else(|| panic!("{fewer:#?}"));
+        let take_c = |at: usize| {
+            move |x: &mut DecisionSnapshot| {
+                let (plans, labels) = plans_of(x);
+                plans[at].spend[5] += 1;
+                labels[at] = plan_label(&plans[at]);
+            }
+        };
+        old_now(d, take_c(shared));
+        new_now(d, take_c(theirs));
+    });
     // An old plan mettle-core's list lacks whose Orchard activation is of
     // another permanent, ability or bag.
     let old_orchard = |f: fn(&mut (ObjRef, u8, [u8; 6]))| {
@@ -980,36 +1026,73 @@ fn kd_26_a_capped_payment_with_an_orchards_color_is_explained() {
     );
     refused_from(&d, old_orchard(|a| a.1 = 1));
     refused_from(&d, old_orchard(|a| a.2 = [0, 0, 0, 0, 0, 1]));
-    // mettle-core's list gets those colors from the Orchard too: its plans
-    // that only it lists tap the Orchard for {G} and {W} as well.
+    // mettle-core's list gets those colors from the Orchard too: two plans
+    // only it lists tap the Orchard for {G} and {W} instead of their second
+    // land, and spend what they tap for.
     refused_from(&d, |d| {
         new_now(d, |x| {
             let (plans, labels) = plans_of(x);
             for (k, color) in [five()[4], five()[0]].into_iter().enumerate() {
-                let i = new_only[k];
-                let orchard = more
+                let plan = &mut plans[new_only[k]];
+                plan.activations[1] = more
                     .iter()
                     .flat_map(|p| &p.activations)
                     .find(|a| a.0.name == ORCHARD && a.2 == color)
                     .cloned()
                     .unwrap_or_else(|| panic!("{more:#?}"));
-                plans[i].activations.push(orchard);
-                for (s, c) in plans[i].spend.iter_mut().zip(color) {
-                    *s += u32::from(c);
-                }
-                labels[i] = plan_label(&plans[i]);
+                plan.spend = produced(plan);
+                labels[new_only[k]] = plan_label(plan);
             }
         });
     });
-    // A plan only mettle-core lists taps a source the old engine's plans
-    // never tap.
-    refused_from(&d, |d| {
-        new_now(d, |x| {
-            let (plans, labels) = plans_of(x);
-            "Test Prism Bird".clone_into(&mut plans[first_new].activations[0].0.name);
-            labels[first_new] = plan_label(&plans[first_new]);
-        });
-    });
+    // A plan only mettle-core lists, changed by `f`, its label its own.
+    let new_plan = |f: fn(&mut PlanSnapshot, &[PlanSnapshot])| {
+        move |d: &mut Divergence| {
+            new_now(d, |x| {
+                let (plans, labels) = plans_of(x);
+                f(&mut plans[first_new], more);
+                labels[first_new] = plan_label(&plans[first_new]);
+            });
+        }
+    };
+    // It taps a source the old engine's plans never tap.
+    refused_from(
+        &d,
+        new_plan(|p, _| "Test Prism Bird".clone_into(&mut p.activations[0].0.name)),
+    );
+    // It does not pay the cost: without its second land it takes a mana
+    // from P1's empty pool (CR 601.2h, 118.3), or with a third land (not the
+    // Orchard, whose colors the old plans' extras need) it pays more than
+    // every other plan.
+    refused_from(
+        &d,
+        new_plan(|p, _| {
+            p.activations.pop();
+        }),
+    );
+    refused_from(
+        &d,
+        new_plan(|p, more| {
+            let third = more
+                .iter()
+                .flat_map(|q| &q.activations)
+                .find(|a| {
+                    a.0.name != ORCHARD && p.activations.iter().all(|b| b.0.index != a.0.index)
+                })
+                .cloned()
+                .unwrap_or_else(|| panic!("{more:#?}"));
+            p.activations.push(third);
+            p.spend = produced(p);
+        }),
+    );
+    // It taps one permanent twice (CR 107.5).
+    refused_from(
+        &d,
+        new_plan(|p, _| {
+            p.activations[1] = p.activations[0].clone();
+            p.spend = produced(p);
+        }),
+    );
     // The plans both list in another order.
     refused_from(&d, |d| {
         new_now(d, |x| {
