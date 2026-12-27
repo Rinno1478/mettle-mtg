@@ -2942,12 +2942,15 @@ const COLOR_SYMBOLS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
 /// - priority: an extra option casts a card the player holds or activates
 ///   an ability of one (CR 601.2h): a card in their hand, or a commander of
 ///   theirs in the command zone (CR 903.8; ruling R-6b-1); whose mana cost
-///   has a colored mana symbol (CR 202.2, [`Divergence::old_colored_costs`])
-///   and which is no [`CONTROL_COMMANDER`] card (ruling R-6b-3); or the option
-///   that taps such a permanent of the player's for its first mana ability
-///   is labelled `for mana` by the old engine and `for` one color by
-///   mettle-core; and the player can tap such a permanent so in both engines
-///   (the old label `for mana`);
+///   has a colored mana symbol (CR 202.2, [`Divergence::old_colored_costs`]),
+///   or any mana cost when such a permanent of the player's that the player
+///   can tap `for mana` in both engines adds no mana in mettle-core
+///   ([`Divergence::new_dry_readers`]; plan E4g, Task 8a), as the old engine
+///   has it add one mana more; and which is no [`CONTROL_COMMANDER`] card
+///   (ruling R-6b-3); or the option that taps such a permanent of the
+///   player's for its first mana ability is labelled `for mana` by the old
+///   engine and `for` one color by mettle-core; and the player can tap such
+///   a permanent so in both engines (the old label `for mana`);
 /// - `PayMana`: an extra plan activates the first mana ability of such a
 ///   permanent of the player's for one mana of a color, and spends that mana
 ///   alone.
@@ -3010,7 +3013,8 @@ const COLOR_SYMBOLS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
 /// pool among the extra steps, and the fourth form after an activation during
 /// a payment, or with mettle-core adding mana or asking anything but priority.
 /// A KD-25 extra (a [`CONTROL_COMMANDER`] card) together with a KD-26 one
-/// stays unexplained too, as do extras whose mana cost needs no color.
+/// stays unexplained too, as do extras whose mana cost needs no color while
+/// the player's reader adds mana in mettle-core.
 ///
 /// Two limits are known (ruling R-6b-3). The colors an extra's cost needs
 /// are not matched against the colors the old engine adds: the summaries do
@@ -3095,7 +3099,19 @@ fn kd_26(d: &Divergence) -> bool {
                 && labelled(&o.labels, more)
                     .zip(labelled(&n.labels, fewer))
                     .is_some_and(|(more, fewer)| {
-                        more_colors_at_priority(&reader, &held, &d.old_colored_costs, &more, &fewer)
+                        // A reader that adds no mana in mettle-core (CR
+                        // 106.7) is one more mana in the old engine.
+                        let dry = |at: &ObjRef| {
+                            at.zone == "Battlefield" && d.new_dry_readers.contains(&at.index)
+                        };
+                        more_colors_at_priority(
+                            &reader,
+                            &held,
+                            &dry,
+                            &d.old_colored_costs,
+                            &more,
+                            &fewer,
+                        )
                     })
         }
         (DecisionDetail::ChooseMana { source, options }, DecisionDetail::Priority { actions }) => {
@@ -3389,16 +3405,23 @@ fn opponent_counts_both_branches(s: &PublicSummary, player: u8) -> bool {
 /// of the player's `reader` permanents for its first mana ability is `for
 /// mana` in the old engine where mettle-core may name one color, every other
 /// option the same; something differs, and one such permanent can be tapped
-/// so in both engines.
+/// so in both engines. An extra whose mana cost has no colored symbol is
+/// taken only when such a permanent that adds no mana in mettle-core (`dry`,
+/// CR 106.7) can be tapped `for mana` in both engines: the old engine has it
+/// add one mana more (plan E4g, Task 8a; M6b-7).
 fn more_colors_at_priority(
     reader: &dyn Fn(&ObjRef) -> bool,
     held: &dyn Fn(&ObjRef) -> bool,
+    dry: &dyn Fn(&ObjRef) -> bool,
     colored: &[bool],
     more: &[(&String, &ActionSnapshot)],
     fewer: &[(&String, &ActionSnapshot)],
 ) -> bool {
     let mut rest = fewer.iter().peekable();
     let (mut differs, mut tappable) = (false, false);
+    // An extra whose mana cost needs no color, and a reader that adds no
+    // mana in mettle-core, which the player can tap in both engines.
+    let (mut generic, mut dry_tappable) = (false, false);
     for (at, (label, action)) in more.iter().enumerate() {
         match rest.peek() {
             Some((same, kept)) if kept == action => {
@@ -3412,6 +3435,7 @@ fn more_colors_at_priority(
                         return false;
                     }
                     tappable = true;
+                    dry_tappable |= dry(source) && label == same;
                 } else if label != same {
                     return false;
                 }
@@ -3426,11 +3450,13 @@ fn more_colors_at_priority(
                     ActionSnapshot::Activate { source, .. } => Some(&source.name),
                     _ => None,
                 };
-                if colored.get(at) != Some(&true)
-                    || card.is_some_and(|c| CONTROL_COMMANDER.contains(&c.as_str()))
-                {
+                let Some(colored) = colored.get(at) else {
+                    return false;
+                };
+                if card.is_some_and(|c| CONTROL_COMMANDER.contains(&c.as_str())) {
                     return false;
                 }
+                generic |= !colored;
                 let payable = match action {
                     ActionSnapshot::Cast(c) => held(c) && **label == format!("Cast {}", c.name),
                     ActionSnapshot::Activate { source, ability } => {
@@ -3451,7 +3477,7 @@ fn more_colors_at_priority(
             }
         }
     }
-    rest.next().is_none() && differs && tappable
+    rest.next().is_none() && differs && tappable && (!generic || dry_tappable)
 }
 
 /// KD-26's form where mettle-core adds no mana (ruling R-6b-1): the last

@@ -1390,6 +1390,37 @@ fn kd_26_a_step_only_the_orchards_colors_complete_is_explained() {
     });
 }
 
+#[test] // CR 106.7, CR 601.2h, plan E4g Task 8a (M6b-7): a gate game that reproduces it
+fn kd_26_a_spell_of_no_color_and_an_orchard_that_adds_no_mana_are_explained() {
+    let d = gate_divergence("p5-x100-land400-concede3-greedy", 1, "KD-26");
+    // P2's Orchard (place 2) adds no mana in mettle-core: its opponents'
+    // lands are a Test Wastes, a Test Cradle with no creature and a Test
+    // Caverns with no luck counter. The old engine has that Caverns give it
+    // the five colors, one mana more, so P2 can also cast its Test Shroud
+    // Bear and its Test Scepter, whose mana cost has no colored symbol.
+    assert_eq!(d.new_dry_readers, [2]);
+    let bear = old_option(&d, "Cast Test Shroud Bear");
+    let scepter = old_option(&d, "Cast Test Scepter");
+    assert_eq!(d.old_colored_costs.get(bear), Some(&true));
+    assert_eq!(d.old_colored_costs.get(scepter), Some(&false));
+    refused_outside_the_shape(&d);
+    // Without that fact the extra of no color stays unexplained (M6b-7), as
+    // with a reader at another place or no colors read at all.
+    refused_from(&d, |d| d.new_dry_readers.clear());
+    refused_from(&d, |d| d.new_dry_readers = vec![0]);
+    refused_from(&d, |d| d.old_colored_costs.clear());
+    // The Orchard labelled for one color in mettle-core: it adds mana there.
+    refused_from(&d, |d| {
+        new_now(d, |n| {
+            for l in &mut n.labels {
+                if l == "Tap Test Orchard for mana" {
+                    "Tap Test Orchard for {G}".clone_into(l);
+                }
+            }
+        });
+    });
+}
+
 /// P1 plays a Test Island, then casts Test Scry and chooses to pay by hand.
 fn scry_by_hand(d: &DecisionSnapshot, s: &PublicSummary) -> Option<u32> {
     if d.tag == "PayMana" {

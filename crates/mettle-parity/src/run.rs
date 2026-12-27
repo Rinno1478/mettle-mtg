@@ -22,12 +22,13 @@ use crate::decks::{
     e4f_commanders, e4f_deck, e4g_deck, land_deck, policy_seed, spell_deck,
 };
 use crate::known::{
-    CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES, SENTINEL, SHELTER, explain,
+    CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES, OPPONENT_LAND_COLOR_SOURCES,
+    SENTINEL, SHELTER, explain,
 };
 use crate::real::RealDeck;
 use crate::snapshot::{
-    DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, StepSnapshot, new_option_for_old,
-    old_eliminations,
+    ActionSnapshot, DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, StepSnapshot,
+    new_option_for_old, old_eliminations,
 };
 
 /// How many of each engine's last events a divergence carries.
@@ -330,6 +331,13 @@ pub struct Divergence {
     pub old_manual_steps: Vec<StepSnapshot>,
     /// The same of mettle-core, read from a fork of its game.
     pub new_manual_steps: Vec<StepSnapshot>,
+    /// When mettle-core's pending decision at the divergence is priority: the
+    /// places in its battlefield of the permanents of
+    /// [`OPPONENT_LAND_COLOR_SOURCES`] whose first mana ability it offers and
+    /// that add no mana, as no opponent's land could produce a color (CR
+    /// 106.7): a fork of its game that activates one gives the same player
+    /// priority again with the same mana pool (CR 117.3c). KD-26 reads it.
+    pub new_dry_readers: Vec<usize>,
     /// The dies triggers that only one engine's log holds, each with what
     /// the logs show made it ([`trigger_extras`]). KD-14 and KD-24 read it.
     pub trigger_extras: Vec<TriggerExtra>,
@@ -673,6 +681,8 @@ pub fn run_game_with_decks(
             // A copy of a game that panicked may panic too: under a guard.
             (d.old_manual_steps, d.new_manual_steps) =
                 catch_unwind(AssertUnwindSafe(|| manual_steps(o, n))).unwrap_or_default();
+            d.new_dry_readers =
+                catch_unwind(AssertUnwindSafe(|| dry_readers(n))).unwrap_or_default();
         }
         d.explained = explain(d);
     }
@@ -826,6 +836,42 @@ fn manual_steps(
         steps(DecisionSnapshot::of_old(&old)),
         steps(DecisionSnapshot::of_new(&new)),
     )
+}
+
+/// [`Divergence::new_dry_readers`] of the game `new`.
+fn dry_readers(new: &mettle_core::Game) -> Vec<usize> {
+    let Some(d) = DecisionSnapshot::of_new(new) else {
+        return Vec::new();
+    };
+    let DecisionDetail::Priority { actions } = &d.detail else {
+        return Vec::new();
+    };
+    let pool = |g: &mettle_core::Game| {
+        PublicSummary::of_new(g)
+            .players
+            .get(usize::from(d.player))
+            .map(|p| p.mana_pool)
+    };
+    let before = pool(new);
+    actions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| {
+            let ActionSnapshot::ActivateMana { source, ability: 0 } = a else {
+                return None;
+            };
+            if source.zone != "Battlefield"
+                || !OPPONENT_LAND_COLOR_SOURCES.contains(&source.name.as_str())
+            {
+                return None;
+            }
+            let mut g = new.fork();
+            g.apply_option(u32::try_from(i).ok()?).ok()?;
+            let after = DecisionSnapshot::of_new(&g)?;
+            (after.tag == d.tag && after.player == d.player && pool(&g) == before)
+                .then_some(source.index)
+        })
+        .collect()
 }
 
 /// [`Divergence::new_phased_commander`] of the game `new`.
@@ -1967,6 +2013,7 @@ fn diverge(
         old_colored_costs: Vec::new(),
         old_manual_steps: Vec::new(),
         new_manual_steps: Vec::new(),
+        new_dry_readers: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }

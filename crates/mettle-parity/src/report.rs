@@ -415,6 +415,7 @@ mod tests {
                     old_colored_costs: Vec::new(),
                     old_manual_steps: Vec::new(),
                     new_manual_steps: Vec::new(),
+                    new_dry_readers: Vec::new(),
                     trigger_extras: Vec::new(),
                 }),
             },
