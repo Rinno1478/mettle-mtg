@@ -1324,14 +1324,17 @@ pub const KD_14: KnownDifference = KnownDifference {
 pub const HUMBLER: &str = "Test Humbler";
 pub const OPAL: &str = "Test Opal";
 
-/// The creature cards of the E4d pool with a "dies: this" trigger.
+/// The creature cards of the E4g pool with a "dies: this" trigger (a test
+/// checks the list against the pool).
 pub const DIES_THIS: &[&str] = &["Test Martyr"];
 
-/// The cards of the E4d pool with a trigger on another creature dying.
+/// The cards of the E4g pool with a trigger on another creature dying (a
+/// test checks the list against the pool).
 pub const DIES_OTHER_CREATURE: &[&str] = &["Test Mourner"];
 
-/// The non-Aura enchantments of the E4d pool other than Test Opal: what an
-/// Opal makes a creature (a test checks the list against the pool).
+/// The non-Aura enchantments of the E4g pool other than Test Opal: what an
+/// Opal makes a creature (a test checks the list against the pool). An
+/// Opal is one too while another Opal is on the battlefield.
 pub const OPAL_ANIMATES: &[&str] = &[
     "Test Enchantment",
     "Test Watcher",
@@ -1346,6 +1349,7 @@ pub const OPAL_ANIMATES: &[&str] = &[
     "Test Moon",
     "Test Humbler",
     "Test Anthem",
+    "Test Carpet",
 ];
 
 /// The items of `more` that are not in `fewer`, when `fewer` is `more` with
@@ -2503,12 +2507,24 @@ fn untapped_of(s: &PublicSummary, player: u8) -> impl Iterator<Item = &str> {
 /// untapped [`MANA_SOURCES`] and, under a [`LAND_TYPE_EFFECTS`] card,
 /// [`TYPELESS_LANDS`] can add, each of its untapped
 /// [`CREATURE_MANA_SOURCES`] one for each creature it controls, one more
-/// for each [`BONDER`] it controls. It errs on the high side: summoning
-/// sickness, costs and lands are not told apart. A creature is a permanent
-/// whose power the summary shows, or, under a Test Opal, an
-/// [`OPAL_ANIMATES`] card, whose power the summary does not show (it shows
-/// only a printed one). The sources in `not` are left out. A player `s`
-/// does not have counts as having any amount.
+/// for each [`BONDER`] it controls. The sources in `not` are left out. A
+/// player `s` does not have counts as having any amount.
+///
+/// It must not be less than what mettle-core could pay with, as KD-18 and
+/// KD-21 explain a divergence only when it is small enough; each term errs
+/// on the high side:
+/// - Summoning sickness, costs and lands are not told apart, and a source
+///   counts the most one activation of any of its abilities adds.
+/// - Under a land type effect, any land may have a basic land type's
+///   ability, which adds one (CR 305.6, 305.7): a typeless land counts 1,
+///   and a creature mana source at least 1.
+/// - A creature mana source counts every permanent of its controller that
+///   may be a creature: one whose power the summary shows (it shows one for
+///   every creature whose card prints one), and, as the summary shows none
+///   for an enchantment an effect makes a creature (CR 613.1d), under a
+///   Test Opal every [`OPAL_ANIMATES`] card, and every Opal while there is
+///   more than one. Nothing else in the pool makes a permanent a creature
+///   (a test checks [`OPAL_ANIMATES`] against the pool).
 fn mana_to_hand(s: &PublicSummary, player: u8, not: &[&str]) -> u32 {
     let Some(p) = s.players.get(usize::from(player)) else {
         return u32::MAX;
@@ -2523,14 +2539,13 @@ fn mana_to_hand(s: &PublicSummary, player: u8, not: &[&str]) -> u32 {
         .filter(|x| x.controller == player && x.name == BONDER)
         .map(|_| 1)
         .sum::<u32>();
-    let opal = s.battlefield.iter().any(|x| x.name == OPAL);
+    let opals = s.battlefield.iter().filter(|x| x.name == OPAL).count();
+    let animated =
+        |name: &str| opals > 0 && OPAL_ANIMATES.contains(&name) || opals > 1 && name == OPAL;
     let creatures = s
         .battlefield
         .iter()
-        .filter(|x| {
-            x.controller == player
-                && (x.power.is_some() || opal && OPAL_ANIMATES.contains(&x.name.as_str()))
-        })
+        .filter(|x| x.controller == player && (x.power.is_some() || animated(&x.name)))
         .map(|_| 1)
         .sum::<u32>();
     untapped_of(s, player)
@@ -2541,7 +2556,11 @@ fn mana_to_hand(s: &PublicSummary, player: u8, not: &[&str]) -> u32 {
                 .find(|m| m.0 == name)
                 .map(|m| m.1)
                 .or_else(|| (typed && TYPELESS_LANDS.contains(&name)).then_some(1))
-                .or_else(|| CREATURE_MANA_SOURCES.contains(&name).then_some(creatures))
+                .or_else(|| {
+                    CREATURE_MANA_SOURCES
+                        .contains(&name)
+                        .then_some(creatures.max(u32::from(typed)))
+                })
         })
         .map(|most| most + bonders)
         .chain(p.mana_pool)

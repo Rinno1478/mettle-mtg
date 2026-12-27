@@ -244,10 +244,20 @@ fn kd_18_drew_not_when_the_payer_could_pay() {
 
 /// A Test Cradle adds a {G} for each creature its controller controls: with
 /// two of P2's, it pays the Sentinel's last known power, 2; with one of
-/// P2's and one of P1's, it does not.
-#[test] // CR 608.2h, CR 118.12a
+/// P2's and one of P1's, it does not. An enchantment a Test Opal animates
+/// is a creature the summary shows no power for (Test Carpet, or a second
+/// Opal), and a land type gives a Cradle with no creatures a mana ability
+/// that adds one (CR 305.6, 305.7): mettle-core could pay with those too.
+#[test] // CR 608.2h, CR 118.12a, CR 305.7, CR 613.1d
 fn kd_18_a_cradle_counts_its_controllers_creatures() {
     let d = first_divergence(sentinel_game(false, 2), DivergenceKind::Decision, "KD-18");
+    let add = |names: &'static [(&str, u8)]| {
+        move |s: &mut PublicSummary| {
+            for (name, controller) in names {
+                s.battlefield.push(permanent(name, *controller));
+            }
+        }
+    };
     refused_from(&d, |d| {
         both_now(d, |s| {
             s.battlefield.push(permanent("Test Cradle", 1));
@@ -262,6 +272,54 @@ fn kd_18_a_cradle_counts_its_controllers_creatures() {
         s.battlefield.push(creature("Test Bear", 0, 2, 2));
     });
     assert_eq!(explain(&one), Some("KD-18"), "{one:#?}");
+    // Under an Opal, P2's Test Carpet is P2's second creature; so is P2's
+    // own Opal under P1's.
+    let bear = |s: &mut PublicSummary| s.battlefield.push(creature("Test Bear", 1, 2, 2));
+    refused_from(&d, |d| {
+        both_now(
+            d,
+            add(&[("Test Opal", 0), ("Test Cradle", 1), ("Test Carpet", 1)]),
+        );
+        both_now(d, bear);
+    });
+    refused_from(&d, |d| {
+        both_now(
+            d,
+            add(&[("Test Opal", 0), ("Test Cradle", 1), ("Test Opal", 1)]),
+        );
+        both_now(d, bear);
+    });
+    // A single Opal is no creature, and a Carpet is none without one.
+    for names in [
+        &[("Test Cradle", 1), ("Test Opal", 1)][..],
+        &[("Test Cradle", 1), ("Test Carpet", 1)][..],
+    ] {
+        let mut alone = d.clone();
+        both_now(&mut alone, |s| {
+            for (name, controller) in names {
+                s.battlefield.push(permanent(name, *controller));
+            }
+        });
+        both_now(&mut alone, bear);
+        assert_eq!(explain(&alone), Some("KD-18"), "{alone:#?}");
+    }
+    // Under a Test Crypt (every land a Swamp) or a Test Moon (nonbasic
+    // lands Mountains), a Cradle with no creatures adds one, which with a
+    // Test Mountain's pays 2.
+    for effect in ["Test Crypt", "Test Moon"] {
+        let typed = move |s: &mut PublicSummary| {
+            s.battlefield.push(permanent(effect, 0));
+            s.battlefield.push(permanent("Test Cradle", 1));
+        };
+        refused_from(&d, |d| {
+            both_now(d, typed);
+            both_now(d, add(&[("Test Mountain", 1)]));
+        });
+        // One mana alone can't pay 2.
+        let mut alone = d.clone();
+        both_now(&mut alone, typed);
+        assert_eq!(explain(&alone), Some("KD-18"), "{alone:#?}");
+    }
 }
 
 /// A parity pool's definitions on the old engine, tokens included, without the
