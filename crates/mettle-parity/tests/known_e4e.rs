@@ -16,11 +16,16 @@ use common::{
     script_of, spell, summary,
 };
 use kiln_engine::CardDef;
-use mettle_cards::ir::{Ability, CostPart, Effect, Keyword, StaticEffect, Timing, Trigger};
-use mettle_parity::cards::{CardSets, card_sets_e4e, card_sets_e4f};
+use kiln_engine::card::ManaAbility;
+use mettle_cards::ir::{
+    Ability, ActivatedAbility, CostPart, Effect, Keyword, ManaSpec, Quantity, StaticEffect, Timing,
+    Trigger,
+};
+use mettle_parity::cards::{CardSets, card_sets_e4e, card_sets_e4g};
 use mettle_parity::known::{
-    BLUE_SOURCES, BONDER, LAND_TYPE_EFFECTS, LIFE_COST_SOURCES, MANA_SOURCES, PHYREXIAN_SPELLS,
-    SORCERY_ABILITIES, SORCERY_SPEED_SPELLS, TYPELESS_LANDS, explain,
+    BLUE_SOURCES, BONDER, CREATURE_MANA_SOURCES, LAND_TYPE_EFFECTS, LIFE_COST_SOURCES,
+    MANA_SOURCES, PHYREXIAN_SPELLS, SORCERY_ABILITIES, SORCERY_SPEED_SPELLS, TYPELESS_LANDS,
+    explain,
 };
 use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, TriggerCause, TriggerExtra,
@@ -237,6 +242,28 @@ fn kd_18_drew_not_when_the_payer_could_pay() {
     assert_eq!(explain(&other), Some("KD-18"), "{other:#?}");
 }
 
+/// A Test Cradle adds a {G} for each creature its controller controls: with
+/// two of P2's, it pays the Sentinel's last known power, 2; with one of
+/// P2's and one of P1's, it does not.
+#[test] // CR 608.2h, CR 118.12a
+fn kd_18_a_cradle_counts_its_controllers_creatures() {
+    let d = first_divergence(sentinel_game(false, 2), DivergenceKind::Decision, "KD-18");
+    refused_from(&d, |d| {
+        both_now(d, |s| {
+            s.battlefield.push(permanent("Test Cradle", 1));
+            s.battlefield.push(creature("Test Bear", 1, 2, 2));
+            s.battlefield.push(creature("Test Bear", 1, 2, 2));
+        });
+    });
+    let mut one = d.clone();
+    both_now(&mut one, |s| {
+        s.battlefield.push(permanent("Test Cradle", 1));
+        s.battlefield.push(creature("Test Bear", 1, 2, 2));
+        s.battlefield.push(creature("Test Bear", 0, 2, 2));
+    });
+    assert_eq!(explain(&one), Some("KD-18"), "{one:#?}");
+}
+
 /// A parity pool's definitions on the old engine, tokens included, without the
 /// hidden ones of the land types' abilities (CR 305.6).
 fn pool_defs(cards: &CardSets) -> impl Iterator<Item = &CardDef> {
@@ -247,17 +274,76 @@ fn pool_defs(cards: &CardSets) -> impl Iterator<Item = &CardDef> {
         .filter(|def| !def.name.ends_with("(intrinsic)"))
 }
 
-/// The cost of each mana ability of `def`, each of which taps its source, so
-/// only an untapped source matters; one without {T} would have to be refused
-/// tapped too (CR 107.5).
-fn mana_costs(def: &CardDef) -> Vec<&[CostPart]> {
+/// The mana abilities of `def` that the lists count, each with the ability
+/// it is: those that work from the battlefield, tap their source, so only
+/// an untapped source matters (CR 107.5), and add mana that can be spent on
+/// anything. Neither engine counts the others when it judges what a player
+/// can pay: an ability that works from a hand (CR 113.6b), one whose cost
+/// sacrifices its source without tapping it, and one whose mana can be
+/// spent only on some spells (CR 106.6). Any other mana ability without
+/// {T} would have to be refused tapped too, and fails the test.
+fn tap_sources(def: &CardDef) -> Vec<(&ManaAbility, &ActivatedAbility)> {
     def.mana_abilities
         .iter()
-        .map(|a| match &def.abilities[usize::from(a.ability)] {
-            Ability::Activated(x) if x.cost.contains(&CostPart::Tap) => x.cost.as_slice(),
-            _ => panic!("{} makes mana without {{T}}", def.name),
+        .filter_map(|a| {
+            let Ability::Activated(x) = &def.abilities[usize::from(a.ability)] else {
+                panic!("{}: a mana ability that is not activated", def.name)
+            };
+            let sacrifices = x.cost.iter().any(|c| matches!(c, CostPart::Sacrifice(_)));
+            if x.zone.is_some() || mana_specs(&x.effect).iter().any(|(_, r)| *r) {
+                return None;
+            }
+            if x.cost.contains(&CostPart::Tap) {
+                return Some((a, x));
+            }
+            assert!(sacrifices, "{} makes mana without {{T}}", def.name);
+            None
         })
         .collect()
+}
+
+/// Each mana `effect` adds, anywhere in its tree, and whether that mana can
+/// be spent only on some spells (CR 106.6).
+fn mana_specs(effect: &Effect) -> Vec<(ManaSpec, bool)> {
+    fn walk(v: &serde_json::Value, out: &mut Vec<(ManaSpec, bool)>) {
+        match v {
+            serde_json::Value::Object(o) => {
+                if let Some(add) = o.get("add_mana") {
+                    let mana = add.get("mana").cloned().unwrap_or_default();
+                    let spec = serde_json::from_value(mana).unwrap_or_else(|e| panic!("{e}"));
+                    out.push((spec, add.get("spend_only_on").is_some()));
+                }
+                o.values().for_each(|x| walk(x, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(
+        &serde_json::to_value(effect).unwrap_or_else(|e| panic!("{e}")),
+        &mut out,
+    );
+    out
+}
+
+/// Whether `spec` adds one {G} for each creature its controller controls.
+fn per_creature(spec: &ManaSpec) -> bool {
+    let creatures: Quantity =
+        serde_json::from_str(r#"{"count":{"types":["creature"],"controller":"you"}}"#)
+            .unwrap_or_else(|e| panic!("{e}"));
+    matches!(spec, ManaSpec::Times { times, .. } if *times == creatures)
+}
+
+/// Whether `spec` can add blue mana (CR 106.1b) in some game: a fixed one
+/// by its symbols, any other by the colors it may pick from.
+fn can_make_blue(spec: &ManaSpec) -> bool {
+    match spec {
+        ManaSpec::Fixed(s) | ManaSpec::Times { mana: s, .. } => s.contains("{U}"),
+        ManaSpec::OneOf(all) => all.iter().any(|s| s.contains("{U}")),
+        ManaSpec::Colorless(_) => false,
+        _ => true,
+    }
 }
 
 /// Whether `effect`, or one of a [`StaticEffect::Multi`], gives lands a
@@ -298,32 +384,46 @@ fn the_pool_walks_reach_nested_effects() {
 }
 
 /// The mana sources are the pool's permanents, tokens included, with a mana
-/// ability; the lands without one, the cards that give lands a type, those
-/// that add mana by a trigger and the sources that cost life are those listed.
-#[test] // CR 605.1a, CR 605.1b, CR 305.6, CR 119.8
+/// ability the lists count ([`tap_sources`]); one that adds a {G} for each
+/// creature its controller controls is a creature mana source, the others
+/// are listed with the most mana one activation adds. The lands without
+/// one, the cards that give lands a type, those that add mana by a trigger
+/// and the sources that cost life are those listed.
+#[test] // CR 605.1a, CR 605.1b, CR 305.6, CR 119.8, CR 106.6, CR 113.6b
 fn mana_sources_are_the_pools() {
-    let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
     let (mut sources, mut typeless, mut typing) = (Vec::new(), Vec::new(), Vec::new());
     let (mut bonders, mut for_life) = (Vec::new(), Vec::new());
-    let mut resolving = Vec::new();
+    let (mut resolving, mut per_creatures) = (Vec::new(), Vec::new());
     for def in pool_defs(&cards) {
         let name = def.name.as_str();
-        let mut most = 0;
-        for a in &def.mana_abilities {
-            // A dynamic ability (Test Tower's, one mana of the commander
-            // color identity) counts as 1.
-            if a.dynamic {
-                most = most.max(1);
-                continue;
+        let counted = tap_sources(def);
+        let creature_source = counted.iter().any(|(_, x)| {
+            mana_specs(&x.effect)
+                .iter()
+                .any(|(spec, _)| per_creature(spec))
+        });
+        if creature_source {
+            assert_eq!(counted.len(), 1, "{name}: more mana abilities");
+            per_creatures.push(name);
+        } else if !counted.is_empty() {
+            let mut most = 0;
+            for (a, _) in &counted {
+                // Any other dynamic ability (Test Tower's, one mana of the
+                // commander color identity; Test Orchard's, one an
+                // opponent's land could produce) counts as 1.
+                if a.dynamic {
+                    most = most.max(1);
+                    continue;
+                }
+                let bags = a.bags.iter().map(|b| b.iter().map(|n| u32::from(*n)).sum());
+                most = bags.fold(most, u32::max);
             }
-            let bags = a.bags.iter().map(|b| b.iter().map(|n| u32::from(*n)).sum());
-            most = bags.fold(most, u32::max);
-        }
-        let costs = mana_costs(def);
-        if !costs.is_empty() {
             sources.push((name, most));
-            let life = |c: &&[CostPart]| c.iter().any(|p| matches!(p, CostPart::PayLife(_)));
-            if costs.iter().all(life) {
+            let life = |(_, x): &(&ManaAbility, &ActivatedAbility)| {
+                x.cost.iter().any(|p| matches!(p, CostPart::PayLife(_)))
+            };
+            if counted.iter().all(life) {
                 for_life.push(name);
             }
         } else if def.is(CardType::Land) {
@@ -344,10 +444,11 @@ fn mana_sources_are_the_pools() {
         }
     }
     assert_eq!(sources, MANA_SOURCES);
+    assert_eq!(per_creatures, CREATURE_MANA_SOURCES);
     assert_eq!(typeless, TYPELESS_LANDS);
     assert_eq!(typing, LAND_TYPE_EFFECTS);
     assert_eq!(bonders, [BONDER]);
-    assert_eq!(resolving, ["Parity Bloom"]);
+    assert_eq!(resolving, ["Parity Bloom", "Test Carpet"]);
     assert_eq!(for_life, LIFE_COST_SOURCES);
 }
 
@@ -356,7 +457,7 @@ fn mana_sources_are_the_pools() {
 /// card, lands aside, that is no instant and has no flash.
 #[test] // CR 602.5d, CR 702.6a, CR 117.1a, CR 307.1, CR 702.8a
 fn sorcery_abilities_and_sorcery_speed_spells_are_the_pools() {
-    let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
     let (mut abilities, mut spells) = (Vec::new(), Vec::new());
     for def in pool_defs(&cards) {
         for (i, ability) in def.abilities.iter().enumerate() {
@@ -966,26 +1067,34 @@ fn kd_21_not_with_any_mana_under_an_overseer() {
 }
 
 /// KD-21's list of blue sources is the pool's permanents, tokens included,
-/// with a mana ability that can make blue (CR 605.1a).
-#[test] // CR 605.1a
+/// with a mana ability the lists count ([`tap_sources`]) that can make blue
+/// in some game (CR 605.1a), whatever a condition or the game's state lets
+/// it make now.
+#[test] // CR 605.1a, CR 106.7
 fn blue_sources_are_the_pools() {
-    let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
     let blue: Vec<&str> = pool_defs(&cards)
         .filter(|def| {
-            def.mana_abilities
-                .iter()
-                .any(|a| a.dynamic || a.bags.iter().any(|b| b[1] > 0))
+            tap_sources(def).iter().any(|(a, x)| {
+                if a.dynamic {
+                    mana_specs(&x.effect)
+                        .iter()
+                        .any(|(spec, _)| can_make_blue(spec))
+                } else {
+                    a.bags.iter().any(|b| b[1] > 0)
+                }
+            })
         })
         .map(|def| def.name.as_str())
         .collect();
     assert_eq!(blue, BLUE_SOURCES);
 }
 
-/// The spells KD-21 is about are the E4f pool's cards with a Phyrexian mana
+/// The spells KD-21 is about are the E4g pool's cards with a Phyrexian mana
 /// symbol (CR 107.4f).
 #[test] // CR 107.4f
 fn the_phyrexian_spells_are_the_pools() {
-    let cards = card_sets_e4f().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
     let phyrexian: Vec<&str> = cards
         .old_ids
         .iter()

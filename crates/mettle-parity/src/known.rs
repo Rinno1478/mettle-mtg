@@ -2282,7 +2282,7 @@ fn same_without(
     moved(&mut a, places, drop_options).is_some() && a == b
 }
 
-/// The E4f pool's spells with a Phyrexian mana symbol (CR 107.4f); a test
+/// The E4g pool's spells with a Phyrexian mana symbol (CR 107.4f); a test
 /// checks the list against the pool.
 ///
 /// The pool of real cards (`e4f-real`) needs no entry in this list or in the
@@ -2292,9 +2292,13 @@ fn same_without(
 /// that fail closed: a card not listed leaves a divergence unexplained.
 pub const PHYREXIAN_SPELLS: &[&str] = &["Test Probe"];
 
-/// The E4f pool's permanents, tokens included, with a mana ability that can
+/// The E4g pool's permanents, tokens included, with a mana ability that can
 /// make blue (CR 605.1a), each of which taps its source (CR 107.5); a test
-/// checks the list against the pool.
+/// checks the list against the pool. Only the abilities [`MANA_SOURCES`]
+/// counts are read. A source is listed even when a condition or the game's
+/// state keeps it from making blue at times (Test Metal Mox, Test Caverns,
+/// Test Orchard, Test Chrome, Test Amber; CR 106.7): a longer list only
+/// makes KD-21 apply less, so it fails closed.
 pub const BLUE_SOURCES: &[&str] = &[
     "Test Island",
     "Test Petal",
@@ -2304,12 +2308,24 @@ pub const BLUE_SOURCES: &[&str] = &[
     "Treasure",
     "Test Tapland",
     "Test Tower",
+    "Test Orchard",
+    "Test Chrome",
+    "Test Amber",
+    "Test Channel Shoal",
+    "Test Metal Mox",
+    "Test Caverns",
+    "Test Brass",
 ];
 
-/// The E4f pool's permanents, tokens included, with a mana ability (CR
+/// The E4g pool's permanents, tokens included, with a mana ability (CR
 /// 605.1a), each with the most mana one activation adds; each of those
 /// abilities taps its source (CR 107.5). A test checks the list against the
-/// pool.
+/// pool. Only the `{T}` abilities that pay for costs are counted: an
+/// ability that works from a hand (CR 113.6b), one whose cost sacrifices
+/// its source without tapping it, and one whose mana can be spent only on
+/// some spells (CR 106.6) are left out, as neither engine counts them when
+/// it judges what a player can pay. A dynamic ability counts as 1, but one
+/// that adds a mana for each creature is in [`CREATURE_MANA_SOURCES`].
 pub const MANA_SOURCES: &[(&str, u32)] = &[
     ("Test Plains", 1),
     ("Test Island", 1),
@@ -2328,17 +2344,32 @@ pub const MANA_SOURCES: &[(&str, u32)] = &[
     ("Test Tapland", 1),
     ("Test Vault", 3),
     ("Test Tower", 1),
+    ("Test Orchard", 1),
+    ("Test Chrome", 1),
+    ("Test Amber", 1),
+    ("Test Channel Grove", 1),
+    ("Test Channel Shoal", 1),
+    ("Test Metal Mox", 1),
+    ("Test Burrower", 1),
+    ("Test Caverns", 1),
+    ("Test Brass", 1),
+    ("Test Strongbox", 3),
 ];
 
-/// The E4f pool's lands without a mana ability of their own, which have one
+/// The E4g pool's permanents whose mana ability adds one mana for each
+/// creature its controller controls, counted as [`MANA_SOURCES`]' are; a
+/// test checks the list against the pool.
+pub const CREATURE_MANA_SOURCES: &[&str] = &["Test Cradle"];
+
+/// The E4g pool's lands without a mana ability of their own, which have one
 /// once a land type effect of [`LAND_TYPE_EFFECTS`] gives them a type (CR
 /// 305.6); a test checks the list against the pool.
 pub const TYPELESS_LANDS: &[&str] = &["Test Fetch", "Test Crypt"];
 
-/// The E4f pool's cards that give lands a basic land type (CR 305.7).
+/// The E4g pool's cards that give lands a basic land type (CR 305.7).
 pub const LAND_TYPE_EFFECTS: &[&str] = &["Test Moon", "Test Crypt"];
 
-/// The E4f pool's permanent that adds one more mana when its controller taps
+/// The E4g pool's permanent that adds one more mana when its controller taps
 /// a nonland for mana (CR 605.1b).
 pub const BONDER: &str = "Test Bonder";
 
@@ -2347,12 +2378,12 @@ pub const BONDER: &str = "Test Bonder";
 /// against the pool.
 pub const LIFE_COST_SOURCES: &[&str] = &["Test Confluence"];
 
-/// The E4f pool's cards with an ability that may be activated only as a
+/// The E4g pool's cards with an ability that may be activated only as a
 /// sorcery, by name and ability index (CR 602.5d, 702.6a); a test checks the
 /// list against the pool.
 pub const SORCERY_ABILITIES: &[(&str, u8)] = &[("Test Totem", 0), ("Test Sword", 2)];
 
-/// The E4f pool's cards whose casting is sorcery-speed: the cards, lands
+/// The E4g pool's cards whose casting is sorcery-speed: the cards, lands
 /// aside, that are no instants and have no flash (CR 117.1a, 307.1, 702.8a);
 /// a test checks the list against the pool. A card not listed is not taken
 /// for one.
@@ -2450,6 +2481,14 @@ pub const SORCERY_SPEED_SPELLS: &[&str] = &[
     "Test Titan",
     "Test Partner Red",
     "Test Partner Blue",
+    "Test Chrome",
+    "Test Amber",
+    "Test Carpet",
+    "Test Spirit Guide",
+    "Test Metal Mox",
+    "Test Lens",
+    "Test Burrower",
+    "Test Strongbox",
 ];
 
 /// The names of `player`'s untapped permanents in `s`.
@@ -2462,10 +2501,14 @@ fn untapped_of(s: &PublicSummary, player: u8) -> impl Iterator<Item = &str> {
 
 /// The most mana `player` has to hand in `s`: the pool, and what each of its
 /// untapped [`MANA_SOURCES`] and, under a [`LAND_TYPE_EFFECTS`] card,
-/// [`TYPELESS_LANDS`] can add, one more for each [`BONDER`] it controls. It
-/// errs on the high side: summoning sickness, costs and lands are not told
-/// apart. The sources in `not` are left out. A player `s` does not have
-/// counts as having any amount.
+/// [`TYPELESS_LANDS`] can add, each of its untapped
+/// [`CREATURE_MANA_SOURCES`] one for each creature it controls, one more
+/// for each [`BONDER`] it controls. It errs on the high side: summoning
+/// sickness, costs and lands are not told apart. A creature is a permanent
+/// whose power the summary shows, or, under a Test Opal, an
+/// [`OPAL_ANIMATES`] card, whose power the summary does not show (it shows
+/// only a printed one). The sources in `not` are left out. A player `s`
+/// does not have counts as having any amount.
 fn mana_to_hand(s: &PublicSummary, player: u8, not: &[&str]) -> u32 {
     let Some(p) = s.players.get(usize::from(player)) else {
         return u32::MAX;
@@ -2480,6 +2523,16 @@ fn mana_to_hand(s: &PublicSummary, player: u8, not: &[&str]) -> u32 {
         .filter(|x| x.controller == player && x.name == BONDER)
         .map(|_| 1)
         .sum::<u32>();
+    let opal = s.battlefield.iter().any(|x| x.name == OPAL);
+    let creatures = s
+        .battlefield
+        .iter()
+        .filter(|x| {
+            x.controller == player
+                && (x.power.is_some() || opal && OPAL_ANIMATES.contains(&x.name.as_str()))
+        })
+        .map(|_| 1)
+        .sum::<u32>();
     untapped_of(s, player)
         .filter(|name| !not.contains(name))
         .filter_map(|name| {
@@ -2488,6 +2541,7 @@ fn mana_to_hand(s: &PublicSummary, player: u8, not: &[&str]) -> u32 {
                 .find(|m| m.0 == name)
                 .map(|m| m.1)
                 .or_else(|| (typed && TYPELESS_LANDS.contains(&name)).then_some(1))
+                .or_else(|| CREATURE_MANA_SOURCES.contains(&name).then_some(creatures))
         })
         .map(|most| most + bonders)
         .chain(p.mana_pool)

@@ -72,7 +72,10 @@ pub enum DecisionDetail {
         kind: String,
     },
     /// The next card for `purpose` (the variant's name: `Search`,
-    /// `PutOnTop`, …) while `source`'s effect resolves; `None` stops.
+    /// `PutOnTop`, …) while `source`'s effect resolves; `None` stops. For
+    /// `BeginOnBattlefield`, the next card of the opening hand to take an
+    /// action with (CR 103.6), `None` (`Stop`) first and `source` the first
+    /// of the cards, in the hand: both engines ask it so.
     ChooseCard {
         source: ObjRef,
         purpose: String,
@@ -1398,7 +1401,7 @@ mod tests {
     use super::*;
     use crate::cards::{
         CardSets, E3_CARDS, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b,
-        card_sets_e4d, card_sets_e4f,
+        card_sets_e4d, card_sets_e4f, card_sets_e4g,
     };
 
     /// A two-player game in both engines with these decks (new DefIds).
@@ -2802,5 +2805,81 @@ mod tests {
         );
         assert_eq!(at.commanders[0].casts, 2);
         assert_eq!(PublicSummary::of_old(&old), PublicSummary::of_new(&new));
+    }
+
+    /// After the mulligans, the player who does not start is asked which
+    /// card of its opening hand to begin the game with (CR 103.6): `Stop`,
+    /// then each Test Caverns of the hand by place, the first of them the
+    /// decision's source. It begins with one, exiles a card of its hand for
+    /// it, is asked again and stops; the starting player is never asked.
+    #[test] // CR 103.6, CR 103.6a
+    fn a_begin_on_battlefield_decision_has_the_same_detail_on_both_sides() {
+        let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+        let cycle = ["Test Caverns", "Test Forest"].map(|n| def(&cards, n));
+        let deck: Vec<u32> = (0..40).map(|i| cycle[i % cycle.len()]).collect();
+        let (mut old, mut new) = games(&cards, &[deck.clone(), deck], 7);
+        let starter = new.state().turn().starting_player().0;
+        let mut asked = Vec::new();
+        loop {
+            let d = snapshot(&old, &new);
+            assert_eq!(PublicSummary::of_old(&old), PublicSummary::of_new(&new));
+            if d.tag == "Priority" {
+                break;
+            }
+            let choice = match &d.detail {
+                DecisionDetail::ChooseCard { purpose, .. } if purpose == "BeginOnBattlefield" => {
+                    asked.push((d.clone(), PublicSummary::of_new(&new)));
+                    // Begin with the first Caverns, then stop.
+                    u32::from(asked.len() == 1)
+                }
+                // The card to exile: a Forest.
+                DecisionDetail::ChooseCard { cards, .. } => cards
+                    .iter()
+                    .position(|c| c.as_ref().is_some_and(|c| c.name == "Test Forest"))
+                    .map_or(0, |i| u32::try_from(i).unwrap_or(0)),
+                _ => 0,
+            };
+            apply(&mut old, &mut new, choice);
+        }
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        for (d, s) in &asked {
+            assert_ne!(d.player, starter);
+            assert_eq!((d.tag.as_str(), d.cr.as_str()), ("ChooseCard", "103.6"));
+            let zone = format!("Hand({})", PlayerId(d.player));
+            let held: Vec<ObjRef> = s.players[usize::from(d.player)]
+                .hand
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| *name == "Test Caverns")
+                .map(|(i, name)| obj(name, &zone, i))
+                .collect();
+            let mut labels = vec!["Stop".to_owned()];
+            labels.extend(
+                held.iter()
+                    .map(|_| "Begin the game with Test Caverns".to_owned()),
+            );
+            assert_eq!(d.labels, labels);
+            assert_eq!(
+                d.detail,
+                DecisionDetail::ChooseCard {
+                    source: held[0].clone(),
+                    purpose: "BeginOnBattlefield".to_owned(),
+                    cards: std::iter::once(None)
+                        .chain(held.into_iter().map(Some))
+                        .collect(),
+                }
+            );
+        }
+        // The first Caverns is on the battlefield with a luck counter, and a
+        // Forest of the hand is exiled (CR 103.6a).
+        let s = PublicSummary::of_new(&new);
+        let caverns: Vec<&PermanentSummary> = s
+            .battlefield
+            .iter()
+            .filter(|p| p.name == "Test Caverns")
+            .collect();
+        assert_eq!(caverns.len(), 1, "{s:?}");
+        assert_eq!(caverns[0].counters, [("luck".to_owned(), 1)]);
+        assert_eq!(s.exile, ["Test Forest"], "{s:?}");
     }
 }

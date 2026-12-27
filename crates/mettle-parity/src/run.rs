@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::cards::CardSets;
 use crate::decks::{
     e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck, e4e_deck,
-    e4f_commanders, e4f_deck, land_deck, policy_seed, spell_deck,
+    e4f_commanders, e4f_deck, e4g_deck, land_deck, policy_seed, spell_deck,
 };
 use crate::known::{
     CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES, SENTINEL, SHELTER, explain,
@@ -80,6 +80,10 @@ pub enum DeckKind {
     /// seat with its commanders ([`e4f_commanders`]); needs
     /// [`crate::cards::card_sets_e4f`].
     E4f { land_permille: u64 },
+    /// The eighteen E4g lands and the 134 other E4g cards ([`e4g_deck`]),
+    /// each seat with its E4f commanders ([`e4f_commanders`], plan E4g,
+    /// decided 12); needs [`crate::cards::card_sets_e4g`].
+    E4g { land_permille: u64 },
     /// The verified decks of the real card sets with their commanders: seat
     /// s of game g ([`GameSpec::game`]) plays deck (s + g) mod their number
     /// ([`CardSets::decks`]), whatever [`GameSpec::deck_size`] says; needs
@@ -443,6 +447,28 @@ pub struct GameReport {
     /// card sets have such a land. Not in the report's bytes either.
     #[serde(skip)]
     pub shock_questions: u64,
+    /// Abilities activated from a hand (CR 113.6b), mana abilities
+    /// included: a chosen priority action, or step of paying by hand, that
+    /// activates an ability of a card in a hand ([`activation`]). Not in the
+    /// report's bytes; the E4g smoke test is to read it, and the three
+    /// counts below.
+    #[serde(skip)]
+    pub hand_activations: u64,
+    /// Actions taken from an opening hand (CR 103.6): `Begin the game with`
+    /// options chosen. Not in the report's bytes either.
+    #[serde(skip)]
+    pub opening_hand_actions: u64,
+    /// Restricted mana added (CR 106.6): the chosen activations
+    /// ([`activation`]) of a mana ability whose mana can be spent only on
+    /// some spells. Not in the report's bytes either.
+    #[serde(skip)]
+    pub restricted_mana: u64,
+    /// Abilities that triggered as their permanent became tapped (CR
+    /// 603.2e): the `Triggered` events in mettle-core's log whose ability
+    /// has such a trigger in its card's IR ([`printed_ir`]). Not in the
+    /// report's bytes either.
+    #[serde(skip)]
+    pub tapped_triggers: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -485,6 +511,9 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             }
             DeckKind::E4f { land_permille } => {
                 e4f_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
+            DeckKind::E4g { land_permille } => {
+                e4g_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
             DeckKind::Real => real_deck(cards, spec, seat).cards.clone(),
         })
@@ -544,6 +573,10 @@ pub fn run_game_with_decks(
         commander_redirects: 0,
         commander_damage_losses: 0,
         shock_questions: 0,
+        hand_activations: 0,
+        opening_hand_actions: 0,
+        restricted_mana: 0,
+        tapped_triggers: 0,
         end: None,
         divergence: None,
     };
@@ -1111,10 +1144,17 @@ fn life_locked(new: &mettle_core::Game) -> Vec<u8> {
 
 /// Adds what mettle-core's log shows of replacement effects and the other
 /// counted mechanisms from event `from` on to `report`
-/// ([`GameReport::entered_tapped`], [`GameReport::replaced`]), read at a
-/// decision or at the end; returns the
-/// length of the log, where the next count starts.
-fn count_replacements(new: &mettle_core::Game, from: usize, report: &mut GameReport) -> usize {
+/// ([`GameReport::entered_tapped`], [`GameReport::replaced`], …), read at a
+/// decision or at the end; a trigger's IR is read in the `old` pool
+/// ([`printed_ir`]). Returns the length of the log, where the next count
+/// starts.
+fn count_replacements(
+    old: &kiln_engine::CardPool,
+    new: &mettle_core::Game,
+    from: usize,
+    report: &mut GameReport,
+) -> usize {
+    use mettle_cards::ir::Trigger;
     use mettle_core::{Event, ZoneId};
     let events = new.events();
     let mut entered: Vec<mettle_core::ObjectId> = Vec::new();
@@ -1142,8 +1182,15 @@ fn count_replacements(new: &mettle_core::Game, from: usize, report: &mut GameRep
                 }
             }
             Event::PhasedOut { .. } => report.phased += 1,
-            Event::Triggered { ability, .. } if new.pool().card_name(ability.card) == SENTINEL => {
-                report.sentinel_triggers += 1;
+            Event::Triggered { ability, .. } => {
+                if new.pool().card_name(ability.card) == SENTINEL {
+                    report.sentinel_triggers += 1;
+                }
+                if matches!(printed_ir(old, new, *ability),
+                    Some(Ability::Triggered(t)) if matches!(t.trigger, Trigger::BecomesTapped(_)))
+                {
+                    report.tapped_triggers += 1;
+                }
             }
             _ => {}
         }
@@ -1237,6 +1284,59 @@ fn is_shock_question(old: &kiln_engine::CardPool, new: &mettle_core::Game) -> bo
         })
 }
 
+/// The card IR of `ability`, one printed on its card, read in the old pool
+/// by the card's name, where abilities are the card IR both engines were
+/// given ([`crate::cards`]). `None` for an ability the IR does not print (a
+/// keyword's or the engine's) or a card the old pool lacks.
+fn printed_ir<'a>(
+    old: &'a kiln_engine::CardPool,
+    new: &mettle_core::Game,
+    ability: mettle_core::AbilityRef,
+) -> Option<&'a Ability> {
+    let mettle_core::AbilitySlot::Printed(i) = ability.slot else {
+        return None;
+    };
+    let def = old.get(old.by_name(new.pool().card_name(ability.card))?);
+    def.abilities.get(usize::from(i))
+}
+
+/// What the answer `option` to mettle-core's pending decision activates,
+/// for [`GameReport::hand_activations`] and [`GameReport::restricted_mana`]:
+/// whether it is an ability of a card in a hand (CR 113.6b), and whether it
+/// is a mana ability whose mana can be spent only on some spells (CR
+/// 106.6). Only a priority action or a step of paying by hand activates
+/// one: a payment plan uses only abilities that cost {T} alone and add mana
+/// that pays for anything (J12 of plan E3b). Their options are the old
+/// engine's, in the same order.
+fn activation(old: &kiln_engine::CardPool, new: &mettle_core::Game, option: u32) -> (bool, bool) {
+    use mettle_core::{Action, DecisionKind, ManaStep, ZoneId};
+    let i = option as usize;
+    let (source, ability, mana) = match new.pending().map(|d| &d.kind) {
+        Some(DecisionKind::Priority { actions }) => match actions.get(i) {
+            Some(&Action::Activate { source, ability }) => (source, ability, false),
+            Some(&Action::ActivateMana { source, ability }) => (source, ability, true),
+            _ => return (false, false),
+        },
+        Some(DecisionKind::ManaStep { steps, .. }) => match steps.get(i) {
+            Some(&ManaStep::Activate {
+                source, ability, ..
+            }) => (source, ability, true),
+            _ => return (false, false),
+        },
+        _ => return (false, false),
+    };
+    let in_hand = matches!(new.state().zone_of(source), Some(ZoneId::Hand(_)));
+    let restricted = mana
+        && matches!(printed_ir(old, new, ability), Some(Ability::Activated(x)) if {
+            let mut found = false;
+            x.effect.walk(&mut |e| {
+                found |= matches!(e, Effect::AddMana { spend_only_on: Some(_), .. });
+            });
+            found
+        });
+    (in_hand, restricted)
+}
+
 /// Whether the card's own "instead" as it enters asks to pay 2 life.
 fn pays_two_life_to_enter(def: &kiln_engine::CardDef) -> bool {
     def.abilities.iter().any(|a| {
@@ -1257,8 +1357,8 @@ fn pays_two_life_to_enter(def: &kiln_engine::CardDef) -> bool {
 /// The loop of [`run_game`]; leaves the games and the last input's decision
 /// and state in `played` for the divergence, and who is running in `owner`.
 /// The decks are new DefIds; the old engine gets [`CardSets::old_ids`].
-/// The commanders are those `spec.deck` names (only [`DeckKind::E4f`] and
-/// [`DeckKind::Real`] have any).
+/// The commanders are those `spec.deck` names (only [`DeckKind::E4f`],
+/// [`DeckKind::E4g`] and [`DeckKind::Real`] have any).
 fn lockstep(
     cards: &CardSets,
     spec: &GameSpec,
@@ -1281,7 +1381,7 @@ fn lockstep(
             .collect()
     };
     let commanders: Vec<Vec<u32>> = match spec.deck {
-        DeckKind::E4f { .. } => (0..spec.players)
+        DeckKind::E4f { .. } | DeckKind::E4g { .. } => (0..spec.players)
             .map(|seat| e4f_commanders(spec.seed, seat))
             .collect(),
         DeckKind::Real => (0..spec.players)
@@ -1430,7 +1530,7 @@ fn lockstep(
             kicked_copies(new, logged, &played.kicked_copies)
         });
         logged = calling(owner, MettleCore, || {
-            count_replacements(new, logged, report)
+            count_replacements(&cards.old, new, logged, report)
         });
         played.logged = logged;
         played.departed_sentinel = calling(owner, MettleCore, || departed_sentinel(new));
@@ -1467,6 +1567,12 @@ fn lockstep(
             Input::Choose(calling(owner, KilnEngine, || ai_choice(old, &mut policies)))
         });
         let shock = calling(owner, MettleCore, || is_shock_question(&cards.old, new));
+        let (from_hand, restricted) = match input {
+            Input::Choose(option) => {
+                calling(owner, MettleCore, || activation(&cards.old, new, option))
+            }
+            Input::Concede | Input::ConcedeSeat(_) => (false, false),
+        };
         report.inputs.push(input);
         played.previous = Some(decision.clone());
         played.previous_summary = Some(summary);
@@ -1545,6 +1651,11 @@ fn lockstep(
             {
                 report.blocks_declared += 1;
             }
+            if decision.tag == "ChooseCard"
+                && label.is_some_and(|l| l.starts_with("Begin the game with "))
+            {
+                report.opening_hand_actions += 1;
+            }
         }
         if let DecisionDetail::ChooseCard { purpose, cards, .. } = &decision.detail {
             let own = format!("Library({})", PlayerId(decision.player));
@@ -1562,12 +1673,14 @@ fn lockstep(
             report.commander_redirects += u64::from(decision.cr == "903.9b");
         }
         report.shock_questions += u64::from(shock);
+        report.hand_activations += u64::from(from_hand);
+        report.restricted_mana += u64::from(restricted);
         *report.tags.entry(decision.tag).or_default() += 1;
         report.decisions += 1;
     }
 
     calling(owner, MettleCore, || {
-        count_replacements(new, logged, report)
+        count_replacements(&cards.old, new, logged, report)
     });
     let end = calling(owner, KilnEngine, || EndSnapshot::of_old(old));
     report.end = Some(end.clone());

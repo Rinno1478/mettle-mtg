@@ -2,7 +2,8 @@
 //! [`crate::cards::E2_CARDS`], [`crate::cards::E3_CARDS`],
 //! [`crate::cards::E4A_CARDS`], [`crate::cards::E4B_CARDS`],
 //! [`crate::cards::E4C_CARDS`], [`crate::cards::E4D_CARDS`],
-//! [`crate::cards::E4E_CARDS`] and [`crate::cards::E4F_CARDS`]; the old engine gets
+//! [`crate::cards::E4E_CARDS`], [`crate::cards::E4F_CARDS`] and
+//! [`crate::cards::E4G_CARDS`]; the old engine gets
 //! [`crate::cards::CardSets::old_ids`]).
 
 use kiln_engine::rng::{GameRng, splitmix64};
@@ -257,6 +258,41 @@ pub fn e4f_deck(game_seed: u64, seat: usize, size: usize, land_permille: u64) ->
         .map(|_| {
             if rng.below(1000) < land_permille {
                 E4F_LANDS[rng.index(E4F_LANDS.len())]
+            } else {
+                spells[rng.index(spells.len())]
+            }
+        })
+        .collect()
+}
+
+/// The eighteen lands of the E4g pool (new DefIds): E4f's twelve, then Test
+/// Orchard (142), Test Cradle (143), Test Channel Grove (147), Test Channel
+/// Shoal (148), Test Caverns (153) and Test Brass (154).
+pub const E4G_LANDS: [u32; 18] = [
+    0, 1, 2, 3, 4, 5, 52, 53, 55, 108, 121, 140, 142, 143, 147, 148, 153, 154,
+];
+
+/// The 134 other cards of the E4g decks, ascending: the 126 of E4f, then
+/// the eight E4g cards that are no lands (144, 145, 146, 149, 150, 151, 152
+/// and 155). The four commander creatures (136 to 139) are in no deck.
+fn e4g_spells() -> Vec<u32> {
+    let mut spells = e4f_spells();
+    spells.extend((142..156).filter(|i| !E4G_LANDS.contains(i)));
+    spells
+}
+
+/// `size` cards of the E4g pool ([`crate::cards::E4G_CARDS`]): lands from
+/// E4G_LANDS, spells from the other 134 cards. Per card: below(1000) <
+/// land_permille picks `E4G_LANDS[index(18)]`, else one of the 134 others,
+/// ascending, by index(134). Its own stream per seat:
+/// splitmix64(game_seed ^ (0xDE47_0000 + seat)). New DefIds; no token.
+pub fn e4g_deck(game_seed: u64, seat: usize, size: usize, land_permille: u64) -> Vec<u32> {
+    let mut rng = GameRng::new(splitmix64(game_seed ^ (0xDE47_0000 + seat as u64)));
+    let spells = e4g_spells();
+    (0..size)
+        .map(|_| {
+            if rng.below(1000) < land_permille {
+                E4G_LANDS[rng.index(E4G_LANDS.len())]
             } else {
                 spells[rng.index(spells.len())]
             }
@@ -619,6 +655,47 @@ mod tests {
             seen.extend(e4f_deck(seed, 0, 40, 400).into_iter().filter(|i| *i >= 136));
         }
         assert_eq!(seen.into_iter().collect::<Vec<_>>(), [140, 141]);
+    }
+
+    #[test] // plan E4g, decided 2
+    fn e4g_decks_are_deterministic_and_use_the_new_cards() {
+        let a = e4g_deck(3, 1, 800, 450);
+        assert_eq!(a, e4g_deck(3, 1, 800, 450));
+        assert_ne!(a, e4g_deck(3, 0, 800, 450));
+        assert_ne!(e4g_deck(3, 1, 40, 450), e4f_deck(3, 1, 40, 450));
+        // E4f's twelve lands and the six E4g lands.
+        assert_eq!(
+            E4G_LANDS,
+            [
+                0, 1, 2, 3, 4, 5, 52, 53, 55, 108, 121, 140, 142, 143, 147, 148, 153, 154
+            ]
+        );
+        // E4f's 126 other cards and the eight E4g cards that are no lands.
+        let mut spells: Vec<u32> = (6..136).filter(|i| !E4D_LANDS.contains(i)).collect();
+        spells.extend([141, 144, 145, 146, 149, 150, 151, 152, 155]);
+        assert_eq!(e4g_spells(), spells);
+        assert_eq!(spells.len(), 134);
+        // The first card follows the formula (the seed of seat 1).
+        let mut rng = GameRng::new(splitmix64(3 ^ 0xDE47_0001));
+        let first = if rng.below(1000) < 450 {
+            E4G_LANDS[rng.index(18)]
+        } else {
+            spells[rng.index(134)]
+        };
+        assert_eq!(Some(first), a.first().copied());
+        let lands = e4g_deck(3, 0, 400, 1000);
+        assert!(lands.iter().all(|i| E4G_LANDS.contains(i)));
+        assert!(E4G_LANDS.iter().all(|l| lands.contains(l)));
+        assert!(e4g_deck(3, 0, 400, 0).iter().all(|i| spells.contains(i)));
+        // The commander creatures (136 to 139) are never in a deck; every
+        // E4g card comes up.
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..1000 {
+            seen.extend(e4g_deck(seed, 0, 40, 400).into_iter().filter(|i| *i >= 136));
+        }
+        let mut expected: Vec<u32> = vec![140, 141];
+        expected.extend(142..156);
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), expected);
     }
 
     #[test] // plan E4f, decided 2

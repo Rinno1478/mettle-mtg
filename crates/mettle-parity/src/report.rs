@@ -375,6 +375,10 @@ mod tests {
                 commander_redirects: 0,
                 commander_damage_losses: 0,
                 shock_questions: 0,
+                hand_activations: 0,
+                opening_hand_actions: 0,
+                restricted_mana: 0,
+                tapped_triggers: 0,
                 end: None,
                 divergence: explained.map(|explained| Divergence {
                     kind: DivergenceKind::Decision,
@@ -478,6 +482,10 @@ mod tests {
                 commander_redirects: 0,
                 commander_damage_losses: 0,
                 shock_questions: 0,
+                hand_activations: 0,
+                opening_hand_actions: 0,
+                restricted_mana: 0,
+                tapped_triggers: 0,
                 end: Some(EndSnapshot {
                     result: result.to_owned(),
                     eliminations: Vec::new(),
