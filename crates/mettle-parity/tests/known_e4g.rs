@@ -2,7 +2,8 @@
 //! KD-26 (an opponent's land with a conditional mana ability, which the old
 //! engine reads with both of its branches for a Test Orchard, Exotic Orchard
 //! or Fellwar Stone) and those the E4g gate found (Task 8a): KD-27 (a Cradle
-//! that counts phased-out creatures), each recognised as exactly its shapes
+//! that counts phased-out creatures) and KD-28 (an Abolisher that stops an
+//! ability working from a hand), each recognised as exactly its shapes
 //! and nothing else and reproduced by E4g games on made-up cards against the
 //! old engine (spec §5.9). A scripted game's inputs come from a pilot played
 //! on the old engine alone ([`common::pilot_to_end`]).
@@ -16,7 +17,8 @@ use mettle_cards::ir::{Ability, Effect, ManaSpec};
 use mettle_parity::cards::{CardSets, card_sets_e4g};
 use mettle_parity::decks::e4f_commanders;
 use mettle_parity::known::{
-    CONDITIONAL_MANA_LANDS, CREATURE_COUNT_LANDS, OPPONENT_LAND_COLOR_SOURCES, explain,
+    ABOLISHERS, CONDITIONAL_MANA_LANDS, CREATURE_COUNT_LANDS, HAND_ABILITY_CARDS,
+    OPPONENT_LAND_COLOR_SOURCES, explain,
 };
 use mettle_parity::run::{
     DEFAULT_MAX_DECISIONS, DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input,
@@ -1612,6 +1614,190 @@ fn the_cradles_are_the_synthetic_and_real_ones() {
         .map(|n| (*n).to_owned())
         .collect();
     assert_eq!(listed, found);
+}
+
+#[test] // CR 109.2, CR 113.6b, plan E4g Task 8a: gate games that reproduce it
+fn kd_28_an_ability_from_a_hand_under_an_abolisher_is_explained() {
+    // P3's turn, and it controls a Test Abolisher: mettle-core lets P2
+    // activate the Test Spirit Guide in its hand, the old engine does not.
+    let d = gate_divergence("p4-c40-land400-concede0-greedy", 41, "KD-28");
+    assert_eq!(
+        labels(&d),
+        (
+            vec!["Pass"],
+            vec!["Pass", "Activate Test Spirit Guide for {G}"]
+        )
+    );
+    assert_eq!(d.old_summary.as_ref().map(|s| s.active), Some(2));
+    // The Abolisher is P2's, or another card, or gone.
+    refused_from(&d, |d| {
+        each_named(d, "Test Abolisher", |s, i| s.battlefield[i].controller = 1);
+    });
+    refused_from(&d, |d| {
+        each_named(d, "Test Abolisher", |s, i| {
+            "Test Bear".clone_into(&mut s.battlefield[i].name);
+        });
+    });
+    // P2 is the active player, with the Abolisher.
+    refused_from(&d, |d| {
+        both_now(d, |s| s.active = 1);
+        each_named(d, "Test Abolisher", |s, i| s.battlefield[i].controller = 1);
+    });
+    // mettle-core's extra changed by `f`.
+    let extra = |f: fn(&mut ActionSnapshot, &mut String)| {
+        move |d: &mut Divergence| {
+            new_now(d, |n| {
+                if let DecisionDetail::Priority { actions } = &mut n.detail {
+                    f(&mut actions[1], &mut n.labels[1]);
+                }
+            });
+        }
+    };
+    // A card on the battlefield, in another hand, or of another name.
+    refused_from(
+        &d,
+        extra(|a, _| {
+            if let ActionSnapshot::ActivateMana { source, .. } = a {
+                "Battlefield".clone_into(&mut source.zone);
+            }
+        }),
+    );
+    refused_from(
+        &d,
+        extra(|a, _| {
+            if let ActionSnapshot::ActivateMana { source, .. } = a {
+                "Hand(P3)".clone_into(&mut source.zone);
+            }
+        }),
+    );
+    refused_from(
+        &d,
+        extra(|a, l| {
+            if let ActionSnapshot::ActivateMana { source, .. } = a {
+                "Test Elf".clone_into(&mut source.name);
+            }
+            "Activate Test Elf for {G}".clone_into(l);
+        }),
+    );
+    // A label that is not its own, or a cast of the card.
+    refused_from(&d, extra(|_, l| "Activate Test Elf for {G}".clone_into(l)));
+    refused_from(
+        &d,
+        extra(|a, l| {
+            *a = ActionSnapshot::Cast(obj("Test Spirit Guide", "Hand(P2)", 0));
+            "Cast Test Spirit Guide".clone_into(l);
+        }),
+    );
+    // The old engine offering it and mettle-core not, the states differing,
+    // or another asker.
+    refused_from(&d, |d| {
+        std::mem::swap(&mut d.old_decision, &mut d.new_decision);
+    });
+    refused_from(&d, |d| {
+        if let Some(s) = &mut d.new_summary {
+            s.players[1].life -= 1;
+        }
+    });
+    refused_from(&d, |d| new_now(d, |n| (n.player, n.decider) = (3, 3)));
+    // Another game: P1 at the upkeep of P2, who controls a Test Abolisher,
+    // with mana abilities that both engines offer.
+    let d = gate_divergence("p2-c40-land400-concede0-greedy", 29, "KD-28");
+    assert_eq!(
+        labels(&d).1,
+        [
+            "Pass",
+            "Activate Test Spirit Guide for {G}",
+            "Activate Test Confluence for mana",
+            "Tap Test Mountain for {R}"
+        ]
+    );
+}
+
+/// The names in `cards` and `cards/defs` of the cards with a static ability
+/// that stops a player's opponents from activating the abilities of
+/// artifacts, creatures and enchantments during that player's turn.
+fn abolishers(cards: &CardSets) -> BTreeSet<String> {
+    let stops = |a: &Ability| {
+        let Ability::Static(x) = a else {
+            return false;
+        };
+        let v = serde_json::to_value(x).unwrap_or_else(|e| panic!("{e}"));
+        v.get("condition") == Some(&serde_json::json!("your_turn"))
+            && v.pointer("/effect/cant_activate/who") == Some(&serde_json::json!("opponent"))
+            && v.pointer("/effect/cant_activate/sources/types")
+                == Some(&serde_json::json!(["artifact", "creature", "enchantment"]))
+    };
+    let mut out: BTreeSet<String> = cards
+        .old
+        .iter()
+        .filter(|(_, def)| def.abilities.iter().any(stops))
+        .map(|(_, def)| def.name.clone())
+        .collect();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let files =
+        mettle_cards::defs::load_dir(&root.join("cards/defs")).unwrap_or_else(|e| panic!("{e}"));
+    for file in &files {
+        if file.faces.iter().flat_map(|f| &f.abilities).any(stops) {
+            out.insert(file.card.clone());
+        }
+    }
+    out
+}
+
+/// The names of the artifact, creature and enchantment cards of `cards` with
+/// an activated ability that works from a hand.
+fn hand_ability_cards(cards: &CardSets) -> BTreeSet<String> {
+    cards
+        .old
+        .iter()
+        .filter(|(_, def)| {
+            [
+                CardType::Artifact,
+                CardType::Creature,
+                CardType::Enchantment,
+            ]
+            .into_iter()
+            .any(|t| def.is(t))
+                && def.abilities.iter().any(|a| {
+                    matches!(a, Ability::Activated(x)
+                        if x.zone == Some(mettle_cards::ir::ZoneName::Hand))
+                })
+        })
+        .map(|(_, def)| def.name.clone())
+        .collect()
+}
+
+#[test] // CR 109.2, CR 113.6b, the card lists KD-28 names
+fn the_abolishers_and_hand_abilities_are_the_synthetic_and_real_ones() {
+    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let listed = |l: &[&str]| -> BTreeSet<String> { l.iter().map(|n| (*n).to_owned()).collect() };
+    assert_eq!(abolishers(&cards), listed(ABOLISHERS));
+    // The synthetic one, and the real ones the verified decks' pool has.
+    let found = hand_ability_cards(&cards);
+    assert_eq!(found, listed(&HAND_ABILITY_CARDS[..1]));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let files =
+        mettle_cards::defs::load_dir(&root.join("cards/defs")).unwrap_or_else(|e| panic!("{e}"));
+    for name in &HAND_ABILITY_CARDS[1..] {
+        let file = files
+            .iter()
+            .find(|f| f.card == *name)
+            .unwrap_or_else(|| panic!("no card file for {name}"));
+        assert!(
+            file.faces.iter().flat_map(|f| &f.abilities).any(|a| {
+                matches!(a, Ability::Activated(x)
+                    if x.zone == Some(mettle_cards::ir::ZoneName::Hand))
+            }),
+            "{name}"
+        );
+    }
+    match mettle_parity::real::load_real_cards(&root).unwrap_or_else(|e| panic!("{e}")) {
+        Some(real) => {
+            let r = hand_ability_cards(&real.sets);
+            assert!(r.is_subset(&listed(HAND_ABILITY_CARDS)), "{r:?}");
+        }
+        None => eprintln!("skipping the verified decks' pool: no card DB"),
+    }
 }
 
 /// P1 plays a Test Island, then casts Test Scry and chooses to pay by hand.

@@ -25,7 +25,7 @@ pub struct KnownDifference {
 /// Every explained difference.
 pub const KNOWN: &[KnownDifference] = &[
     KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10, KD_11, KD_12, KD_13, KD_14, KD_15,
-    KD_16, KD_17, KD_18, KD_19, KD_20, KD_21, KD_22, KD_23, KD_24, KD_25, KD_26, KD_27,
+    KD_16, KD_17, KD_18, KD_19, KD_20, KD_21, KD_22, KD_23, KD_24, KD_25, KD_26, KD_27, KD_28,
 ];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
@@ -3652,6 +3652,94 @@ fn kd_27(d: &Divergence) -> bool {
         }
     }
     rest.next().is_none() && tapped
+}
+
+/// The E4g pool's and the real cards with a static ability that stops a
+/// player's opponents from activating the abilities of artifacts, creatures
+/// and enchantments during that player's turn (CR 109.2); a test checks the
+/// list against that pool and `cards/defs`.
+pub const ABOLISHERS: &[&str] = &["Test Abolisher", "Grand Abolisher"];
+
+/// The E4g pool's and the real artifact, creature and enchantment cards with
+/// an activated ability that works from a hand (CR 113.6b); a test checks the
+/// list against that pool and, with a card database, the verified decks'.
+pub const HAND_ABILITY_CARDS: &[&str] = &[
+    "Test Spirit Guide",
+    "Elvish Spirit Guide",
+    "Simian Spirit Guide",
+];
+
+/// KD-28. A description of an object that names a card type but no zone
+/// means a permanent of that type on the battlefield (CR 109.2), so a Test
+/// Abolisher or Grand Abolisher, whose controller's opponents can't activate
+/// the abilities of artifacts, creatures and enchantments during that
+/// player's turn, does not stop an ability that works from a hand (CR
+/// 113.6b), such as a Test Spirit Guide's. The old engine judges the card in
+/// the hand by its card type and stops it (plan E4g, decided 3 and Task 8a;
+/// candidate (b)).
+///
+/// Recognised only as that, in a priority decision divergence between states
+/// that are the same, with the same id, asker, kind and rule: the active
+/// player controls a permanent of [`ABOLISHERS`] and is not the asker, and
+/// mettle-core's options are the old engine's, in order, with extras that
+/// each activate an ability of a [`HAND_ABILITY_CARDS`] card in the asker's
+/// hand, labelled as such. The other shapes the same cause could give were
+/// not seen and stay unexplained (it fails closed): such an ability during a
+/// payment, another card that stops abilities, and a card of another type.
+pub const KD_28: KnownDifference = KnownDifference {
+    id: "KD-28",
+    cr: "109.2",
+    summary: "old engine stops an ability that works from a hand under an Abolisher",
+    matches: kd_28,
+};
+
+fn kd_28(d: &Divergence) -> bool {
+    let (Some(old), Some(new), Some(o), Some(n)) = (
+        &d.old_summary,
+        &d.new_summary,
+        &d.old_decision,
+        &d.new_decision,
+    ) else {
+        return false;
+    };
+    let (DecisionDetail::Priority { actions: fewer }, DecisionDetail::Priority { actions: more }) =
+        (&o.detail, &n.detail)
+    else {
+        return false;
+    };
+    if d.kind != DivergenceKind::Decision
+        || old != new
+        || (o.id, o.player, o.decider, &o.tag, &o.cr) != (n.id, n.player, n.decider, &n.tag, &n.cr)
+        || old.active == o.player
+        || !old
+            .battlefield
+            .iter()
+            .any(|p| ABOLISHERS.contains(&p.name.as_str()) && p.controller == old.active)
+    {
+        return false;
+    }
+    let hand = format!("Hand({})", PlayerId(o.player));
+    let from_hand = |(label, action): &&(&String, &ActionSnapshot)| match action {
+        ActionSnapshot::ActivateMana { source, .. } => {
+            source.zone == hand
+                && HAND_ABILITY_CARDS.contains(&source.name.as_str())
+                && label.starts_with(&format!("Activate {} for ", source.name))
+        }
+        ActionSnapshot::Activate { source, ability } => {
+            source.zone == hand
+                && HAND_ABILITY_CARDS.contains(&source.name.as_str())
+                && **label
+                    == format!(
+                        "Activate {} ability {}",
+                        source.name,
+                        u16::from(*ability) + 1
+                    )
+        }
+        _ => false,
+    };
+    labelled(&n.labels, more)
+        .zip(labelled(&o.labels, fewer))
+        .is_some_and(|(more, fewer)| extras(&more, &fewer).is_some_and(|x| x.iter().all(from_hand)))
 }
 
 /// The id of the first known difference that explains `d`.
