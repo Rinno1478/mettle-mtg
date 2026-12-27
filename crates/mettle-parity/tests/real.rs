@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use mettle_data::CardDb;
 use mettle_parity::real::{DeckList, RealCards, load_real_cards, real_cards, verified_decks};
 use mettle_parity::run::{DEFAULT_MAX_DECISIONS, DeckKind, GameReport, GameSpec, Pilots, run_game};
-use mettle_parity::suite::{e4f_real_smoke, e4g_real_smoke, run_suite};
+use mettle_parity::suite::{Config, SuiteReport, e4f_real_smoke, e4g_real_smoke, run_suite};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -26,6 +26,28 @@ fn real() -> Option<RealCards> {
 
 fn lists() -> Vec<DeckList> {
     verified_decks(&repo_root()).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Runs a real smoke set and checks that it played 40 games and that no
+/// divergence is unexplained; the panic message lists the unexplained ones.
+fn run_real_smoke(real: &RealCards, configs: &[Config]) -> SuiteReport {
+    let r = run_suite(&real.sets, configs, None);
+    assert_eq!(r.games.len(), 40);
+    let unexplained: Vec<String> = r
+        .games
+        .iter()
+        .filter_map(|g| {
+            let d = g.report.divergence.as_ref()?;
+            d.explained.is_none().then(|| {
+                format!(
+                    "{} game {}: {:?} at decision {}: old {} / new {}",
+                    g.config, g.index, d.kind, d.decision, d.old, d.new
+                )
+            })
+        })
+        .collect();
+    assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
+    r
 }
 
 #[test] // decided 12
@@ -221,22 +243,7 @@ fn e4f_real_smoke_has_no_unexplained_divergence() {
     let Some(real) = real() else {
         return;
     };
-    let r = run_suite(&real.sets, &e4f_real_smoke(), None);
-    assert_eq!(r.games.len(), 40);
-    let unexplained: Vec<String> = r
-        .games
-        .iter()
-        .filter_map(|g| {
-            let d = g.report.divergence.as_ref()?;
-            d.explained.is_none().then(|| {
-                format!(
-                    "{} game {}: {:?} at decision {}: old {} / new {}",
-                    g.config, g.index, d.kind, d.decision, d.old, d.new
-                )
-            })
-        })
-        .collect();
-    assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
+    let r = run_real_smoke(&real, &e4f_real_smoke());
     // The counts depend on the database's version: printed, not pinned.
     let sum = |f: fn(&GameReport) -> u64| r.games.iter().map(|g| f(&g.report)).sum::<u64>();
     println!(
@@ -258,22 +265,7 @@ fn e4g_real_smoke_has_no_unexplained_divergence() {
     let Some(real) = real() else {
         return;
     };
-    let r = run_suite(&real.sets, &e4g_real_smoke(), None);
-    assert_eq!(r.games.len(), 40);
-    let unexplained: Vec<String> = r
-        .games
-        .iter()
-        .filter_map(|g| {
-            let d = g.report.divergence.as_ref()?;
-            d.explained.is_none().then(|| {
-                format!(
-                    "{} game {}: {:?} at decision {}: old {} / new {}",
-                    g.config, g.index, d.kind, d.decision, d.old, d.new
-                )
-            })
-        })
-        .collect();
-    assert_eq!(r.unexplained(), 0, "{unexplained:#?}");
+    let r = run_real_smoke(&real, &e4g_real_smoke());
     // The counts depend on the database's version: printed, not pinned.
     let sum = |f: fn(&GameReport) -> u64| r.games.iter().map(|g| f(&g.report)).sum::<u64>();
     println!(

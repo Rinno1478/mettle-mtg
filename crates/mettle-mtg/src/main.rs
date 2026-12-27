@@ -245,7 +245,7 @@ struct ParityArgs {
     /// games with the E4f cards and commanders), `e4f-smoke`, `e4f-real` (800
     /// games of the four verified decks, from the local card database),
     /// `e4f-real-smoke`, `e4g` (3,460 games with the E4g cards and
-    /// commanders), `e4g-smoke`, `e4g-real` (the games of `e4f-real` with
+    /// commanders), `e4g-smoke`, `e4g-real` (the rows of `e4f-real` with
     /// other seeds) or `e4g-real-smoke`.
     #[arg(long, default_value = "e1")]
     suite: String,

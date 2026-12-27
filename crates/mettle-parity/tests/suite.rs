@@ -275,7 +275,9 @@ fn e4g_smoke_has_no_unexplained_divergence() {
     // Abilities activated from a hand (CR 113.6b), actions from an opening
     // hand (CR 103.6), restricted mana added (CR 106.6) and abilities that
     // triggered as their permanent became tapped (CR 603.2e). The counts are
-    // as measured.
+    // as measured. This set never adds Delighted Halfling's restricted mana,
+    // so its 0 is not coverage of CR 106.6; the full `e4g` gate is where that
+    // is checked.
     let sum = |f: fn(&GameReport) -> u64| r.games.iter().map(|g| f(&g.report)).sum::<u64>();
     let counts = [
         sum(|g| g.hand_activations),
