@@ -2965,22 +2965,40 @@ const COLOR_SYMBOLS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
 /// have parted one decision earlier (the priority form), so that case cannot
 /// come here.
 ///
+/// The fifth form (ruling R-7a): a `PayMana` of the same kind, rule, spell
+/// and last option ("Pay manually") in which both engines list the most
+/// plans they offer (the old engine's `MAX_PLANS`, 32, which mettle-core's
+/// equals; CR 601.2h). Both stop their search at that cap and then sort what
+/// they found, so a color only the old engine's reader adds changes which
+/// plans make the list, not its length ([`capped_with_fewer_colors`]). Each
+/// plan only the old engine lists activates the first mana ability of such a
+/// permanent of the player's for one mana of a color that no plan of
+/// mettle-core's gets from that ability, and may also tap other sources or
+/// take mana from the pool. Each plan only mettle-core lists is made of
+/// activations the old engine's plans make too. The plans both list come in
+/// the same order, and each label is its plan's.
+///
 /// The other shapes the same cause could give were not seen and stay
 /// unexplained (it fails closed): a manual payment step (`ManaStep`), a plan
-/// that also spends other mana, and the fourth form after an activation
-/// during a payment, or with mettle-core adding mana or asking anything but
-/// priority. A KD-25 extra (a [`CONTROL_COMMANDER`] card) together with a
-/// KD-26 one stays unexplained too, as do extras whose mana cost needs no
-/// color.
+/// that also spends other mana in a list below the cap, a list only one
+/// engine cut at the cap, a plan only mettle-core lists with an activation
+/// the old engine's list does not show, and the fourth form after an
+/// activation during a payment, or with mettle-core adding mana or asking
+/// anything but priority. A KD-25 extra (a [`CONTROL_COMMANDER`] card)
+/// together with a KD-26 one stays unexplained too, as do extras whose mana
+/// cost needs no color.
 ///
 /// Two limits are known (ruling R-6b-3). The colors an extra's cost needs
 /// are not matched against the colors the old engine adds: the summaries do
 /// not show which colors the opponents' other lands could produce, so any
 /// colored cost is taken, and another old-engine difference that adds such
-/// an option in exactly this state would be taken for KD-26. And two
-/// commanders of one name in the command zone are told apart only by place
-/// and ownership: the place must hold that name and the player must own a
-/// commander of that name, not necessarily the card at that place.
+/// an option in exactly this state would be taken for KD-26. For the same
+/// reason the fifth form does not check that the colors only the old
+/// engine's plans get from the reader are ones only a conditional land's
+/// other branch gives (ruling R-7a). And two commanders of one name in the
+/// command zone are told apart only by place and ownership: the place must
+/// hold that name and the player must own a commander of that name, not
+/// necessarily the card at that place.
 pub const KD_26: KnownDifference = KnownDifference {
     id: "KD-26",
     cr: "106.7",
@@ -3090,13 +3108,71 @@ fn kd_26(d: &Divergence) -> bool {
                 && last == same_last
                 && labelled(ours, more)
                     .zip(labelled(theirs, fewer))
-                    .and_then(|(more, fewer)| {
-                        extras(&more, &fewer).map(|x| x.iter().all(one_color))
+                    .is_some_and(|(more, fewer)| {
+                        extras(&more, &fewer).is_some_and(|x| x.iter().all(one_color))
+                            || capped_with_fewer_colors(&reader, &more, &fewer)
                     })
-                    .unwrap_or(false)
         }
         _ => false,
     }
+}
+
+/// KD-26's fifth form, a capped payment (ruling R-7a): both engines list the
+/// most plans they offer (the old engine's `MAX_PLANS`, which mettle-core's
+/// equals), so a color only the old engine's reader adds (CR 106.7) changes
+/// which plans make the list, not its length (CR 601.2h). The plans only the
+/// old engine lists (`more`) each activate the first mana ability of one of
+/// the player's `reader` permanents for one mana of a color that no plan of
+/// mettle-core's (`fewer`) gets from that ability of that permanent. The
+/// plans only mettle-core lists are each made of activations the old
+/// engine's plans make too, so the old engine could list them and its search
+/// stopped at the cap before it found them. The plans both list come in the
+/// same order: both engines sort their plans by one key, which a color
+/// neither plan uses does not change. And each label is its plan's.
+fn capped_with_fewer_colors(
+    reader: &dyn Fn(&ObjRef) -> bool,
+    more: &[(&String, &PlanSnapshot)],
+    fewer: &[(&String, &PlanSnapshot)],
+) -> bool {
+    let ours: Vec<&(ObjRef, u8, [u8; 6])> = more.iter().flat_map(|(_, p)| &p.activations).collect();
+    let theirs: Vec<&(ObjRef, u8, [u8; 6])> =
+        fewer.iter().flat_map(|(_, p)| &p.activations).collect();
+    // The plans only one engine lists, and those both list, in order.
+    type Plans<'a> = Vec<&'a (&'a String, &'a PlanSnapshot)>;
+    let (old_only, old_shared): (Plans, Plans) = more.iter().partition(|x| !fewer.contains(x));
+    let (new_only, new_shared): (Plans, Plans) = fewer.iter().partition(|x| !more.contains(x));
+    let own_label = |(label, plan): &&(&String, &PlanSnapshot)| **label == plan_label(plan);
+    more.len() == kiln_engine::mana::MAX_PLANS
+        && fewer.len() == kiln_engine::mana::MAX_PLANS
+        && !old_only.is_empty()
+        && old_only.iter().all(own_label)
+        && new_only.iter().all(own_label)
+        // A color the reader adds in the old engine's plans only.
+        && old_only.iter().all(|(_, p)| {
+            p.activations.iter().any(|a| {
+                reader(&a.0) && a.1 == 0 && ONE_OF_EACH_COLOR.contains(&a.2) && !theirs.contains(&a)
+            })
+        })
+        && new_only
+            .iter()
+            .all(|(_, p)| p.activations.iter().all(|a| ours.contains(&a)))
+        && old_shared == new_shared
+}
+
+/// The label both engines give a payment plan: the names of the sources it
+/// activates, then the mana it takes from the pool.
+fn plan_label(plan: &PlanSnapshot) -> String {
+    let mut parts: Vec<String> = plan.activations.iter().map(|a| a.0.name.clone()).collect();
+    let produced: u32 = plan
+        .activations
+        .iter()
+        .map(|a| a.2.iter().map(|n| u32::from(*n)).sum::<u32>())
+        .sum();
+    let from_pool = plan.spend.iter().sum::<u32>().saturating_sub(produced);
+    if from_pool > 0 {
+        parts.push(format!("{from_pool} from pool"));
+    }
+    format!("Pay with {}", parts.join(", "))
 }
 
 /// Each of `items` with its label, when there is one label for each.

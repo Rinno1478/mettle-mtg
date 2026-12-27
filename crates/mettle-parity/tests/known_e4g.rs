@@ -20,7 +20,7 @@ use mettle_parity::run::{
     Pilots, run_game, run_game_with_decks,
 };
 use mettle_parity::snapshot::{
-    ActionSnapshot, DecisionDetail, DecisionSnapshot, PlanSnapshot, PublicSummary,
+    ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, PlanSnapshot, PublicSummary,
 };
 use mettle_types::CardType;
 
@@ -818,6 +818,230 @@ fn kd_26_a_payment_with_an_orchards_color_is_explained() {
         true,
         cast_strongbox,
     ));
+}
+
+/// The basic lands P1 plays after its Test Orchard, before it casts a Test
+/// Signet: with its Test Wastes and the Orchard they give more ways to pay
+/// {2} than either engine lists (CR 601.2h).
+const BASICS: [&str; 5] = [
+    "Test Plains",
+    "Test Island",
+    "Test Swamp",
+    "Test Mountain",
+    "Test Forest",
+];
+
+fn lands_then_signet(d: &DecisionSnapshot, s: &PublicSummary) -> Option<u32> {
+    if !own_main(d, s) {
+        return None;
+    }
+    let missing: Vec<&str> = BASICS.into_iter().filter(|l| !controls(s, 0, l)).collect();
+    if missing.is_empty() {
+        labelled(d, "Cast Test Signet")
+    } else {
+        missing
+            .iter()
+            .find_map(|l| labelled(d, &format!("Play {l}")))
+    }
+}
+
+/// The game of [`lands_then_signet`]: P2's Test Island, Test Swamp and Test
+/// Mountain give P1's Orchard {U}, {B} and {R} in mettle-core, and the old
+/// engine adds {W} and {G} for P2's Caverns with no luck counter.
+fn capped_game(lucky: bool) -> GameReport {
+    let mut p1 = vec![ORCHARD, "Test Wastes", "Test Signet"];
+    p1.extend(BASICS);
+    orchard_game(
+        &p1,
+        &["Test Island", "Test Swamp", "Test Mountain"],
+        lucky,
+        lands_then_signet,
+    )
+}
+
+/// The label both engines give `plan`: the sources it taps, then the mana it
+/// takes from the pool.
+fn plan_label(plan: &PlanSnapshot) -> String {
+    let mut parts: Vec<String> = plan.activations.iter().map(|a| a.0.name.clone()).collect();
+    let produced: u32 = plan
+        .activations
+        .iter()
+        .map(|a| a.2.iter().map(|n| u32::from(*n)).sum::<u32>())
+        .sum();
+    let from_pool = plan.spend.iter().sum::<u32>().saturating_sub(produced);
+    if from_pool > 0 {
+        parts.push(format!("{from_pool} from pool"));
+    }
+    format!("Pay with {}", parts.join(", "))
+}
+
+/// The plans of a `PayMana` and its labels, "Pay manually" the last one.
+fn plans_of(x: &mut DecisionSnapshot) -> (&mut Vec<PlanSnapshot>, &mut Vec<String>) {
+    let DecisionDetail::PayMana { plans, .. } = &mut x.detail else {
+        panic!("not a payment: {}", x.tag)
+    };
+    (plans, &mut x.labels)
+}
+
+/// The places in `a` of the plans `b` does not list.
+fn only_in(a: &[PlanSnapshot], b: &[PlanSnapshot]) -> Vec<usize> {
+    (0..a.len()).filter(|i| !b.contains(&a[*i])).collect()
+}
+
+#[test] // CR 106.7, CR 601.2h, spec §5.9: a test that reproduces it
+fn kd_26_a_capped_payment_with_an_orchards_color_is_explained() {
+    let d = first_divergence(capped_game(false), "KD-26");
+    let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+        panic!("{d:?}")
+    };
+    let (DecisionDetail::PayMana { plans: more, .. }, DecisionDetail::PayMana { plans: fewer, .. }) =
+        (&o.detail, &n.detail)
+    else {
+        panic!("{d:#?}")
+    };
+    // Both engines cut the list at the most plans they offer.
+    assert_eq!((more.len(), fewer.len()), (32, 32));
+    let colors = |plans: &[PlanSnapshot]| -> BTreeSet<[u8; 6]> {
+        plans
+            .iter()
+            .flat_map(|p| &p.activations)
+            .filter(|a| a.0.name == ORCHARD)
+            .map(|a| a.2)
+            .collect()
+    };
+    assert_eq!(colors(more), five().into_iter().collect());
+    assert_eq!(colors(fewer), five()[1..4].iter().copied().collect());
+    let (old_only, new_only) = (only_in(more, fewer), only_in(fewer, more));
+    // The old engine's plans that mettle-core's list lacks tap the Orchard
+    // for {W} or {G}; mettle-core's that the old engine's lacks tap lands.
+    assert!(!old_only.is_empty());
+    assert!(old_only.iter().all(|i| {
+        more[*i]
+            .activations
+            .iter()
+            .any(|a| a.0.name == ORCHARD && [five()[0], five()[4]].contains(&a.2))
+    }));
+    assert!(!new_only.is_empty());
+    assert!(
+        new_only
+            .iter()
+            .all(|i| fewer[*i].activations.iter().all(|a| a.0.name != ORCHARD))
+    );
+    refused_outside_the_shape(&d);
+    let (first_old, first_new) = (old_only[0], new_only[0]);
+    // A list below the cap: both without a plan they share, or mettle-core's
+    // without one of its own.
+    refused_from(&d, |d| {
+        let shared = more
+            .iter()
+            .rposition(|p| fewer.contains(p))
+            .unwrap_or_else(|| panic!("{more:#?}"));
+        let theirs = fewer
+            .iter()
+            .position(|p| *p == more[shared])
+            .unwrap_or_else(|| panic!("{fewer:#?}"));
+        old_now(d, |x| {
+            let (plans, labels) = plans_of(x);
+            plans.remove(shared);
+            labels.remove(shared);
+        });
+        new_now(d, |x| {
+            let (plans, labels) = plans_of(x);
+            plans.remove(theirs);
+            labels.remove(theirs);
+        });
+    });
+    refused_from(&d, |d| {
+        new_now(d, |x| {
+            let (plans, labels) = plans_of(x);
+            plans.remove(first_new);
+            labels.remove(first_new);
+        });
+    });
+    // An old plan mettle-core's list lacks whose Orchard activation is of
+    // another permanent, ability or bag.
+    let old_orchard = |f: fn(&mut (ObjRef, u8, [u8; 6]))| {
+        move |d: &mut Divergence| {
+            old_now(d, |x| {
+                let (plans, labels) = plans_of(x);
+                let plan = &mut plans[first_old];
+                for a in &mut plan.activations {
+                    if a.0.name == ORCHARD {
+                        f(a);
+                    }
+                }
+                labels[first_old] = plan_label(plan);
+            });
+        }
+    };
+    refused_from(
+        &d,
+        old_orchard(|a| "Test Prism Bird".clone_into(&mut a.0.name)),
+    );
+    refused_from(&d, old_orchard(|a| a.1 = 1));
+    refused_from(&d, old_orchard(|a| a.2 = [0, 0, 0, 0, 0, 1]));
+    // mettle-core's list gets those colors from the Orchard too: its plans
+    // that only it lists tap the Orchard for {G} and {W} as well.
+    refused_from(&d, |d| {
+        new_now(d, |x| {
+            let (plans, labels) = plans_of(x);
+            for (k, color) in [five()[4], five()[0]].into_iter().enumerate() {
+                let i = new_only[k];
+                let orchard = more
+                    .iter()
+                    .flat_map(|p| &p.activations)
+                    .find(|a| a.0.name == ORCHARD && a.2 == color)
+                    .cloned()
+                    .unwrap_or_else(|| panic!("{more:#?}"));
+                plans[i].activations.push(orchard);
+                for (s, c) in plans[i].spend.iter_mut().zip(color) {
+                    *s += u32::from(c);
+                }
+                labels[i] = plan_label(&plans[i]);
+            }
+        });
+    });
+    // A plan only mettle-core lists taps a source the old engine's plans
+    // never tap.
+    refused_from(&d, |d| {
+        new_now(d, |x| {
+            let (plans, labels) = plans_of(x);
+            "Test Prism Bird".clone_into(&mut plans[first_new].activations[0].0.name);
+            labels[first_new] = plan_label(&plans[first_new]);
+        });
+    });
+    // The plans both list in another order.
+    refused_from(&d, |d| {
+        new_now(d, |x| {
+            let (plans, labels) = plans_of(x);
+            let shared: Vec<usize> = (0..plans.len())
+                .filter(|i| more.contains(&plans[*i]))
+                .collect();
+            plans.swap(shared[0], shared[1]);
+            labels.swap(shared[0], shared[1]);
+        });
+    });
+    // A label that is not its plan's, on either side.
+    refused_from(&d, |d| {
+        old_now(d, |x| {
+            "Pay with Test Wastes".clone_into(&mut x.labels[first_old]);
+        });
+    });
+    refused_from(&d, |d| {
+        new_now(d, |x| {
+            "Pay with Test Wastes".clone_into(&mut x.labels[first_new]);
+        });
+    });
+    // The spells differ.
+    refused_from(&d, |d| {
+        old_now(d, |o| {
+            if let DecisionDetail::PayMana { spell, .. } = &mut o.detail {
+                spell.index += 1;
+            }
+        });
+    });
+    // Without the Caverns' luck counter both engines offer the same plans.
+    agrees_when_lucky(&capped_game(true));
 }
 
 /// The game of the 4-player E4g scan of plan E4g's Task 6b (60-card decks
