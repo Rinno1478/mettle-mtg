@@ -1,0 +1,816 @@
+//! The known differences of the verified decks' mana and lands (plan E4g):
+//! KD-26 (an opponent's land with a conditional mana ability, which the old
+//! engine reads with both of its branches for a Test Orchard, Exotic Orchard
+//! or Fellwar Stone), recognised as exactly its shapes and nothing else and
+//! reproduced by E4g games on made-up cards against the old engine (spec
+//! §5.9). The game's inputs come from a pilot played on the old engine alone
+//! ([`common::pilot_to_end`]).
+
+mod common;
+
+use std::collections::BTreeSet;
+
+use common::{e3_spec, labelled, obj, old_commander_game, permanent, pilot_to_end, script_of};
+use mettle_cards::ir::{Ability, Effect, ManaSpec};
+use mettle_parity::cards::{CardSets, card_sets_e4g};
+use mettle_parity::decks::e4f_commanders;
+use mettle_parity::known::{CONDITIONAL_MANA_LANDS, OPPONENT_LAND_COLOR_SOURCES, explain};
+use mettle_parity::run::{
+    DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, run_game_with_decks,
+};
+use mettle_parity::snapshot::{
+    ActionSnapshot, DecisionDetail, DecisionSnapshot, PlanSnapshot, PublicSummary,
+};
+use mettle_types::CardType;
+
+const ORCHARD: &str = "Test Orchard";
+const CAVERNS: &str = "Test Caverns";
+
+/// A 40-card deck cycling through `cycle` (names of the E4g pool).
+fn deck(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
+    let ids: Vec<u32> = cycle
+        .iter()
+        .map(|n| {
+            cards
+                .new
+                .by_name(n)
+                .map_or_else(|| panic!("no {n:?} in the E4g pool"), |d| d.0)
+        })
+        .collect();
+    (0..40).map(|i| ids[i % ids.len()]).collect()
+}
+
+/// A 2-player E4g game (40 turns) of these decks in which neither seat has a
+/// commander, so no colored spell waits in the command zone, and P1 (seat 0)
+/// is the starting player, so P2 may begin the game with a Test Caverns
+/// (CR 103.6).
+fn e4g_spec(cards: &CardSets, decks: &[Vec<u32>; 2]) -> GameSpec {
+    let spec = |seed| GameSpec {
+        players: 2,
+        deck: DeckKind::E4g { land_permille: 400 },
+        ..e3_spec(seed)
+    };
+    (1..1000)
+        .map(spec)
+        .find(|s| {
+            let none = |seat| e4f_commanders(s.seed, seat).is_empty();
+            let g = old_commander_game(cards, s, decks, &[Vec::new(), Vec::new()]);
+            none(0) && none(1) && PublicSummary::of_old(&g).active == 0
+        })
+        .unwrap_or_else(|| panic!("no seed"))
+}
+
+/// Whether `player` controls a permanent named `name` in `s`.
+fn controls(s: &PublicSummary, player: u8, name: &str) -> bool {
+    s.battlefield
+        .iter()
+        .any(|p| p.controller == player && p.name == name)
+}
+
+fn own_main(d: &DecisionSnapshot, s: &PublicSummary) -> bool {
+    d.tag == "Priority" && s.active == d.player && s.step.ends_with("Main") && s.stack.is_empty()
+}
+
+/// P1 (seat 0) plays a deck cycling through `p1` and P2 (seat 1) one cycling
+/// through `p2` and Test Caverns. P2 plays each land of `p2` once, then its
+/// Caverns, which has no luck counter unless `lucky`: then P2 begins the
+/// game with it (CR 103.6). P1 plays Test Wastes until P2 controls all of
+/// them, then a Test Orchard, and from then on `act` picks its options. Every
+/// other option is the first one.
+fn orchard_game(
+    p1: &[&str],
+    p2: &[&'static str],
+    lucky: bool,
+    act: fn(&DecisionSnapshot, &PublicSummary) -> Option<u32>,
+) -> GameReport {
+    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let p2_cycle: Vec<&str> = p2.iter().copied().chain([CAVERNS]).collect();
+    let decks = [deck(&cards, p1), deck(&cards, &p2_cycle)];
+    let spec = e4g_spec(&cards, &decks);
+    let old = old_commander_game(&cards, &spec, &decks, &[Vec::new(), Vec::new()]);
+    let trace = pilot_to_end(old, |d, s| {
+        let ready = controls(s, 1, CAVERNS) && p2.iter().all(|l| controls(s, 1, l));
+        let choice = match d.player {
+            1 if lucky && d.tag == "ChooseCard" && !controls(s, 1, CAVERNS) => {
+                labelled(d, "Begin the game with Test Caverns")
+            }
+            1 if own_main(d, s) => p2
+                .iter()
+                .find(|l| !controls(s, 1, l))
+                .and_then(|l| labelled(d, &format!("Play {l}")))
+                .or_else(|| {
+                    (!controls(s, 1, CAVERNS))
+                        .then(|| labelled(d, "Play Test Caverns"))
+                        .flatten()
+                }),
+            0 if controls(s, 0, ORCHARD) => act(d, s),
+            0 if own_main(d, s) && ready => labelled(d, "Play Test Orchard"),
+            0 if own_main(d, s) => labelled(d, "Play Test Wastes"),
+            _ => None,
+        };
+        Input::Choose(choice.unwrap_or(0))
+    });
+    run_game_with_decks(&cards, &spec, &decks, &script_of(&trace))
+}
+
+fn pass(_: &DecisionSnapshot, _: &PublicSummary) -> Option<u32> {
+    None
+}
+
+fn tap_orchard(d: &DecisionSnapshot, s: &PublicSummary) -> Option<u32> {
+    own_main(d, s)
+        .then(|| labelled(d, "Tap Test Orchard"))
+        .flatten()
+}
+
+fn cast_strongbox(d: &DecisionSnapshot, s: &PublicSummary) -> Option<u32> {
+    own_main(d, s)
+        .then(|| labelled(d, "Cast Test Strongbox"))
+        .flatten()
+}
+
+/// The divergence of `r`, with the kind and explanation asserted.
+fn first_divergence(r: GameReport, id: &str) -> Divergence {
+    let d = r.divergence.unwrap_or_else(|| panic!("no divergence"));
+    assert_eq!(
+        (d.kind, d.explained),
+        (DivergenceKind::Decision, Some(id)),
+        "{d:#?}"
+    );
+    d
+}
+
+/// `d` changed by `change`, which no known difference may explain.
+fn refused_from(d: &Divergence, change: impl Fn(&mut Divergence)) {
+    let mut d = d.clone();
+    change(&mut d);
+    assert_eq!(explain(&d), None, "{d:#?}");
+}
+
+/// Changes both engines' states now, which the shape needs to be the same.
+fn both_now(d: &mut Divergence, f: impl Fn(&mut PublicSummary)) {
+    for s in [&mut d.old_summary, &mut d.new_summary]
+        .into_iter()
+        .flatten()
+    {
+        f(s);
+    }
+}
+
+/// Changes the old engine's decision.
+fn old_now(d: &mut Divergence, f: impl Fn(&mut DecisionSnapshot)) {
+    if let Some(o) = &mut d.old_decision {
+        f(o);
+    }
+}
+
+/// Changes mettle-core's decision.
+fn new_now(d: &mut Divergence, f: impl Fn(&mut DecisionSnapshot)) {
+    if let Some(n) = &mut d.new_decision {
+        f(n);
+    }
+}
+
+/// Changes the permanents named `name` in both states.
+fn each_named(d: &mut Divergence, name: &'static str, f: impl Fn(&mut PublicSummary, usize)) {
+    both_now(d, |s| {
+        let places: Vec<usize> = (0..s.battlefield.len())
+            .filter(|i| s.battlefield[*i].name == name)
+            .collect();
+        for i in places {
+            f(s, i);
+        }
+    });
+}
+
+/// The negative cases every form of KD-26 shares: the land must be an
+/// opponent's, with no luck counter, its controller still in the game, no
+/// Test Moon (CR 305.7), the reading permanent the deciding player's, and the
+/// states and the decisions' kind, asker and rule the same.
+fn refused_outside_the_shape(d: &Divergence) {
+    // A luck counter (CR 122.1): mettle-core counts any color too.
+    refused_from(d, |d| {
+        each_named(d, CAVERNS, |s, i| {
+            s.battlefield[i].counters.push(("luck".to_owned(), 1));
+        });
+    });
+    // Another opponent's land with a luck counter gives every color as well.
+    refused_from(d, |d| {
+        both_now(d, |s| {
+            let mut lucky = permanent(CAVERNS, 1);
+            lucky.counters.push(("luck".to_owned(), 1));
+            s.battlefield.push(lucky);
+        });
+    });
+    // The land is the deciding player's own.
+    refused_from(d, |d| {
+        each_named(d, CAVERNS, |s, i| s.battlefield[i].controller = 0);
+    });
+    // Its controller has left the game.
+    refused_from(d, |d| both_now(d, |s| s.players[1].in_game = false));
+    // A land with no conditional mana ability.
+    refused_from(d, |d| {
+        each_named(d, CAVERNS, |s, i| {
+            s.battlefield[i].name = "Test Island".to_owned();
+        });
+    });
+    // A Test Moon makes it a Mountain with no ability of its own (CR 305.7).
+    refused_from(d, |d| {
+        both_now(d, |s| s.battlefield.push(permanent("Test Moon", 1)));
+    });
+    // The reading permanent is the opponent's.
+    refused_from(d, |d| {
+        each_named(d, ORCHARD, |s, i| s.battlefield[i].controller = 1);
+    });
+    // The states differ.
+    refused_from(d, |d| {
+        if let Some(s) = &mut d.new_summary {
+            s.players[0].life -= 1;
+        }
+    });
+    // Another asker, kind or rule.
+    refused_from(d, |d| new_now(d, |n| (n.player, n.decider) = (1, 1)));
+    refused_from(d, |d| new_now(d, |n| "Other".clone_into(&mut n.tag)));
+    refused_from(d, |d| new_now(d, |n| "117.1a".clone_into(&mut n.cr)));
+    // mettle-core offering more than the old engine.
+    refused_from(d, |d| {
+        std::mem::swap(&mut d.old_decision, &mut d.new_decision);
+    });
+    // A state divergence.
+    refused_from(d, |d| d.kind = DivergenceKind::Summary);
+}
+
+/// The game of a reproduction with P2's Test Caverns given a luck counter as
+/// it begins the game (CR 103.6): both engines count every color, so they
+/// agree to the end.
+fn agrees_when_lucky(r: &GameReport) {
+    assert_eq!(r.opening_hand_actions, 1);
+    assert!(r.divergence.is_none(), "{:#?}", r.divergence);
+    assert!(r.end.is_some());
+}
+
+/// A change to a `ChooseMana`'s options and labels.
+type ManaEdit = dyn Fn(&mut Vec<[u8; 6]>, &mut Vec<String>);
+
+/// The five one-color bags, W U B R G.
+fn five() -> Vec<[u8; 6]> {
+    (0..5)
+        .map(|i| {
+            let mut bag = [0; 6];
+            bag[i] = 1;
+            bag
+        })
+        .collect()
+}
+
+#[test] // CR 106.7, CR 106.4, spec §5.9: a test that reproduces it
+fn kd_26_the_colors_an_orchard_adds_are_explained() {
+    let d = first_divergence(
+        orchard_game(
+            &[ORCHARD, "Test Wastes"],
+            &["Test Island", "Test Swamp"],
+            false,
+            tap_orchard,
+        ),
+        "KD-26",
+    );
+    let (Some(o), Some(n), Some(s)) = (&d.old_decision, &d.new_decision, &d.new_summary) else {
+        panic!("{d:?}")
+    };
+    let (
+        DecisionDetail::ChooseMana {
+            source,
+            options: more,
+        },
+        DecisionDetail::ChooseMana { options: fewer, .. },
+    ) = (&o.detail, &n.detail)
+    else {
+        panic!("{d:#?}")
+    };
+    assert_eq!(source.name, ORCHARD);
+    assert_eq!(*more, five());
+    assert_eq!(*fewer, [five()[1], five()[2]]);
+    assert!(
+        s.battlefield
+            .iter()
+            .any(|p| p.name == CAVERNS && p.controller == 1 && p.counters.is_empty())
+    );
+    refused_outside_the_shape(&d);
+    let mana = |d: &mut Divergence, old: bool, f: &ManaEdit| {
+        let x = if old {
+            &mut d.old_decision
+        } else {
+            &mut d.new_decision
+        };
+        if let Some(x) = x
+            && let DecisionDetail::ChooseMana { options, .. } = &mut x.detail
+        {
+            f(options, &mut x.labels);
+        }
+    };
+    // The old engine offers fewer than the five colors.
+    refused_from(&d, |d| {
+        mana(d, true, &|o, l| {
+            o.remove(3);
+            l.remove(3);
+        });
+    });
+    // An extra option that is no color.
+    refused_from(&d, |d| {
+        mana(d, true, &|o, l| {
+            o.push([0, 0, 0, 0, 0, 1]);
+            l.push("Add {C}".to_owned());
+        });
+    });
+    // mettle-core's options are not some of the old engine's.
+    refused_from(&d, |d| {
+        mana(d, false, &|o, l| {
+            o.push([0, 0, 0, 0, 0, 1]);
+            l.push("Add {C}".to_owned());
+        });
+    });
+    // The labels are not those of the options.
+    refused_from(&d, |d| mana(d, false, &|_, l| l[0] = "Add {W}".to_owned()));
+    // Another source, on one side or both.
+    let source = |name: &'static str, old_only: bool| {
+        move |d: &mut Divergence| {
+            for (i, x) in [&mut d.old_decision, &mut d.new_decision]
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(x) = x
+                    && let DecisionDetail::ChooseMana { source, .. } = &mut x.detail
+                    && (i == 0 || !old_only)
+                {
+                    name.clone_into(&mut source.name);
+                }
+            }
+        }
+    };
+    refused_from(&d, source("Test Prism Bird", false));
+    refused_from(&d, source("Exotic Orchard", true));
+    // Without the Caverns' luck counter both engines count every color.
+    agrees_when_lucky(&orchard_game(
+        &[ORCHARD, "Test Wastes"],
+        &["Test Island", "Test Swamp"],
+        true,
+        tap_orchard,
+    ));
+}
+
+#[test] // CR 106.7, CR 106.4, spec §5.9: a test that reproduces it
+fn kd_26_an_orchard_that_adds_one_color_is_explained() {
+    let d = first_divergence(
+        orchard_game(&[ORCHARD, "Test Wastes"], &["Test Island"], false, pass),
+        "KD-26",
+    );
+    let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+        panic!("{d:?}")
+    };
+    assert_eq!(o.tag, "Priority");
+    assert_eq!(o.detail, n.detail);
+    let at = o
+        .labels
+        .iter()
+        .position(|l| l == "Tap Test Orchard for mana")
+        .unwrap_or_else(|| panic!("{o:#?}"));
+    assert_eq!(n.labels[at], "Tap Test Orchard for {U}");
+    refused_outside_the_shape(&d);
+    let label = |text: &'static str| {
+        move |d: &mut Divergence| new_now(d, |n| text.clone_into(&mut n.labels[at]))
+    };
+    // No one color: colorless mana, or more than one.
+    refused_from(&d, label("Tap Test Orchard for {C}"));
+    refused_from(&d, label("Tap Test Orchard for {U}{B}"));
+    refused_from(&d, label("Tap Test Orchard for {U} "));
+    // The old engine's label names one color.
+    refused_from(&d, |d| {
+        old_now(d, |o| {
+            "Tap Test Orchard for {G}".clone_into(&mut o.labels[at]);
+        });
+    });
+    // The ability is not the Orchard's own.
+    refused_from(&d, |d| {
+        for x in [&mut d.old_decision, &mut d.new_decision]
+            .into_iter()
+            .flatten()
+        {
+            if let DecisionDetail::Priority { actions } = &mut x.detail
+                && let ActionSnapshot::ActivateMana { ability, .. } = &mut actions[at]
+            {
+                *ability = 1;
+            }
+        }
+    });
+    // Another permanent's label.
+    refused_from(&d, |d| {
+        for x in [&mut d.old_decision, &mut d.new_decision]
+            .into_iter()
+            .flatten()
+        {
+            if let DecisionDetail::Priority { actions } = &mut x.detail
+                && let ActionSnapshot::ActivateMana { source, .. } = &mut actions[at]
+            {
+                "Test Wastes".clone_into(&mut source.name);
+            }
+        }
+        each_named(d, ORCHARD, |s, i| {
+            s.battlefield[i].name = "Test Wastes".to_owned();
+        });
+        old_now(d, |o| {
+            "Tap Test Wastes for mana".clone_into(&mut o.labels[at]);
+        });
+        new_now(d, |n| {
+            "Tap Test Wastes for {U}".clone_into(&mut n.labels[at]);
+        });
+    });
+    // Without the Caverns' luck counter both engines count every color.
+    agrees_when_lucky(&orchard_game(
+        &[ORCHARD, "Test Wastes"],
+        &["Test Island"],
+        true,
+        pass,
+    ));
+}
+
+/// The decision of `d` with an extra option `label` for `action` on the old
+/// side, before its last option.
+fn extra_option(label: &'static str, action: ActionSnapshot) -> impl Fn(&mut Divergence) {
+    move |d| {
+        old_now(d, |o| {
+            if let DecisionDetail::Priority { actions } = &mut o.detail {
+                let at = actions.len() - 1;
+                actions.insert(at, action.clone());
+                o.labels.insert(at, label.to_owned());
+            }
+        });
+    }
+}
+
+#[test] // CR 106.7, CR 601.2h, spec §5.9: a test that reproduces it
+fn kd_26_a_spell_payable_with_an_orchards_color_is_explained() {
+    let d = first_divergence(
+        orchard_game(
+            &[ORCHARD, "Test Wastes", "Test Renewal"],
+            &["Test Island", "Test Swamp"],
+            false,
+            pass,
+        ),
+        "KD-26",
+    );
+    let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+        panic!("{d:?}")
+    };
+    assert!(o.labels.contains(&"Cast Test Renewal".to_owned()), "{o:#?}");
+    assert!(
+        !n.labels.contains(&"Cast Test Renewal".to_owned()),
+        "{n:#?}"
+    );
+    assert!(
+        n.labels.contains(&"Tap Test Orchard for mana".to_owned()),
+        "{n:#?}"
+    );
+    refused_outside_the_shape(&d);
+    let cast = |name: &str, zone: &str| ActionSnapshot::Cast(obj(name, zone, 0));
+    // A cast from the command zone or another player's hand.
+    refused_from(
+        &d,
+        extra_option("Cast Test Bolt", cast("Test Bolt", "Command")),
+    );
+    refused_from(
+        &d,
+        extra_option("Cast Test Bolt", cast("Test Bolt", "Hand(P2)")),
+    );
+    // A cast whose label is another card's.
+    refused_from(
+        &d,
+        extra_option("Cast Test Insight", cast("Test Bolt", "Hand(P1)")),
+    );
+    // Other kinds of option.
+    refused_from(&d, extra_option("Pass", ActionSnapshot::Pass));
+    refused_from(
+        &d,
+        extra_option(
+            "Play Test Forest",
+            ActionSnapshot::PlayLand(obj("Test Forest", "Hand(P1)", 0)),
+        ),
+    );
+    let mana = ActionSnapshot::ActivateMana {
+        source: obj("Test Wastes", "Battlefield", 0),
+        ability: 0,
+    };
+    refused_from(&d, extra_option("Tap Test Wastes for {C}", mana));
+    let ability = |zone: &str, n: u8| ActionSnapshot::Activate {
+        source: obj("Test Channel Grove", zone, 0),
+        ability: n,
+    };
+    refused_from(
+        &d,
+        extra_option(
+            "Activate Test Channel Grove ability 2",
+            ability("Battlefield", 1),
+        ),
+    );
+    refused_from(
+        &d,
+        extra_option(
+            "Activate Test Channel Grove ability 1",
+            ability("Hand(P1)", 1),
+        ),
+    );
+    // An activation from the player's hand is one.
+    let mut grove = d.clone();
+    extra_option(
+        "Activate Test Channel Grove ability 2",
+        ability("Hand(P1)", 1),
+    )(&mut grove);
+    assert_eq!(explain(&grove), Some("KD-26"), "{grove:#?}");
+    // No Orchard of the player's to tap for its mana in either engine.
+    refused_from(&d, |d| {
+        for x in [&mut d.old_decision, &mut d.new_decision]
+            .into_iter()
+            .flatten()
+        {
+            let at = x
+                .labels
+                .iter()
+                .position(|l| l.starts_with("Tap Test Orchard"));
+            if let (Some(at), DecisionDetail::Priority { actions }) = (at, &mut x.detail) {
+                actions.remove(at);
+                x.labels.remove(at);
+            }
+        }
+    });
+    // The Orchard's label names one color in the old engine.
+    refused_from(&d, |d| {
+        old_now(d, |o| {
+            for l in &mut o.labels {
+                if l == "Tap Test Orchard for mana" {
+                    "Tap Test Orchard for {W}".clone_into(l);
+                }
+            }
+        });
+    });
+    // Without the Caverns' luck counter both engines offer it.
+    agrees_when_lucky(&orchard_game(
+        &[ORCHARD, "Test Wastes", "Test Renewal"],
+        &["Test Island", "Test Swamp"],
+        true,
+        pass,
+    ));
+}
+
+#[test] // CR 106.7, CR 601.2h
+fn kd_26_a_spell_and_an_orchards_one_color_at_once_are_explained() {
+    let d = first_divergence(
+        orchard_game(
+            &[ORCHARD, "Test Wastes", "Test Renewal"],
+            &["Test Island"],
+            false,
+            pass,
+        ),
+        "KD-26",
+    );
+    let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+        panic!("{d:?}")
+    };
+    assert!(o.labels.contains(&"Cast Test Renewal".to_owned()), "{o:#?}");
+    assert!(
+        o.labels.contains(&"Tap Test Orchard for mana".to_owned()),
+        "{o:#?}"
+    );
+    assert!(
+        n.labels.contains(&"Tap Test Orchard for {U}".to_owned()),
+        "{n:#?}"
+    );
+    refused_outside_the_shape(&d);
+}
+
+#[test] // CR 106.7, CR 601.2h, spec §5.9: a test that reproduces it
+fn kd_26_a_payment_with_an_orchards_color_is_explained() {
+    let d = first_divergence(
+        orchard_game(
+            &[ORCHARD, "Test Wastes", "Test Strongbox"],
+            &["Test Island", "Test Swamp"],
+            false,
+            cast_strongbox,
+        ),
+        "KD-26",
+    );
+    let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+        panic!("{d:?}")
+    };
+    let (DecisionDetail::PayMana { plans: more, .. }, DecisionDetail::PayMana { plans: fewer, .. }) =
+        (&o.detail, &n.detail)
+    else {
+        panic!("{d:#?}")
+    };
+    let colors = |plans: &[PlanSnapshot]| -> Vec<[u8; 6]> {
+        plans
+            .iter()
+            .filter(|p| p.activations.len() == 1 && p.activations[0].0.name == ORCHARD)
+            .map(|p| p.activations[0].2)
+            .collect()
+    };
+    assert_eq!(colors(more), five());
+    assert_eq!(colors(fewer), [five()[1], five()[2]]);
+    refused_outside_the_shape(&d);
+    // The old engine's extra plan that taps the Orchard for {W}, changed by
+    // `f`.
+    let extra = |f: fn(&mut PlanSnapshot, &mut String)| {
+        move |d: &mut Divergence| {
+            old_now(d, |o| {
+                if let DecisionDetail::PayMana { plans, .. } = &mut o.detail
+                    && let Some(i) = plans.iter().position(|p| {
+                        p.activations
+                            .first()
+                            .is_some_and(|a| a.0.name == ORCHARD && a.2 == five()[0])
+                    })
+                {
+                    f(&mut plans[i], &mut o.labels[i]);
+                }
+            });
+        }
+    };
+    // Two activations, the Orchard's among them.
+    refused_from(
+        &d,
+        extra(|p, l| {
+            p.activations
+                .push((obj("Test Wastes", "Battlefield", 0), 0, [0, 0, 0, 0, 0, 1]));
+            p.spend = [1, 0, 0, 0, 0, 1];
+            "Pay with Test Orchard, Test Wastes".clone_into(l);
+        }),
+    );
+    // A bag of no color, of two mana, or of another ability.
+    refused_from(
+        &d,
+        extra(|p, _| {
+            p.activations[0].2 = [0, 0, 0, 0, 0, 1];
+            p.spend = [0, 0, 0, 0, 0, 1];
+        }),
+    );
+    refused_from(
+        &d,
+        extra(|p, _| {
+            p.activations[0].2 = [2, 0, 0, 0, 0, 0];
+            p.spend = [2, 0, 0, 0, 0, 0];
+        }),
+    );
+    refused_from(&d, extra(|p, _| p.activations[0].1 = 1));
+    // Spending other mana than the Orchard's.
+    refused_from(&d, extra(|p, _| p.spend = [1, 0, 0, 0, 0, 1]));
+    // A label that is not that plan's.
+    refused_from(&d, extra(|_, l| "Pay with Test Wastes".clone_into(l)));
+    // Another source.
+    refused_from(
+        &d,
+        extra(|p, l| {
+            "Test Prism Bird".clone_into(&mut p.activations[0].0.name);
+            "Pay with Test Prism Bird".clone_into(l);
+        }),
+    );
+    // The spells differ, or the last labels do.
+    refused_from(&d, |d| {
+        old_now(d, |o| {
+            if let DecisionDetail::PayMana { spell, .. } = &mut o.detail {
+                spell.index += 1;
+            }
+        });
+    });
+    refused_from(&d, |d| {
+        old_now(d, |o| {
+            if let Some(l) = o.labels.last_mut() {
+                "Pay with Test Wastes".clone_into(l);
+            }
+        });
+    });
+    // Without the Caverns' luck counter both engines offer the same plans.
+    agrees_when_lucky(&orchard_game(
+        &[ORCHARD, "Test Wastes", "Test Strongbox"],
+        &["Test Island", "Test Swamp"],
+        true,
+        cast_strongbox,
+    ));
+}
+
+/// The cards of a parity pool whose mana ability adds one mana of a color a
+/// land an opponent controls could produce (CR 106.7), and its lands whose
+/// mana ability picks the mana it adds by a condition (an `if` among its
+/// effects, plan E4g, decided 6).
+fn readers_and_conditional_lands(cards: &CardSets) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut readers, mut lands) = (BTreeSet::new(), BTreeSet::new());
+    for (_, def) in cards.old.iter() {
+        for a in &def.mana_abilities {
+            let Some(Ability::Activated(x)) = def.abilities.get(usize::from(a.ability)) else {
+                continue;
+            };
+            if reads_opponents_lands(&x.effect) {
+                readers.insert(def.name.clone());
+            }
+            if def.is(CardType::Land) && conditional(&x.effect) {
+                lands.insert(def.name.clone());
+            }
+        }
+    }
+    (readers, lands)
+}
+
+/// The values of `effect`'s serialised tree, so that no kind of nesting is
+/// left out.
+fn tree(effect: &Effect) -> serde_json::Value {
+    serde_json::to_value(effect).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Whether `effect` adds mana of the colors a land an opponent controls could
+/// produce anywhere in its tree.
+fn reads_opponents_lands(effect: &Effect) -> bool {
+    fn holds(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(o) => {
+                o.get("add_mana")
+                    .and_then(|add| add.get("mana"))
+                    .and_then(|m| serde_json::from_value::<ManaSpec>(m.clone()).ok())
+                    == Some(ManaSpec::OpponentLandColors)
+                    || o.values().any(holds)
+            }
+            serde_json::Value::Array(a) => a.iter().any(holds),
+            _ => false,
+        }
+    }
+    holds(&tree(effect))
+}
+
+/// Whether `effect` has an `if` that adds mana anywhere in its tree.
+fn conditional(effect: &Effect) -> bool {
+    fn adds(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(o) => o.contains_key("add_mana") || o.values().any(adds),
+            serde_json::Value::Array(a) => a.iter().any(adds),
+            _ => false,
+        }
+    }
+    fn holds(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(o) => o.get("if").is_some_and(adds) || o.values().any(holds),
+            serde_json::Value::Array(a) => a.iter().any(holds),
+            _ => false,
+        }
+    }
+    holds(&tree(effect))
+}
+
+#[test] // the walks the list test uses
+fn the_walks_reach_nested_effects() {
+    let parse = |s: &str| -> Effect { serde_json::from_str(s).unwrap_or_else(|e| panic!("{e}")) };
+    let reader = parse(r#"{"add_mana":{"mana":"opponent_land_colors"}}"#);
+    assert!(reads_opponents_lands(&Effect::Seq(vec![reader.clone()])));
+    assert!(!reads_opponents_lands(&parse(
+        r#"{"add_mana":{"mana":{"any_color":1}}}"#
+    )));
+    let caverns = parse(
+        r#"{"if":{"condition":{"at_least":[{"counters_on":{"what":"this","counter":"luck"}},1]},
+            "then":{"add_mana":{"mana":{"any_color":1}}},
+            "otherwise":{"add_mana":{"mana":{"fixed":"{C}"}}}}}"#,
+    );
+    assert!(conditional(&Effect::Seq(vec![caverns])));
+    assert!(!conditional(&reader));
+}
+
+/// The cards KD-26 names are the E4g pool's and the real card files' (and,
+/// with a local card database, the verified decks' pool's) with the shapes
+/// [`readers_and_conditional_lands`] finds. A card file shows no type, so
+/// every card of `cards/defs` with a conditional mana ability counts: a
+/// nonland one would fail this test, to be looked at then.
+#[test] // CR 106.7, the card lists KD-26 names
+fn the_listed_cards_are_the_synthetic_and_real_ones() {
+    let (mut readers, mut lands) =
+        readers_and_conditional_lands(&card_sets_e4g().unwrap_or_else(|e| panic!("{e}")));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let files =
+        mettle_cards::defs::load_dir(&root.join("cards/defs")).unwrap_or_else(|e| panic!("{e}"));
+    for file in &files {
+        for ability in file.faces.iter().flat_map(|f| &f.abilities) {
+            if let Ability::Activated(x) = ability {
+                if reads_opponents_lands(&x.effect) {
+                    readers.insert(file.card.clone());
+                }
+                if conditional(&x.effect) {
+                    lands.insert(file.card.clone());
+                }
+            }
+        }
+    }
+    let listed = |l: &[&str]| -> BTreeSet<String> { l.iter().map(|n| (*n).to_owned()).collect() };
+    assert_eq!(listed(OPPONENT_LAND_COLOR_SOURCES), readers);
+    assert_eq!(listed(CONDITIONAL_MANA_LANDS), lands);
+    match mettle_parity::real::load_real_cards(&root).unwrap_or_else(|e| panic!("{e}")) {
+        Some(real) => {
+            let (r, l) = readers_and_conditional_lands(&real.sets);
+            assert!(r.is_subset(&readers), "{r:?}");
+            assert!(l.is_subset(&lands), "{l:?}");
+            assert!(!r.is_empty() && !l.is_empty());
+        }
+        None => eprintln!("skipping the verified decks' pool: no card DB"),
+    }
+}
