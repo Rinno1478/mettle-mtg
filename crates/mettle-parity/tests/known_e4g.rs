@@ -4,11 +4,11 @@
 //! or Fellwar Stone) and those the E4g gate found (Task 8a): KD-27 (a Cradle
 //! that counts phased-out creatures), KD-28 (an Abolisher that stops an
 //! ability working from a hand) and KD-29 (a Mana Vault's trigger after it
-//! left the battlefield), and a shape of KD-14 it found, each recognised as
-//! exactly its shapes
-//! and nothing else and reproduced by E4g games on made-up cards against the
-//! old engine (spec §5.9). A scripted game's inputs come from a pilot played
-//! on the old engine alone ([`common::pilot_to_end`]).
+//! left the battlefield), and a shape of KD-14 it found. Each is recognised
+//! as exactly its shapes and nothing else, and reproduced by E4g games on
+//! made-up cards against the old engine (spec §5.9). A scripted game's
+//! inputs come from a pilot played on the old engine alone
+//! ([`common::pilot_to_end`]).
 
 mod common;
 
@@ -1404,7 +1404,8 @@ fn kd_26_a_spell_of_no_color_and_an_orchard_that_adds_no_mana_are_explained() {
     // lands are a Test Wastes, a Test Cradle with no creature and a Test
     // Caverns with no luck counter. The old engine has that Caverns give it
     // the five colors, one mana more, so P2 can also cast its Test Shroud
-    // Bear and its Test Scepter, whose mana cost has no colored symbol.
+    // Bear, whose mana cost has a colored symbol (KD-26's priority form), and
+    // its Test Scepter, whose mana cost has none (M6b-7).
     assert_eq!(d.new_dry_readers, [2]);
     let bear = old_option(&d, "Cast Test Shroud Bear");
     let scepter = old_option(&d, "Cast Test Scepter");
