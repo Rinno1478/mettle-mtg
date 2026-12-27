@@ -210,6 +210,14 @@ impl Game {
                 .object_refs(ctx, r)
                 .first()
                 .is_some_and(|id| self.on_battlefield(*id)),
+            // Decided 10 of plan E4g: the source while it is still the same
+            // object, on the battlefield phased out or not (as the old
+            // engine reads it), else what it last was (CR 608.2h; the old
+            // engine reads false, a KD candidate).
+            Cond::ThisTapped => match self.state().object(ctx.source) {
+                Some(o) => o.tapped(),
+                None => self.known(ctx, ctx.source).is_some_and(|k| k.tapped),
+            },
         }
     }
 
@@ -251,6 +259,7 @@ impl Game {
             colors: now.colors(),
             abilities: now.has_abilities(),
             keywords: now.keywords(),
+            tapped: o.tapped(),
         })
     }
 
@@ -655,6 +664,7 @@ mod tests {
     fn known_falls_back_to_what_was_recorded() {
         let mut g = main_phase(2, vec![MURDER; 20]);
         let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        g.state_mut().set_tapped(wall, true);
         let mut c = ctx(&g, P1);
         let printed = crate::chars::Chars::printed(g.pool(), WALL);
         let now = Known {
@@ -670,6 +680,7 @@ mod tests {
             colors: printed.colors(),
             abilities: true,
             keywords: printed.keywords(),
+            tapped: true,
         };
         assert_eq!(g.known(&c, wall), Some(now));
         g.record_known(&mut c, wall);

@@ -1308,6 +1308,36 @@ pub(crate) fn green_drawer(name: &str) -> CardInput {
     synthetic_input(card)
 }
 
+/// A made-up `{1}` 1/1 creature named `name` with Test Brass's trigger
+/// ("whenever this becomes tapped, it deals 1 damage to you", copied from
+/// `cards/defs/city-of-brass.yaml`; plan E4g, Task 5), with vigilance if
+/// `vigilant` (CR 702.20b).
+pub(crate) fn brass_creature(name: &str, vigilant: bool) -> CardInput {
+    let vigilance = if vigilant {
+        "\n    - keyword: vigilance"
+    } else {
+        ""
+    };
+    let yaml = format!(
+        r#"
+- name: {name}
+  cost: "{{1}}"
+  types: Creature — Golem
+  pt: [1, 1]
+  abilities:{vigilance}
+    - triggered:
+        trigger: {{ becomes_tapped: {{ this: true }} }}
+        effect: {{ deal_damage: {{ to: {{ player: you }}, amount: 1 }} }}
+"#
+    );
+    let cards =
+        parse_synthetic(&yaml, "testing.rs (brass creature)").unwrap_or_else(|e| panic!("{e}"));
+    let [card] = cards.as_slice() else {
+        panic!("one brass creature, not {}", cards.len());
+    };
+    synthetic_input(card)
+}
+
 /// Makes `id` not summoning sick (CR 302.6): it came under its controller's
 /// control on turn 0. A player who has had no turn yet has last turn 0, so a
 /// creature of theirs stays sick whatever it is given (K5): start from a turn

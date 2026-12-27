@@ -742,6 +742,7 @@ mod tests {
             colors: Default::default(),
             abilities: true,
             keywords: Keywords::default(),
+            tapped: false,
         }
     }
 

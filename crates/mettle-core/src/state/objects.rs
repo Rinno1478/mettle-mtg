@@ -712,6 +712,7 @@ mod tests {
             colors: Default::default(),
             abilities: true,
             keywords: Keywords::default(),
+            tapped: false,
         };
         let seen = with(&|s| {
             if let Some(item) = s.stack_item_mut(ids[2]) {

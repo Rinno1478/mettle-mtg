@@ -581,7 +581,11 @@ impl<'a> Lowering<'a> {
             Trigger::LeavesBattlefield(_) => "trigger leaves the battlefield",
             Trigger::Discards { .. } => "trigger discards",
             Trigger::Attacks(_) => "trigger attacks",
-            Trigger::BecomesTapped(_) => "trigger becomes tapped",
+            // CR 603.2e, decided 9 of plan E4g: "this" alone.
+            Trigger::BecomesTapped(f) if f.this => {
+                return Ok(TriggerWhen::BecomesTapped(self.this_alone(f)?));
+            }
+            Trigger::BecomesTapped(_) => "trigger another permanent becomes tapped",
             Trigger::Searches { .. } => "trigger searches",
             Trigger::DealsCombatDamageToPlayer(_) => "trigger deals combat damage to a player",
             Trigger::Activates { .. } => "trigger activates an ability",
@@ -1291,6 +1295,8 @@ impl<'a> Lowering<'a> {
             Condition::ControlCommander => Ok(Cond::ControlCommander),
             // Decided 17, L9
             Condition::UnusedThisTurn => Ok(Cond::UnusedThisTurn),
+            // CR 603.4, decided 10 of plan E4g
+            Condition::ThisTapped => Ok(Cond::ThisTapped),
             Condition::Not(c) => Ok(Cond::Not(Box::new(self.cond(c)?))),
             other => self.refuse(&format!("condition {}", words(other)), Plan::E4),
         }

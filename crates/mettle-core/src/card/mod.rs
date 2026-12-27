@@ -679,6 +679,10 @@ pub(crate) enum TriggerWhen {
     /// An object matching `what` becomes the target of a spell or ability a
     /// player controls (CR 702.21a).
     BecomesTarget { by: Rel, what: Filter },
+    /// A permanent matching the filter becomes tapped (CR 603.2e): only
+    /// "this" (decided 9 of plan E4g, S9). Entering tapped is no becoming
+    /// tapped (CR 110.5b).
+    BecomesTapped(Filter),
 }
 
 impl TriggerWhen {
@@ -694,6 +698,7 @@ impl TriggerWhen {
             TriggerWhen::TapsForMana { .. } => TriggerKinds::TAPS_FOR_MANA,
             TriggerWhen::BeginningOf { .. } => TriggerKinds::BEGINNING_OF,
             TriggerWhen::BecomesTarget { .. } => TriggerKinds::BECOMES_TARGET,
+            TriggerWhen::BecomesTapped(_) => TriggerKinds::BECOMES_TAPPED,
         }
     }
 }
@@ -727,6 +732,7 @@ impl TriggerKinds {
     pub(crate) const TAPS_FOR_MANA: TriggerKinds = TriggerKinds(1 << 6);
     pub(crate) const BEGINNING_OF: TriggerKinds = TriggerKinds(1 << 7);
     pub(crate) const BECOMES_TARGET: TriggerKinds = TriggerKinds(1 << 8);
+    pub(crate) const BECOMES_TAPPED: TriggerKinds = TriggerKinds(1 << 9);
 
     /// Whether every kind of `k` is here.
     pub(crate) fn has(self, k: TriggerKinds) -> bool {

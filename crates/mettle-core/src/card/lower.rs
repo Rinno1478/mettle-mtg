@@ -696,7 +696,7 @@ mod tests {
             assert_eq!(def_e4g(name), id);
         }
         assert_eq!(pool.card_name(DefId(141)), "Test Guardianship");
-        assert!(pool.get(DefId(154)).is_token());
+        assert!(pool.get(DefId(156)).is_token());
         // The one mana ability of each, Test Chrome's ability 1: {T} only,
         // its outcomes the game's to work out.
         let mana = |name: &str| {
@@ -2827,9 +2827,10 @@ mod tests {
             ),
             (ir::Trigger::Discards { by: any }, "trigger discards"),
             (ir::Trigger::Attacks(ir_this()), "trigger attacks"),
+            // Decided 9 of plan E4g: "this" alone.
             (
-                ir::Trigger::BecomesTapped(ir_this()),
-                "trigger becomes tapped",
+                ir::Trigger::BecomesTapped(creature.clone()),
+                "trigger another permanent becomes tapped",
             ),
             (ir::Trigger::Searches { by: any }, "trigger searches"),
             (

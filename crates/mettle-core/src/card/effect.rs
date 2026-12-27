@@ -446,6 +446,11 @@ pub(crate) enum Cond {
     /// cumulative upkeep (CR 702.24a, decided 15), which the old engine
     /// leaves out (L14 (9b)).
     OnBattlefield(ObjRef),
+    /// "If this is tapped" (CR 603.4; decided 10 of plan E4g, S10): the
+    /// source's tapped status while it is on the battlefield, phased out or
+    /// not (as the old engine reads it), else its last known information's
+    /// (CR 608.2h).
+    ThisTapped,
     /// "If not [condition]".
     Not(Box<Cond>),
 }
@@ -658,7 +663,7 @@ impl Cond {
             Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
             Cond::OnBattlefield(r) => r.target_mask(),
             Cond::Not(c) => c.target_mask(),
-            Cond::Kicked | Cond::ControlCommander | Cond::UnusedThisTurn => 0,
+            Cond::Kicked | Cond::ControlCommander | Cond::UnusedThisTurn | Cond::ThisTapped => 0,
         }
     }
 }

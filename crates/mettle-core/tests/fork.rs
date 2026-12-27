@@ -590,6 +590,74 @@ fn state_hash_at_an_opening_hand_action_is_pinned() {
     assert_eq!(g.state_hash(), PINNED_AT_PREGAME);
 }
 
+#[test]
+fn state_hash_with_a_departed_sources_trigger_on_the_stack_is_pinned() {
+    // P1 (Island x10, Test Strongbox x3, Test Channel Shoal x3) plays only
+    // Islands, casts one Strongbox as soon as it can (CR 601.2) and taps it
+    // for {C}{C}{C} (CR 605.3b): it doesn't untap (CR 502.3), and P1 never
+    // pays {4} at its upkeep trigger. Once P1 has four Islands, Strongbox's
+    // draw step trigger (CR 603.4) is on the stack and P1 returns the
+    // Strongbox to its hand with Channel Shoal's ability from the hand (CR
+    // 113.6b). The trigger waits with what its source last was, tapped (CR
+    // 608.2h): that last known information is hashed.
+    const STRONGBOX: DefId = DefId(9);
+    const SHOAL: DefId = DefId(10);
+    let pool = spells_with(vec![
+        mana_card("Test Strongbox"),
+        mana_card("Test Channel Shoal"),
+    ]);
+    let mut deck = vec![ISLAND; 10];
+    deck.extend([STRONGBOX; 3]);
+    deck.extend([SHOAL; 3]);
+    let s = setup(
+        vec![deck, vec![PLAINS; 20]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    let can = |g: &Game, label: &str| {
+        g.pending()
+            .is_some_and(|d| d.player == P1 && d.kind.tag() == "Priority")
+            && labels(g).iter().any(|l| l == label)
+    };
+    islands_only(&mut g, |g| {
+        g.state().stack().is_empty() && can(g, "Cast Test Strongbox")
+    });
+    choose_label(&mut g, "Cast Test Strongbox");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}")); // pay
+    islands_only(&mut g, |g| can(g, "Tap Test Strongbox for {C}{C}{C}"));
+    choose_label(&mut g, "Tap Test Strongbox for {C}{C}{C}");
+    islands_only(&mut g, |g| {
+        g.state().turn().step() == Step::Draw
+            && g.state().stack().len() == 1
+            && can(g, "Activate Test Channel Shoal ability 2")
+    });
+    choose_label(&mut g, "Activate Test Channel Shoal ability 2");
+    choose_label(&mut g, "Target Test Strongbox (P1)");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}")); // pay
+    choose_label(&mut g, "Pass");
+    choose_label(&mut g, "Pass");
+    assert!(hand_names(&g, P1).iter().any(|n| n == "Test Strongbox"));
+    let [item] = g.state().stack() else {
+        panic!("{:?}", g.state().stack());
+    };
+    assert_eq!(item.source_lki_power(), Some(0));
+    assert!(g.pending().is_some_and(|d| d.player == P1));
+    assert!(g.check_invariants().is_ok());
+    assert_eq!(g.state_hash(), PINNED_DEPARTED_SOURCE);
+}
+
+/// Option 0 for every decision, except that a Test Island is played whenever
+/// one can be, until `stop` holds or the game ends.
+fn islands_only(g: &mut Game, stop: impl Fn(&Game) -> bool) {
+    while g.pending().is_some() && !stop(g) {
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let play = labels(g).iter().position(|l| l == "Play Test Island");
+        let option = play.map_or(0, |i| u32::try_from(i).unwrap_or(u32::MAX));
+        g.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
 // Plan E4a: version 5 hashes GameObject.control_since and TurnState.last_turn
 // (task 1) and GameObject.counters (task 2). Task 3 (tokens) adds nothing to
 // the hashed bytes: a token is an ordinary object of the state, so these
@@ -677,6 +745,12 @@ fn state_hash_at_an_opening_hand_action_is_pinned() {
 // pool has a card with an action from an opening hand pushes: no other
 // game here has one, so no value changed (the version stays 12). It adds
 // PINNED_AT_PREGAME (the task waiting under its question), new here.
+// Task 5 adds Known.tapped (CR 608.2h, whether a source that left was
+// tapped), hashed with every last known information a stack item or a
+// waiting trigger keeps: no other game here keeps one, so no value changed
+// (the version stays 12). It adds PINNED_DEPARTED_SOURCE (a draw step
+// trigger whose tapped source left), new here.
+const PINNED_DEPARTED_SOURCE: u64 = 10_186_314_514_520_291_735;
 const PINNED_AT_PREGAME: u64 = 13_261_448_941_168_423_215;
 const PINNED_WITH_RESTRICTED_MANA: u64 = 4_710_535_056_516_219_791;
 const PINNED_COMMANDERS: u64 = 4_318_320_420_958_355_742;

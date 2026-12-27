@@ -40,6 +40,8 @@ mod setup;
 #[cfg(test)]
 mod shock_tests;
 mod statics;
+#[cfg(test)]
+mod tapped_tests;
 mod targets;
 mod triggers;
 mod turn;

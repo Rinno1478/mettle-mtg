@@ -51,6 +51,9 @@ fn kind_of(e: &Event) -> Option<TriggerKinds> {
         Event::TappedForMana { .. } => Some(TriggerKinds::TAPS_FOR_MANA),
         // CR 115.1, CR 702.21a
         Event::BecameTarget { .. } => Some(TriggerKinds::BECOMES_TARGET),
+        // CR 603.2e: logged only as an untapped permanent taps (decided 9
+        // of plan E4g), never as one enters tapped (CR 110.5b).
+        Event::Tapped { .. } => Some(TriggerKinds::BECOMES_TAPPED),
         _ => None,
     }
 }
@@ -197,6 +200,12 @@ impl Game {
                 ability,
                 ..TriggerInfo::default()
             },
+            // The permanent that became tapped, and no player (the old
+            // engine's `seen(Some(object), None)`).
+            Event::Tapped { object } => TriggerInfo {
+                object: Some(object),
+                ..TriggerInfo::default()
+            },
             _ => return None,
         };
         Some(info)
@@ -322,6 +331,10 @@ impl Game {
                     target, controller, ..
                 },
             ) => by.holds(you, *controller) && self.matches(what, *target, you, Some(ctx)),
+            // CR 603.2e
+            (TriggerWhen::BecomesTapped(f), Event::Tapped { object }) => {
+                self.matches(f, *object, you, Some(ctx))
+            }
             _ => false,
         }
     }
@@ -344,9 +357,9 @@ mod tests {
     use crate::procs::effect::Known;
     use crate::state::{LossReason, PendingTrigger, Step, TriggerInfo, ZoneId};
     use crate::testing::{
-        BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, cast, choose, def_e4b,
-        def_e4d, def_e4e, e4a, e4b, e4d, e4e, main_phase, main_phase_in, mixed, pass_until,
-        pass_until_resolved, put, setup,
+        BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, WASTES, cast, choose,
+        def_e4b, def_e4d, def_e4e, def_e4g, e4a, e4b, e4d, e4e, e4g, main_phase, main_phase_in,
+        mixed, pass_until, pass_until_resolved, put, run_pushed, setup,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -439,6 +452,7 @@ mod tests {
             colors: printed.colors(),
             abilities: true,
             keywords: printed.keywords(),
+            tapped: false,
         }
     }
 
@@ -1027,5 +1041,42 @@ mod tests {
             g.state().turn().casts(),
             [(P1, BOLT), (P1, def_e4d("Test Echo Mage"))]
         );
+    }
+
+    #[test] // CR 603.2e, decided 9 of plan E4g: "this" alone
+    fn becomes_tapped_triggers_only_for_its_source() {
+        let mut g = main_phase_in(e4g(), 2, vec![PLAINS; 20]);
+        let brass = put(&mut g, def_e4g("Test Brass"), P1, ZoneId::Battlefield);
+        let other = put(&mut g, def_e4g("Test Brass"), P1, ZoneId::Battlefield);
+        let wastes = put(&mut g, WASTES, P1, ZoneId::Battlefield);
+        // Taps `id` for `bag` with its first mana ability (CR 605.3b).
+        let tap = |g: &mut Game, id: ObjectId, bag: [u8; 6]| {
+            let c = g.chars(id).unwrap_or_else(|| panic!("no {id}"));
+            let slot = c
+                .mana_abilities()
+                .next()
+                .map(|m| m.slot)
+                .unwrap_or_else(|| panic!("no mana ability"));
+            let ability = c.ability(slot);
+            g.activate_mana(id, ability, Some(bag));
+            run_pushed(g);
+        };
+        // A permanent without the trigger becomes tapped: nothing.
+        tap(&mut g, wastes, [0, 0, 0, 0, 0, 1]);
+        assert!(g.pending_triggers().is_empty());
+        // The second Brass: its own trigger only, which sees it and no
+        // player (the old engine's `seen(Some(object), None)`).
+        tap(&mut g, other, [0, 0, 0, 1, 0, 0]);
+        let [t] = g.pending_triggers() else {
+            panic!("{:?}", g.pending_triggers());
+        };
+        assert_eq!(
+            (t.source, t.ability.slot, t.controller),
+            (other, AbilitySlot::Printed(0), P1)
+        );
+        assert_eq!((t.info.object, t.info.player), (Some(other), None));
+        assert!(g.state().object(brass).is_some_and(|o| !o.tapped()));
+        settle(&mut g);
+        assert_eq!(on_stack(&g).len(), 1);
     }
 }

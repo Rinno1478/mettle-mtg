@@ -211,6 +211,9 @@ pub(crate) struct Known {
     pub(crate) abilities: bool,
     /// Its keywords after the layers (CR 608.2h).
     pub(crate) keywords: Keywords,
+    /// Whether it was tapped (CR 110.5; decided 10 of plan E4g): what "if
+    /// this is tapped" reads once its source has left (CR 608.2h).
+    pub(crate) tapped: bool,
 }
 
 /// One step of an effect. A `path` names the effect node the step is about.
