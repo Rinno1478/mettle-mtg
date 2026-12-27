@@ -509,6 +509,60 @@ fn a_departed_strongbox_still_deals_damage() {
     g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
 }
 
+#[test] // CR 603.4, CR 608.2h, CR 113.7a: decided 10 (plan E4g Task 8a, KD-29)
+fn a_strongbox_untapped_before_it_left_deals_no_damage() {
+    let (mut g, strongbox) = strongbox_game(true, 0);
+    pass_until(&mut g, priority_in(3, Step::Draw, P1));
+    assert_eq!(stack(&g), [(strongbox, triggered("Test Strongbox", 2))]);
+    for _ in 0..2 {
+        put(&mut g, ISLAND, P1, BF);
+    }
+    put_named(&mut g, "Test Reversal", P1, ZoneId::Hand(P1));
+    for _ in 0..4 {
+        put(&mut g, ISLAND, P2, BF);
+    }
+    put_named(&mut g, "Test Channel Shoal", P2, ZoneId::Hand(P2));
+    g.ask_again();
+    // P1 untaps its nonland permanents with the trigger waiting.
+    answer(&mut g, "Cast Test Reversal");
+    assert_eq!(asked(&g).0, "PayMana");
+    g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    let from = g.events().len();
+    answer(&mut g, "Pass");
+    answer(&mut g, "Pass");
+    assert!(g.events()[from..].contains(&Event::Untapped { object: strongbox }));
+    assert!(!tapped(&g, strongbox));
+    // Then P2 returns the untapped Strongbox to P1's hand.
+    answer(&mut g, "Pass");
+    answer(&mut g, "Activate Test Channel Shoal ability 2");
+    answer(&mut g, "Target Test Strongbox (P1)");
+    assert_eq!(asked(&g).0, "PayMana");
+    g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
+    answer(&mut g, "Pass");
+    answer(&mut g, "Pass");
+    assert!(g.state().object(strongbox).is_none());
+    assert_eq!(stack(&g), [(strongbox, triggered("Test Strongbox", 2))]);
+    // CR 608.2h: what it last was on the battlefield is kept: untapped.
+    let last = g.state().stack()[0].source_lki().map(|k| k.tapped);
+    assert_eq!(last, Some(false));
+    let from = g.events().len();
+    answer(&mut g, "Pass");
+    answer(&mut g, "Pass");
+    // CR 603.4: the condition is false as it resolves, so it does nothing.
+    assert!(g.state().stack().is_empty());
+    assert!(
+        !g.events()[from..]
+            .iter()
+            .any(|e| matches!(e, Event::Damage { .. })),
+        "{:?}",
+        &g.events()[from..]
+    );
+    assert_eq!(life(&g, P1), 20);
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+}
+
 #[test] // decided 10: a static ability's "as long as this is tapped" is plan E4's
 fn this_tapped_is_still_refused_as_a_static_condition() {
     let yaml = r#"

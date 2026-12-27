@@ -1813,7 +1813,7 @@ fn kd_29_a_strongbox_that_left_tapped_is_explained() {
     );
     assert_eq!(
         d.new_departed_tapped,
-        Some(("Test Strongbox".to_owned(), 2))
+        Some(("Test Strongbox".to_owned(), 2, true))
     );
     let life = |s: &Option<PublicSummary>| s.as_ref().map(|s| s.players[2].life);
     assert_eq!(life(&d.new_summary), life(&d.old_summary).map(|l| l - 1));
@@ -1821,7 +1821,13 @@ fn kd_29_a_strongbox_that_left_tapped_is_explained() {
     // The source had not left, or the trigger is another player's.
     refused_from(&d, |d| d.new_departed_tapped = None);
     refused_from(&d, |d| {
-        d.new_departed_tapped = Some(("Test Strongbox".to_owned(), 1));
+        d.new_departed_tapped = Some(("Test Strongbox".to_owned(), 1, true));
+    });
+    // The source untapped when it left (or never seen tapped with the
+    // trigger on top): by the CR the ability does nothing then, so
+    // mettle-core's damage would be its own error (CR 603.4, 608.2h).
+    refused_from(&d, |d| {
+        d.new_departed_tapped = Some(("Test Strongbox".to_owned(), 2, false));
     });
     // Two damage, the old engine's life changed too, or another difference.
     refused_from(&d, |d| {
@@ -1881,7 +1887,7 @@ fn kd_29_a_strongbox_that_left_tapped_is_explained() {
     );
     assert_eq!(
         d.new_departed_tapped,
-        Some(("Test Strongbox".to_owned(), 4))
+        Some(("Test Strongbox".to_owned(), 4, true))
     );
 }
 

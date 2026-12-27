@@ -314,8 +314,11 @@ pub struct Divergence {
     /// The card name and controller of a triggered ability of a
     /// [`TAPPED_TRIGGERS`] card on top of mettle-core's stack at the last
     /// decision both engines agreed on, whose source had left the battlefield
-    /// by then (a phased-out one has not). KD-29 reads it.
-    pub new_departed_tapped: Option<(String, u8)>,
+    /// by then (a phased-out one has not), and whether that source was tapped
+    /// when it left: it was tapped at an earlier decision both engines agreed
+    /// on, with that trigger on top of the stack, and mettle-core's log has
+    /// no `Untapped` of it since (CR 608.2h). KD-29 reads it.
+    pub new_departed_tapped: Option<(String, u8, bool)>,
     /// The players who, in mettle-core's state at the divergence, control a
     /// phased-out commander and no other (CR 702.26b, 903.3d). KD-25 reads
     /// it.
@@ -785,16 +788,44 @@ fn departed_upkeep(new: &mettle_core::Game) -> Option<(String, u8)> {
         .then(|| (name.to_owned(), controller))
 }
 
-/// [`Divergence::new_departed_tapped`] of the game `new` now.
-fn departed_tapped(new: &mettle_core::Game) -> Option<(String, u8)> {
+/// [`Divergence::new_departed_tapped`] of the game `new` now, whose log
+/// has `logged` events. `seen` is the source of such a trigger last seen on
+/// top of the stack with its source on the battlefield: the source, whether
+/// it was tapped, and the length of the log then. This updates it.
+fn departed_tapped(
+    new: &mettle_core::Game,
+    logged: usize,
+    seen: &mut Option<(mettle_core::ObjectId, bool, usize)>,
+) -> Option<(String, u8, bool)> {
     let top = new.state().stack().last()?;
     let mettle_core::StackItemKind::Triggered { ability } = top.kind() else {
         return None;
     };
     let name = new.pool().card_name(ability.card);
-    (TAPPED_TRIGGERS.iter().any(|(n, _)| *n == name)
-        && new.state().zone_of(top.object()) != Some(mettle_core::ZoneId::Battlefield))
-    .then(|| (name.to_owned(), top.controller().0))
+    if !TAPPED_TRIGGERS.iter().any(|(n, _)| *n == name) {
+        return None;
+    }
+    let source = top.object();
+    if new.state().zone_of(source) == Some(mettle_core::ZoneId::Battlefield) {
+        let tapped = new
+            .state()
+            .object(source)
+            .is_some_and(mettle_core::GameObject::tapped);
+        *seen = Some((source, tapped, logged));
+        return None;
+    }
+    // Every untap logs `Untapped`, so a source tapped then and not untapped
+    // since was tapped when it left.
+    let untapped_since = |at: usize| {
+        new.events()
+            .get(at..)
+            .unwrap_or_default()
+            .iter()
+            .any(|e| matches!(e, mettle_core::Event::Untapped { object } if *object == source))
+    };
+    let tapped =
+        seen.is_some_and(|(object, tapped, at)| object == source && tapped && !untapped_since(at));
+    Some((name.to_owned(), top.controller().0, tapped))
 }
 
 /// [`Divergence::old_colored_costs`] of the old game `g`.
@@ -1443,7 +1474,12 @@ struct Played {
     /// [`Divergence::new_departed_upkeep`] at that decision.
     departed_upkeep: Option<(String, u8)>,
     /// [`Divergence::new_departed_tapped`] at that decision.
-    departed_tapped: Option<(String, u8)>,
+    departed_tapped: Option<(String, u8, bool)>,
+    /// The source of a [`TAPPED_TRIGGERS`] trigger last seen on top of
+    /// mettle-core's stack, at a decision both engines agreed on, while that
+    /// source was on the battlefield: the source, whether it was tapped, and
+    /// the length of mettle-core's log then.
+    tapped_source: Option<(mettle_core::ObjectId, bool, usize)>,
 }
 
 /// Whether mettle-core asks a shock land's "you may pay 2 life" (CR 614.1c,
@@ -1721,7 +1757,9 @@ fn lockstep(
         played.departed_sentinel = calling(owner, MettleCore, || departed_sentinel(new));
         played.phased_upkeep = calling(owner, MettleCore, || phased_upkeep(new));
         played.departed_upkeep = calling(owner, MettleCore, || departed_upkeep(new));
-        played.departed_tapped = calling(owner, MettleCore, || departed_tapped(new));
+        played.departed_tapped = calling(owner, MettleCore, || {
+            departed_tapped(new, logged, &mut played.tapped_source)
+        });
         // The decision cap: both engines' decisions and states matched up to
         // here, and the game stops without a divergence.
         if report.decisions >= spec.max_decisions {

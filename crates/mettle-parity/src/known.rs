@@ -3812,13 +3812,18 @@ pub const TAPPED_TRIGGERS: &[(&str, u8)] = &[("Test Strongbox", 2), ("Mana Vault
 /// priority (the option labelled `Pass`) with that trigger on top of the
 /// stack: in the state then, a triggered ability of a [`TAPPED_TRIGGERS`]
 /// card at its place, with no targets or modes, whose source had left the
-/// battlefield in mettle-core ([`Divergence::new_departed_tapped`], by name
-/// and controller). Both stacks now are the stack then without it, and the
-/// states now are the same but for that controller's life: one less in
-/// mettle-core, and in the old engine what it was then. The other shapes the
-/// same cause could give were not seen and stay unexplained (it fails
-/// closed): a source that phased out (Q55), and the trigger resolving with
-/// other things happening at once.
+/// battlefield in mettle-core, and was tapped when it left
+/// ([`Divergence::new_departed_tapped`], by name and controller: tapped at a
+/// decision both engines agreed on with that trigger on top, and not
+/// untapped in mettle-core since). Both stacks now are the stack then
+/// without it, and the states now are the same but for that controller's
+/// life: one less in mettle-core, and in the old engine what it was then. A
+/// source that was untapped when it left is not this: the CR has the ability
+/// do nothing then, as the old engine does, so mettle-core's damage would be
+/// its own error. The other shapes the same cause could give were not seen
+/// and stay unexplained (it fails closed): a source that phased out (Q55), a
+/// source never seen tapped with that trigger on top, and the trigger
+/// resolving with other things happening at once.
 pub const KD_29: KnownDifference = KnownDifference {
     id: "KD-29",
     cr: "603.4",
@@ -3836,7 +3841,7 @@ fn kd_29(d: &Divergence) -> bool {
     ) else {
         return false;
     };
-    let Some((name, controller)) = &d.new_departed_tapped else {
+    let Some((name, controller, true)) = &d.new_departed_tapped else {
         return false;
     };
     let Some((top, rest)) = then.stack.split_last() else {
