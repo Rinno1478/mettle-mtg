@@ -192,7 +192,7 @@ impl Game {
         {
             return Some(Refusal::ConditionFalse);
         }
-        // CR 113.6b: it works from the battlefield, where a phased-out
+        // CR 113.6b, 113.6m: it works from the battlefield, where a phased-out
         // permanent doesn't count (CR 702.26b), or from its controller's
         // hand (decided 3 of plan E4g).
         let payable = self.works_from_here(controller, source, m.zone)

@@ -241,7 +241,7 @@ impl Game {
             },
             // A spell can't discard itself for its own cost: it is on the
             // stack by then (CR 601.2a); "discard this card" names a card
-            // whose ability works from the hand (CR 113.6b).
+            // whose ability works from the hand (CR 113.6m).
             CostPart::Discard(sel) => match sel {
                 DiscardSel::Chosen { count, filter } => {
                     in_hand(filter) >= to_usize(self.amount(ctx, count))

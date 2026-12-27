@@ -1,7 +1,7 @@
-//! Abilities that work from a hand (CR 113.6b), the cost reduction of an
-//! activated ability, and mana abilities with a condition or activated only
-//! as an instant (plan E4g, Task 2), on set-up boards. Every decision asked
-//! is checked to be asked the same again (Q55).
+//! Abilities that work from a hand (CR 113.6b, 113.6m), the cost reduction
+//! of an activated ability, and mana abilities with a condition or activated
+//! only as an instant (plan E4g, Task 2), on set-up boards. Every decision
+//! asked is checked to be asked the same again (Q55).
 
 use crate::card::{AbilityRef, AbilitySlot, ManaType};
 use crate::cost::ManaSym;
@@ -96,9 +96,9 @@ fn shoal_board() -> (Game, ObjectId, ObjectId) {
     (g, shoal, bear)
 }
 
-// ---- channel (CR 113.6b, CR 602.2) ------------------------------------------
+// ---- channel (CR 113.6m, CR 602.2) ------------------------------------------
 
-#[test] // CR 113.6b, CR 117.1: decided 3 of plan E4g, S1
+#[test] // CR 113.6m, CR 117.1: decided 3 of plan E4g, S1
 fn channel_is_offered_after_its_card() {
     let mut g = game();
     for land in [ISLAND, ISLAND, FOREST, MOUNTAIN] {
@@ -121,7 +121,7 @@ fn channel_is_offered_after_its_card() {
         "{labels:?}"
     );
     // Then the battlefield's mana abilities, and nothing more: the Shoal's
-    // {T} ability works only on the battlefield (CR 113.6b).
+    // {T} ability works only on the battlefield (CR 113.6).
     assert!(
         labels[5..].iter().all(|l| l.starts_with("Tap Test ")),
         "{labels:?}"
@@ -325,9 +325,9 @@ fn channel_grove_destroys_and_offers_a_search() {
     g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
 }
 
-// ---- a mana ability that works from a hand (CR 113.6b, CR 605.1a) -----------
+// ---- a mana ability that works from a hand (CR 113.6m, CR 605.1a) -----------
 
-#[test] // CR 113.6b, CR 605.3b, CR 406.1: S1
+#[test] // CR 113.6m, CR 605.3b, CR 406.1: S1
 fn spirit_guide_adds_mana_from_the_hand() {
     let mut g = game();
     let guide = put_named(&mut g, "Test Spirit Guide", P1, ZoneId::Hand(P1));

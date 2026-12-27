@@ -26,7 +26,7 @@ impl Game {
         refusals: &mut Vec<Refusal>,
     ) {
         // CR 602.2: only the controller activates, where the ability works
-        // (CR 113.6b; decided 3 of plan E4g).
+        // (CR 113.6b, 113.6m; decided 3 of plan E4g).
         let def = self
             .chars(source)
             .and_then(|c| c.activated_ability(ability));
@@ -91,10 +91,10 @@ impl Game {
         }
     }
 
-    /// CR 113.6b, CR 602.2: whether `source` is where an ability of it that
-    /// works from `zone` can be activated by `p`: a permanent `p` controls,
-    /// phased in (CR 702.26b), or a card in `p`'s hand (decided 3 of plan
-    /// E4g).
+    /// CR 113.6b, 113.6m, CR 602.2: whether `source` is where an ability of
+    /// it that works from `zone` can be activated by `p`: a permanent `p`
+    /// controls, phased in (CR 702.26b), or a card in `p`'s hand (decided 3
+    /// of plan E4g).
     pub(crate) fn works_from_here(&self, p: PlayerId, source: ObjectId, zone: AbilityZone) -> bool {
         match zone {
             AbilityZone::Battlefield => {

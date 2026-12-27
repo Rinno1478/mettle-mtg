@@ -47,7 +47,7 @@ pub(crate) enum Refusal {
     CannotPay,
     /// CR 602.2: only a permanent's controller activates its abilities;
     /// an ability that works from a hand is activated only from its owner's
-    /// hand (CR 113.6b).
+    /// hand (CR 113.6b, 113.6m).
     NotYourPermanent,
     /// CR 605.1a: the permanent has no such mana ability (the cost of one it
     /// has that can't be paid is `CannotPay`).
@@ -115,8 +115,8 @@ impl Game {
                 self.activate_refusals(p, source, ability, &mut refusals);
             }
             Action::ActivateMana { source, ability } => {
-                // CR 113.6b: where the ability works; a phased-out permanent
-                // is no one's to tap (CR 702.26b).
+                // CR 113.6b, 113.6m: where the ability works; a phased-out
+                // permanent is no one's to tap (CR 702.26b).
                 let zone = self
                     .chars(source)
                     .and_then(|c| c.mana_ability(ability))
@@ -198,15 +198,17 @@ impl Game {
     /// The actions `p` may take, those [`Game::check_action`] does not
     /// refuse, in the old engine's order (G1): Pass; then the hand in hand
     /// order, a land as `PlayLand` and any other card as `Cast`, each card
-    /// followed by its abilities that work from a hand (CR 113.6b; its mana
-    /// abilities, then its other activated abilities, in definition order;
-    /// decided 3 of plan E4g); then their
+    /// followed by its abilities that work from a hand (CR 113.6b, 113.6m;
+    /// its mana abilities, then its other activated abilities, in definition
+    /// order; decided 3 of plan E4g); then their
     /// commanders in the command zone, in its order (CR 903.8); then the
     /// cards in exile they may play (exile order; P12), alike; then each
     /// permanent `p` controls (battlefield order) with each of its mana
     /// abilities (definition order), then its other activated abilities
     /// (definition order; J10). Under split second (CR 702.61a, J9) only Pass
-    /// and the mana abilities remain.
+    /// and the battlefield's mana abilities remain: a hand's mana abilities
+    /// are refused there, as the old engine refuses them, although CR
+    /// 702.61b allows them (Q55, plan E4i).
     fn priority_actions(&self, p: PlayerId) -> Vec<Action> {
         let mut actions = vec![Action::Pass];
         let split_second = self.split_second_on_stack();
@@ -249,8 +251,8 @@ impl Game {
         };
         for &id in hand {
             play(id, &mut offer);
-            // CR 113.6b: the abilities that work from a hand come right
-            // after their card (decided 3 of plan E4g).
+            // CR 113.6b, 113.6m: the abilities that work from a hand come
+            // right after their card (decided 3 of plan E4g).
             let Some(o) = self.state().object(id) else {
                 continue;
             };

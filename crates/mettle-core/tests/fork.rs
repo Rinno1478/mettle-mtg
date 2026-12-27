@@ -598,7 +598,7 @@ fn state_hash_with_a_departed_sources_trigger_on_the_stack_is_pinned() {
     // pays {4} at its upkeep trigger. Once P1 has four Islands, Strongbox's
     // draw step trigger (CR 603.4) is on the stack and P1 returns the
     // Strongbox to its hand with Channel Shoal's ability from the hand (CR
-    // 113.6b). The trigger waits with what its source last was, tapped (CR
+    // 113.6m). The trigger waits with what its source last was, tapped (CR
     // 608.2h): that last known information is hashed.
     const STRONGBOX: DefId = DefId(9);
     const SHOAL: DefId = DefId(10);
@@ -733,9 +733,10 @@ fn islands_only(g: &mut Game, stop: impl Fn(&Game) -> bool) {
 // hashed with every effect task: PINNED_AT_DIAMOND and PINNED_AT_MAY changed.
 // Plan E4g: version 12 (decided 14). Task 2 adds Commanders.unasked (CR
 // 903.9b, the moves of a commander made without asking; 0 in a legal game),
-// which every state hashes, and EffectCtx.moved_source (CR 400.7j, where a
-// mana ability's cost moved its source), hashed with every effect task; with
-// the version every value changed, the first one's too.
+// which every state hashes, and EffectCtx.moved_source (CR 400.7j, where an
+// effect moved its source: any move of `place_as`, `sacrifice_all` or
+// `discard_all`, a mana ability's cost among them), hashed with every effect
+// task; with the version every value changed, the first one's too.
 // Task 3 adds PlayerState's restricted mana (CR 106.6, the marks on the
 // pool) and StackItem's uncounterable (CR 101.2), which every state and
 // every stack item hashes (the version stays 12, decided 14): every value

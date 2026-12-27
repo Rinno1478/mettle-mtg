@@ -116,7 +116,7 @@ impl Game {
             }
             // CR 608.2d: the card is chosen, not the spell itself, unless
             // the filter names the source, a card in the hand whose ability
-            // this is (CR 113.6b; decided 3 of plan E4g).
+            // this is (CR 113.6m; decided 3 of plan E4g).
             CostPart::ExileFromHand(f) => {
                 let candidates = self
                     .state()

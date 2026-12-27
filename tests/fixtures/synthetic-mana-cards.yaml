@@ -68,7 +68,7 @@
               mana: { any_one_color: { count_of: { filter: { subtypes: [Island] }, controller: { target: 0 } } } }
 
 # The abilities of `cards/defs/boseiju-who-endures.yaml`: the second works
-# from a hand (CR 113.6b) and costs {1} less for each legendary creature its
+# from a hand (CR 113.6m) and costs {1} less for each legendary creature its
 # controller controls.
 - name: Test Channel Grove
   types: Legendary Land

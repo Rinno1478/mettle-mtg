@@ -336,7 +336,7 @@ fn pool_defs(cards: &CardSets) -> impl Iterator<Item = &CardDef> {
 /// it is: those that work from the battlefield, tap their source, so only
 /// an untapped source matters (CR 107.5), and add mana that can be spent on
 /// anything. Neither engine counts the others when it judges what a player
-/// can pay: an ability that works from a hand (CR 113.6b), one whose cost
+/// can pay: an ability that works from a hand (CR 113.6m), one whose cost
 /// sacrifices its source without tapping it, and one whose mana can be
 /// spent only on some spells (CR 106.6). Any other mana ability without
 /// {T} would have to be refused tapped too, and fails the test.
@@ -447,7 +447,7 @@ fn the_pool_walks_reach_nested_effects() {
 /// are listed with the most mana one activation adds. The lands without
 /// one, the cards that give lands a type, those that add mana by a trigger
 /// and the sources that cost life are those listed.
-#[test] // CR 605.1a, CR 605.1b, CR 305.6, CR 119.8, CR 106.6, CR 113.6b
+#[test] // CR 605.1a, CR 605.1b, CR 305.6, CR 119.8, CR 106.6, CR 113.6m
 fn mana_sources_are_the_pools() {
     let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
     let (mut sources, mut typeless, mut typing) = (Vec::new(), Vec::new(), Vec::new());

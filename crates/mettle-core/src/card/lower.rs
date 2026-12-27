@@ -2082,7 +2082,7 @@ mod tests {
         reason(input)
     }
 
-    #[test] // decided 3 to 5 of plan E4g, CR 113.6b, CR 602.5, CR 602.5e
+    #[test] // decided 3 to 5 of plan E4g, CR 113.6b, CR 113.6m, CR 602.5, CR 602.5e
     fn the_hand_and_condition_cards_lower() {
         let pool = e4g();
         let names = [
@@ -2220,7 +2220,7 @@ mod tests {
         CardPool::from_inputs(&[input]).unwrap_or_else(|e| panic!("{e}"));
     }
 
-    #[test] // CR 113.6b: only the hand is plan E4g's (decided 3)
+    #[test] // CR 113.6b, CR 113.6m: only the hand is plan E4g's (decided 3)
     fn graveyard_abilities_are_still_refused() {
         let outside = "ability 0: an ability that works outside the battlefield (plan E4)";
         let graveyard = first_activated_refused("Test Totem", &|a| {

@@ -805,13 +805,18 @@ fn new_ref(g: &mettle_core::Game, id: mettle_core::ObjectId) -> ObjRef {
     }
 }
 
-/// The `source` of a `ChooseCard` decision, by name and place. A permanent
-/// that left the battlefield as the cost of its own activated ability (a
-/// sacrificed Test Fetch) is a new object in a graveyard (CR 400.7). The old
-/// engine's reference follows it there; mettle-core's names the object it
-/// was, which is gone, and the ability has no last known information about
-/// it (CR 113.7a; Q56). Both ask the same decision with the same options, so
-/// the old side shows it as gone too. Only where this was observed;
+/// The `source` of a `ChooseCard` decision, by name and place, with an old
+/// source in a graveyard shown as gone. It was written for a permanent that
+/// left the battlefield as the cost of its own activated ability (a
+/// sacrificed Test Fetch), a new object in a graveyard (CR 400.7), whose
+/// mettle-core source was gone. Since plan E4g mettle-core's pick asks from
+/// where its own effect moved the source (`EffectCtx::source_now`), as the
+/// old engine does, and no run takes this branch any more: instrumented in
+/// plan E4g's Task 8c, the smoke suites, the e3b gate and the e4g gate never
+/// took it. It would compare a pick whose effect moved its own source to a
+/// graveyard wrongly, showing a source both engines follow as gone on the
+/// old side only. It stays until the first card that reaches it, which
+/// removes it or narrows it to a source a cost moved (Q56, plan E5).
 /// mettle-core's side is [`new_ref`] as it is. A mana ability's `ChooseMana`
 /// is compared by place: there both follow the source (CR 400.7j, S4 of plan
 /// E4g).

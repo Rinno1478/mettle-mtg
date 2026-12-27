@@ -348,8 +348,9 @@ impl<'a> Lowering<'a> {
             zone,
             cost_reduction,
         } = a;
-        // CR 113.6b: an ability that works from another zone, as in the old
-        // engine's `ability_works_in`: the hand (decided 3 of plan E4g).
+        // CR 113.6b, 113.6m: an ability that works from another zone, as in
+        // the old engine's `ability_works_in`: the hand (decided 3 of plan
+        // E4g).
         let Some(zone) = ability_zone(*zone) else {
             return self.refuse("an ability that works outside the battlefield", Plan::E4);
         };
@@ -1808,7 +1809,7 @@ pub(super) fn player_rule(k: &ir::PlayerRuleKind) -> Option<PlayerRule> {
     }
 }
 
-/// CR 113.6b: the zone an activated ability works from: the battlefield
+/// CR 113.6b, 113.6m: the zone an activated ability works from: the battlefield
 /// unless it names one, or its owner's hand (the old engine's
 /// `ability_works_in`; decided 3 of plan E4g). `None` for any other zone,
 /// which is plan E4's.

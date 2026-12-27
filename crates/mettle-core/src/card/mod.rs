@@ -157,8 +157,8 @@ pub struct AbilityRef {
     pub slot: AbilitySlot,
 }
 
-/// The zone an activated ability works from (CR 113.6b; decided 3 of plan
-/// E4g): the battlefield, unless it says otherwise. The other zones an
+/// The zone an activated ability works from (CR 113.6b, 113.6m; decided 3
+/// of plan E4g): the battlefield, unless it says otherwise. The other zones an
 /// ability can work from are plan E4's (lowering refuses them).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AbilityZone {
@@ -193,7 +193,7 @@ pub struct ManaAbilityDef {
     pub(crate) cost: CostShape,
     /// What it does: adds mana (CR 106.3) and maybe more.
     pub(crate) effect: Eff,
-    /// Where it works from (CR 113.6b; decided 3 of plan E4g).
+    /// Where it works from (CR 113.6b, 113.6m; decided 3 of plan E4g).
     pub(crate) zone: AbilityZone,
     /// "Activate only if [condition]" (CR 602.5, CR 602.1b; decided 5 of
     /// plan E4g): judged as it is offered, as a payment source and as a
@@ -610,7 +610,7 @@ pub struct ActivatedDef {
     pub(crate) once_per_turn: bool,
     /// "Activate only if [condition]" (CR 602.1b).
     pub(crate) condition: Option<Cond>,
-    /// Where it works from (CR 113.6b; decided 3 of plan E4g).
+    /// Where it works from (CR 113.6b, 113.6m; decided 3 of plan E4g).
     pub(crate) zone: AbilityZone,
     /// "This ability costs {1} less to activate for each [quantity]"
     /// (CR 602.2b, CR 601.2f; decided 4 of plan E4g): `Game::ability_shape`
@@ -886,8 +886,9 @@ impl CardDef {
     }
 
     /// Whether a face has an activated ability, mana ability or not, that
-    /// works from a hand (CR 113.6b; the old engine's `has_hand_abilities`):
-    /// only then are a card's abilities looked at in its owner's hand.
+    /// works from a hand (CR 113.6b, 113.6m; the old engine's
+    /// `has_hand_abilities`): only then are a card's abilities looked at in
+    /// its owner's hand.
     pub(crate) fn has_hand_abilities(&self) -> bool {
         self.faces.iter().any(|f| {
             f.mana_abilities.iter().any(|m| m.zone == AbilityZone::Hand)

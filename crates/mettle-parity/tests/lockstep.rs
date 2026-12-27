@@ -336,7 +336,7 @@ fn a_commander_game_agrees_to_the_end() {
 /// A 4-player E4g game, with the E4f commanders, to its end (plan E4g,
 /// decided 12). Seed 8 stops at the turn limit; on the way a player begins
 /// the game with a card from their opening hand (CR 103.6a), abilities are
-/// activated from a hand (CR 113.6b), mana that can be spent only on some
+/// activated from a hand (CR 113.6m), mana that can be spent only on some
 /// spells is added (CR 106.6) and a trigger fires when a permanent becomes
 /// tapped (CR 603.2e).
 #[test] // plan E4g, Task 6
