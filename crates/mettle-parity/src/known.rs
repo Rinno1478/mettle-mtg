@@ -2941,7 +2941,9 @@ const COLOR_SYMBOLS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
 ///   offers the five colors, mettle-core some of them;
 /// - priority: an extra option casts a card the player holds or activates
 ///   an ability of one (CR 601.2h): a card in their hand, or a commander of
-///   theirs in the command zone (CR 903.8; ruling R-6b-1); or the option
+///   theirs in the command zone (CR 903.8; ruling R-6b-1); whose mana cost
+///   has a colored mana symbol (CR 202.2, [`Divergence::old_colored_costs`])
+///   and which is no [`CONTROL_COMMANDER`] card (ruling R-6b-3); or the option
 ///   that taps such a permanent of the player's for its first mana ability
 ///   is labelled `for mana` by the old engine and `for` one color by
 ///   mettle-core; and the player can tap such a permanent so in both engines
@@ -2967,7 +2969,18 @@ const COLOR_SYMBOLS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
 /// unexplained (it fails closed): a manual payment step (`ManaStep`), a plan
 /// that also spends other mana, and the fourth form after an activation
 /// during a payment, or with mettle-core adding mana or asking anything but
-/// priority.
+/// priority. A KD-25 extra (a [`CONTROL_COMMANDER`] card) together with a
+/// KD-26 one stays unexplained too, as do extras whose mana cost needs no
+/// color.
+///
+/// Two limits are known (ruling R-6b-3). The colors an extra's cost needs
+/// are not matched against the colors the old engine adds: the summaries do
+/// not show which colors the opponents' other lands could produce, so any
+/// colored cost is taken, and another old-engine difference that adds such
+/// an option in exactly this state would be taken for KD-26. And two
+/// commanders of one name in the command zone are told apart only by place
+/// and ownership: the place must hold that name and the player must own a
+/// commander of that name, not necessarily the card at that place.
 pub const KD_26: KnownDifference = KnownDifference {
     id: "KD-26",
     cr: "106.7",
@@ -3040,7 +3053,7 @@ fn kd_26(d: &Divergence) -> bool {
                 && labelled(&o.labels, more)
                     .zip(labelled(&n.labels, fewer))
                     .is_some_and(|(more, fewer)| {
-                        more_colors_at_priority(&reader, &held, &more, &fewer)
+                        more_colors_at_priority(&reader, &held, &d.old_colored_costs, &more, &fewer)
                     })
         }
         (DecisionDetail::ChooseMana { source, options }, DecisionDetail::Priority { actions }) => {
@@ -3113,19 +3126,22 @@ fn opponent_counts_both_branches(s: &PublicSummary, player: u8) -> bool {
 
 /// KD-26's priority shape: the old options `more` are `fewer` with extras
 /// that each cast a card the player holds (`held`) or activate an ability of
-/// one, the label of tapping one of the player's `reader` permanents for its
-/// first mana ability `for mana` in the old engine where mettle-core may
-/// name one color, every other option the same; something differs, and one
-/// such permanent can be tapped so in both engines.
+/// one, with a colored mana symbol in that mana cost (`colored`, by place
+/// among `more`) and no [`CONTROL_COMMANDER`] card; the label of tapping one
+/// of the player's `reader` permanents for its first mana ability is `for
+/// mana` in the old engine where mettle-core may name one color, every other
+/// option the same; something differs, and one such permanent can be tapped
+/// so in both engines.
 fn more_colors_at_priority(
     reader: &dyn Fn(&ObjRef) -> bool,
     held: &dyn Fn(&ObjRef) -> bool,
+    colored: &[bool],
     more: &[(&String, &ActionSnapshot)],
     fewer: &[(&String, &ActionSnapshot)],
 ) -> bool {
     let mut rest = fewer.iter().peekable();
     let (mut differs, mut tappable) = (false, false);
-    for (label, action) in more {
+    for (at, (label, action)) in more.iter().enumerate() {
         match rest.peek() {
             Some((same, kept)) if kept == action => {
                 if let ActionSnapshot::ActivateMana { source, ability: 0 } = action
@@ -3145,6 +3161,18 @@ fn more_colors_at_priority(
                 rest.next();
             }
             _ => {
+                // Its mana cost needs a color (CR 202.2), and the card is no
+                // KD-25 one: a mix of both kinds stays unexplained.
+                let card = match action {
+                    ActionSnapshot::Cast(c) => Some(&c.name),
+                    ActionSnapshot::Activate { source, .. } => Some(&source.name),
+                    _ => None,
+                };
+                if colored.get(at) != Some(&true)
+                    || card.is_some_and(|c| CONTROL_COMMANDER.contains(&c.as_str()))
+                {
+                    return false;
+                }
                 let payable = match action {
                     ActionSnapshot::Cast(c) => held(c) && **label == format!("Cast {}", c.name),
                     ActionSnapshot::Activate { source, ability } => {

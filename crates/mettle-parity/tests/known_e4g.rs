@@ -471,17 +471,41 @@ fn kd_26_an_orchard_that_adds_one_color_is_explained() {
 }
 
 /// The decision of `d` with an extra option `label` for `action` on the old
-/// side, before its last option.
+/// side, before its last option, whose mana cost has a colored mana symbol
+/// ([`Divergence::old_colored_costs`]).
 fn extra_option(label: &'static str, action: ActionSnapshot) -> impl Fn(&mut Divergence) {
+    extra_option_of(label, action, true)
+}
+
+/// [`extra_option`], with `colored` telling whether its mana cost has a
+/// colored mana symbol.
+fn extra_option_of(
+    label: &'static str,
+    action: ActionSnapshot,
+    colored: bool,
+) -> impl Fn(&mut Divergence) {
     move |d| {
+        let Some(DecisionDetail::Priority { actions }) = d.old_decision.as_ref().map(|o| &o.detail)
+        else {
+            return;
+        };
+        let at = actions.len() - 1;
+        d.old_colored_costs.insert(at, colored);
         old_now(d, |o| {
             if let DecisionDetail::Priority { actions } = &mut o.detail {
-                let at = actions.len() - 1;
                 actions.insert(at, action.clone());
                 o.labels.insert(at, label.to_owned());
             }
         });
     }
+}
+
+/// The place of the old engine's option labelled `label` in `d`.
+fn old_option(d: &Divergence, label: &str) -> usize {
+    d.old_decision
+        .as_ref()
+        .and_then(|o| o.labels.iter().position(|l| l == label))
+        .unwrap_or_else(|| panic!("no {label:?}: {d:#?}"))
 }
 
 #[test] // CR 106.7, CR 601.2h, spec §5.9: a test that reproduces it
@@ -507,8 +531,38 @@ fn kd_26_a_spell_payable_with_an_orchards_color_is_explained() {
         n.labels.contains(&"Tap Test Orchard for mana".to_owned()),
         "{n:#?}"
     );
+    // The old engine's fact: the extras' mana cost (each Test Renewal in the
+    // hand) has a colored symbol; the other options cast or activate nothing
+    // (ruling R-6b-3).
+    let renewal = old_option(&d, "Cast Test Renewal");
+    let casts: Vec<bool> = o.labels.iter().map(|l| l == "Cast Test Renewal").collect();
+    assert_eq!(d.old_colored_costs, casts);
     refused_outside_the_shape(&d);
     let cast = |name: &str, zone: &str| ActionSnapshot::Cast(obj(name, zone, 0));
+    // An extra whose mana cost has no colored mana symbol (CR 202.2; Test
+    // Strongbox costs {1}): the colors cannot have made it castable.
+    refused_from(&d, |d| d.old_colored_costs[renewal] = false);
+    refused_from(&d, |d| d.old_colored_costs.clear());
+    refused_from(
+        &d,
+        extra_option_of(
+            "Cast Test Strongbox",
+            cast("Test Strongbox", "Hand(P1)"),
+            false,
+        ),
+    );
+    // A KD-25 extra mixed with a KD-26 one: a cast of a card whose cost needs
+    // "you control a commander" (CR 903.3d), even with a phased-out commander
+    // that KD-25 needs, stays unexplained (it fails closed).
+    let guardianship = extra_option(
+        "Cast Test Guardianship",
+        cast("Test Guardianship", "Hand(P1)"),
+    );
+    refused_from(&d, &guardianship);
+    refused_from(&d, |d| {
+        guardianship(d);
+        d.new_phased_commander = vec![0];
+    });
     // A cast from the command zone of a card that is no commander of the
     // player's there (no seat has one), or from another player's hand.
     refused_from(
@@ -592,6 +646,40 @@ fn kd_26_a_spell_payable_with_an_orchards_color_is_explained() {
     // Without the Caverns' luck counter both engines offer it.
     agrees_when_lucky(&orchard_game(
         &[ORCHARD, "Test Wastes", "Test Renewal"],
+        &["Test Island", "Test Swamp"],
+        true,
+        pass,
+    ));
+}
+
+#[test] // CR 106.7, CR 602.2b, ruling R-6b-3: a test that reproduces it
+fn kd_26_a_hand_ability_payable_with_an_orchards_color_is_explained() {
+    // Test Channel Grove's channel ability costs {1}{G} (CR 113.6b): the old
+    // engine counts {G} from the Orchard, mettle-core only {U} and {B}.
+    let d = first_divergence(
+        orchard_game(
+            &[ORCHARD, "Test Wastes", "Test Channel Grove"],
+            &["Test Island", "Test Swamp"],
+            false,
+            pass,
+        ),
+        "KD-26",
+    );
+    let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+        panic!("{d:?}")
+    };
+    let channel = "Activate Test Channel Grove ability 2";
+    assert!(!n.labels.contains(&channel.to_owned()), "{n:#?}");
+    let extras: Vec<bool> = o.labels.iter().map(|l| l == channel).collect();
+    assert!(extras.contains(&true), "{o:#?}");
+    assert_eq!(d.old_colored_costs, extras);
+    refused_outside_the_shape(&d);
+    // The fact says the ability's mana cost has no colored mana symbol.
+    let at = old_option(&d, channel);
+    refused_from(&d, |d| d.old_colored_costs[at] = false);
+    // Without the Caverns' luck counter both engines offer it.
+    agrees_when_lucky(&orchard_game(
+        &[ORCHARD, "Test Wastes", "Test Channel Grove"],
         &["Test Island", "Test Swamp"],
         true,
         pass,
@@ -782,7 +870,10 @@ fn kd_26_a_commander_payable_with_an_orchards_color_is_explained() {
         };
         assert_eq!(card.zone, "Command");
         assert!(!n.labels.contains(&cast), "{n:#?}");
+        assert_eq!(d.old_colored_costs.get(at), Some(&true));
         refused_outside_the_shape(&d);
+        // A commander whose mana cost has no colored mana symbol.
+        refused_from(&d, |d| d.old_colored_costs[at] = false);
         let p = o.player;
         // A commander of another player's (CR 903.8).
         refused_from(&d, |d| {

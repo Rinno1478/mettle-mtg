@@ -106,6 +106,7 @@ pub fn divergence(kind: DivergenceKind, old: PublicSummary, new: PublicSummary) 
         new_phased_upkeep: None,
         new_departed_upkeep: None,
         new_phased_commander: Vec::new(),
+        old_colored_costs: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }

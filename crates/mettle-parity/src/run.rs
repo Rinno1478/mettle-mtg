@@ -314,6 +314,14 @@ pub struct Divergence {
     /// phased-out commander and no other (CR 702.26b, 903.3d). KD-25 reads
     /// it.
     pub new_phased_commander: Vec<u8>,
+    /// For each option of the old engine's pending decision at the
+    /// divergence, whether it casts a spell or activates an ability whose
+    /// mana cost has a colored mana symbol (CR 107.4a, 107.4e, 107.4f; CR
+    /// 202.2), read from the old engine's card pool: the card's mana cost, or
+    /// the printed mana cost of the ability at that place among the card's
+    /// printed abilities (a reduction lowers only its generic part, CR
+    /// 601.2f). Empty unless that decision is priority. KD-26 reads it.
+    pub old_colored_costs: Vec<bool>,
     /// The dies triggers that only one engine's log holds, each with what
     /// the logs show made it ([`trigger_extras`]). KD-14 and KD-24 read it.
     pub trigger_extras: Vec<TriggerExtra>,
@@ -638,6 +646,7 @@ pub fn run_game_with_decks(
             u32::try_from(resolved).unwrap_or(u32::MAX)
         });
         d.old_trigger_leavers = old.map(|g| trigger_leavers(g, cards)).unwrap_or_default();
+        d.old_colored_costs = old.map(colored_costs).unwrap_or_default();
         d.new_departed_sentinel = played.departed_sentinel;
         if let Some(g) = new {
             d.new_cleanup_phased = cleanup_phased(g, played.logged);
@@ -742,6 +751,37 @@ fn departed_upkeep(new: &mettle_core::Game) -> Option<(String, u8)> {
     let (id, name, controller) = upkeep_on_top(new)?;
     (new.state().zone_of(id) != Some(mettle_core::ZoneId::Battlefield))
         .then(|| (name.to_owned(), controller))
+}
+
+/// [`Divergence::old_colored_costs`] of the old game `g`.
+fn colored_costs(g: &kiln_engine::Game) -> Vec<bool> {
+    use kiln_engine::{Action, DecisionKind};
+    use mettle_types::{Colors, ManaCost};
+    let Some(DecisionKind::Priority { actions }) = g.pending().map(|d| &d.kind) else {
+        return Vec::new();
+    };
+    let def = |id| g.object(id).map(|o| g.card_pool().get(o.def));
+    let colored = |cost: &ManaCost| cost.colors() != Colors::COLORLESS;
+    let ability_colored = |a: &Ability| {
+        let Ability::Activated(x) = a else {
+            return false;
+        };
+        x.cost.iter().any(|part| {
+            matches!(part, CostPart::Mana(m) if m.parse::<ManaCost>().is_ok_and(|m| colored(&m)))
+        })
+    };
+    actions
+        .iter()
+        .map(|a| match *a {
+            Action::Cast(id) => def(id)
+                .and_then(|d| d.mana_cost.as_ref())
+                .is_some_and(colored),
+            Action::Activate { source, ability } => def(source)
+                .and_then(|d| d.printed_abilities().get(usize::from(ability)))
+                .is_some_and(ability_colored),
+            _ => false,
+        })
+        .collect()
 }
 
 /// [`Divergence::new_phased_commander`] of the game `new`.
@@ -1880,6 +1920,7 @@ fn diverge(
         new_phased_upkeep: None,
         new_departed_upkeep: None,
         new_phased_commander: Vec::new(),
+        old_colored_costs: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }
