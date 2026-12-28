@@ -7,6 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use mettle_cards::defs::load_dir;
+use mettle_cards::ir;
 use mettle_data::CardDb;
 use mettle_parity::real::{DeckList, RealCards, load_real_cards, real_cards, verified_decks};
 use mettle_parity::run::{DEFAULT_MAX_DECISIONS, DeckKind, GameReport, GameSpec, Pilots, run_game};
@@ -105,15 +107,20 @@ fn the_real_decks_keep_their_size() {
     }
 }
 
+/// The local card database; call only once [`real`] found one.
+fn card_db() -> CardDb {
+    let cache = repo_root().join("data/cache");
+    let explicit = std::env::var_os("METTLE_CARD_DB").map(PathBuf::from);
+    let path = CardDb::locate(explicit.as_deref(), &cache).unwrap_or_else(|e| panic!("{e}"));
+    CardDb::load(&path).unwrap_or_else(|e| panic!("{e}"))
+}
+
 #[test] // decided 12
 fn a_card_the_database_lacks_is_an_error() {
     if real().is_none() {
         return;
     }
-    let cache = repo_root().join("data/cache");
-    let explicit = std::env::var_os("METTLE_CARD_DB").map(PathBuf::from);
-    let path = CardDb::locate(explicit.as_deref(), &cache).unwrap_or_else(|e| panic!("{e}"));
-    let db = CardDb::load(&path).unwrap_or_else(|e| panic!("{e}"));
+    let db = card_db();
     let mut decks = lists();
     decks[0].cards[0] = "No Such Card".to_owned();
     let e = real_cards(&db, &[], &decks).err().unwrap_or_default();
@@ -122,18 +129,43 @@ fn a_card_the_database_lacks_is_an_error() {
 
 #[test] // decided 12, CR 903.4
 fn a_refused_commander_still_counts_for_the_identity() {
-    let Some(real) = real() else {
+    if real().is_none() {
         return;
+    }
+    // Both engines accept Silas Renn, Seeker Adept since plan E4h (Task 4):
+    // here its trigger is one on discarding, which the old engine accepts
+    // and mettle-core refuses (plan E4), so the deck loses its commander.
+    let mut files = load_dir(&repo_root().join("cards/defs")).unwrap_or_else(|e| panic!("{e}"));
+    let silas = files
+        .iter_mut()
+        .find(|f| f.card == "Silas Renn, Seeker Adept")
+        .unwrap_or_else(|| panic!("no card file for Silas"));
+    let trigger = silas
+        .faces
+        .iter_mut()
+        .flat_map(|f| f.abilities.iter_mut())
+        .find_map(|a| match a {
+            ir::Ability::Triggered(t) => Some(t),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("Silas has no trigger"));
+    trigger.trigger = ir::Trigger::Discards {
+        by: ir::PlayerRel::You,
     };
     let lists = lists();
+    let real = real_cards(&card_db(), &files, &lists).unwrap_or_else(|e| panic!("{e}"));
     let (list, deck) = (&lists[3], &real.sets.decks[3]);
     assert_eq!(list.name, "rograkh-silas");
-    // Silas is refused today; if that changes, this test needs another deck.
+    let reason = real
+        .refused
+        .iter()
+        .find(|(c, _)| c == "Silas Renn, Seeker Adept")
+        .map(|(_, r)| r.as_str());
     assert!(
-        real.refused
-            .iter()
-            .any(|(c, _)| c == "Silas Renn, Seeker Adept")
+        reason.is_some_and(|r| r.contains("trigger discards (plan E4)")),
+        "{reason:?}"
     );
+    assert_eq!(deck.commanders.len(), list.commanders.len() - 1);
     let replacements: BTreeSet<&str> = list
         .cards
         .iter()

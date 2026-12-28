@@ -14,6 +14,8 @@ mod cast;
 mod cleanup;
 mod combat;
 #[cfg(test)]
+mod combat_damage_tests;
+#[cfg(test)]
 mod commander_tests;
 mod continuous;
 mod copy;

@@ -368,14 +368,7 @@ pub(crate) fn commander_table(commanders: &[&[&str]]) -> Game {
 /// Two players over [`e4g`] with these commanders and 20 Test Wastes each,
 /// at P1's first priority in turn 1's precombat main phase (plan E4g).
 pub(crate) fn e4g_commander_main(commanders: [&[&str]; 2]) -> Game {
-    let mut s = setup(vec![vec![WASTES; 20]; 2], Some(PlayerId(0)));
-    s.commanders = commanders
-        .iter()
-        .map(|c| c.iter().map(|name| def_e4g(name)).collect())
-        .collect();
-    let mut g = Game::new(e4g(), &s).unwrap_or_else(|e| panic!("{e}"));
-    to_main_phase(&mut g);
-    g
+    commander_main_in(e4g(), &commanders)
 }
 
 /// Three players with `mixed(10)` each, seed 7, no fixed first player: P1's
@@ -1307,6 +1300,44 @@ pub(crate) fn def_e4h(name: &str) -> DefId {
         .unwrap_or_else(|| panic!("no {name:?} in the E4h pool"))
 }
 
+/// The made-up cards of `yaml` (the synthetic file's shape), as pool inputs;
+/// `file` names where they come from in an error.
+pub(crate) fn made_up(yaml: &str, file: &str) -> Vec<CardInput> {
+    let cards = parse_synthetic(yaml, file).unwrap_or_else(|e| panic!("{e}"));
+    cards.iter().map(synthetic_input).collect()
+}
+
+/// `times` lands of each color for `p`, in WUBRG order (Test Blossom's
+/// ability costs {W}{U}{B}{R}{G}).
+pub(crate) fn wubrg(g: &mut Game, p: PlayerId, times: usize) {
+    for _ in 0..times {
+        for land in [PLAINS, ISLAND, SWAMP, MOUNTAIN, FOREST] {
+            put(g, land, p, ZoneId::Battlefield);
+        }
+    }
+}
+
+/// As many players as `commanders` has seats over `pool`, each with those
+/// commanders and 20 Test Wastes, at P1's first priority in turn 1's
+/// precombat main phase.
+pub(crate) fn commander_main_in(pool: Arc<CardPool>, commanders: &[&[&str]]) -> Game {
+    let mut s = setup(vec![vec![WASTES; 20]; commanders.len()], Some(PlayerId(0)));
+    s.commanders = commanders
+        .iter()
+        .map(|c| {
+            c.iter()
+                .map(|name| {
+                    pool.by_name(name)
+                        .unwrap_or_else(|| panic!("no {name:?} in the pool"))
+                })
+                .collect()
+        })
+        .collect();
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    to_main_phase(&mut g);
+    g
+}
+
 /// A made-up land named `name` whose one ability is ability 1 of
 /// `cards/defs/gemstone-caverns.yaml`, copied as it is: {C}, or one mana of
 /// any color while it has a luck counter (decided 6 of plan E4g).
@@ -1389,6 +1420,35 @@ pub(crate) fn brass_creature(name: &str, vigilant: bool) -> CardInput {
 /// after their first for one that must be ready.
 pub(crate) fn ready(g: &mut Game, id: ObjectId) {
     g.state_mut().set_control_since(id, 0);
+}
+
+/// The DefId of `name` in `g`'s pool; panics if absent.
+pub(crate) fn named(g: &Game, name: &str) -> DefId {
+    g.pool()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the game's pool"))
+}
+
+/// `owner`'s permanent named `name`; one that can attack this turn if
+/// `ready_to_attack` (CR 302.6).
+pub(crate) fn permanent(
+    g: &mut Game,
+    name: &str,
+    owner: PlayerId,
+    ready_to_attack: bool,
+) -> ObjectId {
+    let card = named(g, name);
+    let id = put(g, card, owner, ZoneId::Battlefield);
+    if ready_to_attack {
+        ready(g, id);
+        g.ask_again();
+    }
+    id
+}
+
+/// Whether the pending decision is of kind `tag`.
+pub(crate) fn asks(tag: &'static str) -> impl Fn(&Game) -> bool {
+    move |g| g.pending().is_some_and(|d| d.kind.tag() == tag)
 }
 
 /// [`e3b`]'s cards, then the test-only cards (after the last E3b DefId), built once.

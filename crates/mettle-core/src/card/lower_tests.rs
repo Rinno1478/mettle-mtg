@@ -9,7 +9,7 @@ use crate::ZoneId;
 use crate::card::effect::{
     Cond, Dest, DiscardSel, DynMana, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty, Recipient,
 };
-use crate::card::filter::{Filter, Rel, TargetKind, TargetSpec};
+use crate::card::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
 use crate::card::lower_effect::lower_cost;
 use crate::card::{
     AbilityRef, AbilitySlot, AbilityZone, CardInput, CardPool, Keywords, Names, Replacement,
@@ -2233,8 +2233,9 @@ fn unsupported_trigger_kinds_name_the_plan() {
             "trigger another permanent becomes tapped",
         ),
         (ir::Trigger::Searches { by: any }, "trigger searches"),
+        // Decided 6 of plan E4h: "this" alone.
         (
-            ir::Trigger::DealsCombatDamageToPlayer(ir_this()),
+            ir::Trigger::DealsCombatDamageToPlayer(creature.clone()),
             "trigger deals combat damage to a player",
         ),
         (
@@ -2874,4 +2875,186 @@ fn the_attacking_filter_lowers_in_sets_and_targets_only() {
         };
     });
     assert_eq!(reason(count), "ability 0: filter attacking (plan E4)");
+}
+
+#[test] // decided 2, 6 and 7 of plan E4h, CR 510.3a, CR 601.3, CR 119.4, CR 608.2d
+fn weaver_and_seeker_lower() {
+    let pool = e4h();
+    assert_eq!(def_e4h("Test Weaver"), DefId(157));
+    assert_eq!(def_e4h("Test Seeker"), DefId(158));
+    // Test Weaver: lifelink; at the beginning of its controller's
+    // postcombat main phase, they may pay X life to draw X cards, X the
+    // number of opponents dealt combat damage this turn.
+    let weaver = pool.get(DefId(157)).front();
+    assert!(weaver.keywords.has(Keywords::LIFELINK));
+    let [t] = weaver.triggered.as_slice() else {
+        panic!("{:?}", weaver.triggered);
+    };
+    assert_eq!(t.slot, AbilitySlot::Printed(1));
+    assert_eq!(
+        t.when,
+        TriggerWhen::BeginningOf {
+            step: StepName::PostcombatMain,
+            whose: Rel::You,
+        }
+    );
+    let x = || Qty::OpponentsDealtCombatDamageThisTurn;
+    let mut life = CostShape::default();
+    life.parts.push(Part::PayLife(x()));
+    assert_eq!(
+        t.effect,
+        Eff::IfDoes {
+            who: PlayerSel::You,
+            action: Box::new(Eff::Pay {
+                who: PlayerSel::You,
+                cost: life,
+            }),
+            then: Box::new(Eff::Draw {
+                who: PlayerSel::You,
+                amount: x(),
+            }),
+            otherwise: None,
+        }
+    );
+    // Test Seeker: deathtouch; whenever it deals combat damage to a player,
+    // its controller may cast target artifact card from their graveyard
+    // this turn.
+    let seeker = pool.get(DefId(158)).front();
+    assert!(seeker.keywords.has(Keywords::DEATHTOUCH));
+    let [t] = seeker.triggered.as_slice() else {
+        panic!("{:?}", seeker.triggered);
+    };
+    assert_eq!(t.slot, AbilitySlot::Printed(1));
+    assert_eq!(t.when, TriggerWhen::DealsCombatDamageToPlayer(this()));
+    assert_eq!(t.when.kind(), TriggerKinds::COMBAT_DAMAGE_TO_PLAYER);
+    assert_eq!(
+        t.targets,
+        [TargetSpec {
+            kind: TargetKind::Object(Filter {
+                types: type_bit(CardType::Artifact),
+                controller: Some(Rel::You),
+                zone: Some(FilterZone::Graveyard),
+                ..Filter::default()
+            }),
+            up_to: None,
+        }]
+    );
+    assert_eq!(
+        t.effect,
+        Eff::MayCastThisTurn(ObjSet::One(ObjRef::Target(0)))
+    );
+}
+
+#[test] // decided 6 of plan E4h: only "this", as the old engine reads it
+fn other_combat_damage_triggers_are_still_refused() {
+    let creature = || ir::ObjectFilter {
+        types: vec!["creature".into()],
+        ..ir::ObjectFilter::default()
+    };
+    let damage = |f| {
+        trigger_card(triggered(
+            ir::Trigger::DealsCombatDamageToPlayer(f),
+            draw_one(),
+        ))
+    };
+    // "Whenever a creature deals combat damage to a player", and one you
+    // control.
+    for f in [
+        creature(),
+        ir::ObjectFilter {
+            controller: ir::PlayerRel::You,
+            ..creature()
+        },
+    ] {
+        assert_eq!(
+            reason(damage(f)),
+            "ability 0: trigger deals combat damage to a player (plan E4)"
+        );
+    }
+    // "This" with other fields.
+    assert_eq!(
+        reason(damage(ir::ObjectFilter {
+            this: true,
+            ..creature()
+        })),
+        "ability 0: trigger filter this with other fields (plan E4)"
+    );
+    // "This" alone lowers.
+    CardPool::from_inputs(&[damage(ir_this())]).unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test] // decided 7 of plan E4h, CR 115.1: a card in a graveyard only
+fn graveyard_targets_lower_but_other_zones_do_not() {
+    let in_zone = |zone| ir::ObjectFilter {
+        types: vec!["artifact".into()],
+        zone: Some(zone),
+        ..ir::ObjectFilter::default()
+    };
+    let aimed = |zone| {
+        spell_with(|s| {
+            s.targets = vec![ir::TargetSpec {
+                what: ir::TargetKind::Object(in_zone(zone)),
+                up_to: None,
+            }];
+            s.effect = ir::Effect::Exile {
+                what: ir::ObjectSet::One(ir::ObjectRef::Target(0)),
+                face_down: false,
+                remember: None,
+            };
+        })
+    };
+    let pool =
+        CardPool::from_inputs(&[aimed(ir::ZoneName::Graveyard)]).unwrap_or_else(|e| panic!("{e}"));
+    let spell = pool
+        .get(DefId(0))
+        .front()
+        .spell
+        .clone()
+        .unwrap_or_else(|| panic!("no spell"));
+    assert_eq!(
+        spell.targets[..],
+        [TargetSpec {
+            kind: TargetKind::Object(Filter {
+                types: type_bit(CardType::Artifact),
+                zone: Some(FilterZone::Graveyard),
+                ..Filter::default()
+            }),
+            up_to: None,
+        }]
+    );
+    assert_eq!(
+        reason(aimed(ir::ZoneName::Hand)),
+        "ability 0: a target card outside the battlefield (plan E4)"
+    );
+    assert_eq!(
+        reason(aimed(ir::ZoneName::Exile)),
+        "ability 0: the exile zone (plan E4)"
+    );
+    // An Aura that would enchant a card in a graveyard (Animate Dead) is
+    // plan E4's still: it would be put onto the battlefield.
+    let aura = card(
+        "Test Graveyard Aura",
+        "{1}{B}",
+        "Enchantment — Aura",
+        None,
+        vec![keyword(ir::Keyword::Enchant(ir::TargetKind::Object(
+            in_zone(ir::ZoneName::Graveyard),
+        )))],
+    );
+    assert_eq!(
+        reason(aura),
+        "ability 0: a target card outside the battlefield (plan E4)"
+    );
+    // "You may cast it this turn" of a card that is not a target is plan
+    // E4's (Ragavan's exiled card): only a graveyard can hold one cast so.
+    let remembered = trigger_card(triggered(
+        ir::Trigger::DealsCombatDamageToPlayer(ir_this()),
+        ir::Effect::MayCastThisTurn(ir::ObjectSet::One(ir::ObjectRef::Remembered(
+            "pilfered".into(),
+        ))),
+    ));
+    assert_eq!(
+        reason(remembered),
+        "ability 0: permission to cast a card that is not a target (plan E4)"
+    );
 }

@@ -21,7 +21,9 @@ pub(crate) enum Refusal {
     NoPriority,
     /// CR 601.3, CR 305.1: a rule must allow the play; cards are played and
     /// cast from the player's own hand (CR 302.1, CR 304.1, CR 307.1), or
-    /// from exile with a permission to (CR 607.2a). The name is the hand's.
+    /// from exile with a permission to (CR 607.2a), or cast from their
+    /// graveyard with a permission to this turn (decided 7 of plan E4h).
+    /// The name is the hand's.
     NotInHand,
     /// CR 117.1a, CR 307.1, CR 305.1: a noninstant spell, or a land, needs a
     /// main phase of the player's own turn with the stack empty.
@@ -202,6 +204,8 @@ impl Game {
     /// its mana abilities, then its other activated abilities, in definition
     /// order; decided 3 of plan E4g); then their
     /// commanders in the command zone, in its order (CR 903.8); then the
+    /// cards in their graveyard they may cast this turn, as `Cast`
+    /// (graveyard order; CR 601.3, decided 7 of plan E4h); then the
     /// cards in exile they may play (exile order; P12), alike; then each
     /// permanent `p` controls (battlefield order) with each of its mana
     /// abilities (definition order), then its other activated abilities
@@ -241,6 +245,15 @@ impl Game {
         let commanders = command
             .iter()
             .filter(|&&id| self.is_own_commander_in_command_zone(p, id));
+        // Their graveyard is searched only if some card may be cast.
+        let graveyard = if split_second || self.state().turn().cast_permissions().is_empty() {
+            &[][..]
+        } else {
+            self.state().zone(ZoneId::Graveyard(p))
+        };
+        let castable = graveyard
+            .iter()
+            .filter(|&&id| self.may_cast_this_turn(id, p));
         let permitted = exile.iter().filter(|&&id| self.may_play_from_here(p, id));
         let play = |id: ObjectId, offer: &mut dyn FnMut(Action)| {
             if self.chars(id).is_some_and(|c| c.is_land()) {
@@ -275,7 +288,14 @@ impl Game {
                 });
             }
         }
-        for &id in commanders.chain(permitted) {
+        for &id in commanders {
+            play(id, &mut offer);
+        }
+        // A land is never cast (CR 305.9): `check_action` refuses it.
+        for &id in castable {
+            offer(Action::Cast { card: id, face: 0 });
+        }
+        for &id in permitted {
             play(id, &mut offer);
         }
         for &id in self.state().zone(ZoneId::Battlefield) {

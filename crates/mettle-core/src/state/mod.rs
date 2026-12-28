@@ -613,6 +613,9 @@ impl GameState {
         if zone == ZoneId::Stack {
             self.stack.forget(id);
         }
+        // CR 400.7: a permission to cast the card is for this object only
+        // (decided 7 of plan E4h).
+        self.turn.forget_cast_permissions(id);
         Some((object, zone))
     }
 

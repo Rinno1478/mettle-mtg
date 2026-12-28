@@ -82,6 +82,14 @@ impl Game {
                     .count();
                 i64::try_from(n).unwrap_or(i64::MAX)
             }
+            // CR 510.2, decided 6 of plan E4h (S4): the turn's record but
+            // the controller, those who have left the game too, as the old
+            // engine counts them.
+            Qty::OpponentsDealtCombatDamageThisTurn => {
+                let damaged = self.state().turn().combat_damaged();
+                let n = damaged.iter().filter(|&&p| p != ctx.controller).count();
+                i64::try_from(n).unwrap_or(i64::MAX)
+            }
         }
     }
 

@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 5_531_457_922_813_746_366);
+    assert_eq!(g.state_hash(), 3_260_202_675_728_630_526);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -754,23 +754,29 @@ fn islands_only(g: &mut Game, stop: impl Fn(&Game) -> bool) {
 // Plan E4h: version 13 (decided 14). Task 3 adds TurnState.extra_combats
 // (CR 500.8, the additional combat phases still to come this turn; 0 in
 // these games), which every state hashes; with the version every value
+// changed, the first one's too. Task 4 adds TurnState.combat_damaged (CR
+// 510.2, the players dealt combat damage this turn) and
+// TurnState.cast_permissions (CR 601.3, the cards a player may cast from a
+// graveyard this turn), empty in these games, which every state hashes, and
+// CastInfo.by_permission (whether a spell was cast by one), which every
+// stack item hashes (the version stays 13, decided 14): every value
 // changed, the first one's too.
-const PINNED_DEPARTED_SOURCE: u64 = 18_446_411_535_389_938_286;
-const PINNED_AT_PREGAME: u64 = 17_398_338_861_236_549_258;
-const PINNED_WITH_RESTRICTED_MANA: u64 = 13_346_508_960_215_112_998;
-const PINNED_COMMANDERS: u64 = 5_407_594_746_910_023_147;
-const PINNED_AT_DRAW_REPLACEMENT: u64 = 10_059_735_555_994_859_066;
-const PINNED_AFTER_IMPRINT: u64 = 6_356_157_680_140_814_299;
-const PINNED_AFTER_SHELTER: u64 = 3_351_664_607_411_508_788;
-const PINNED_WITH_EFFECTS: u64 = 12_902_925_121_410_145_426;
-const PINNED_AT_DIAMOND: u64 = 1_216_404_916_284_345_727;
-const PINNED_AT_MAY: u64 = 4_748_997_191_915_558_742;
-const PINNED_WITH_ACTIONS: u64 = 15_619_513_982_430_814_506;
-const PINNED_WITH_STACK: u64 = 4_183_950_914_012_917_220;
-const PINNED_MID_PAYMENT: u64 = 9_035_408_639_349_728_192;
-const PINNED_AFTER_CONCESSION: u64 = 17_958_470_797_548_766_842;
-const PINNED_AT_DISCARD: u64 = 6_207_931_843_360_892_211;
-const PINNED_WITH_MANA: u64 = 8_721_173_843_911_322_086;
+const PINNED_DEPARTED_SOURCE: u64 = 1_407_341_225_303_768_154;
+const PINNED_AT_PREGAME: u64 = 15_622_169_310_898_036_362;
+const PINNED_WITH_RESTRICTED_MANA: u64 = 13_946_209_453_130_009_382;
+const PINNED_COMMANDERS: u64 = 3_491_490_467_592_331_243;
+const PINNED_AT_DRAW_REPLACEMENT: u64 = 15_566_227_575_088_781_020;
+const PINNED_AFTER_IMPRINT: u64 = 17_387_816_238_450_974_363;
+const PINNED_AFTER_SHELTER: u64 = 4_483_053_746_883_910_644;
+const PINNED_WITH_EFFECTS: u64 = 10_791_843_288_807_622_674;
+const PINNED_AT_DIAMOND: u64 = 5_292_712_032_843_705_349;
+const PINNED_AT_MAY: u64 = 2_818_086_091_934_867_318;
+const PINNED_WITH_ACTIONS: u64 = 17_606_302_372_069_733_098;
+const PINNED_WITH_STACK: u64 = 10_870_654_779_093_534_086;
+const PINNED_MID_PAYMENT: u64 = 16_787_872_234_926_089_216;
+const PINNED_AFTER_CONCESSION: u64 = 7_349_099_695_957_065_978;
+const PINNED_AT_DISCARD: u64 = 14_292_244_170_423_468_531;
+const PINNED_WITH_MANA: u64 = 5_595_385_625_365_747_430;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

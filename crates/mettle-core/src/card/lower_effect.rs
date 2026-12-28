@@ -157,9 +157,15 @@ pub(super) fn enchant_kind(
         what: what.clone(),
         up_to: None,
     };
-    Lowering::new(ability, names)
-        .target(0, &spec)
-        .map(|t| t.kind)
+    let mut lowering = Lowering::new(ability, names);
+    let kind = lowering.target(0, &spec)?.kind;
+    // An Aura enchants a permanent (CR 303.4a); one put onto the
+    // battlefield attached to a card in a graveyard is plan E4's (Animate
+    // Dead, plan E4i).
+    if matches!(&kind, TargetKind::Object(f) if f.zone.is_some()) {
+        return lowering.refuse("a target card outside the battlefield", Plan::E4);
+    }
+    Ok(kind)
 }
 
 /// Compiles the equip keyword of ability `ability` (CR 702.6a, N12): "[cost]:
@@ -597,6 +603,11 @@ impl<'a> Lowering<'a> {
             }
             Trigger::BecomesTapped(_) => "trigger another permanent becomes tapped",
             Trigger::Searches { .. } => "trigger searches",
+            // CR 510.3a, decided 6 of plan E4h: "this" alone; another
+            // source's combat damage stays refused (moved to plan E5).
+            Trigger::DealsCombatDamageToPlayer(f) if f.this => {
+                return Ok(TriggerWhen::DealsCombatDamageToPlayer(self.this_alone(f)?));
+            }
             Trigger::DealsCombatDamageToPlayer(_) => "trigger deals combat damage to a player",
             Trigger::Activates { .. } => "trigger activates an ability",
             Trigger::AnyOf(_) => "trigger on any of several events",
@@ -785,7 +796,9 @@ impl<'a> Lowering<'a> {
             }
             ir::TargetKind::Object(f) => {
                 let f = self.attacking_filter(f, false)?;
-                if f.zone.is_some() {
+                // Decided 7 of plan E4h: a card in a graveyard (CR 115.1);
+                // a card in another zone is plan E4's.
+                if f.zone.is_some_and(|z| z != FilterZone::Graveyard) {
                     return self.refuse("a target card outside the battlefield", Plan::E4);
                 }
                 TargetKind::Object(f)
@@ -936,6 +949,15 @@ impl<'a> Lowering<'a> {
             }
             // CR 500.8 (decided 5 of plan E4h).
             Effect::AdditionalCombatPhase => Eff::AdditionalCombatPhase,
+            // CR 601.3, decided 7 of plan E4h: a target card, which only a
+            // graveyard slot can name. A remembered card (Ragavan's, in
+            // exile) is plan E4's.
+            Effect::MayCastThisTurn(what @ ObjectSet::One(ObjectRef::Target(_))) => {
+                Eff::MayCastThisTurn(self.set(what)?)
+            }
+            Effect::MayCastThisTurn(_) => {
+                return self.refuse("permission to cast a card that is not a target", Plan::E4);
+            }
             // CR 701.47a, L10: its Army token is a token form of the pool
             // like any other (decided 7).
             Effect::Amass { subtype, amount } => {
@@ -1381,6 +1403,10 @@ impl<'a> Lowering<'a> {
                 },
                 controller: self.player(controller)?,
             },
+            // CR 510.2, decided 6 of plan E4h.
+            QuantityExpr::OpponentsDealtCombatDamageThisTurn => {
+                Qty::OpponentsDealtCombatDamageThisTurn
+            }
             other => return self.refuse(&format!("quantity {}", words(other)), Plan::E4),
         })
     }

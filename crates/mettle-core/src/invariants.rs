@@ -264,6 +264,15 @@ impl Game {
             }
         }
 
+        // (10b) A card a player may cast this turn is in a graveyard (CR
+        // 601.3, decided 7 of plan E4h): its move forgets the permission
+        // (CR 400.7).
+        for &(card, p) in state.turn().cast_permissions() {
+            if !matches!(state.zone_of(card), Some(ZoneId::Graveyard(_))) {
+                return Err(format!("{p} may cast {card}, which is in no graveyard"));
+            }
+        }
+
         // (11) The tokens off the battlefield are the cache's objects that
         // still exist (K9, CR 704.5d): every token that left the battlefield
         // since the last check of state-based actions is cached, and none

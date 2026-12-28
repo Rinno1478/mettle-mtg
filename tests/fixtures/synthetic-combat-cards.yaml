@@ -33,3 +33,36 @@
             - gain_keyword: { what: { all: { types: [creature], attacking: true } }, keyword: lifelink }
             - gain_keyword: { what: { all: { types: [creature], attacking: true } }, keyword: haste }
             - additional_combat_phase
+
+# The abilities of `cards/defs/tymna-the-weaver.yaml`: a number read from the
+# turn's record of the opponents dealt combat damage (CR 510.2), and a cost
+# of that much life the controller may pay (CR 119.4, CR 608.2d).
+- name: Test Weaver
+  cost: "{1}{W}{B}"
+  types: Legendary Creature — Human Cleric
+  pt: [2, 2]
+  abilities:
+    - keyword: lifelink
+    - triggered:
+        trigger: { beginning_of: { step: postcombat_main, whose: you } }
+        effect:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ pay_life: opponents_dealt_combat_damage_this_turn }] } }
+            then: { draw: { who: you, amount: opponents_dealt_combat_damage_this_turn } }
+    - keyword: partner
+
+# The abilities of `cards/defs/silas-renn-seeker-adept.yaml`: a trigger on
+# combat damage to a player (CR 510.3a), a target card in a graveyard, and
+# permission to cast it this turn (CR 601.3).
+- name: Test Seeker
+  cost: "{1}{U}{B}"
+  types: Legendary Creature — Human Wizard
+  pt: [2, 2]
+  abilities:
+    - keyword: deathtouch
+    - triggered:
+        trigger: { deals_combat_damage_to_player: { this: true } }
+        targets: [{ what: { object: { types: [artifact], zone: graveyard, controller: you } } }]
+        effect: { may_cast_this_turn: { one: { target: 0 } } }
+    - keyword: partner

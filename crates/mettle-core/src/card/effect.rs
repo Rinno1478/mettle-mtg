@@ -264,6 +264,11 @@ pub(crate) enum Eff {
     /// CR 500.8: another combat phase directly after this one (decided 5 of
     /// plan E4h, S3), with no main phase after it: the IR has none (Q55).
     AdditionalCombatPhase,
+    /// CR 601.3: the effect's controller may cast each card of the set this
+    /// turn, from the graveyard it is in (decided 7 of plan E4h, S5). The
+    /// permission ends as the card moves (CR 400.7) and in the cleanup step
+    /// (CR 514.2). Lowering takes a target alone.
+    MayCastThisTurn(ObjSet),
 }
 
 /// What a copy has besides what it copies (CR 707.9).
@@ -337,6 +342,10 @@ pub(crate) enum Qty {
         filter: Filter,
         controller: PlayerSel,
     },
+    /// The players other than the controller dealt combat damage this turn,
+    /// those who have left the game too (decided 6 of plan E4h, S4; CR
+    /// 510.2).
+    OpponentsDealtCombatDamageThisTurn,
 }
 
 /// A player an effect refers to.
@@ -599,7 +608,8 @@ impl Eff {
             | Eff::Counter(s)
             | Eff::PhaseOut(s)
             | Eff::CopyCard { what: s, .. }
-            | Eff::Cast(s) => s.target_mask(),
+            | Eff::Cast(s)
+            | Eff::MayCastThisTurn(s) => s.target_mask(),
             Eff::PlayerRule { who, .. } => who.target_mask(),
             Eff::EnterAsCopy { .. } | Eff::AdditionalCombatPhase => 0,
             Eff::PutCounters { what, amount, .. } | Eff::RemoveCounters { what, amount, .. } => {
@@ -701,9 +711,12 @@ impl Cond {
 impl Qty {
     fn target_mask(&self) -> u32 {
         match self {
-            Qty::Fixed(_) | Qty::X | Qty::Count(_) | Qty::MostDiscarded | Qty::TriggeringAmount => {
-                0
-            }
+            Qty::Fixed(_)
+            | Qty::X
+            | Qty::Count(_)
+            | Qty::MostDiscarded
+            | Qty::TriggeringAmount
+            | Qty::OpponentsDealtCombatDamageThisTurn => 0,
             Qty::PowerOf(r) | Qty::ManaValueOf(r) | Qty::CountersOn(r, _) => r.target_mask(),
             Qty::LifeOf(p) | Qty::CardsInLibrary(p) | Qty::CountOf { controller: p, .. } => {
                 p.target_mask()

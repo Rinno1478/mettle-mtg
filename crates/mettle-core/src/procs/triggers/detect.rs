@@ -24,7 +24,7 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::effect::{EffectCtx, Known};
-use crate::state::{PendingTrigger, Step, TriggerInfo, ZoneId};
+use crate::state::{PendingTrigger, Step, Target, TriggerInfo, ZoneId};
 
 /// The kind of trigger `e` can set off (decided 5, the events of L2's
 /// table), if any.
@@ -57,6 +57,12 @@ fn kind_of(e: &Event) -> Option<TriggerKinds> {
         // CR 508.3a: a declaration, never a creature put onto the
         // battlefield attacking (`EnteredAttacking`, CR 508.4).
         Event::AttackerDeclared { .. } => Some(TriggerKinds::ATTACKS),
+        // CR 510.3a: combat damage dealt to a player.
+        Event::Damage {
+            target: Target::Player(_),
+            combat: true,
+            ..
+        } => Some(TriggerKinds::COMBAT_DAMAGE_TO_PLAYER),
         _ => None,
     }
 }
@@ -216,6 +222,19 @@ impl Game {
                 player: Some(defending),
                 ..TriggerInfo::default()
             },
+            // The source and the player it dealt combat damage to, with no
+            // amount (decided 6 of plan E4h, S4: the old engine's
+            // `seen(Some(by), Some(p))`).
+            Event::Damage {
+                source,
+                target: Target::Player(p),
+                combat: true,
+                ..
+            } => TriggerInfo {
+                object: Some(source),
+                player: Some(p),
+                ..TriggerInfo::default()
+            },
             _ => return None,
         };
         Some(info)
@@ -344,9 +363,18 @@ impl Game {
             // CR 603.2e
             (TriggerWhen::BecomesTapped(f), Event::Tapped { object })
             // CR 508.3a, CR 603.2c: once for each attacker it matches.
-            | (TriggerWhen::Attacks(f), Event::AttackerDeclared { object, .. }) => {
-                self.matches(f, *object, you, Some(ctx))
-            }
+            | (TriggerWhen::Attacks(f), Event::AttackerDeclared { object, .. })
+            // CR 510.3a, CR 603.2c: once for each damage event, in each
+            // combat damage step.
+            | (
+                TriggerWhen::DealsCombatDamageToPlayer(f),
+                Event::Damage {
+                    source: object,
+                    target: Target::Player(_),
+                    combat: true,
+                    ..
+                },
+            ) => self.matches(f, *object, you, Some(ctx)),
             _ => false,
         }
     }

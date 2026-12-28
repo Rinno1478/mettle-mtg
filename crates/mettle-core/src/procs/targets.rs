@@ -5,12 +5,18 @@ use mettle_types::CardType;
 use smallvec::SmallVec;
 
 use crate::card::Keywords;
-use crate::card::filter::{TargetKind, TargetSpec};
+use crate::card::filter::{FilterZone, TargetKind, TargetSpec};
 use crate::card::type_bit;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::creatures::Quality;
 use crate::state::{PlayerRule, StackItem, Target, ZoneId};
+
+/// Whether a slot targets a card in a graveyard (CR 115.1; decided 7 of
+/// plan E4h): the one zone outside the battlefield a target slot may name.
+fn in_graveyard(spec: &TargetSpec) -> bool {
+    matches!(&spec.kind, TargetKind::Object(f) if f.zone == Some(FilterZone::Graveyard))
+}
 
 /// Whether a mode with target mask `mask` (`SpellDef::mode_masks`) uses
 /// target slot `slot`.
@@ -69,6 +75,8 @@ impl Game {
     /// game in seat order, then permanents in battlefield order. A spell
     /// slot takes the spells on the stack from the top (H14), but not
     /// `casting`, the spell being cast: it can't target itself (CR 115.5).
+    /// A slot for a card in a graveyard takes each player's graveyard in
+    /// seat order, each oldest first (decided 7 of plan E4h, S5).
     pub(crate) fn legal_targets(
         &self,
         spec: &TargetSpec,
@@ -85,6 +93,15 @@ impl Game {
                 .filter(|i| i.is_spell())
                 .map(StackItem::object)
                 .filter(|id| Some(*id) != casting)
+                .map(Target::Object)
+                .filter(|t| self.target_ok(spec, *t, you, source))
+                .collect();
+        }
+        if in_graveyard(spec) {
+            return self
+                .state()
+                .seats()
+                .flat_map(|p| self.state().zone(ZoneId::Graveyard(p)).iter().copied())
                 .map(Target::Object)
                 .filter(|t| self.target_ok(spec, *t, you, source))
                 .collect();
@@ -112,7 +129,10 @@ impl Game {
     /// controller of the spell or ability whose definition is `source`
     /// (K6): no shroud (CR 702.18a), no protection from the source (CR
     /// 702.16b), and hexproof only against its controller's opponents (CR
-    /// 702.11b). A spell on the stack, being no permanent, is not judged so.
+    /// 702.11b). A spell on the stack, being no permanent, is not judged so,
+    /// nor is a card in a graveyard (CR 115.1, decided 7 of plan E4h, S5):
+    /// it must still be in a graveyard and match the filter, which judges
+    /// its owner as its controller.
     pub(crate) fn target_ok(
         &self,
         spec: &TargetSpec,
@@ -133,6 +153,10 @@ impl Game {
                         | type_bit(CardType::Planeswalker)
                         | type_bit(CardType::Battle),
                 ) && self.targetable_by(id, you, source)
+            }
+            (TargetKind::Object(f), Target::Object(id)) if in_graveyard(spec) => {
+                matches!(self.state().zone_of(id), Some(ZoneId::Graveyard(_)))
+                    && self.matches(f, id, you, None)
             }
             (TargetKind::Object(f), Target::Object(id)) => {
                 self.on_battlefield(id)

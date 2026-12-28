@@ -68,6 +68,16 @@ pub struct TurnState {
     /// of plan E4h, S3): the steps of one are added only as the end of
     /// combat step ends. Cleared as a turn begins.
     extra_combats: u8,
+    /// The players dealt combat damage this turn, sorted, those who have
+    /// left the game too (CR 510.2; decided 6 of plan E4h, S4). Cleared as a
+    /// turn begins.
+    combat_damaged: Vec<PlayerId>,
+    /// CR 601.3: the cards in a graveyard a player may cast this turn, with
+    /// that player, in the order granted, repeats kept as the old engine
+    /// keeps them (decided 7 of plan E4h, S5). A card's are forgotten as it
+    /// moves (CR 400.7); all end in the cleanup step (CR 514.2), not as a
+    /// turn begins (decided 14).
+    cast_permissions: Vec<(ObjectId, PlayerId)>,
 }
 
 impl TurnState {
@@ -90,6 +100,8 @@ impl TurnState {
             extra_cleanup: false,
             casts: Vec::new(),
             extra_combats: 0,
+            combat_damaged: Vec::new(),
+            cast_permissions: Vec::new(),
         }
     }
 
@@ -142,6 +154,7 @@ impl TurnState {
         self.drew_in_draw_step = false;
         self.extra_cleanup = false;
         self.extra_combats = 0;
+        self.combat_damaged.clear();
         if let Some(n) = self.own_turns.get_mut(usize::from(next.0)) {
             *n += 1;
         }
@@ -163,7 +176,8 @@ impl TurnState {
     /// Decided 13 (P16): hashes what a loop's key takes of the turn: all of
     /// it, with this turn's spells as a set of `(player, card)`, since a
     /// loop may cast them again, and without the extra combat phases to
-    /// come, as the old engine's `loops.rs` (decided 14 of plan E4h).
+    /// come and the permissions to cast, as the old engine's `loops.rs`
+    /// (decided 14 of plan E4h); the players dealt combat damage are in it.
     pub(crate) fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
         // Every field named: a new one must be decided here.
         let TurnState {
@@ -184,10 +198,12 @@ impl TurnState {
             extra_cleanup,
             casts,
             extra_combats: _,
+            combat_damaged,
+            cast_permissions: _,
         } = self;
         (seats, number, active, starting, step, priority, passes).hash(h);
         (own_turns, last_turn, regular_owner, extra, upcoming).hash(h);
-        (activated, drew_in_draw_step, extra_cleanup).hash(h);
+        (activated, drew_in_draw_step, extra_cleanup, combat_damaged).hash(h);
         let mut set = casts.clone();
         set.sort_unstable();
         set.dedup();
@@ -254,6 +270,40 @@ impl TurnState {
         ];
         self.upcoming.splice(0..0, combat);
         true
+    }
+
+    /// CR 510.2: the players dealt combat damage this turn, sorted.
+    pub(crate) fn combat_damaged(&self) -> &[PlayerId] {
+        &self.combat_damaged
+    }
+
+    /// CR 510.2: `p` was dealt combat damage (decided 6 of plan E4h): once
+    /// a turn, however often.
+    pub(crate) fn mark_combat_damaged(&mut self, p: PlayerId) {
+        if let Err(i) = self.combat_damaged.binary_search(&p) {
+            self.combat_damaged.insert(i, p);
+        }
+    }
+
+    /// CR 601.3: `p` may cast `card` this turn.
+    pub(crate) fn permit_cast(&mut self, card: ObjectId, p: PlayerId) {
+        self.cast_permissions.push((card, p));
+    }
+
+    /// The cards a player may cast this turn, and who, in the order granted.
+    pub(crate) fn cast_permissions(&self) -> &[(ObjectId, PlayerId)] {
+        &self.cast_permissions
+    }
+
+    /// CR 400.7: `card` moved, and its permissions are gone.
+    pub(crate) fn forget_cast_permissions(&mut self, card: ObjectId) {
+        self.cast_permissions.retain(|&(c, _)| c != card);
+    }
+
+    /// CR 514.2: the permissions end with the effects that last until end
+    /// of turn.
+    pub(crate) fn end_cast_permissions(&mut self) {
+        self.cast_permissions.clear();
     }
 
     /// CR 514.3a: whether another cleanup step follows the one in progress.
@@ -373,6 +423,14 @@ mod tests {
     const P2: PlayerId = PlayerId(1);
     const P3: PlayerId = PlayerId(2);
     const P4: PlayerId = PlayerId(3);
+    const CARD: ObjectId = ObjectId {
+        index: 7,
+        generation: 0,
+    };
+    const OTHER: ObjectId = ObjectId {
+        index: 9,
+        generation: 0,
+    };
 
     #[test] // CR 500.1, CR 508.8
     fn a_turn_lists_its_steps_and_skipping_removes_them() {
@@ -445,6 +503,52 @@ mod tests {
         b.add_extra_combat();
         assert_ne!(a, b);
         assert_eq!(key(&a), key(&b));
+    }
+
+    #[test] // CR 510.2, decided 6 and 14 of plan E4h
+    fn combat_damage_is_marked_once_until_the_next_turn() {
+        let mut t = TurnState::new(4);
+        t.begin(P1);
+        for p in [P3, P2, P3, P4, P2] {
+            t.mark_combat_damaged(p);
+        }
+        assert_eq!(t.combat_damaged(), [P2, P3, P4]);
+        // The permissions are not the turn's beginning's to end.
+        t.permit_cast(CARD, P1);
+        t.begin(P2);
+        assert_eq!(t.combat_damaged(), []);
+        assert_eq!(t.cast_permissions(), [(CARD, P1)]);
+    }
+
+    #[test] // CR 601.3, CR 400.7, CR 514.2, decided 7 of plan E4h
+    fn permissions_are_kept_in_order_until_a_move_or_the_cleanup() {
+        let mut t = TurnState::new(2);
+        t.begin(P1);
+        t.permit_cast(CARD, P1);
+        t.permit_cast(OTHER, P2);
+        t.permit_cast(CARD, P1);
+        assert_eq!(t.cast_permissions(), [(CARD, P1), (OTHER, P2), (CARD, P1)]);
+        t.forget_cast_permissions(CARD);
+        assert_eq!(t.cast_permissions(), [(OTHER, P2)]);
+        t.end_cast_permissions();
+        assert_eq!(t.cast_permissions(), []);
+    }
+
+    #[test] // decided 14 of plan E4h: as the old engine's `loops.rs`
+    fn the_loop_key_has_the_combat_damage_but_not_the_permissions() {
+        let key = |t: &TurnState| {
+            let mut h = crate::hash::StableHasher::default();
+            t.hash_loop_key(&mut h);
+            h.finish()
+        };
+        let mut a = TurnState::new(2);
+        a.begin(P1);
+        let mut b = a.clone();
+        b.permit_cast(CARD, P1);
+        assert_ne!(a, b);
+        assert_eq!(key(&a), key(&b));
+        b.mark_combat_damaged(P2);
+        assert_ne!(key(&a), key(&b));
     }
 
     #[test] // CR 500.9

@@ -735,6 +735,15 @@ impl Game {
             Eff::EnterAsCopy { of, except } => self.enter_as_copy(t, of, except),
             // CR 500.8: whoever controls the effect, the turn gets it.
             Eff::AdditionalCombatPhase => self.state_mut().turn_mut().add_extra_combat(),
+            // CR 601.3, decided 7 of plan E4h (S5): a permission for the
+            // effect's controller, for each card (its target, still in a
+            // graveyard, CR 608.2b).
+            Eff::MayCastThisTurn(what) => {
+                let you = t.ctx.controller;
+                for id in self.set_now(&t.ctx, what) {
+                    self.state_mut().turn_mut().permit_cast(id, you);
+                }
+            }
         }
         Flow::Continue
     }

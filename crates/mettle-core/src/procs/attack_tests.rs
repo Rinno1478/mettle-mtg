@@ -7,20 +7,19 @@
 
 use std::sync::{Arc, OnceLock};
 
-use mettle_cards::defs::parse_synthetic;
 use mettle_types::{Color, Colors};
 
-use crate::card::{CardInput, CardPool, Keywords};
+use crate::card::{CardPool, Keywords};
 use crate::decision::{DecisionKind, OptionalKind};
 use crate::events::Event;
 use crate::game::Game;
-use crate::ids::{DefId, ObjectId, PlayerId};
+use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
 use crate::state::{Attacker, GameObject, Step, ZoneId};
 use crate::testing::{
-    FOREST, ISLAND, MOUNTAIN, PLAINS, SWAMP, WASTES, answer, asked, cast, e4h_with, life,
-    main_phase_in, offered, pass_until, pass_until_resolved, priority_in, put, ready, steps_began,
-    synthetic_input, tapped,
+    MOUNTAIN, WASTES, answer, asked, asks, cast, e4h_with, life, made_up, main_phase_in, named,
+    offered, pass_until, pass_until_resolved, permanent, priority_in, put, steps_began, tapped,
+    wubrg,
 };
 
 const P1: PlayerId = PlayerId(0);
@@ -61,52 +60,17 @@ const CARDS: &str = r#"
     - spell: { effect: additional_combat_phase }
 "#;
 
-/// The made-up cards of `yaml`, as pool inputs.
-fn made_up(yaml: &str) -> Vec<CardInput> {
-    let cards = parse_synthetic(yaml, "attack_tests.rs").unwrap_or_else(|e| panic!("{e}"));
-    cards.iter().map(synthetic_input).collect()
-}
-
 /// The E4h pool with [`CARDS`], built once.
 fn pool() -> Arc<CardPool> {
     static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
-    POOL.get_or_init(|| e4h_with(made_up(CARDS))).clone()
+    POOL.get_or_init(|| e4h_with(made_up(CARDS, "attack_tests.rs")))
+        .clone()
 }
 
 /// `players` players with 20 Test Wastes each, at P1's first priority in
 /// turn 1's precombat main phase.
 fn game(players: usize) -> Game {
     main_phase_in(pool(), players, vec![WASTES; 20])
-}
-
-fn card(name: &str) -> DefId {
-    pool()
-        .by_name(name)
-        .unwrap_or_else(|| panic!("no {name:?} in the pool"))
-}
-
-/// `owner`'s permanent named `name`; one that can attack this turn if
-/// `ready_to_attack` (CR 302.6).
-fn permanent(g: &mut Game, name: &str, owner: PlayerId, ready_to_attack: bool) -> ObjectId {
-    let id = put(g, card(name), owner, BF);
-    if ready_to_attack {
-        ready(g, id);
-        g.ask_again();
-    }
-    id
-}
-
-/// `times` lands of each color for `p` (Test Blossom's cost is {W}{U}{B}{R}{G}).
-fn wubrg(g: &mut Game, p: PlayerId, times: usize) {
-    for _ in 0..times {
-        for land in [PLAINS, ISLAND, SWAMP, MOUNTAIN, FOREST] {
-            put(g, land, p, BF);
-        }
-    }
-}
-
-fn asks(tag: &'static str) -> impl Fn(&Game) -> bool {
-    move |g| g.pending().is_some_and(|d| d.kind.tag() == tag)
 }
 
 /// Activates Test Blossom's ability 1 and pays with the first plan.
@@ -566,7 +530,8 @@ fn an_extra_combat_survives_a_combat_with_no_attackers() {
 fn extra_combats_are_cleared_with_the_turn() {
     let mut g = game(2);
     put(&mut g, MOUNTAIN, P1, BF);
-    put(&mut g, card("Test Fray"), P1, ZoneId::Hand(P1));
+    let fray = named(&g, "Test Fray");
+    put(&mut g, fray, P1, ZoneId::Hand(P1));
     pass_until(&mut g, priority_in(1, Step::End, P1));
     let from = g.events().len();
     cast(&mut g, "Test Fray", &[]);
@@ -580,6 +545,7 @@ fn extra_combats_are_cleared_with_the_turn() {
     // engine's other reset has nothing to reset yet.
     let ends = made_up(
         "- name: Test Ending\n  cost: \"{1}\"\n  types: Instant\n  abilities:\n    - spell: { effect: end_the_turn }\n",
+        "attack_tests.rs",
     );
     let reason = CardPool::from_inputs(&ends)
         .err()

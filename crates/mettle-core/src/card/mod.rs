@@ -693,6 +693,11 @@ pub(crate) enum TriggerWhen {
     /// an intervening "if this is tapped" (plan E4): the old engine judges
     /// the trigger in the middle of the declaration (CR 508.1k, CR 508.1m).
     Attacks(Filter),
+    /// A source matching the filter deals combat damage to a player, once
+    /// for each such damage event (CR 510.3a, CR 603.2c: in the first-strike
+    /// damage step and in the regular one each). "This" alone (decided 6 of
+    /// plan E4h, S4).
+    DealsCombatDamageToPlayer(Filter),
 }
 
 impl TriggerWhen {
@@ -710,6 +715,7 @@ impl TriggerWhen {
             TriggerWhen::BecomesTarget { .. } => TriggerKinds::BECOMES_TARGET,
             TriggerWhen::BecomesTapped(_) => TriggerKinds::BECOMES_TAPPED,
             TriggerWhen::Attacks(_) => TriggerKinds::ATTACKS,
+            TriggerWhen::DealsCombatDamageToPlayer(_) => TriggerKinds::COMBAT_DAMAGE_TO_PLAYER,
         }
     }
 }
@@ -745,6 +751,7 @@ impl TriggerKinds {
     pub(crate) const BECOMES_TARGET: TriggerKinds = TriggerKinds(1 << 8);
     pub(crate) const BECOMES_TAPPED: TriggerKinds = TriggerKinds(1 << 9);
     pub(crate) const ATTACKS: TriggerKinds = TriggerKinds(1 << 10);
+    pub(crate) const COMBAT_DAMAGE_TO_PLAYER: TriggerKinds = TriggerKinds(1 << 11);
 
     /// Whether every kind of `k` is here.
     pub(crate) fn has(self, k: TriggerKinds) -> bool {
