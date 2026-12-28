@@ -1521,30 +1521,37 @@ fn printed_ir<'a>(
     def.abilities.get(usize::from(i))
 }
 
-/// What the answer `option` to mettle-core's pending decision activates,
-/// for [`GameReport::hand_activations`] and [`GameReport::restricted_mana`]:
-/// whether it is an ability of a card in a hand (CR 113.6b, 113.6m), and
-/// whether it is a mana ability whose mana can be spent only on some spells
-/// (CR 106.6). Only a priority action or a step of paying by hand activates
-/// one: a payment plan uses only abilities that cost {T} alone and add mana
-/// that pays for anything (J12 of plan E3b). Their options are the old
-/// engine's, in the same order.
-fn activation(old: &kiln_engine::CardPool, new: &mettle_core::Game, option: u32) -> (bool, bool) {
+/// What an answer to a decision activates, for
+/// [`GameReport::restricted_mana`] and [`GameReport::hand_activations`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Activation {
+    /// A mana ability whose mana can be spent only on some spells (CR 106.6).
+    pub restricted: bool,
+    /// An ability of a card in a hand (CR 113.6b, 113.6m).
+    pub from_hand: bool,
+}
+
+/// What the answer `option` to mettle-core's pending decision activates.
+/// Only a priority action or a step of paying by hand activates one: a
+/// payment plan uses only abilities that cost {T} alone and add mana that
+/// pays for anything (J12 of plan E3b). Their options are the old engine's,
+/// in the same order.
+fn activation(old: &kiln_engine::CardPool, new: &mettle_core::Game, option: u32) -> Activation {
     use mettle_core::{Action, DecisionKind, ManaStep, ZoneId};
     let i = option as usize;
     let (source, ability, mana) = match new.pending().map(|d| &d.kind) {
         Some(DecisionKind::Priority { actions }) => match actions.get(i) {
             Some(&Action::Activate { source, ability }) => (source, ability, false),
             Some(&Action::ActivateMana { source, ability }) => (source, ability, true),
-            _ => return (false, false),
+            _ => return Activation::default(),
         },
         Some(DecisionKind::ManaStep { steps, .. }) => match steps.get(i) {
             Some(&ManaStep::Activate {
                 source, ability, ..
             }) => (source, ability, true),
-            _ => return (false, false),
+            _ => return Activation::default(),
         },
-        _ => return (false, false),
+        _ => return Activation::default(),
     };
     let in_hand = matches!(new.state().zone_of(source), Some(ZoneId::Hand(_)));
     let restricted = mana
@@ -1555,7 +1562,10 @@ fn activation(old: &kiln_engine::CardPool, new: &mettle_core::Game, option: u32)
             });
             found
         });
-    (in_hand, restricted)
+    Activation {
+        restricted,
+        from_hand: in_hand,
+    }
 }
 
 /// Whether the card's own "instead" as it enters asks to pay 2 life.
@@ -1791,11 +1801,11 @@ fn lockstep(
             Input::Choose(calling(owner, KilnEngine, || ai_choice(old, &mut policies)))
         });
         let shock = calling(owner, MettleCore, || is_shock_question(&cards.old, new));
-        let (from_hand, restricted) = match input {
+        let activated = match input {
             Input::Choose(option) => {
                 calling(owner, MettleCore, || activation(&cards.old, new, option))
             }
-            Input::Concede | Input::ConcedeSeat(_) => (false, false),
+            Input::Concede | Input::ConcedeSeat(_) => Activation::default(),
         };
         report.inputs.push(input);
         played.previous = Some(decision.clone());
@@ -1897,8 +1907,8 @@ fn lockstep(
             report.commander_redirects += u64::from(decision.cr == "903.9b");
         }
         report.shock_questions += u64::from(shock);
-        report.hand_activations += u64::from(from_hand);
-        report.restricted_mana += u64::from(restricted);
+        report.hand_activations += u64::from(activated.from_hand);
+        report.restricted_mana += u64::from(activated.restricted);
         *report.tags.entry(decision.tag).or_default() += 1;
         report.decisions += 1;
     }

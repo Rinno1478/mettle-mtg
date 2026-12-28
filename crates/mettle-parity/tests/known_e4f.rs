@@ -9,8 +9,10 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{e3_spec, labelled, obj, old_commander_game, pilot_to_end, script_of};
-use mettle_parity::cards::{CardSets, card_sets_e4f};
+use common::{
+    deck, e3_spec, labelled, obj, old_commander_game, pilot_to_end, refused_from, script_of,
+};
+use mettle_parity::cards::card_sets_e4f;
 use mettle_parity::decks::e4f_commanders;
 use mettle_parity::known::{CONTROL_COMMANDER, CUMULATIVE_UPKEEP, explain};
 use mettle_parity::run::{
@@ -34,20 +36,6 @@ fn e4f_spec() -> GameSpec {
         deck: DeckKind::E4f { land_permille: 400 },
         ..e3_spec(seed)
     }
-}
-
-/// A 40-card deck cycling through `cycle` (names of the E4f pool).
-fn deck(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
-    let ids: Vec<u32> = cycle
-        .iter()
-        .map(|n| {
-            cards
-                .new
-                .by_name(n)
-                .map_or_else(|| panic!("no {n:?} in the E4f pool"), |d| d.0)
-        })
-        .collect();
-    (0..40).map(|i| ids[i % ids.len()]).collect()
 }
 
 /// Plays `pilot`'s game with these cycles on the old engine alone, then in
@@ -81,13 +69,6 @@ fn first_divergence(r: GameReport, kind: DivergenceKind, id: &str) -> Divergence
     let d = r.divergence.unwrap_or_else(|| panic!("no divergence"));
     assert_eq!((d.kind, d.explained), (kind, Some(id)), "{d:#?}");
     d
-}
-
-/// `d` changed by `change`, which no known difference may explain.
-fn refused_from(d: &Divergence, change: impl Fn(&mut Divergence)) {
-    let mut d = d.clone();
-    change(&mut d);
-    assert_eq!(explain(&d), None, "{d:#?}");
 }
 
 /// P1 (seat 0) casts a Test Opal, which makes its Test Hoarder a creature,

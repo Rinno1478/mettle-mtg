@@ -361,10 +361,15 @@ fn an_e4g_game_agrees_to_the_end() {
     let r = run_game(&cards, &spec, &[]);
     assert!(r.divergence.is_none(), "{:?}", r.divergence);
     assert!(r.end.as_ref().is_some_and(|e| !e.is_capped()));
-    assert!(r.opening_hand_actions > 0);
-    assert!(r.hand_activations > 0);
-    assert!(r.restricted_mana > 0);
-    assert!(r.tapped_triggers > 0);
+    assert_eq!(
+        (
+            r.opening_hand_actions,
+            r.hand_activations,
+            r.restricted_mana,
+            r.tapped_triggers,
+        ),
+        (1, 2, 1, 16)
+    );
 }
 
 /// A game stopped by a divergence counts its casts from the command zone and

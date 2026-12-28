@@ -5,8 +5,11 @@
 
 mod common;
 
-use common::{creature, divergence, e3_spec, labelled, permanent, piloted, priority, script_of};
-use mettle_parity::cards::{CardSets, card_sets_e4c, card_sets_e4d};
+use common::{
+    creature, deck, divergence, e3_spec, labelled, permanent, piloted, priority, refused_from,
+    script_of,
+};
+use mettle_parity::cards::{card_sets_e4c, card_sets_e4d};
 use mettle_parity::known::explain;
 use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, run_game_with_decks,
@@ -24,20 +27,6 @@ fn e4c_spec(seed: u64) -> GameSpec {
         deck: DeckKind::E4c { land_permille: 400 },
         ..e3_spec(seed)
     }
-}
-
-/// A 40-card deck cycling through `cycle` (names of the E4c pool).
-fn deck(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
-    let ids: Vec<u32> = cycle
-        .iter()
-        .map(|n| {
-            cards
-                .new
-                .by_name(n)
-                .map_or_else(|| panic!("no {n:?} in the E4c pool"), |d| d.0)
-        })
-        .collect();
-    (0..40).map(|i| ids[i % ids.len()]).collect()
 }
 
 /// Whether `player` controls a permanent named `name` in `s`.
@@ -186,9 +175,7 @@ fn beast_entered() -> Divergence {
 
 /// `d` changed by `change`, which KD-11 must not explain.
 fn refused(change: impl Fn(&mut Divergence)) {
-    let mut d = beast_entered();
-    change(&mut d);
-    assert_eq!(explain(&d), None, "{d:?}");
+    refused_from(&beast_entered(), change);
 }
 
 /// Changes every summary of `d`: the state then and both states now.

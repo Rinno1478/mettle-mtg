@@ -1505,11 +1505,21 @@ mod tests {
 
         assert_eq!((c.new.len(), c.old_ids.len()), (147, 142));
         assert!((142..147).all(|i| c.new.get(mettle_core::DefId(i)).is_token()));
-        let (old, old_ids, inputs) = inputs_of(&E4F_CARDS).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!((old_ids.len(), inputs.len()), (142, 142));
+        assert_eq!(assert_lines_up(&c, &E4F_CARDS).len(), 142);
+    }
+
+    /// Each of `names` has the same name and color identity (CR 903.4) in
+    /// both pools, and mettle-core is given the old definition's
+    /// characteristics and printed abilities (the old engine appends
+    /// abilities for some keywords, but none to the commander cards and
+    /// those after them, from place 136). Returns mettle-core's inputs.
+    fn assert_lines_up(c: &CardSets, names: &[&str]) -> Vec<CardInput> {
+        let (old, old_ids, inputs) = inputs_of(names).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((old_ids.len(), inputs.len()), (names.len(), names.len()));
         assert_eq!(old_ids, c.old_ids);
-        for (i, name) in E4F_CARDS.iter().enumerate() {
+        for (i, name) in names.iter().enumerate() {
             let new = mettle_core::DefId(def_id(i));
+            assert!(!c.new.get(new).is_token(), "{name}");
             assert_eq!(c.new.card_name(new), *name);
             let def = c.old.get(c.old_ids[i]);
             assert_eq!((def.name.as_str(), def.token), (*name, false));
@@ -1519,9 +1529,6 @@ mod tests {
                 c.new.get(new).color_identity(),
                 "{name}"
             );
-            // What mettle-core is given: the old definition's
-            // characteristics and printed abilities (the old engine appends
-            // abilities for some keywords).
             let def = old.get(old_ids[i]);
             let [face] = inputs[i].faces.as_slice() else {
                 panic!("{name}: one face")
@@ -1550,10 +1557,12 @@ mod tests {
             let printed = printed_abilities(def).unwrap_or_else(|e| panic!("{e}"));
             if i >= 136 {
                 assert_eq!(printed, face.abilities, "{name}");
+                assert_eq!(def.hidden_from, None, "{name}");
             } else {
                 assert!(printed.starts_with(&face.abilities), "{name}");
             }
         }
+        inputs
     }
 
     #[test] // plan E4g, decided 2
@@ -1598,24 +1607,14 @@ mod tests {
             .map(|d| d.name.as_str())
             .collect();
         assert_eq!(old_names, E4G_CARDS);
-        let (old, old_ids, inputs) = inputs_of(&E4G_CARDS).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(old_ids, c.old_ids);
+        let inputs = assert_lines_up(&c, &E4G_CARDS);
+        // The same land-ness, and the same mana abilities: their outcomes
+        // where they are known before the game (a dynamic one's are the
+        // game's to work out, which mettle-core's empty bags say and the old
+        // engine's flag), and which ones pay costs.
         for (i, name) in E4G_CARDS.iter().enumerate() {
             let new = mettle_core::DefId(def_id(i));
-            assert!(!c.new.get(new).is_token(), "{name}");
-            assert_eq!(c.new.card_name(new), *name);
             let def = c.old.get(c.old_ids[i]);
-            assert_eq!((def.name.as_str(), def.token), (*name, false));
-            // CR 903.4: the same color identity in both pools.
-            assert_eq!(
-                def.color_identity,
-                c.new.get(new).color_identity(),
-                "{name}"
-            );
-            // The same land-ness, and the same mana abilities: their
-            // outcomes where they are known before the game (a dynamic
-            // one's are the game's to work out, which mettle-core's empty
-            // bags say and the old engine's flag), and which ones pay costs.
             assert_eq!(
                 def.type_line.has_type(CardType::Land),
                 c.new.get(new).front().is_land(),
@@ -1642,42 +1641,6 @@ mod tests {
                 .map(|m| (m.bags.to_vec(), m.tap_only))
                 .collect();
             assert_eq!(old_mana, new_mana, "{name}");
-            // What mettle-core is given: the old definition's
-            // characteristics and printed abilities, in order.
-            let def = old.get(old_ids[i]);
-            let [face] = inputs[i].faces.as_slice() else {
-                panic!("{name}: one face")
-            };
-            assert_eq!(
-                (
-                    &face.name,
-                    &face.mana_cost,
-                    &face.type_line,
-                    face.colors,
-                    face.power,
-                    face.toughness,
-                    face.loyalty
-                ),
-                (
-                    &def.name,
-                    &def.mana_cost,
-                    &def.type_line,
-                    def.colors,
-                    def.power,
-                    def.toughness,
-                    def.loyalty
-                ),
-                "{name}"
-            );
-            let printed = printed_abilities(def).unwrap_or_else(|e| panic!("{e}"));
-            if i >= 136 {
-                // The commander cards and the 14 E4g cards: the old engine
-                // appends nothing to them.
-                assert_eq!(printed, face.abilities, "{name}");
-                assert_eq!(def.hidden_from, None, "{name}");
-            } else {
-                assert!(printed.starts_with(&face.abilities), "{name}");
-            }
         }
         // The E4g cards' abilities are the YAML's, as both engines read them.
         for (i, card) in yaml.iter().enumerate() {

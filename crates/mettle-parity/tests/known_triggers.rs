@@ -9,7 +9,7 @@
 mod common;
 
 use common::{
-    creature, decision, divergence, e3_spec, labelled, obj, permanent, piloted, priority,
+    creature, decision, deck, divergence, e3_spec, labelled, obj, permanent, piloted, priority,
     script_of, summary,
 };
 use mettle_parity::cards::{CardSets, card_sets_e4a, card_sets_e4b};
@@ -30,20 +30,6 @@ fn e4b_spec(seed: u64, players: usize) -> GameSpec {
         deck: DeckKind::E4b { land_permille: 400 },
         ..e3_spec(seed)
     }
-}
-
-/// A 40-card deck cycling through `cycle` (names of the E4b pool).
-fn deck(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
-    let ids: Vec<u32> = cycle
-        .iter()
-        .map(|n| {
-            cards
-                .new
-                .by_name(n)
-                .map_or_else(|| panic!("no {n:?} in the E4b pool"), |d| d.0)
-        })
-        .collect();
-    (0..40).map(|i| ids[i % ids.len()]).collect()
 }
 
 /// The untapped lands `player` controls (the noncreature permanents with

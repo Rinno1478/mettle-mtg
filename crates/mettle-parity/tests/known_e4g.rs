@@ -14,17 +14,21 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{e3_spec, labelled, obj, old_commander_game, permanent, pilot_to_end, script_of};
-use mettle_cards::ir::{Ability, Effect, ManaSpec};
+use common::{
+    deck, e3_spec, labelled, obj, old_commander_game, permanent, pilot_to_end, plan_label,
+    refused_from, script_of,
+};
+use mettle_cards::defs::CardFile;
+use mettle_cards::ir::{Ability, Condition, Effect, ManaSpec};
 use mettle_parity::cards::{CardSets, card_sets_e4g};
 use mettle_parity::decks::e4f_commanders;
 use mettle_parity::known::{
-    ABOLISHERS, CONDITIONAL_MANA_LANDS, CREATURE_COUNT_LANDS, HAND_ABILITY_CARDS,
+    ABOLISHERS, CONDITIONAL_MANA_LANDS, CREATURE_COUNT_LANDS, HAND_ABILITY_CARDS, MOON,
     OPPONENT_LAND_COLOR_SOURCES, TAPPED_TRIGGERS, explain,
 };
 use mettle_parity::run::{
-    DEFAULT_MAX_DECISIONS, DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input,
-    Pilots, TriggerCause, run_game, run_game_with_decks,
+    DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, TriggerCause, run_game,
+    run_game_with_decks,
 };
 use mettle_parity::snapshot::{
     ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, PlanSnapshot, PublicSummary,
@@ -36,25 +40,10 @@ use mettle_types::CardType;
 const ORCHARD: &str = "Test Orchard";
 const CAVERNS: &str = "Test Caverns";
 
-/// A 40-card deck cycling through `cycle` (names of the E4g pool).
-fn deck(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
-    let ids: Vec<u32> = cycle
-        .iter()
-        .map(|n| {
-            cards
-                .new
-                .by_name(n)
-                .map_or_else(|| panic!("no {n:?} in the E4g pool"), |d| d.0)
-        })
-        .collect();
-    (0..40).map(|i| ids[i % ids.len()]).collect()
-}
-
-/// A 2-player E4g game (40 turns) of these decks in which neither seat has a
-/// commander, so no colored spell waits in the command zone, and P1 (seat 0)
-/// is the starting player, so P2 may begin the game with a Test Caverns
-/// (CR 103.6).
-fn e4g_spec(cards: &CardSets, decks: &[Vec<u32>; 2]) -> GameSpec {
+/// A 2-player E4g game (40 turns) of these decks in which P1 (seat 0) has
+/// the commanders `commanders` and P2 none, and P1 is the starting player, so
+/// P2 may begin the game with a Test Caverns (CR 103.6).
+fn e4g_spec(cards: &CardSets, decks: &[Vec<u32>; 2], commanders: &[u32]) -> GameSpec {
     let spec = |seed| GameSpec {
         players: 2,
         deck: DeckKind::E4g { land_permille: 400 },
@@ -63,11 +52,16 @@ fn e4g_spec(cards: &CardSets, decks: &[Vec<u32>; 2]) -> GameSpec {
     (1..1000)
         .map(spec)
         .find(|s| {
-            let none = |seat| e4f_commanders(s.seed, seat).is_empty();
-            let g = old_commander_game(cards, s, decks, &[Vec::new(), Vec::new()]);
-            none(0) && none(1) && PublicSummary::of_old(&g).active == 0
+            let seats = seat_commanders(s.seed);
+            let g = old_commander_game(cards, s, decks, &seats);
+            seats[0] == commanders && seats[1].is_empty() && PublicSummary::of_old(&g).active == 0
         })
         .unwrap_or_else(|| panic!("no seed"))
+}
+
+/// Each seat's commanders in a 2-player game of this seed.
+fn seat_commanders(seed: u64) -> [Vec<u32>; 2] {
+    [e4f_commanders(seed, 0), e4f_commanders(seed, 1)]
 }
 
 /// Whether `player` controls a permanent named `name` in `s`.
@@ -93,11 +87,22 @@ fn orchard_game(
     lucky: bool,
     act: fn(&DecisionSnapshot, &PublicSummary) -> Option<u32>,
 ) -> GameReport {
+    commander_orchard_game(&[], p1, p2, lucky, act)
+}
+
+/// [`orchard_game`] in which P1 has the commanders `commanders`.
+fn commander_orchard_game(
+    commanders: &[u32],
+    p1: &[&str],
+    p2: &[&'static str],
+    lucky: bool,
+    act: fn(&DecisionSnapshot, &PublicSummary) -> Option<u32>,
+) -> GameReport {
     let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
     let p2_cycle: Vec<&str> = p2.iter().copied().chain([CAVERNS]).collect();
     let decks = [deck(&cards, p1), deck(&cards, &p2_cycle)];
-    let spec = e4g_spec(&cards, &decks);
-    let old = old_commander_game(&cards, &spec, &decks, &[Vec::new(), Vec::new()]);
+    let spec = e4g_spec(&cards, &decks, commanders);
+    let old = old_commander_game(&cards, &spec, &decks, &seat_commanders(spec.seed));
     let trace = pilot_to_end(old, |d, s| {
         let ready = controls(s, 1, CAVERNS) && p2.iter().all(|l| controls(s, 1, l));
         let choice = match d.player {
@@ -148,13 +153,6 @@ fn first_divergence(r: GameReport, id: &str) -> Divergence {
         "{d:#?}"
     );
     d
-}
-
-/// `d` changed by `change`, which no known difference may explain.
-fn refused_from(d: &Divergence, change: impl Fn(&mut Divergence)) {
-    let mut d = d.clone();
-    change(&mut d);
-    assert_eq!(explain(&d), None, "{d:#?}");
 }
 
 /// Changes both engines' states now, which the shapes need to be the same,
@@ -404,6 +402,14 @@ fn kd_26_the_colors_an_orchard_adds_are_explained() {
             }
         }
     };
+    // mettle-core asks about another source than the old engine (M6b-3).
+    refused_from(&d, |d| {
+        new_now(d, |n| {
+            if let DecisionDetail::ChooseMana { source, .. } = &mut n.detail {
+                source.index += 1;
+            }
+        });
+    });
     refused_from(&d, source("Test Prism Bird", false));
     refused_from(&d, source("Exotic Orchard", true));
     // Without the Caverns' luck counter both engines count every color.
@@ -852,10 +858,19 @@ const BASICS: [&str; 5] = [
 ];
 
 fn lands_then_signet(d: &DecisionSnapshot, s: &PublicSummary) -> Option<u32> {
+    signet_after(&BASICS, d, s)
+}
+
+/// P1 plays each of `basics` once, then casts a Test Signet.
+fn signet_after(basics: &[&str], d: &DecisionSnapshot, s: &PublicSummary) -> Option<u32> {
     if !own_main(d, s) {
         return None;
     }
-    let missing: Vec<&str> = BASICS.into_iter().filter(|l| !controls(s, 0, l)).collect();
+    let missing: Vec<&str> = basics
+        .iter()
+        .copied()
+        .filter(|l| !controls(s, 0, l))
+        .collect();
     if missing.is_empty() {
         labelled(d, "Cast Test Signet")
     } else {
@@ -877,22 +892,6 @@ fn capped_game(lucky: bool) -> GameReport {
         lucky,
         lands_then_signet,
     )
-}
-
-/// The label both engines give `plan`: the sources it taps, then the mana it
-/// takes from the pool.
-fn plan_label(plan: &PlanSnapshot) -> String {
-    let mut parts: Vec<String> = plan.activations.iter().map(|a| a.0.name.clone()).collect();
-    let produced: u32 = plan
-        .activations
-        .iter()
-        .map(|a| a.2.iter().map(|n| u32::from(*n)).sum::<u32>())
-        .sum();
-    let from_pool = plan.spend.iter().sum::<u32>().saturating_sub(produced);
-    if from_pool > 0 {
-        parts.push(format!("{from_pool} from pool"));
-    }
-    format!("Pay with {}", parts.join(", "))
 }
 
 /// The mana `plan`'s activations add, by type.
@@ -1154,6 +1153,59 @@ fn kd_26_a_capped_payment_with_an_orchards_color_is_explained() {
     });
     // Without the Caverns' luck counter both engines offer the same plans.
     agrees_when_lucky(&capped_game(true));
+}
+
+/// The fewer basic lands of [`capped_old_game`].
+fn four_lands_then_signet(d: &DecisionSnapshot, s: &PublicSummary) -> Option<u32> {
+    signet_after(&BASICS[..4], d, s)
+}
+
+/// [`capped_game`] with one basic land fewer: the old engine, with the five
+/// colors, still has more ways to pay {2} than it lists, mettle-core fewer.
+fn capped_old_game(lucky: bool) -> GameReport {
+    let mut p1 = vec![ORCHARD, "Test Wastes", "Test Signet"];
+    p1.extend(&BASICS[..4]);
+    orchard_game(
+        &p1,
+        &["Test Island", "Test Swamp", "Test Mountain"],
+        lucky,
+        four_lands_then_signet,
+    )
+}
+
+#[test] // CR 106.7, CR 601.2h, plan E4g Task 8a (M8a-3): a built game
+fn kd_26_a_payment_capped_in_the_old_engine_alone_is_explained() {
+    let d = first_divergence(capped_old_game(false), "KD-26");
+    let (more, fewer) = plans(&d);
+    let cap = kiln_engine::mana::MAX_PLANS;
+    assert_eq!(more.len(), cap);
+    assert!(fewer.len() < cap, "{}", fewer.len());
+    // By hand the old engine also taps the Orchard for {W} and {G}; each
+    // plan only it lists taps the Orchard for one of those, and some plan
+    // only mettle-core lists was cut from the old engine's list.
+    let extra = extra_steps(&d);
+    let [w, g] = [five()[0], five()[4]];
+    assert!(
+        extra.len() == 2
+            && extra.iter().all(|s| matches!(s,
+                StepSnapshot::Activate { source, ability: 0, bag }
+                    if source.name == ORCHARD && [w, g].contains(bag))),
+        "{extra:#?}"
+    );
+    let old_only = only_in(more, fewer);
+    assert!(!old_only.is_empty());
+    assert!(old_only.iter().all(|i| {
+        more[*i]
+            .activations
+            .iter()
+            .any(|a| a.0.name == ORCHARD && [w, g].contains(&a.2))
+    }));
+    assert!(!only_in(fewer, more).is_empty());
+    refused_outside_the_shape(&d);
+    // Only the sixth form takes it, which reads the steps by hand.
+    refused_from(&d, |d| d.old_manual_steps.clear());
+    refused_from(&d, |d| d.new_manual_steps.clear());
+    agrees_when_lucky(&capped_old_game(true));
 }
 
 /// Game `index` of the E4g gate's configuration `name`, which must stop at a
@@ -2181,39 +2233,33 @@ fn kd_26_a_step_by_hand_with_an_orchards_color_is_explained() {
     agrees_when_lucky(&orchard_game(&p1, &p2, true, scry_by_hand));
 }
 
-/// The game of the 4-player E4g scan of plan E4g's Task 6b (60-card decks
-/// of the E4g pool with the seed's commanders, 40 life, random pilots) with
-/// this seed. A pinned seed stops reproducing its form when either engine
-/// plays the game otherwise; pin another one from a new scan then.
-fn seeded(seed: u64) -> GameReport {
-    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
-    let spec = GameSpec {
-        players: 4,
-        deck_size: 60,
-        starting_life: 40,
-        max_turns: 60,
-        max_decisions: DEFAULT_MAX_DECISIONS,
-        pass_permille: 300,
-        keep_permille: 700,
-        concede_permille: 0,
-        checks: true,
-        seed,
-        deck: DeckKind::E4g { land_permille: 400 },
-        pilots: Pilots::Random,
-        concede_other_permille: 0,
-        game: 0,
-    };
-    run_game(&cards, &spec, &[])
-}
-
 const PARTNER: &str = "Test Partner Red";
 
-#[test] // CR 106.7, CR 903.8, ruling R-6b-1: seeds that reproduce it
+/// The E4f commander list of the two partners (Test Partner Red and Blue).
+const PARTNERS: [u32; 2] = [138, 139];
+
+#[test] // CR 106.7, CR 903.8, ruling R-6b-1: built games that reproduce it
 fn kd_26_a_commander_payable_with_an_orchards_color_is_explained() {
-    // Seed 142: a commander is the only extra option; seed 125: a card in
-    // the hand is one too, and mettle-core names the Orchard's one color.
-    for seed in [142, 125] {
-        let d = first_divergence(seeded(seed), "KD-26");
+    // P1 has the two partners in its command zone. With P2's Island and Swamp
+    // the Orchard adds {U} or {B} in mettle-core: the old engine alone lets
+    // P1 cast the red partner. With P2's Island alone mettle-core names the
+    // Orchard's one color, and a Test Renewal in P1's hand is an extra too.
+    for (p1, p2, renewal) in [
+        (
+            &[ORCHARD, "Test Wastes"][..],
+            &["Test Island", "Test Swamp"][..],
+            false,
+        ),
+        (
+            &[ORCHARD, "Test Wastes", "Test Renewal"][..],
+            &["Test Island"][..],
+            true,
+        ),
+    ] {
+        let d = first_divergence(
+            commander_orchard_game(&PARTNERS, p1, p2, false, pass),
+            "KD-26",
+        );
         let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
             panic!("{d:?}")
         };
@@ -2232,6 +2278,11 @@ fn kd_26_a_commander_payable_with_an_orchards_color_is_explained() {
         assert_eq!(card.zone, "Command");
         assert!(!n.labels.contains(&cast), "{n:#?}");
         assert_eq!(d.old_colored_costs.get(at), Some(&true));
+        assert_eq!(o.labels.contains(&"Cast Test Renewal".to_owned()), renewal);
+        assert_eq!(
+            n.labels.contains(&"Tap Test Orchard for {U}".to_owned()),
+            renewal
+        );
         refused_outside_the_shape(&d);
         // A commander whose mana cost has no colored mana symbol.
         refused_from(&d, |d| d.old_colored_costs[at] = false);
@@ -2241,7 +2292,7 @@ fn kd_26_a_commander_payable_with_an_orchards_color_is_explained() {
             both_now(d, |s| {
                 for c in &mut s.commanders {
                     if c.name == PARTNER && c.owner == usize::from(p) {
-                        c.owner = usize::from((p + 1) % 4);
+                        c.owner = usize::from((p + 1) % 2);
                     }
                 }
             });
@@ -2292,17 +2343,28 @@ fn kd_26_a_commander_payable_with_an_orchards_color_is_explained() {
             both_now(d, |s| {
                 for c in &mut s.commanders {
                     if c.name == PARTNER && c.owner == usize::from(p) {
-                        c.owner = usize::from((p + 1) % 4);
+                        c.owner = usize::from((p + 1) % 2);
                     }
                 }
             });
         });
+        agrees_when_lucky(&commander_orchard_game(&PARTNERS, p1, p2, true, pass));
     }
 }
 
-#[test] // CR 106.7, CR 106.4, CR 117.3c, ruling R-6b-1: a seed that reproduces it
+#[test] // CR 106.7, CR 106.4, CR 117.3c, ruling R-6b-1: a built game that reproduces it
 fn kd_26_an_orchard_that_adds_no_mana_is_explained() {
-    let d = first_divergence(seeded(297), "KD-26");
+    // P2's lands are a Test Wastes and its Caverns, so no opponent's land of
+    // P1's could produce a color in mettle-core.
+    let d = first_divergence(
+        orchard_game(
+            &[ORCHARD, "Test Wastes"],
+            &["Test Wastes"],
+            false,
+            tap_orchard,
+        ),
+        "KD-26",
+    );
     let (Some(o), Some(n), Some(previous), Some(Input::Choose(i))) =
         (&d.old_decision, &d.new_decision, &d.previous, d.last_input)
     else {
@@ -2320,7 +2382,7 @@ fn kd_26_an_orchard_that_adds_no_mana_is_explained() {
     assert_eq!(d.old_summary, d.new_summary);
     refused_outside_the_shape(&d);
     let (p, at) = (usize::from(o.player), source.index);
-    let other = (o.player + 1) % 4;
+    let other = (o.player + 1) % 2;
     // mettle-core added a color after all.
     refused_from(&d, |d| {
         if let Some(s) = &mut d.new_summary {
@@ -2428,6 +2490,13 @@ fn kd_26_an_orchard_that_adds_no_mana_is_explained() {
     });
     refused_from(&d, |d| old_now(d, |o| "Other".clone_into(&mut o.tag)));
     refused_from(&d, |d| old_now(d, |o| "106.4a".clone_into(&mut o.cr)));
+    // Without the Caverns' luck counter both engines ask for a color.
+    agrees_when_lucky(&orchard_game(
+        &[ORCHARD, "Test Wastes"],
+        &["Test Wastes"],
+        true,
+        tap_orchard,
+    ));
     // A permanent that reads no opponent's lands, tapped the same way.
     refused_from(&d, |d| {
         const BIRD: &str = "Test Prism Bird";
@@ -2499,6 +2568,23 @@ fn reads_opponents_lands(effect: &Effect) -> bool {
 
 /// Whether `effect` has an `if` that adds mana anywhere in its tree.
 fn conditional(effect: &Effect) -> bool {
+    !mana_conditions(effect).is_empty()
+}
+
+/// Whether `effect` has an `if` that adds mana, and each one asks whether the
+/// source has a luck counter (CR 122.1).
+fn luck_conditional(effect: &Effect) -> bool {
+    let luck: Condition = serde_json::from_str(
+        r#"{"at_least":[{"counters_on":{"what":"this","counter":"luck"}},1]}"#,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let luck = serde_json::to_value(luck).unwrap_or_else(|e| panic!("{e}"));
+    let found = mana_conditions(effect);
+    !found.is_empty() && found.iter().all(|c| *c == luck)
+}
+
+/// The condition of each `if` that adds mana anywhere in `effect`'s tree.
+fn mana_conditions(effect: &Effect) -> Vec<serde_json::Value> {
     fn adds(v: &serde_json::Value) -> bool {
         match v {
             serde_json::Value::Object(o) => o.contains_key("add_mana") || o.values().any(adds),
@@ -2506,14 +2592,85 @@ fn conditional(effect: &Effect) -> bool {
             _ => false,
         }
     }
-    fn holds(v: &serde_json::Value) -> bool {
+    fn walk(v: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
         match v {
-            serde_json::Value::Object(o) => o.get("if").is_some_and(adds) || o.values().any(holds),
-            serde_json::Value::Array(a) => a.iter().any(holds),
+            serde_json::Value::Object(o) => {
+                if let Some(branch) = o.get("if").filter(|b| adds(b)) {
+                    out.push(branch.get("condition").cloned().unwrap_or_default());
+                }
+                o.values().for_each(|x| walk(x, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(&tree(effect), &mut out);
+    out
+}
+
+/// The lands of `cards` and the cards of `files` whose conditional mana
+/// ability asks for a luck counter ([`luck_conditional`]).
+fn luck_lands(cards: &CardSets, files: &[CardFile]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (_, def) in cards.old.iter() {
+        for a in &def.mana_abilities {
+            if let Some(Ability::Activated(x)) = def.abilities.get(usize::from(a.ability))
+                && def.is(CardType::Land)
+                && luck_conditional(&x.effect)
+            {
+                out.insert(def.name.clone());
+            }
+        }
+    }
+    for file in files {
+        for ability in file.faces.iter().flat_map(|f| &f.abilities) {
+            if let Ability::Activated(x) = ability
+                && luck_conditional(&x.effect)
+            {
+                out.insert(file.card.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The cards of `cards` with a static ability that replaces the land types of
+/// the lands it affects (CR 305.7).
+fn land_type_replacers(cards: &CardSets) -> Vec<&str> {
+    fn replaces(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(o) => {
+                o.get("land_type")
+                    .is_some_and(|t| t.get("replace") == Some(&serde_json::Value::Bool(true)))
+                    || o.values().any(replaces)
+            }
+            serde_json::Value::Array(a) => a.iter().any(replaces),
             _ => false,
         }
     }
-    holds(&tree(effect))
+    cards
+        .old
+        .iter()
+        .filter(|(_, def)| {
+            def.abilities.iter().any(|a| {
+                matches!(a, Ability::Static(x)
+                    if replaces(&serde_json::to_value(x).unwrap_or_else(|e| panic!("{e}"))))
+            })
+        })
+        .map(|(_, def)| def.name.as_str())
+        .collect()
+}
+
+#[test] // CR 305.7, CR 106.7
+fn moon_is_the_pools_only_card_that_replaces_land_types() {
+    let e4g = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(land_type_replacers(&e4g), [MOON]);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    match mettle_parity::real::load_real_cards(&root).unwrap_or_else(|e| panic!("{e}")) {
+        Some(real) => assert_eq!(land_type_replacers(&real.sets), [""; 0]),
+        None => eprintln!("skipping the verified decks' pool: no card DB"),
+    }
 }
 
 #[test] // the walks the list test uses
@@ -2529,8 +2686,14 @@ fn the_walks_reach_nested_effects() {
             "then":{"add_mana":{"mana":{"any_color":1}}},
             "otherwise":{"add_mana":{"mana":{"fixed":"{C}"}}}}}"#,
     );
+    assert!(luck_conditional(&Effect::Seq(vec![caverns.clone()])));
     assert!(conditional(&Effect::Seq(vec![caverns])));
     assert!(!conditional(&reader));
+    let charged = parse(
+        r#"{"if":{"condition":{"at_least":[{"counters_on":{"what":"this","counter":"charge"}},1]},
+            "then":{"add_mana":{"mana":{"any_color":1}}}}}"#,
+    );
+    assert!(conditional(&charged) && !luck_conditional(&charged));
 }
 
 /// The cards KD-26 names are the E4g pool's and the real card files' (and,
@@ -2560,6 +2723,11 @@ fn the_listed_cards_are_the_synthetic_and_real_ones() {
     let listed = |l: &[&str]| -> BTreeSet<String> { l.iter().map(|n| (*n).to_owned()).collect() };
     assert_eq!(listed(OPPONENT_LAND_COLOR_SOURCES), readers);
     assert_eq!(listed(CONDITIONAL_MANA_LANDS), lands);
+    // The condition of each is a luck counter (CR 122.1), which KD-26 reads.
+    assert_eq!(
+        luck_lands(&card_sets_e4g().unwrap_or_else(|e| panic!("{e}")), &files),
+        lands
+    );
     match mettle_parity::real::load_real_cards(&root).unwrap_or_else(|e| panic!("{e}")) {
         Some(real) => {
             let (r, l) = readers_and_conditional_lands(&real.sets);
