@@ -19,7 +19,8 @@ use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::state::{GameObject, StackItemKind, Step, Target, ZoneId};
 use crate::testing::{
     ISLAND, WASTES, answer, asked, brass_creature, def_e4g, e4g, e4g_with, life, main_phase_in,
-    mana_pool, pass_until, put, ready, stack_library, synthetic_input, tapped, zone_names,
+    mana_pool, pass_until, priority_in, put, ready, stack_library, synthetic_input, tapped,
+    zone_names,
 };
 
 const P1: PlayerId = PlayerId(0);
@@ -81,16 +82,6 @@ fn triggered(name: &str, slot: u16) -> StackItemKind {
             face: 0,
             slot: AbilitySlot::Printed(slot),
         },
-    }
-}
-
-/// `p`'s priority in `step` of turn `turn`.
-fn priority_in(turn: u32, step: Step, p: PlayerId) -> impl Fn(&Game) -> bool {
-    move |g| {
-        g.state().turn().number() == turn
-            && g.state().turn().step() == step
-            && g.pending()
-                .is_some_and(|d| d.player == p && d.kind.tag() == "Priority")
     }
 }
 

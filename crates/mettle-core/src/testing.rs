@@ -1264,6 +1264,49 @@ pub(crate) fn def_e4g(name: &str) -> DefId {
         .unwrap_or_else(|| panic!("no {name:?} in the E4g pool"))
 }
 
+/// Every card of `tests/fixtures/synthetic-combat-cards.yaml` (plan E4h,
+/// decided 2), in the file's order.
+fn synthetic_combat_cards() -> &'static [SyntheticCard] {
+    static CARDS: OnceLock<Vec<SyntheticCard>> = OnceLock::new();
+    CARDS.get_or_init(|| {
+        let text = include_str!("../../../tests/fixtures/synthetic-combat-cards.yaml");
+        parse_synthetic(text, "synthetic-combat-cards.yaml").unwrap_or_else(|e| panic!("{e}"))
+    })
+}
+
+/// The inputs of the E4h pool (decided 2 of plan E4h): the E4g pool's (to
+/// DefId 155), then the cards of the E4h fixture (DefId 156 on). The token
+/// definitions follow the inputs.
+fn e4h_inputs() -> Vec<CardInput> {
+    let mut inputs = e4g_inputs();
+    inputs.extend(synthetic_combat_cards().iter().map(synthetic_input));
+    inputs
+}
+
+/// The E4h pool (decided 2 of plan E4h), built once.
+pub(crate) fn e4h() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e4h_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// [`e4h`]'s cards, then `extra` before the token definitions: a test's own
+/// made-up cards. Built each time, not cached.
+pub(crate) fn e4h_with(extra: Vec<CardInput>) -> Arc<CardPool> {
+    let mut inputs = e4h_inputs();
+    inputs.extend(extra);
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// The DefId of `name` in [`e4h`]; panics if absent.
+pub(crate) fn def_e4h(name: &str) -> DefId {
+    e4h()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E4h pool"))
+}
+
 /// A made-up land named `name` whose one ability is ability 1 of
 /// `cards/defs/gemstone-caverns.yaml`, copied as it is: {C}, or one mana of
 /// any color while it has a luck counter (decided 6 of plan E4g).
@@ -1559,6 +1602,27 @@ pub(crate) fn zone_names(g: &Game, z: ZoneId) -> Vec<String> {
         .iter()
         .filter_map(|id| g.state().object(*id))
         .map(|o| g.pool().card_name(o.card()).to_owned())
+        .collect()
+}
+
+/// `p`'s priority in `step` of turn `turn`.
+pub(crate) fn priority_in(turn: u32, step: Step, p: PlayerId) -> impl Fn(&Game) -> bool {
+    move |g| {
+        g.state().turn().number() == turn
+            && g.state().turn().step() == step
+            && g.pending()
+                .is_some_and(|d| d.player == p && d.kind.tag() == "Priority")
+    }
+}
+
+/// The steps that began since event `from`, in order.
+pub(crate) fn steps_began(g: &Game, from: usize) -> Vec<Step> {
+    g.events()[from..]
+        .iter()
+        .filter_map(|e| match e {
+            crate::events::Event::StepBegan { step } => Some(*step),
+            _ => None,
+        })
         .collect()
 }
 

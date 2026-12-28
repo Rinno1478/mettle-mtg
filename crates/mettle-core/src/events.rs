@@ -66,6 +66,13 @@ pub enum Event {
         object: ObjectId,
         defending: PlayerId,
     },
+    /// CR 508.4: `object`, put onto the battlefield attacking, attacks
+    /// `defending`. It was never declared, so it never "attacked" (no
+    /// attack trigger, CR 508.3a).
+    EnteredAttacking {
+        object: ObjectId,
+        defending: PlayerId,
+    },
     /// CR 509.1: `blocker` was declared as a blocker of `attacker`. Every
     /// block is logged once every defending player has chosen (CR 802.4),
     /// in the order chosen.

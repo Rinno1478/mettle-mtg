@@ -507,6 +507,13 @@ impl<'a> Lowering<'a> {
             return self.refuse("a modal triggered ability", Plan::E4);
         }
         let cond = condition.as_ref().map(|c| self.cond(c)).transpose()?;
+        // Decided 3 of plan E4h: the old engine judges an attack trigger in
+        // the middle of the declaration, before the attackers tap and
+        // attack together (CR 508.1f, CR 508.1k, CR 508.1m).
+        if matches!(when, TriggerWhen::Attacks(_)) && cond.as_ref().is_some_and(Cond::reads_tapped)
+        {
+            return self.refuse("an attack trigger reading tapped", Plan::E4);
+        }
         let (targets, effect, _) = self.body(targets, effect)?;
         Ok(TriggeredDef {
             slot: self.slot(),
@@ -581,7 +588,9 @@ impl<'a> Lowering<'a> {
             }
             Trigger::LeavesBattlefield(_) => "trigger leaves the battlefield",
             Trigger::Discards { .. } => "trigger discards",
-            Trigger::Attacks(_) => "trigger attacks",
+            // CR 508.3a, decided 3 of plan E4h: "this" alone, as the old
+            // engine reads it.
+            Trigger::Attacks(f) => return Ok(TriggerWhen::Attacks(self.this_alone(f)?)),
             // CR 603.2e, decided 9 of plan E4g: "this" alone.
             Trigger::BecomesTapped(f) if f.this => {
                 return Ok(TriggerWhen::BecomesTapped(self.this_alone(f)?));
@@ -775,7 +784,7 @@ impl<'a> Lowering<'a> {
                 return self.refuse(&format!("filter {what} in a target"), Plan::E4);
             }
             ir::TargetKind::Object(f) => {
-                let f = self.filter(f)?;
+                let f = self.attacking_filter(f, false)?;
                 if f.zone.is_some() {
                     return self.refuse("a target card outside the battlefield", Plan::E4);
                 }
@@ -909,24 +918,24 @@ impl<'a> Lowering<'a> {
                 );
             }
             Effect::Untap(s) => Eff::Untap(self.set(s)?),
-            // CR 508.4: it enters tapped and attacking (plan E4b).
-            Effect::CreateToken {
-                attacking: true, ..
-            } => return self.refuse("a token that enters attacking", Plan::E4),
             // CR 111.2: the token's definition is the pool's (decided 7).
+            // CR 508.4: maybe tapped and attacking (decided 4 of plan E4h).
             Effect::CreateToken {
                 token,
                 count,
                 controller,
-                attacking: false,
+                attacking,
             } => {
                 self.check_token(token)?;
                 Eff::CreateToken {
                     token: self.names.token(token),
                     count: self.qty(count)?,
                     controller: self.player(controller)?,
+                    attacking: *attacking,
                 }
             }
+            // CR 500.8 (decided 5 of plan E4h).
+            Effect::AdditionalCombatPhase => Eff::AdditionalCombatPhase,
             // CR 701.47a, L10: its Army token is a token form of the pool
             // like any other (decided 7).
             Effect::Amass { subtype, amount } => {
@@ -1298,6 +1307,8 @@ impl<'a> Lowering<'a> {
             Condition::UnusedThisTurn => Ok(Cond::UnusedThisTurn),
             // CR 603.4, decided 10 of plan E4g
             Condition::ThisTapped => Ok(Cond::ThisTapped),
+            // CR 506.1, decided 5 of plan E4h
+            Condition::InCombat => Ok(Cond::InCombat),
             Condition::Not(c) => Ok(Cond::Not(Box::new(self.cond(c)?))),
             other => self.refuse(&format!("condition {}", words(other)), Plan::E4),
         }
@@ -1468,7 +1479,8 @@ impl<'a> Lowering<'a> {
         Ok(match s {
             ObjectSet::One(r) => ObjSet::One(self.obj(r)?),
             // E4b decided 10: "each other creature" names the source.
-            ObjectSet::All(f) => ObjSet::All(self.source_filter(f)?),
+            // Decided 5 of plan E4h: "attacking creatures".
+            ObjectSet::All(f) => ObjSet::All(self.attacking_filter(f, true)?),
             ObjectSet::TopOfLibrary { owner, count } => ObjSet::TopOfLibrary {
                 owner: self.player(owner)?,
                 count: self.qty(count)?,
@@ -1484,10 +1496,13 @@ impl<'a> Lowering<'a> {
                 // CR 202.3: a mana value limit on what is chosen; only
                 // `Game::matches` judges one, so it lowers only here.
                 let max_mana_value = filter.max_mana_value;
-                let mut filter = self.filter(&ObjectFilter {
-                    max_mana_value: None,
-                    ..filter.clone()
-                })?;
+                let mut filter = self.attacking_filter(
+                    &ObjectFilter {
+                        max_mana_value: None,
+                        ..filter.clone()
+                    },
+                    false,
+                )?;
                 filter.max_mana_value = max_mana_value;
                 if filter.zone.is_some() && filter.zone != zone {
                     return self.invalid("a choice from one zone with a filter of another");
@@ -1578,6 +1593,19 @@ impl<'a> Lowering<'a> {
         self.source_filter(f)
     }
 
+    /// The filter of an effect's object set or target, which may say
+    /// "attacking" (CR 506.4; decided 5 of plan E4h): only `Game::matches`
+    /// reads it, so it lowers only there. `source` as in [`Self::source_filter`].
+    fn attacking_filter(&mut self, f: &ObjectFilter, source: bool) -> Lowered<Filter> {
+        let without = ObjectFilter {
+            attacking: false,
+            ..f.clone()
+        };
+        let mut lowered = self.lower_filter(&without, source)?;
+        lowered.attacking = f.attacking;
+        Ok(lowered)
+    }
+
     fn lower_filter(&mut self, f: &ObjectFilter, source: bool) -> Lowered<Filter> {
         let ObjectFilter {
             this,
@@ -1642,6 +1670,7 @@ impl<'a> Lowering<'a> {
             this: *this,
             other: *other,
             max_mana_value: None,
+            attacking: false,
         })
     }
 
@@ -1903,7 +1932,8 @@ mod tests {
             Eff::CreateToken {
                 token: DefId(89),
                 count: Qty::Fixed(2),
-                controller: PlayerSel::You
+                controller: PlayerSel::You,
+                attacking: false,
             }
         );
         assert_eq!(
@@ -1911,7 +1941,8 @@ mod tests {
             Eff::CreateToken {
                 token: DefId(90),
                 count: Qty::Fixed(1),
-                controller: PlayerSel::You
+                controller: PlayerSel::You,
+                attacking: false,
             }
         );
         let Eff::Seq(steps) = effect("Test Beast Gift") else {
@@ -1922,7 +1953,8 @@ mod tests {
             Eff::CreateToken {
                 token: DefId(91),
                 count: Qty::Fixed(1),
-                controller: PlayerSel::ControllerOf(ObjRef::Target(0))
+                controller: PlayerSel::ControllerOf(ObjRef::Target(0)),
+                attacking: false,
             }
         );
         assert_eq!(
@@ -1941,8 +1973,8 @@ mod tests {
         );
     }
 
-    #[test] // CR 508.4, CR 707.9, decided 7
-    fn attacking_tokens_and_copies_name_plan_e4() {
+    #[test] // CR 508.4, CR 707.9, decided 7; decided 4 of plan E4h
+    fn attacking_tokens_lower_and_remembered_copies_name_plan_e4() {
         let beast = ir::TokenSpec::Creature {
             power: 1,
             toughness: 1,
@@ -1951,9 +1983,18 @@ mod tests {
             keywords: Vec::new(),
             name: None,
         };
-        let attacking = reason(maker_of(create(beast, true)));
-        assert!(attacking.ends_with("(plan E4)"), "{attacking}");
-        assert!(attacking.contains("attacking"), "{attacking}");
+        let pool = CardPool::from_inputs(&[maker_of(create(beast, true))])
+            .unwrap_or_else(|e| panic!("{e}"));
+        let effect = pool.get(DefId(0)).front().spell.clone().map(|s| s.effect);
+        assert_eq!(
+            effect,
+            Some(Eff::CreateToken {
+                token: DefId(1),
+                count: Qty::Fixed(1),
+                controller: PlayerSel::You,
+                attacking: true,
+            })
+        );
         // A copy lowers (plan E4d); one whose token is remembered doesn't.
         let copy = reason(maker_of(ir::Effect::CreateTokenCopy {
             of: ObjectSet::One(ObjectRef::This),

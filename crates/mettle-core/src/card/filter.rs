@@ -66,6 +66,11 @@ pub(crate) struct Filter {
     /// "With mana value N or less" (CR 202.3). Lowering keeps it to
     /// chosen-from sets: `Game::matches` judges it, `fits_chars` doesn't.
     pub(crate) max_mana_value: Option<u32>,
+    /// Only a creature that is attacking (CR 506.4, CR 508.4): one of the
+    /// combat's attackers, whoever controls it (decided 5 of plan E4h, S3).
+    /// Lowering keeps it to an effect's object sets and targets:
+    /// `Game::matches` judges it, `fits_chars` doesn't.
+    pub(crate) attacking: bool,
 }
 
 impl Filter {

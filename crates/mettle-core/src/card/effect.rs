@@ -84,11 +84,15 @@ pub(crate) enum Eff {
         amount: Qty,
     },
     /// CR 111.2: `count` tokens of definition `token` under the control of
-    /// `controller` (K8).
+    /// `controller` (K8). With `attacking`, each enters tapped and attacking
+    /// (CR 508.4; decided 4 of plan E4h, S2): it is created untapped, then
+    /// tapped with no event, and then, in the order made, it attacks a
+    /// player the active player chooses.
     CreateToken {
         token: DefId,
         count: Qty,
         controller: PlayerSel,
+        attacking: bool,
     },
     /// CR 701.47a: amass [subtype] `count` (L10). The subtype is an id of
     /// the pool's subtype table; the pool knows its Army token
@@ -257,6 +261,9 @@ pub(crate) enum Eff {
         of: Filter,
         except: CopyExcept,
     },
+    /// CR 500.8: another combat phase directly after this one (decided 5 of
+    /// plan E4h, S3), with no main phase after it: the IR has none (Q55).
+    AdditionalCombatPhase,
 }
 
 /// What a copy has besides what it copies (CR 707.9).
@@ -454,6 +461,9 @@ pub(crate) enum Cond {
     ThisTapped,
     /// "If not [condition]".
     Not(Box<Cond>),
+    /// "Activate only during combat": the step is one of the combat phase's
+    /// (CR 506.1), in anyone's turn (decided 5 of plan E4h, S3).
+    InCombat,
 }
 
 impl Eff {
@@ -591,7 +601,7 @@ impl Eff {
             | Eff::CopyCard { what: s, .. }
             | Eff::Cast(s) => s.target_mask(),
             Eff::PlayerRule { who, .. } => who.target_mask(),
-            Eff::EnterAsCopy { .. } => 0,
+            Eff::EnterAsCopy { .. } | Eff::AdditionalCombatPhase => 0,
             Eff::PutCounters { what, amount, .. } | Eff::RemoveCounters { what, amount, .. } => {
                 what.target_mask() | amount.target_mask()
             }
@@ -659,12 +669,31 @@ fn slot(n: u8) -> u32 {
 }
 
 impl Cond {
+    /// Whether this reads whether its source is tapped ("if this is
+    /// tapped", CR 603.4), alone or negated.
+    pub(crate) fn reads_tapped(&self) -> bool {
+        match self {
+            Cond::ThisTapped => true,
+            Cond::Not(c) => c.reads_tapped(),
+            Cond::AtLeast(..)
+            | Cond::Kicked
+            | Cond::ControlCommander
+            | Cond::UnusedThisTurn
+            | Cond::OnBattlefield(_)
+            | Cond::InCombat => false,
+        }
+    }
+
     fn target_mask(&self) -> u32 {
         match self {
             Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
             Cond::OnBattlefield(r) => r.target_mask(),
             Cond::Not(c) => c.target_mask(),
-            Cond::Kicked | Cond::ControlCommander | Cond::UnusedThisTurn | Cond::ThisTapped => 0,
+            Cond::Kicked
+            | Cond::ControlCommander
+            | Cond::UnusedThisTurn
+            | Cond::ThisTapped
+            | Cond::InCombat => 0,
         }
     }
 }

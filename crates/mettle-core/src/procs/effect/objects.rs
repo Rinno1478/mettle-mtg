@@ -14,7 +14,8 @@ use crate::card::effect::{CopyExcept, Dest, ObjRef, ObjSet, PlayerSel, Qty, Reci
 use crate::card::filter::{Filter, FilterZone};
 use crate::card::type_bit;
 use crate::counters::CounterKind;
-use crate::decision::Purpose;
+use crate::cr;
+use crate::decision::{DecisionKind, Purpose};
 use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
@@ -104,17 +105,64 @@ impl Game {
     }
 
     /// CR 111.2: the tokens of `token`, as many as `count` says, for the
-    /// player `controller` names; nothing if it names nobody (K8).
+    /// player `controller` names; nothing if it names nobody (K8). So an
+    /// attacker that left before its trigger resolved names nobody (decided
+    /// 4 of plan E4h; CR 608.2h is Q55's), unless that attacker is the
+    /// ability's source, whose last known information the effect has (CR
+    /// 113.7a, plan E4e). With `attacking` (CR 508.4, S2), each token is
+    /// created untapped (what triggers on it entering is judged then), then
+    /// tapped with no event, as the old engine does (Q55); then, in the
+    /// order made, each attacks.
     pub(super) fn create_token_effect(
         &mut self,
-        ctx: &EffectCtx,
+        t: &mut EffectTask,
         token: DefId,
         count: &Qty,
         controller: &PlayerSel,
+        attacking: bool,
     ) {
-        let n = self.amount(ctx, count);
-        if let Some(p) = self.player_ref(ctx, controller) {
-            self.create_tokens(token, p, n);
+        let n = self.amount(&t.ctx, count);
+        let Some(p) = self.player_ref(&t.ctx, controller) else {
+            return;
+        };
+        let made = self.create_tokens(token, p, n);
+        if attacking {
+            for &id in made.iter().rev() {
+                self.state_mut().set_tapped(id, true);
+                t.frames.push(Frame::EnterAttacking { creature: id });
+            }
+        }
+    }
+
+    /// CR 508.4: the token `creature` attacks a player: none if it has left
+    /// the battlefield, if the active player doesn't control it (CR 506.3b)
+    /// or if there is no combat; the one opponent of the active player
+    /// still in the game unasked; else the one the active player chooses
+    /// among them, in turn order (decided 4 of plan E4h, S2).
+    pub(super) fn enter_attacking_step(&mut self, t: &mut EffectTask, creature: ObjectId) -> Flow {
+        let active = self.state().turn().active();
+        let present = self.state().zone_of(creature) == Some(ZoneId::Battlefield)
+            && self
+                .state()
+                .object(creature)
+                .is_some_and(|o| o.controller() == active);
+        if !present || self.state().combat().is_none() {
+            return Flow::Continue;
+        }
+        let players = self.defenders_of(active);
+        match players[..] {
+            [] => Flow::Continue,
+            [only] => {
+                self.enter_attacking(creature, only);
+                Flow::Continue
+            }
+            _ => self.effect_ask(
+                t,
+                Frame::EnterAttacking { creature },
+                active,
+                DecisionKind::ChooseAttacked { creature, players },
+                cr::ENTER_ATTACKING,
+            ),
         }
     }
 

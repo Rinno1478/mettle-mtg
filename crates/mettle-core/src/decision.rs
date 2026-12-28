@@ -284,6 +284,17 @@ pub enum DecisionKind {
         current: Target,
         options: Vec<Target>,
     },
+    /// CR 508.4: which player `creature`, put onto the battlefield
+    /// attacking, attacks; asked of the active player. `players` are their
+    /// opponents still in the game, in turn order from them (CR 802.3),
+    /// asked only while two or more can be (decided 4 of plan E4h, S2); there
+    /// is no decline. No planeswalker is offered: `lower` still refuses
+    /// planeswalker cards (plan E4h, decided 1); the old engine lists them
+    /// after the players.
+    ChooseAttacked {
+        creature: ObjectId,
+        players: Vec<PlayerId>,
+    },
 }
 
 impl DecisionKind {
@@ -315,6 +326,7 @@ impl DecisionKind {
             DecisionKind::RespondShortcut { .. } => "RespondShortcut",
             DecisionKind::ChooseReplacement { .. } => "ChooseReplacement",
             DecisionKind::ChangeTarget { .. } => "ChangeTarget",
+            DecisionKind::ChooseAttacked { .. } => "ChooseAttacked",
         }
     }
 }
@@ -362,6 +374,7 @@ impl PendingDecision {
             DecisionKind::ChooseReplacement { options } => options.len(),
             // Option 0 keeps the target.
             DecisionKind::ChangeTarget { options, .. } => options.len() + 1,
+            DecisionKind::ChooseAttacked { players, .. } => players.len(),
         }
     }
 
@@ -395,6 +408,7 @@ impl PendingDecision {
             | DecisionKind::OrderTriggers { .. }
             | DecisionKind::RespondShortcut { .. }
             | DecisionKind::ChooseReplacement { .. }
+            | DecisionKind::ChooseAttacked { .. }
             // Option 0 keeps the target; it declines nothing (the old
             // engine's `has_decline` is false for it too).
             | DecisionKind::ChangeTarget { .. } => false,
@@ -662,6 +676,15 @@ mod tests {
                 },
                 "ChangeTarget",
                 3,
+                false,
+            ),
+            (
+                DecisionKind::ChooseAttacked {
+                    creature: id,
+                    players: vec![PlayerId(1), PlayerId(3)],
+                },
+                "ChooseAttacked",
+                2,
                 false,
             ),
         ];

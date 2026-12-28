@@ -1,5 +1,6 @@
 //! The combat part (CR 506): the attacking creatures, who blocks them and
-//! whether any creature was declared as an attacker. It is `Some` only from
+//! whether any creature was declared as an attacker or put onto the
+//! battlefield attacking (CR 508.8). It is `Some` only from
 //! the beginning of combat step to the end of the end of combat step
 //! (decided 9, CR 511.3).
 
@@ -17,7 +18,8 @@ pub struct Combat {
     /// recorded. A creature stays one until it leaves combat or the combat
     /// ends, whether or not the attacker it blocked is still there.
     blocking_creatures: Vec<ObjectId>,
-    /// CR 508.8: a creature was declared as an attacker this combat.
+    /// CR 508.8: a creature was declared as an attacker, or put onto the
+    /// battlefield attacking, this combat.
     declared: bool,
     /// CR 510.4: the combatants that assigned combat damage in the first
     /// strike damage step (those with first strike or double strike as it
@@ -40,7 +42,8 @@ pub struct Attacker {
 }
 
 impl Combat {
-    /// The attacking creatures, in the order they were declared.
+    /// The attacking creatures, in the order they were declared or put
+    /// onto the battlefield attacking.
     pub fn attackers(&self) -> &[Attacker] {
         &self.attackers
     }
@@ -77,8 +80,9 @@ impl Combat {
         self.blocking_creatures.contains(&id)
     }
 
-    /// Whether any creature was declared as an attacker this combat
-    /// (CR 508.8): not whether one still attacks.
+    /// Whether any creature was declared as an attacker, or put onto the
+    /// battlefield attacking, this combat (CR 508.8): not whether one still
+    /// attacks.
     pub fn declared_attackers(&self) -> bool {
         self.declared
     }
@@ -108,6 +112,20 @@ impl Combat {
 
     /// CR 508.1: `object` is declared as an attacker of `defending`.
     pub(crate) fn declare(&mut self, object: ObjectId, defending: PlayerId) {
+        self.attackers.push(Attacker {
+            object,
+            defending,
+            blocked: false,
+            blockers: SmallVec::new(),
+        });
+        self.declared = true;
+    }
+
+    /// CR 508.4: `object` is put onto the battlefield attacking `defending`,
+    /// after the attackers there are, unblocked (CR 508.4d). It was not
+    /// declared, but the declare blockers and combat damage steps are not
+    /// skipped for it (CR 508.8).
+    pub(crate) fn enter(&mut self, object: ObjectId, defending: PlayerId) {
         self.attackers.push(Attacker {
             object,
             defending,

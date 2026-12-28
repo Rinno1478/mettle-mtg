@@ -224,8 +224,10 @@ impl Game {
             ));
         }
 
-        // (10) A combat is only in the combat phase (CR 511.3), and every
-        // creature it names is on the battlefield (CR 506.4).
+        // (10) A combat is only in the combat phase (CR 511.3), every
+        // creature it names is on the battlefield (CR 506.4), and every
+        // attacker, declared or put onto the battlefield attacking, is the
+        // active player's (CR 506.3b, CR 506.4).
         if let Some(combat) = state.combat() {
             if !matches!(
                 state.turn().step(),
@@ -248,6 +250,16 @@ impl Game {
             for id in named.chain(combat.blocking_creatures().iter().copied()) {
                 if state.zone_of(id) != Some(ZoneId::Battlefield) {
                     return Err(format!("{id} is in combat and not on the battlefield"));
+                }
+            }
+            let active = state.turn().active();
+            for a in combat.attackers() {
+                let controller = state.object(a.object()).map(GameObject::controller);
+                if controller != Some(active) {
+                    return Err(format!(
+                        "{} attacks under {controller:?}, not the active player {active}",
+                        a.object()
+                    ));
                 }
             }
         }
@@ -898,6 +910,22 @@ mod tests {
         g.state_mut().declare_attacker(stray, P2);
         let e = g.check_invariants().err().unwrap_or_default();
         assert!(e.contains("not on the battlefield"), "{e}");
+    }
+
+    #[test] // CR 506.3b, CR 508.4: whichever way it came to attack
+    fn attackers_are_the_active_players() {
+        use crate::state::Step;
+        use crate::testing::{def_a, e4a, main_phase_in, put};
+        let mut g = main_phase_in(e4a(), 2, vec![def_a("Test Bear"); 20]);
+        let bear = put(&mut g, def_a("Test Bear"), P1, ZoneId::Battlefield);
+        let theirs = put(&mut g, def_a("Test Bear"), P2, ZoneId::Battlefield);
+        g.state_mut().begin_combat();
+        g.state_mut().turn_mut().set_step(Step::DeclareAttackers);
+        g.state_mut().enter_attacking(bear, P2);
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+        g.state_mut().enter_attacking(theirs, P1);
+        let e = g.check_invariants().err().unwrap_or_default();
+        assert!(e.contains("not the active player"), "{e}");
     }
 
     #[test] // Q55: asking must not log events either

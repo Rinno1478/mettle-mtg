@@ -8,6 +8,8 @@ mod activate;
 #[cfg(test)]
 mod activation_tests;
 mod attach;
+#[cfg(test)]
+mod attack_tests;
 mod cast;
 mod cleanup;
 mod combat;

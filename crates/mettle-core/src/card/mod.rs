@@ -685,6 +685,14 @@ pub(crate) enum TriggerWhen {
     /// "this" (decided 9 of plan E4g, S9). Entering tapped is no becoming
     /// tapped (CR 110.5b).
     BecomesTapped(Filter),
+    /// A creature matching the filter is declared as an attacker, once for
+    /// each (CR 508.3a, CR 603.2c; decided 3 of plan E4h, S1): one put onto
+    /// the battlefield attacking never attacked (CR 508.4). Judged on the
+    /// attacker as it is, whoever controls it; "this" alone, as the old
+    /// engine reads it. A filter reading "attacking" is refused, and so is
+    /// an intervening "if this is tapped" (plan E4): the old engine judges
+    /// the trigger in the middle of the declaration (CR 508.1k, CR 508.1m).
+    Attacks(Filter),
 }
 
 impl TriggerWhen {
@@ -701,6 +709,7 @@ impl TriggerWhen {
             TriggerWhen::BeginningOf { .. } => TriggerKinds::BEGINNING_OF,
             TriggerWhen::BecomesTarget { .. } => TriggerKinds::BECOMES_TARGET,
             TriggerWhen::BecomesTapped(_) => TriggerKinds::BECOMES_TAPPED,
+            TriggerWhen::Attacks(_) => TriggerKinds::ATTACKS,
         }
     }
 }
@@ -735,6 +744,7 @@ impl TriggerKinds {
     pub(crate) const BEGINNING_OF: TriggerKinds = TriggerKinds(1 << 7);
     pub(crate) const BECOMES_TARGET: TriggerKinds = TriggerKinds(1 << 8);
     pub(crate) const BECOMES_TAPPED: TriggerKinds = TriggerKinds(1 << 9);
+    pub(crate) const ATTACKS: TriggerKinds = TriggerKinds(1 << 10);
 
     /// Whether every kind of `k` is here.
     pub(crate) fn has(self, k: TriggerKinds) -> bool {

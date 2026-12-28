@@ -292,6 +292,10 @@ pub(crate) enum Frame {
         index: u8,
         chooser: PlayerId,
     },
+    /// CR 508.4: the token `creature`, made tapped, attacks a player the
+    /// active player chooses, asked while two or more can be attacked
+    /// (decided 4 of plan E4h, S2).
+    EnterAttacking { creature: ObjectId },
 }
 
 /// What running one frame did. `Asked`: the frame pushed itself back and
@@ -428,6 +432,7 @@ impl Game {
                 index,
                 chooser,
             } => self.change_target_step(t, copy, index, chooser),
+            Frame::EnterAttacking { creature } => self.enter_attacking_step(t, creature),
         }
     }
 
@@ -544,7 +549,8 @@ impl Game {
                 token,
                 count,
                 controller,
-            } => self.create_token_effect(&t.ctx, *token, count, controller),
+                attacking,
+            } => self.create_token_effect(t, *token, count, controller, *attacking),
             Eff::Amass { subtype, count } => self.amass(t, *subtype, count),
             Eff::WinGame(who) => self.win_game(&t.ctx, who),
             Eff::LoseGame(who) => self.lose_game(&t.ctx, who),
@@ -727,6 +733,8 @@ impl Game {
             Eff::Cast(what) => return self.cast_effect(t, what),
             // CR 707.5, CR 614.1c: what to copy is chosen as it would enter.
             Eff::EnterAsCopy { of, except } => self.enter_as_copy(t, of, except),
+            // CR 500.8: whoever controls the effect, the turn gets it.
+            Eff::AdditionalCombatPhase => self.state_mut().turn_mut().add_extra_combat(),
         }
         Flow::Continue
     }
@@ -819,6 +827,11 @@ impl Game {
                     chooser,
                 });
             }
+            // CR 508.4: the token attacks the player chosen.
+            (
+                Some(Frame::EnterAttacking { creature }),
+                DecisionKind::ChooseAttacked { players, .. },
+            ) => self.enter_attacking(creature, players[option]),
             // A card-specific procedure answers its own questions (decided 13).
             (Some(Frame::Escape(f)), _) => {
                 (escapes::procedure(f.id).answer)(self, &mut t, f, decision, option);

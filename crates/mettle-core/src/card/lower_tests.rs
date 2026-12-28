@@ -22,9 +22,9 @@ use crate::procs::escapes::{DOOMSDAY, TAINTED_PACT};
 use crate::state::PlayerRule;
 use crate::testing::{
     BLAST, BOLT, INSIGHT, MOUNTAIN, MURDER, PLAINS, RENEWAL, STUDY, WALL, card, damage_any, def,
-    def_a, def_b, def_e4b, def_e4d, def_e4e, def_e4g, e3, e3b, e4a, e4b, e4d, e4e, e4e_with, e4g,
-    extra, extra_def, gain_life, keyword, land, luck_land, main_phase_in, put, spells, synthetic,
-    synthetic_cards, synthetic_input, synthetic_mana, tap_for,
+    def_a, def_b, def_e4b, def_e4d, def_e4e, def_e4g, def_e4h, e3, e3b, e4a, e4b, e4d, e4e,
+    e4e_with, e4g, e4h, extra, extra_def, gain_life, keyword, land, luck_land, main_phase_in, put,
+    spells, synthetic, synthetic_cards, synthetic_input, synthetic_mana, tap_for,
 };
 
 fn spell_of(name: &str) -> SpellDef {
@@ -2227,7 +2227,6 @@ fn unsupported_trigger_kinds_name_the_plan() {
             "trigger leaves the battlefield",
         ),
         (ir::Trigger::Discards { by: any }, "trigger discards"),
-        (ir::Trigger::Attacks(ir_this()), "trigger attacks"),
         // Decided 9 of plan E4g: "this" alone.
         (
             ir::Trigger::BecomesTapped(creature.clone()),
@@ -2418,6 +2417,8 @@ fn this_with_other_fields_is_refused_where_the_old_engine_reads_this_alone() {
             by: ir::PlayerRel::Opponent,
             what: this_and(creature.clone()),
         },
+        // Decided 3 of plan E4h: the old engine's attack trigger too.
+        ir::Trigger::Attacks(this_and(creature.clone())),
     ] {
         assert_eq!(
             reason(trigger_card(triggered(trigger, draw_one()))),
@@ -2562,11 +2563,19 @@ fn delayed_triggers_losing_mana_values_and_unused_lower() {
     // Decided 4: a kind of trigger plan E4 adds.
     assert_eq!(
         reason(delayed(
-            ir::Trigger::Attacks(ir_this()),
+            ir::Trigger::Discards {
+                by: ir::PlayerRel::Any
+            },
             draw(ir::PlayerRef::You, one())
         )),
-        "ability 0: trigger attacks (plan E4)"
+        "ability 0: trigger discards (plan E4)"
     );
+    // Decided 3 of plan E4h: an attack trigger lowers, delayed too.
+    CardPool::from_inputs(&[delayed(
+        ir::Trigger::Attacks(ir_this()),
+        draw(ir::PlayerRef::You, one()),
+    )])
+    .unwrap_or_else(|e| panic!("{e}"));
     // L14 (15): it has no target slot of its own.
     assert_eq!(
         reason(delayed(at_upkeep(), draw(ir::PlayerRef::Target(0), one()))),
@@ -2688,4 +2697,181 @@ fn cant_activate_with_a_zone_or_name_filter_is_refused() {
             format!("ability 0: a CantActivate filter on {what} (plan E4)")
         );
     }
+}
+
+#[test] // decided 2 to 5 of plan E4h, CR 508.3a, CR 508.4, CR 506.1, CR 500.8
+fn blossom_lowers() {
+    let pool = e4h();
+    assert_eq!(pool.card_name(DefId(155)), "Test Strongbox");
+    assert_eq!(pool.card_name(DefId(156)), "Test Blossom");
+    assert_eq!(def_e4h("Test Blossom"), DefId(156));
+    let blossom = pool.get(DefId(156));
+    let [token] = blossom.creates() else {
+        panic!("{:?}", blossom.creates());
+    };
+    assert_eq!(pool.card_name(*token), "Warrior Token");
+    let face = blossom.front();
+    // Ability 0: whenever a Warrior attacks, its controller may get an
+    // attacking token.
+    let [t] = face.triggered.as_slice() else {
+        panic!("{:?}", face.triggered);
+    };
+    assert_eq!(t.slot, AbilitySlot::Printed(0));
+    let warrior = Filter {
+        subtypes: SmallVec::from_elem(
+            pool.subtype_id("Warrior")
+                .unwrap_or_else(|| panic!("no Warrior")),
+            1,
+        ),
+        ..Filter::default()
+    };
+    assert_eq!(t.when, TriggerWhen::Attacks(warrior));
+    assert_eq!(t.when.kind(), TriggerKinds::ATTACKS);
+    assert_eq!(
+        t.effect,
+        Eff::May(Box::new(Eff::CreateToken {
+            token: *token,
+            count: Qty::Fixed(1),
+            controller: PlayerSel::ControllerOf(ObjRef::Triggering),
+            attacking: true,
+        }))
+    );
+    // Ability 1: only in combat; the attacking creatures untap and gain
+    // three keywords, and a combat phase follows.
+    let [a] = face.activated.as_slice() else {
+        panic!("{:?}", face.activated);
+    };
+    assert_eq!(a.slot, AbilitySlot::Printed(1));
+    assert_eq!(a.condition, Some(Cond::InCombat));
+    let attacking = || {
+        ObjSet::All(Filter {
+            types: type_bit(CardType::Creature),
+            attacking: true,
+            ..Filter::default()
+        })
+    };
+    let grant = |keywords| Eff::GainKeywords {
+        what: attacking(),
+        keywords,
+    };
+    let Eff::Seq(steps) = &a.effect else {
+        panic!("{:?}", a.effect);
+    };
+    assert_eq!(
+        &steps[..],
+        [
+            Eff::Untap(attacking()),
+            grant(Keywords::TRAMPLE),
+            grant(Keywords::LIFELINK),
+            grant(Keywords::HASTE),
+            Eff::AdditionalCombatPhase,
+        ]
+    );
+}
+
+#[test] // decided 3 of plan E4h, CR 508.1k, CR 508.1m
+fn an_attacks_trigger_reading_attacking_or_tapped_is_refused() {
+    let warriors = || ir::ObjectFilter {
+        subtypes: vec!["Warrior".into()],
+        ..ir::ObjectFilter::default()
+    };
+    // "Whenever an attacking Warrior attacks": the filter reads attacking.
+    let attacking = ir::ObjectFilter {
+        attacking: true,
+        ..warriors()
+    };
+    assert_eq!(
+        reason(trigger_card(triggered(
+            ir::Trigger::Attacks(attacking.clone()),
+            draw_one()
+        ))),
+        "ability 0: filter attacking (plan E4)"
+    );
+    // The intervening "if this is tapped" (CR 603.4), alone or negated.
+    let tapped = ir::Condition::ThisTapped;
+    for condition in [tapped.clone(), ir::Condition::Not(Box::new(tapped.clone()))] {
+        let ability = ir::TriggeredAbility {
+            condition: Some(condition),
+            ..triggered(ir::Trigger::Attacks(warriors()), draw_one())
+        };
+        assert_eq!(
+            reason(trigger_card(ability)),
+            "ability 0: an attack trigger reading tapped (plan E4)"
+        );
+    }
+    // Neither: it lowers. In another trigger, "if this is tapped" lowers
+    // as before (plan E4g) and "attacking" is still refused.
+    CardPool::from_inputs(&[trigger_card(triggered(
+        ir::Trigger::Attacks(warriors()),
+        draw_one(),
+    ))])
+    .unwrap_or_else(|e| panic!("{e}"));
+    let upkeep = || ir::Trigger::BeginningOf {
+        step: ir::StepName::Upkeep,
+        whose: ir::PlayerRel::You,
+    };
+    CardPool::from_inputs(&[trigger_card(ir::TriggeredAbility {
+        condition: Some(tapped),
+        ..triggered(upkeep(), draw_one())
+    })])
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        reason(trigger_card(triggered(
+            ir::Trigger::Enters(attacking),
+            draw_one()
+        ))),
+        "ability 0: filter attacking (plan E4)"
+    );
+}
+
+#[test] // decided 4 and 5 of plan E4h, CR 506.4: only object sets and targets
+fn the_attacking_filter_lowers_in_sets_and_targets_only() {
+    let attacking = || ir::ObjectFilter {
+        types: vec!["creature".into()],
+        attacking: true,
+        ..ir::ObjectFilter::default()
+    };
+    let destroy_all = spell_with(|s| {
+        s.effect = ir::Effect::Destroy(ir::ObjectSet::All(attacking()));
+    });
+    let mut destroy_target = spell_with(|s| {
+        s.targets = vec![ir::TargetSpec {
+            what: ir::TargetKind::Object(attacking()),
+            up_to: None,
+        }];
+        s.effect = ir::Effect::Destroy(ir::ObjectSet::One(ir::ObjectRef::Target(0)));
+    });
+    destroy_target.faces[0].name = "Test Moved Twice".into();
+    let pool =
+        CardPool::from_inputs(&[destroy_all, destroy_target]).unwrap_or_else(|e| panic!("{e}"));
+    let spell = |i| {
+        pool.get(DefId(i))
+            .front()
+            .spell
+            .clone()
+            .unwrap_or_else(|| panic!("no spell"))
+    };
+    let Eff::Destroy(ObjSet::All(f)) = spell(0).effect else {
+        panic!("{:?}", spell(0).effect);
+    };
+    assert!(f.attacking && f.types == type_bit(CardType::Creature));
+    let targeted = spell(1);
+    let [
+        TargetSpec {
+            kind: TargetKind::Object(f),
+            ..
+        },
+    ] = targeted.targets.as_slice()
+    else {
+        panic!("{:?}", targeted.targets);
+    };
+    assert!(f.attacking);
+    // A count still refuses it (only `Game::matches` reads it).
+    let count = spell_with(|s| {
+        s.effect = ir::Effect::Draw {
+            who: ir::PlayerRef::You,
+            amount: ir::Quantity::Expr(ir::QuantityExpr::Count(attacking())),
+        };
+    });
+    assert_eq!(reason(count), "ability 0: filter attacking (plan E4)");
 }

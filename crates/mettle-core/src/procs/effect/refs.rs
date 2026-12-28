@@ -10,7 +10,7 @@ use crate::card::filter::{Filter, FilterZone};
 use crate::chars::Chars;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
-use crate::state::{GameObject, PlayerState, Target, ZoneId};
+use crate::state::{GameObject, PlayerState, Step, Target, ZoneId};
 
 impl Game {
     /// A number (CR 107.1). It can be below 0; [`Game::amount`] clamps.
@@ -218,6 +218,17 @@ impl Game {
                 Some(o) => o.tapped(),
                 None => self.known(ctx, ctx.source).is_some_and(|k| k.tapped),
             },
+            // CR 506.1, decided 5 of plan E4h: a step of the combat phase,
+            // in anyone's turn.
+            Cond::InCombat => matches!(
+                self.state().turn().step(),
+                Step::BeginCombat
+                    | Step::DeclareAttackers
+                    | Step::DeclareBlockers
+                    | Step::FirstStrikeDamage
+                    | Step::CombatDamage
+                    | Step::EndCombat
+            ),
         }
     }
 
@@ -314,6 +325,16 @@ impl Game {
         // CR 202.3e: what a filter with a limit looks at is not on the
         // stack, so X is 0.
         if f.max_mana_value.is_some_and(|max| c.mana_value(0) > max) {
+            return false;
+        }
+        // CR 506.4, decided 5 of plan E4h: one of the combat's attackers,
+        // whoever controls it; one that has left is not.
+        if f.attacking
+            && !self
+                .state()
+                .combat()
+                .is_some_and(|combat| combat.attacker(id).is_some())
+        {
             return false;
         }
         if let Some(z) = f.zone {

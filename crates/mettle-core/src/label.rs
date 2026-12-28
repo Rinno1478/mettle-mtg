@@ -188,6 +188,10 @@ impl Game {
                     _ => format!("Put {name} into the command zone"),
                 }
             }
+            // CR 508.4: the old engine's `<name> attacks <player>`.
+            DecisionKind::ChooseAttacked { creature, players } => {
+                format!("{} attacks {}", self.name_of(*creature), players[i])
+            }
             // K2: option 0 is no attack.
             DecisionKind::DeclareAttacker { creature, targets } => match targets[i] {
                 None => format!("{} doesn't attack", self.name_of(*creature)),

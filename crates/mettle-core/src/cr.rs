@@ -44,6 +44,8 @@ pub(crate) const COMMANDER_INSTEAD: CrRef = CrRef::from_parts(903, Some(9), Some
 pub(crate) const LEGEND_RULE: CrRef = CrRef::from_parts(704, Some(5), Some('j'));
 /// CR 508.1a: declaring one attacker.
 pub(crate) const DECLARE_ATTACKER: CrRef = CrRef::from_parts(508, Some(1), Some('a'));
+/// CR 508.4: the player a creature put onto the battlefield attacking attacks.
+pub(crate) const ENTER_ATTACKING: CrRef = CrRef::from_parts(508, Some(4), None);
 /// CR 509.1a: declaring one blocker.
 pub(crate) const DECLARE_BLOCKER: CrRef = CrRef::from_parts(509, Some(1), Some('a'));
 /// CR 510.1c: assigning one point of a blocked creature's combat damage.
@@ -92,6 +94,7 @@ mod tests {
             (COMMANDER_INSTEAD, "903.9b"),
             (LEGEND_RULE, "704.5j"),
             (DECLARE_ATTACKER, "508.1a"),
+            (ENTER_ATTACKING, "508.4"),
             (DECLARE_BLOCKER, "509.1a"),
             (ASSIGN_DAMAGE, "510.1c"),
             (ORDER_TRIGGERS, "603.3b"),

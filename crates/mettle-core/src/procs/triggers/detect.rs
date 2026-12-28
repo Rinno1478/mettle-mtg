@@ -54,6 +54,9 @@ fn kind_of(e: &Event) -> Option<TriggerKinds> {
         // CR 603.2e: logged only as an untapped permanent taps (decided 9
         // of plan E4g), never as one enters tapped (CR 110.5b).
         Event::Tapped { .. } => Some(TriggerKinds::BECOMES_TAPPED),
+        // CR 508.3a: a declaration, never a creature put onto the
+        // battlefield attacking (`EnteredAttacking`, CR 508.4).
+        Event::AttackerDeclared { .. } => Some(TriggerKinds::ATTACKS),
         _ => None,
     }
 }
@@ -206,6 +209,13 @@ impl Game {
                 object: Some(object),
                 ..TriggerInfo::default()
             },
+            // The attacker and the player it attacks, with no last known
+            // information (decided 3 of plan E4h, S1).
+            Event::AttackerDeclared { object, defending } => TriggerInfo {
+                object: Some(object),
+                player: Some(defending),
+                ..TriggerInfo::default()
+            },
             _ => return None,
         };
         Some(info)
@@ -332,7 +342,9 @@ impl Game {
                 },
             ) => by.holds(you, *controller) && self.matches(what, *target, you, Some(ctx)),
             // CR 603.2e
-            (TriggerWhen::BecomesTapped(f), Event::Tapped { object }) => {
+            (TriggerWhen::BecomesTapped(f), Event::Tapped { object })
+            // CR 508.3a, CR 603.2c: once for each attacker it matches.
+            | (TriggerWhen::Attacks(f), Event::AttackerDeclared { object, .. }) => {
                 self.matches(f, *object, you, Some(ctx))
             }
             _ => false,
@@ -359,7 +371,7 @@ mod tests {
     use crate::testing::{
         BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, WASTES, cast, choose,
         def_e4b, def_e4d, def_e4e, def_e4g, e4a, e4b, e4d, e4e, e4g, main_phase, main_phase_in,
-        mixed, pass_until, pass_until_resolved, put, run_pushed, setup,
+        mixed, pass_until, pass_until_resolved, priority_in, put, run_pushed, setup,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -390,16 +402,6 @@ mod tests {
             g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
         }
         checked(g);
-    }
-
-    /// `p`'s priority in `step` of turn `turn`.
-    fn priority_in(turn: u32, step: Step, p: PlayerId) -> impl Fn(&Game) -> bool {
-        move |g| {
-            g.state().turn().number() == turn
-                && g.state().turn().step() == step
-                && g.pending()
-                    .is_some_and(|d| d.player == p && d.kind.tag() == "Priority")
-        }
     }
 
     /// The permanent named `name` of `owner`'s, on the battlefield.

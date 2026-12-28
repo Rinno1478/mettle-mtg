@@ -656,6 +656,9 @@ impl DecisionSnapshot {
                 current: new_target(g, *current),
                 options: options.iter().map(|t| new_target(g, *t)).collect(),
             },
+            // Plan E4h, Task 3: as the old engine's (its `_` arm above);
+            // the labels name the creature and the players.
+            K::ChooseAttacked { .. } => DecisionDetail::Other,
         };
         Some(DecisionSnapshot {
             id: d.id.0,

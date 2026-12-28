@@ -200,6 +200,13 @@ impl GameState {
         }
     }
 
+    /// CR 508.4: `id` is put onto the battlefield attacking `defending`.
+    pub(crate) fn enter_attacking(&mut self, id: ObjectId, defending: PlayerId) {
+        if let Some(c) = &mut self.combat {
+            c.enter(id, defending);
+        }
+    }
+
     /// CR 509.1: `blocker` is declared as a blocker of `attacker`.
     pub(crate) fn declare_blocker(&mut self, blocker: ObjectId, attacker: ObjectId) {
         let present = self.zone_of(blocker) == Some(ZoneId::Battlefield);

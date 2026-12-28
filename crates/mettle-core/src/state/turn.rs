@@ -63,6 +63,11 @@ pub struct TurnState {
     /// The spells cast this turn, who cast each and its card, in the order
     /// cast (plan E4e, decided 9); emptied as a turn begins.
     casts: Vec<(PlayerId, DefId)>,
+    /// CR 500.8: the additional combat phases still to come this turn, each
+    /// right after the combat phase in progress or the next one (decided 5
+    /// of plan E4h, S3): the steps of one are added only as the end of
+    /// combat step ends. Cleared as a turn begins.
+    extra_combats: u8,
 }
 
 impl TurnState {
@@ -84,6 +89,7 @@ impl TurnState {
             drew_in_draw_step: false,
             extra_cleanup: false,
             casts: Vec::new(),
+            extra_combats: 0,
         }
     }
 
@@ -135,6 +141,7 @@ impl TurnState {
         self.casts.clear();
         self.drew_in_draw_step = false;
         self.extra_cleanup = false;
+        self.extra_combats = 0;
         if let Some(n) = self.own_turns.get_mut(usize::from(next.0)) {
             *n += 1;
         }
@@ -155,7 +162,8 @@ impl TurnState {
 
     /// Decided 13 (P16): hashes what a loop's key takes of the turn: all of
     /// it, with this turn's spells as a set of `(player, card)`, since a
-    /// loop may cast them again.
+    /// loop may cast them again, and without the extra combat phases to
+    /// come, as the old engine's `loops.rs` (decided 14 of plan E4h).
     pub(crate) fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
         // Every field named: a new one must be decided here.
         let TurnState {
@@ -175,6 +183,7 @@ impl TurnState {
             drew_in_draw_step,
             extra_cleanup,
             casts,
+            extra_combats: _,
         } = self;
         (seats, number, active, starting, step, priority, passes).hash(h);
         (own_turns, last_turn, regular_owner, extra, upcoming).hash(h);
@@ -211,6 +220,40 @@ impl TurnState {
     /// "except the first one" when replacements are looked for.
     pub(crate) fn is_first_draw_in_draw_step(&self, p: PlayerId) -> bool {
         p == self.active && self.step == Step::Draw && !self.drew_in_draw_step
+    }
+
+    /// CR 500.8: the additional combat phases still to come this turn.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "tests read it; the turn takes them one by one")
+    )]
+    pub(crate) fn extra_combats(&self) -> u8 {
+        self.extra_combats
+    }
+
+    /// CR 500.8: one more combat phase this turn; at most 255, as the old
+    /// engine's count.
+    pub(crate) fn add_extra_combat(&mut self) {
+        self.extra_combats = self.extra_combats.saturating_add(1);
+    }
+
+    /// CR 500.8: whether a combat phase follows the one ending; if so, it is
+    /// taken from the count and its steps come next (CR 506.1), with
+    /// nothing after them yet (decided 5 of plan E4h).
+    pub(crate) fn take_extra_combat(&mut self) -> bool {
+        if self.extra_combats == 0 {
+            return false;
+        }
+        self.extra_combats -= 1;
+        let combat = [
+            Step::BeginCombat,
+            Step::DeclareAttackers,
+            Step::DeclareBlockers,
+            Step::CombatDamage,
+            Step::EndCombat,
+        ];
+        self.upcoming.splice(0..0, combat);
+        true
     }
 
     /// CR 514.3a: whether another cleanup step follows the one in progress.
@@ -353,6 +396,55 @@ mod tests {
                 Step::Cleanup,
             ]
         );
+    }
+
+    #[test] // CR 500.8, CR 506.1, decided 5 of plan E4h
+    fn an_extra_combat_comes_after_the_combat_that_ends() {
+        let mut t = TurnState::new(2);
+        t.begin(P1);
+        t.schedule_turn();
+        assert!(!t.take_extra_combat());
+        t.add_extra_combat();
+        t.add_extra_combat();
+        while t.next_step().is_some_and(|s| s != Step::EndCombat) {}
+        assert!(t.take_extra_combat());
+        assert_eq!(t.extra_combats(), 1);
+        assert_eq!(
+            t.upcoming(),
+            [
+                Step::BeginCombat,
+                Step::DeclareAttackers,
+                Step::DeclareBlockers,
+                Step::CombatDamage,
+                Step::EndCombat,
+                Step::PostcombatMain,
+                Step::End,
+                Step::Cleanup,
+            ]
+        );
+        // A u8, as the old engine's count is; here it stays at 255.
+        for _ in 0..300 {
+            t.add_extra_combat();
+        }
+        assert_eq!(t.extra_combats(), u8::MAX);
+        // Cleared as a turn begins.
+        t.begin(P2);
+        assert_eq!(t.extra_combats(), 0);
+    }
+
+    #[test] // decided 14 of plan E4h: the old engine's loop key leaves it out
+    fn the_loop_key_leaves_out_the_extra_combats() {
+        let key = |t: &TurnState| {
+            let mut h = crate::hash::StableHasher::default();
+            t.hash_loop_key(&mut h);
+            h.finish()
+        };
+        let mut a = TurnState::new(2);
+        a.begin(P1);
+        let mut b = a.clone();
+        b.add_extra_combat();
+        assert_ne!(a, b);
+        assert_eq!(key(&a), key(&b));
     }
 
     #[test] // CR 500.9
