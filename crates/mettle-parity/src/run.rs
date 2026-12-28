@@ -12,22 +12,23 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use kiln_engine::rng::{GameRng, splitmix64};
 use mettle_cards::ir::{Ability, CostPart, Effect, Quantity, ReplaceEvent};
 use mettle_policy::{GreedyPolicy, Policy, RandomPolicy};
-use mettle_types::PlayerId;
+use mettle_types::{CardType, PlayerId};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::cards::CardSets;
 use crate::decks::{
     e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck, e4e_deck,
-    e4f_commanders, e4f_deck, land_deck, policy_seed, spell_deck,
+    e4f_commanders, e4f_deck, e4g_deck, land_deck, policy_seed, spell_deck,
 };
 use crate::known::{
-    CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES, SENTINEL, SHELTER, explain,
+    CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES, OPPONENT_LAND_COLOR_SOURCES,
+    SENTINEL, SHELTER, TAPPED_TRIGGERS, explain,
 };
 use crate::real::RealDeck;
 use crate::snapshot::{
-    DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, new_option_for_old,
-    old_eliminations,
+    ActionSnapshot, DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, StepSnapshot,
+    new_option_for_old, old_eliminations,
 };
 
 /// How many of each engine's last events a divergence carries.
@@ -80,6 +81,10 @@ pub enum DeckKind {
     /// seat with its commanders ([`e4f_commanders`]); needs
     /// [`crate::cards::card_sets_e4f`].
     E4f { land_permille: u64 },
+    /// The eighteen E4g lands and the 134 other E4g cards ([`e4g_deck`]),
+    /// each seat with its E4f commanders ([`e4f_commanders`], plan E4g,
+    /// decided 12); needs [`crate::cards::card_sets_e4g`].
+    E4g { land_permille: u64 },
     /// The verified decks of the real card sets with their commanders: seat
     /// s of game g ([`GameSpec::game`]) plays deck (s + g) mod their number
     /// ([`CardSets::decks`]), whatever [`GameSpec::deck_size`] says; needs
@@ -306,10 +311,45 @@ pub struct Divergence {
     /// mettle-core's stack at the last decision both engines agreed on, whose
     /// permanent had left the battlefield by then. KD-23 reads it.
     pub new_departed_upkeep: Option<(String, u8)>,
+    /// The card name and controller of a triggered ability of a
+    /// [`TAPPED_TRIGGERS`] card on top of mettle-core's stack at the last
+    /// decision both engines agreed on, whose source had left the battlefield
+    /// by then (a phased-out one has not), and whether that source was tapped
+    /// when it left: it was tapped at an earlier decision both engines agreed
+    /// on, with that trigger on top of the stack, and mettle-core's log has
+    /// no `Untapped` of it since (CR 608.2h). KD-29 reads it.
+    pub new_departed_tapped: Option<(String, u8, bool)>,
     /// The players who, in mettle-core's state at the divergence, control a
     /// phased-out commander and no other (CR 702.26b, 903.3d). KD-25 reads
     /// it.
     pub new_phased_commander: Vec<u8>,
+    /// For each option of the old engine's pending decision at the
+    /// divergence, whether it casts a spell or activates an ability whose
+    /// mana cost has a colored mana symbol (CR 107.4a, 107.4e, 107.4f; CR
+    /// 202.2), read from the old engine's card pool: the card's mana cost, or
+    /// the printed mana cost of the ability at that place among the card's
+    /// printed abilities (a reduction lowers only its generic part, CR
+    /// 601.2f). Empty unless that decision is priority. KD-26 reads it.
+    pub old_colored_costs: Vec<bool>,
+    /// When both engines' pending decisions at the divergence are `PayMana`:
+    /// the steps the old engine would offer if the player chose to pay by
+    /// hand (the option after the plans, CR 601.2h), read from a copy of its
+    /// game; empty otherwise, or when the copy asks something else. KD-26
+    /// reads it.
+    pub old_manual_steps: Vec<StepSnapshot>,
+    /// The same of mettle-core, read from a fork of its game.
+    pub new_manual_steps: Vec<StepSnapshot>,
+    /// When mettle-core's pending decision at the divergence is priority: the
+    /// places in its battlefield of the permanents of
+    /// [`OPPONENT_LAND_COLOR_SOURCES`] whose first mana ability it offers and
+    /// that add no mana, as no opponent's land could produce a color (CR
+    /// 106.7): a fork of its game that activates one gives the same player
+    /// priority again with the same mana pool (CR 117.3c). KD-26 reads it.
+    pub new_dry_readers: Vec<usize>,
+    /// For each seat, the number of mettle-core's phased-out permanents it
+    /// controls whose card (by name, in the old engine's card pool) is a
+    /// creature by its printed type line (CR 702.26b). KD-27 reads it.
+    pub new_phased_creatures: Vec<u32>,
     /// The dies triggers that only one engine's log holds, each with what
     /// the logs show made it ([`trigger_extras`]). KD-14 and KD-24 read it.
     pub trigger_extras: Vec<TriggerExtra>,
@@ -443,6 +483,28 @@ pub struct GameReport {
     /// card sets have such a land. Not in the report's bytes either.
     #[serde(skip)]
     pub shock_questions: u64,
+    /// Abilities activated from a hand (CR 113.6b, 113.6m), mana abilities
+    /// included: a chosen priority action, or step of paying by hand, that
+    /// activates an ability of a card in a hand ([`activation`]). Not in the
+    /// report's bytes; the E4g smoke test is to read it, and the three
+    /// counts below.
+    #[serde(skip)]
+    pub hand_activations: u64,
+    /// Actions taken from an opening hand (CR 103.6): `Begin the game with`
+    /// options chosen. Not in the report's bytes either.
+    #[serde(skip)]
+    pub opening_hand_actions: u64,
+    /// Restricted mana added (CR 106.6): the chosen activations
+    /// ([`activation`]) of a mana ability whose mana can be spent only on
+    /// some spells. Not in the report's bytes either.
+    #[serde(skip)]
+    pub restricted_mana: u64,
+    /// Abilities that triggered as their permanent became tapped (CR
+    /// 603.2e): the `Triggered` events in mettle-core's log whose ability
+    /// has such a trigger in its card's IR ([`printed_ir`]). Not in the
+    /// report's bytes either.
+    #[serde(skip)]
+    pub tapped_triggers: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -485,6 +547,9 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             }
             DeckKind::E4f { land_permille } => {
                 e4f_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
+            DeckKind::E4g { land_permille } => {
+                e4g_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
             DeckKind::Real => real_deck(cards, spec, seat).cards.clone(),
         })
@@ -544,6 +609,10 @@ pub fn run_game_with_decks(
         commander_redirects: 0,
         commander_damage_losses: 0,
         shock_questions: 0,
+        hand_activations: 0,
+        opening_hand_actions: 0,
+        restricted_mana: 0,
+        tapped_triggers: 0,
         end: None,
         divergence: None,
     };
@@ -605,6 +674,7 @@ pub fn run_game_with_decks(
             u32::try_from(resolved).unwrap_or(u32::MAX)
         });
         d.old_trigger_leavers = old.map(|g| trigger_leavers(g, cards)).unwrap_or_default();
+        d.old_colored_costs = old.map(colored_costs).unwrap_or_default();
         d.new_departed_sentinel = played.departed_sentinel;
         if let Some(g) = new {
             d.new_cleanup_phased = cleanup_phased(g, played.logged);
@@ -618,8 +688,15 @@ pub fn run_game_with_decks(
         }
         d.new_phased_upkeep = played.phased_upkeep.take();
         d.new_departed_upkeep = played.departed_upkeep.take();
+        d.new_departed_tapped = played.departed_tapped.take();
         if let (Some(o), Some(n)) = (old, new) {
             d.trigger_extras = trigger_extras(o, n, cards);
+            // A copy of a game that panicked may panic too: under a guard.
+            (d.old_manual_steps, d.new_manual_steps) =
+                catch_unwind(AssertUnwindSafe(|| manual_steps(o, n))).unwrap_or_default();
+            d.new_dry_readers =
+                catch_unwind(AssertUnwindSafe(|| dry_readers(n))).unwrap_or_default();
+            d.new_phased_creatures = phased_creatures(o, n);
         }
         d.explained = explain(d);
     }
@@ -709,6 +786,176 @@ fn departed_upkeep(new: &mettle_core::Game) -> Option<(String, u8)> {
     let (id, name, controller) = upkeep_on_top(new)?;
     (new.state().zone_of(id) != Some(mettle_core::ZoneId::Battlefield))
         .then(|| (name.to_owned(), controller))
+}
+
+/// [`Divergence::new_departed_tapped`] of the game `new` now, whose log
+/// has `logged` events. `seen` is the source of such a trigger last seen on
+/// top of the stack with its source on the battlefield: the source, whether
+/// it was tapped, and the length of the log then. This updates it.
+fn departed_tapped(
+    new: &mettle_core::Game,
+    logged: usize,
+    seen: &mut Option<(mettle_core::ObjectId, bool, usize)>,
+) -> Option<(String, u8, bool)> {
+    let top = new.state().stack().last()?;
+    let mettle_core::StackItemKind::Triggered { ability } = top.kind() else {
+        return None;
+    };
+    let name = new.pool().card_name(ability.card);
+    if !TAPPED_TRIGGERS.iter().any(|(n, _)| *n == name) {
+        return None;
+    }
+    let source = top.object();
+    if new.state().zone_of(source) == Some(mettle_core::ZoneId::Battlefield) {
+        let tapped = new
+            .state()
+            .object(source)
+            .is_some_and(mettle_core::GameObject::tapped);
+        *seen = Some((source, tapped, logged));
+        return None;
+    }
+    // Every untap logs `Untapped`, so a source tapped then and not untapped
+    // since was tapped when it left.
+    let untapped_since = |at: usize| {
+        new.events()
+            .get(at..)
+            .unwrap_or_default()
+            .iter()
+            .any(|e| matches!(e, mettle_core::Event::Untapped { object } if *object == source))
+    };
+    let tapped =
+        seen.is_some_and(|(object, tapped, at)| object == source && tapped && !untapped_since(at));
+    Some((name.to_owned(), top.controller().0, tapped))
+}
+
+/// [`Divergence::old_colored_costs`] of the old game `g`.
+fn colored_costs(g: &kiln_engine::Game) -> Vec<bool> {
+    use kiln_engine::{Action, DecisionKind};
+    use mettle_types::{Colors, ManaCost};
+    let Some(DecisionKind::Priority { actions }) = g.pending().map(|d| &d.kind) else {
+        return Vec::new();
+    };
+    let def = |id| g.object(id).map(|o| g.card_pool().get(o.def));
+    let colored = |cost: &ManaCost| cost.colors() != Colors::COLORLESS;
+    let ability_colored = |a: &Ability| {
+        let Ability::Activated(x) = a else {
+            return false;
+        };
+        x.cost.iter().any(|part| {
+            matches!(part, CostPart::Mana(m) if m.parse::<ManaCost>().is_ok_and(|m| colored(&m)))
+        })
+    };
+    actions
+        .iter()
+        .map(|a| match *a {
+            Action::Cast(id) => def(id)
+                .and_then(|d| d.mana_cost.as_ref())
+                .is_some_and(colored),
+            Action::Activate { source, ability } => def(source)
+                .and_then(|d| d.printed_abilities().get(usize::from(ability)))
+                .is_some_and(ability_colored),
+            _ => false,
+        })
+        .collect()
+}
+
+/// [`Divergence::old_manual_steps`] and [`Divergence::new_manual_steps`]:
+/// when both games ask `PayMana`, the steps each offers once that player
+/// chooses to pay by hand (the option after its plans), from copies of the
+/// games; empty when either does not.
+fn manual_steps(
+    old: &kiln_engine::Game,
+    new: &mettle_core::Game,
+) -> (Vec<StepSnapshot>, Vec<StepSnapshot>) {
+    let by_hand = |d: Option<DecisionSnapshot>| match d.map(|d| d.detail) {
+        Some(DecisionDetail::PayMana { plans, .. }) => u32::try_from(plans.len()).ok(),
+        _ => None,
+    };
+    let steps = |d: Option<DecisionSnapshot>| match d.map(|d| d.detail) {
+        Some(DecisionDetail::ManaStep { steps, .. }) => steps,
+        _ => Vec::new(),
+    };
+    let (Some(o), Some(n)) = (
+        by_hand(DecisionSnapshot::of_old(old)),
+        by_hand(DecisionSnapshot::of_new(new)),
+    ) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut old = old.clone();
+    let mut new = new.fork();
+    if old.apply_option(o).is_err() || new.apply_option(n).is_err() {
+        return (Vec::new(), Vec::new());
+    }
+    (
+        steps(DecisionSnapshot::of_old(&old)),
+        steps(DecisionSnapshot::of_new(&new)),
+    )
+}
+
+/// [`Divergence::new_phased_creatures`] of the games `old` and `new`: the
+/// permanents that phased out in `new`'s log and are phased out now.
+fn phased_creatures(old: &kiln_engine::Game, new: &mettle_core::Game) -> Vec<u32> {
+    let pool = old.card_pool();
+    let ids: ObjectIds = new
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            mettle_core::Event::PhasedOut { object } => Some(*object),
+            _ => None,
+        })
+        .collect();
+    let mut counts = vec![0; new.state().player_count()];
+    for id in ids.into_iter().filter(|id| phased_out(new, *id)) {
+        let (Some(o), Some(def)) = (new.state().object(id), new.copiable_def(id)) else {
+            continue;
+        };
+        let creature = pool
+            .by_name(new.pool().card_name(def))
+            .is_some_and(|c| pool.get(c).type_line.has_type(CardType::Creature));
+        if let Some(n) = counts
+            .get_mut(usize::from(o.controller().0))
+            .filter(|_| creature)
+        {
+            *n += 1;
+        }
+    }
+    counts
+}
+
+/// [`Divergence::new_dry_readers`] of the game `new`.
+fn dry_readers(new: &mettle_core::Game) -> Vec<usize> {
+    let Some(d) = DecisionSnapshot::of_new(new) else {
+        return Vec::new();
+    };
+    let DecisionDetail::Priority { actions } = &d.detail else {
+        return Vec::new();
+    };
+    let pool = |g: &mettle_core::Game| {
+        PublicSummary::of_new(g)
+            .players
+            .get(usize::from(d.player))
+            .map(|p| p.mana_pool)
+    };
+    let before = pool(new);
+    actions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| {
+            let ActionSnapshot::ActivateMana { source, ability: 0 } = a else {
+                return None;
+            };
+            if source.zone != "Battlefield"
+                || !OPPONENT_LAND_COLOR_SOURCES.contains(&source.name.as_str())
+            {
+                return None;
+            }
+            let mut g = new.fork();
+            g.apply_option(u32::try_from(i).ok()?).ok()?;
+            let after = DecisionSnapshot::of_new(&g)?;
+            (after.tag == d.tag && after.player == d.player && pool(&g) == before)
+                .then_some(source.index)
+        })
+        .collect()
 }
 
 /// [`Divergence::new_phased_commander`] of the game `new`.
@@ -1111,10 +1358,17 @@ fn life_locked(new: &mettle_core::Game) -> Vec<u8> {
 
 /// Adds what mettle-core's log shows of replacement effects and the other
 /// counted mechanisms from event `from` on to `report`
-/// ([`GameReport::entered_tapped`], [`GameReport::replaced`]), read at a
-/// decision or at the end; returns the
-/// length of the log, where the next count starts.
-fn count_replacements(new: &mettle_core::Game, from: usize, report: &mut GameReport) -> usize {
+/// ([`GameReport::entered_tapped`], [`GameReport::replaced`], …), read at a
+/// decision or at the end; a trigger's IR is read in the `old` pool
+/// ([`printed_ir`]). Returns the length of the log, where the next count
+/// starts.
+fn count_replacements(
+    old: &kiln_engine::CardPool,
+    new: &mettle_core::Game,
+    from: usize,
+    report: &mut GameReport,
+) -> usize {
+    use mettle_cards::ir::Trigger;
     use mettle_core::{Event, ZoneId};
     let events = new.events();
     let mut entered: Vec<mettle_core::ObjectId> = Vec::new();
@@ -1142,8 +1396,15 @@ fn count_replacements(new: &mettle_core::Game, from: usize, report: &mut GameRep
                 }
             }
             Event::PhasedOut { .. } => report.phased += 1,
-            Event::Triggered { ability, .. } if new.pool().card_name(ability.card) == SENTINEL => {
-                report.sentinel_triggers += 1;
+            Event::Triggered { ability, .. } => {
+                if new.pool().card_name(ability.card) == SENTINEL {
+                    report.sentinel_triggers += 1;
+                }
+                if matches!(printed_ir(old, new, *ability),
+                    Some(Ability::Triggered(t)) if matches!(t.trigger, Trigger::BecomesTapped(_)))
+                {
+                    report.tapped_triggers += 1;
+                }
             }
             _ => {}
         }
@@ -1212,6 +1473,13 @@ struct Played {
     phased_upkeep: Option<(String, u8, u8)>,
     /// [`Divergence::new_departed_upkeep`] at that decision.
     departed_upkeep: Option<(String, u8)>,
+    /// [`Divergence::new_departed_tapped`] at that decision.
+    departed_tapped: Option<(String, u8, bool)>,
+    /// The source of a [`TAPPED_TRIGGERS`] trigger last seen on top of
+    /// mettle-core's stack, at a decision both engines agreed on, while that
+    /// source was on the battlefield: the source, whether it was tapped, and
+    /// the length of mettle-core's log then.
+    tapped_source: Option<(mettle_core::ObjectId, bool, usize)>,
 }
 
 /// Whether mettle-core asks a shock land's "you may pay 2 life" (CR 614.1c,
@@ -1237,6 +1505,59 @@ fn is_shock_question(old: &kiln_engine::CardPool, new: &mettle_core::Game) -> bo
         })
 }
 
+/// The card IR of `ability`, one printed on its card, read in the old pool
+/// by the card's name, where abilities are the card IR both engines were
+/// given ([`crate::cards`]). `None` for an ability the IR does not print (a
+/// keyword's or the engine's) or a card the old pool lacks.
+fn printed_ir<'a>(
+    old: &'a kiln_engine::CardPool,
+    new: &mettle_core::Game,
+    ability: mettle_core::AbilityRef,
+) -> Option<&'a Ability> {
+    let mettle_core::AbilitySlot::Printed(i) = ability.slot else {
+        return None;
+    };
+    let def = old.get(old.by_name(new.pool().card_name(ability.card))?);
+    def.abilities.get(usize::from(i))
+}
+
+/// What the answer `option` to mettle-core's pending decision activates,
+/// for [`GameReport::hand_activations`] and [`GameReport::restricted_mana`]:
+/// whether it is an ability of a card in a hand (CR 113.6b, 113.6m), and
+/// whether it is a mana ability whose mana can be spent only on some spells
+/// (CR 106.6). Only a priority action or a step of paying by hand activates
+/// one: a payment plan uses only abilities that cost {T} alone and add mana
+/// that pays for anything (J12 of plan E3b). Their options are the old
+/// engine's, in the same order.
+fn activation(old: &kiln_engine::CardPool, new: &mettle_core::Game, option: u32) -> (bool, bool) {
+    use mettle_core::{Action, DecisionKind, ManaStep, ZoneId};
+    let i = option as usize;
+    let (source, ability, mana) = match new.pending().map(|d| &d.kind) {
+        Some(DecisionKind::Priority { actions }) => match actions.get(i) {
+            Some(&Action::Activate { source, ability }) => (source, ability, false),
+            Some(&Action::ActivateMana { source, ability }) => (source, ability, true),
+            _ => return (false, false),
+        },
+        Some(DecisionKind::ManaStep { steps, .. }) => match steps.get(i) {
+            Some(&ManaStep::Activate {
+                source, ability, ..
+            }) => (source, ability, true),
+            _ => return (false, false),
+        },
+        _ => return (false, false),
+    };
+    let in_hand = matches!(new.state().zone_of(source), Some(ZoneId::Hand(_)));
+    let restricted = mana
+        && matches!(printed_ir(old, new, ability), Some(Ability::Activated(x)) if {
+            let mut found = false;
+            x.effect.walk(&mut |e| {
+                found |= matches!(e, Effect::AddMana { spend_only_on: Some(_), .. });
+            });
+            found
+        });
+    (in_hand, restricted)
+}
+
 /// Whether the card's own "instead" as it enters asks to pay 2 life.
 fn pays_two_life_to_enter(def: &kiln_engine::CardDef) -> bool {
     def.abilities.iter().any(|a| {
@@ -1257,8 +1578,8 @@ fn pays_two_life_to_enter(def: &kiln_engine::CardDef) -> bool {
 /// The loop of [`run_game`]; leaves the games and the last input's decision
 /// and state in `played` for the divergence, and who is running in `owner`.
 /// The decks are new DefIds; the old engine gets [`CardSets::old_ids`].
-/// The commanders are those `spec.deck` names (only [`DeckKind::E4f`] and
-/// [`DeckKind::Real`] have any).
+/// The commanders are those `spec.deck` names (only [`DeckKind::E4f`],
+/// [`DeckKind::E4g`] and [`DeckKind::Real`] have any).
 fn lockstep(
     cards: &CardSets,
     spec: &GameSpec,
@@ -1281,7 +1602,7 @@ fn lockstep(
             .collect()
     };
     let commanders: Vec<Vec<u32>> = match spec.deck {
-        DeckKind::E4f { .. } => (0..spec.players)
+        DeckKind::E4f { .. } | DeckKind::E4g { .. } => (0..spec.players)
             .map(|seat| e4f_commanders(spec.seed, seat))
             .collect(),
         DeckKind::Real => (0..spec.players)
@@ -1430,12 +1751,15 @@ fn lockstep(
             kicked_copies(new, logged, &played.kicked_copies)
         });
         logged = calling(owner, MettleCore, || {
-            count_replacements(new, logged, report)
+            count_replacements(&cards.old, new, logged, report)
         });
         played.logged = logged;
         played.departed_sentinel = calling(owner, MettleCore, || departed_sentinel(new));
         played.phased_upkeep = calling(owner, MettleCore, || phased_upkeep(new));
         played.departed_upkeep = calling(owner, MettleCore, || departed_upkeep(new));
+        played.departed_tapped = calling(owner, MettleCore, || {
+            departed_tapped(new, logged, &mut played.tapped_source)
+        });
         // The decision cap: both engines' decisions and states matched up to
         // here, and the game stops without a divergence.
         if report.decisions >= spec.max_decisions {
@@ -1467,6 +1791,12 @@ fn lockstep(
             Input::Choose(calling(owner, KilnEngine, || ai_choice(old, &mut policies)))
         });
         let shock = calling(owner, MettleCore, || is_shock_question(&cards.old, new));
+        let (from_hand, restricted) = match input {
+            Input::Choose(option) => {
+                calling(owner, MettleCore, || activation(&cards.old, new, option))
+            }
+            Input::Concede | Input::ConcedeSeat(_) => (false, false),
+        };
         report.inputs.push(input);
         played.previous = Some(decision.clone());
         played.previous_summary = Some(summary);
@@ -1545,6 +1875,11 @@ fn lockstep(
             {
                 report.blocks_declared += 1;
             }
+            if decision.tag == "ChooseCard"
+                && label.is_some_and(|l| l.starts_with("Begin the game with "))
+            {
+                report.opening_hand_actions += 1;
+            }
         }
         if let DecisionDetail::ChooseCard { purpose, cards, .. } = &decision.detail {
             let own = format!("Library({})", PlayerId(decision.player));
@@ -1562,12 +1897,14 @@ fn lockstep(
             report.commander_redirects += u64::from(decision.cr == "903.9b");
         }
         report.shock_questions += u64::from(shock);
+        report.hand_activations += u64::from(from_hand);
+        report.restricted_mana += u64::from(restricted);
         *report.tags.entry(decision.tag).or_default() += 1;
         report.decisions += 1;
     }
 
     calling(owner, MettleCore, || {
-        count_replacements(new, logged, report)
+        count_replacements(&cards.old, new, logged, report)
     });
     let end = calling(owner, KilnEngine, || EndSnapshot::of_old(old));
     report.end = Some(end.clone());
@@ -1766,7 +2103,13 @@ fn diverge(
         new_rejoined: Vec::new(),
         new_phased_upkeep: None,
         new_departed_upkeep: None,
+        new_departed_tapped: None,
         new_phased_commander: Vec::new(),
+        old_colored_costs: Vec::new(),
+        old_manual_steps: Vec::new(),
+        new_manual_steps: Vec::new(),
+        new_dry_readers: Vec::new(),
+        new_phased_creatures: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }
@@ -2072,6 +2415,108 @@ mod tests {
     fn only_a_departed_permanents_upkeep_trigger_is_named() {
         assert_eq!(departed_hoarder(true), Some(("Test Hoarder".to_owned(), 0)));
         assert_eq!(departed_hoarder(false), None);
+    }
+
+    /// What [`departed_tapped`] says and keeps in an E4g game of mettle-core
+    /// alone: its answer and the source it last saw.
+    type DepartedTapped = (
+        Option<(String, u8, bool)>,
+        Option<(mettle_core::ObjectId, bool, usize)>,
+    );
+
+    /// Plays an E4g game in which P1 taps its Test Strongbox for mana, so
+    /// that it stays tapped (CR 502.3), and P2, once it can, returns it to
+    /// P1's hand with a Test Channel Shoal while its draw-step trigger is on
+    /// the stack. If `untap`, P1 casts a Test Reversal in response, which
+    /// untaps the Strongbox before it leaves. [`departed_tapped`] is read at
+    /// every decision, as the runner reads it at each decision both engines
+    /// agree on; returns what it says once that trigger is on top of the
+    /// stack with its source gone, and what it kept.
+    fn departed_strongbox(untap: bool) -> DepartedTapped {
+        let cards = crate::cards::card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+        let (mut said, mut seen) = (None, None);
+        let (mut bounced, mut reversed) = (false, false);
+        play_pool(
+            &cards.new,
+            [
+                &[
+                    "Test Island",
+                    "Test Strongbox",
+                    "Test Island",
+                    "Test Reversal",
+                ],
+                &["Test Island", "Test Island", "Test Channel Shoal"],
+            ],
+            |g, d, s| {
+                said = departed_tapped(g, g.events().len(), &mut seen);
+                if said.is_some() {
+                    return None;
+                }
+                let top = s.stack.last();
+                let on_top = |name: &str, triggered: bool| {
+                    top.is_some_and(|i| i.name == name && i.triggered == triggered)
+                };
+                let untapped = |p: u8, name: &str| {
+                    s.battlefield
+                        .iter()
+                        .filter(|x| x.controller == p && x.name == name && !x.tapped)
+                        .count()
+                };
+                let holds = |p: usize, name: &str| s.players[p].hand.iter().any(|c| c == name);
+                let ready = untapped(1, "Test Island") >= 4
+                    && holds(1, "Test Channel Shoal")
+                    && (!untap || untapped(0, "Test Island") >= 2 && holds(0, "Test Reversal"));
+                let option = match (&d.detail, d.player) {
+                    (DecisionDetail::ChooseTarget { .. }, 1) => {
+                        starting(d, "Target Test Strongbox")
+                    }
+                    (DecisionDetail::Priority { .. }, 0) if main_phase(d, s) => {
+                        starting(d, "Play Test Island")
+                            .or_else(|| {
+                                (count(s, "Test Strongbox") == 0)
+                                    .then(|| starting(d, "Cast Test Strongbox"))
+                                    .flatten()
+                            })
+                            .or_else(|| starting(d, "Tap Test Strongbox"))
+                    }
+                    (DecisionDetail::Priority { .. }, 0)
+                        if untap && !reversed && on_top("Test Channel Shoal", false) =>
+                    {
+                        reversed = true;
+                        starting(d, "Cast Test Reversal")
+                    }
+                    (DecisionDetail::Priority { .. }, 1) if main_phase(d, s) => {
+                        starting(d, "Play Test Island")
+                    }
+                    (DecisionDetail::Priority { .. }, 1)
+                        if !bounced && ready && on_top("Test Strongbox", true) =>
+                    {
+                        bounced = true;
+                        starting(d, "Activate Test Channel Shoal ability 2")
+                    }
+                    _ => None,
+                };
+                Some(option.unwrap_or(0))
+            },
+        );
+        assert!(bounced && reversed == untap, "{bounced} {reversed}");
+        (said, seen)
+    }
+
+    #[test] // CR 603.4, CR 608.2h: KD-29's fact (plan E4g, M8a-8)
+    fn a_strongbox_untapped_before_it_left_is_not_named_tapped() {
+        // Seen tapped with its draw-step trigger on top, and returned to its
+        // owner's hand tapped.
+        let (said, seen) = departed_strongbox(false);
+        assert_eq!(said, Some(("Test Strongbox".to_owned(), 0, true)));
+        assert!(seen.is_some_and(|(_, tapped, _)| tapped), "{seen:?}");
+        // Seen tapped the same way, then untapped by the Reversal, which
+        // resolved over the Shoal's ability with no decision between in which
+        // the trigger was on top: the log's `Untapped` since says it left
+        // untapped.
+        let (said, seen) = departed_strongbox(true);
+        assert_eq!(said, Some(("Test Strongbox".to_owned(), 0, false)));
+        assert!(seen.is_some_and(|(_, tapped, _)| tapped), "{seen:?}");
     }
 
     #[test] // CR 702.26b, CR 707.2

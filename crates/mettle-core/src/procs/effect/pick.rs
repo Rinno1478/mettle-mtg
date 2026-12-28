@@ -179,8 +179,10 @@ impl Game {
         }
         cards.extend(p.candidates.iter().copied().map(Some));
         let (who, cr) = (p.who, p.cr());
+        // CR 400.7j: the source where this effect moved it, as the old engine
+        // names it (decided 8 of plan E4g).
         let kind = DecisionKind::ChooseCard {
-            source: t.ctx.source,
+            source: t.ctx.source_now(),
             purpose: p.purpose,
             cards,
         };
@@ -367,6 +369,7 @@ impl Game {
         }
         let new = self.move_object_with(req, &ctx.applied).moved()?;
         ctx.lki.extend(known.map(|k| (id, k)));
+        ctx.follow_source(id, new, zone);
         Some(new)
     }
 }

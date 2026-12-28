@@ -243,8 +243,10 @@ struct ParityArgs {
     /// `e4c-smoke`, `e4d` (3,460 games with the 131 E4d cards), `e4d-smoke`,
     /// `e4e` (3,460 games with the 136 E4e cards), `e4e-smoke`, `e4f` (3,460
     /// games with the E4f cards and commanders), `e4f-smoke`, `e4f-real` (800
-    /// games of the four verified decks, from the local card database) or
-    /// `e4f-real-smoke`.
+    /// games of the four verified decks, from the local card database),
+    /// `e4f-real-smoke`, `e4g` (3,460 games with the E4g cards and
+    /// commanders), `e4g-smoke`, `e4g-real` (the rows of `e4f-real` with
+    /// other seeds) or `e4g-real-smoke`.
     #[arg(long, default_value = "e1")]
     suite: String,
     /// Worker threads (default: all cores).
@@ -573,12 +575,12 @@ mod spike;
 fn parity(a: &ParityArgs) -> Result<ExitCode> {
     use mettle_parity::cards::{
         CardSets, card_sets, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b,
-        card_sets_e4c, card_sets_e4d, card_sets_e4e, card_sets_e4f,
+        card_sets_e4c, card_sets_e4d, card_sets_e4e, card_sets_e4f, card_sets_e4g,
     };
     use mettle_parity::real::load_real_cards;
     use mettle_parity::{report, suite};
 
-    // The E3a to E4f suites' decks hold DefIds of their pools; the others keep
+    // The E3a to E4g suites' decks hold DefIds of their pools; the others keep
     // E2's. The real suites (`None`) take theirs from the local card database.
     type Cards = Option<fn() -> Result<CardSets, String>>;
     let (configs, cards): (_, Cards) = match a.suite.as_str() {
@@ -604,9 +606,13 @@ fn parity(a: &ParityArgs) -> Result<ExitCode> {
         "e4f-smoke" => (suite::e4f_smoke(), Some(card_sets_e4f)),
         "e4f-real" => (suite::e4f_real(), None),
         "e4f-real-smoke" => (suite::e4f_real_smoke(), None),
+        "e4g" => (suite::e4g(), Some(card_sets_e4g)),
+        "e4g-smoke" => (suite::e4g_smoke(), Some(card_sets_e4g)),
+        "e4g-real" => (suite::e4g_real(), None),
+        "e4g-real-smoke" => (suite::e4g_real_smoke(), None),
         other => {
             eprintln!(
-                "unknown suite {other} (e1, smoke, e2, e2-smoke, e3, e3-smoke, e3b, e3b-smoke, e4a, e4a-smoke, e4b, e4b-smoke, e4c, e4c-smoke, e4d, e4d-smoke, e4e, e4e-smoke, e4f, e4f-smoke, e4f-real or e4f-real-smoke)"
+                "unknown suite {other} (e1, smoke, e2, e2-smoke, e3, e3-smoke, e3b, e3b-smoke, e4a, e4a-smoke, e4b, e4b-smoke, e4c, e4c-smoke, e4d, e4d-smoke, e4e, e4e-smoke, e4f, e4f-smoke, e4f-real, e4f-real-smoke, e4g, e4g-smoke, e4g-real or e4g-real-smoke)"
             );
             return Ok(ExitCode::from(2));
         }

@@ -4,6 +4,8 @@
 //! the plans so far use lowers; anything else is refused with the plan that
 //! brings it.
 
+use std::borrow::Cow;
+
 use mettle_cards::ir::{
     self, Ability, ActivatedAbility, ChoiceSpec, Condition, CostPart, Destination, DiscardSpec,
     Effect, ManaSpec, ObjectFilter, ObjectRef, ObjectSet, PlayerRef, PlayerRel, Quantity,
@@ -13,15 +15,16 @@ use mettle_types::{CardType, Color, Colors, ManaCost, ManaSymbol, Supertype};
 use smallvec::SmallVec;
 
 use super::effect::{
-    Cond, Dest, DiscardSel, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty, Recipient, RestOrder,
-    Take,
+    Cond, Dest, DiscardSel, DynMana, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty, Recipient,
+    RestOrder, Take,
 };
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
 use super::lower::{Plan, cost_req, keyword_bit, lower, mana_shape, words};
 use super::tokens::{army_token, token_def_input};
 use super::{
-    ANY_COLOR, AbilitySlot, ActivatedDef, AltCostDef, Keywords, ManaAbilityDef, ManaBag, ManaType,
-    Names, SpellDef, StepName, TriggerWhen, TriggeredDef, expand_bags, supertype_bit, type_bit,
+    ANY_COLOR, AbilitySlot, AbilityZone, ActivatedDef, AltCostDef, Keywords, ManaAbilityDef,
+    ManaBag, ManaRestriction, ManaType, Names, OpeningHandDef, SpellDef, StepName, TriggerWhen,
+    TriggeredDef, expand_bags, supertype_bit, type_bit,
 };
 use crate::cost::{CostPart as Part, CostShape, ManaSym, symbol_options};
 use crate::counters::CounterKind;
@@ -70,6 +73,16 @@ pub(super) fn triggered_def(
         ..Lowering::new(ability, names)
     }
     .triggered(t)
+}
+
+/// Compiles the action from an opening hand of ability `ability` (its index
+/// on the face; CR 103.6, decided 8 of plan E4g), or says why it can't yet.
+pub(super) fn opening_hand_def(
+    ability: usize,
+    o: &ir::OpeningHand,
+    names: &mut Names,
+) -> Result<OpeningHandDef, String> {
+    Lowering::new(ability, names).opening_hand(o)
 }
 
 /// Compiles the filter of a protection keyword (CR 702.16a) of ability
@@ -177,6 +190,8 @@ pub(super) fn equip_def(
         sorcery: true,
         once_per_turn: false,
         condition: None,
+        zone: AbilityZone::Battlefield,
+        reduction: None,
     })
 }
 
@@ -333,18 +348,18 @@ impl<'a> Lowering<'a> {
             zone,
             cost_reduction,
         } = a;
-        // CR 113.6b: an ability that works from another zone, as in the old
-        // engine's `ability_works_in`.
-        if zone.is_some() {
+        // CR 113.6b, 113.6m: an ability that works from another zone, as in
+        // the old engine's `ability_works_in`: the hand (decided 3 of plan
+        // E4g).
+        let Some(zone) = ability_zone(*zone) else {
             return self.refuse("an ability that works outside the battlefield", Plan::E4);
-        }
-        if cost_reduction.is_some() {
-            return self.refuse("cost reduction", Plan::E4);
-        }
+        };
         if targets.len() > 32 {
             return self.invalid("more than 32 target slots");
         }
         let cost = self.cost(cost)?;
+        // CR 601.2f via CR 602.2b (decided 4 of plan E4g).
+        let reduction = cost_reduction.as_ref().map(|q| self.qty(q)).transpose()?;
         let (targets, effect, mode_masks) = self.body(targets, effect)?;
         Ok(ActivatedDef {
             slot: self.slot(),
@@ -355,12 +370,17 @@ impl<'a> Lowering<'a> {
             sorcery: *timing == Timing::Sorcery,
             once_per_turn: *once_per_turn,
             condition: condition.as_ref().map(|c| self.cond(c)).transpose()?,
+            zone,
+            reduction,
         })
     }
 
     /// A mana ability (CR 605.1a) (J12): the old engine's `ManaAbility`. It
-    /// has no target; its timing limits, condition and other zones are not
-    /// looked at there, so they are plan E4's. Its cost is paid before its
+    /// has no target. It may work from the hand (decided 3 of plan E4g) and
+    /// have a condition (decided 5); "activate only as an instant" limits
+    /// nothing a mana ability offered only with priority isn't already
+    /// limited by (CR 602.5e). "Only as a sorcery", "only once each turn"
+    /// and a cost reduction are plan E4's. Its cost is paid before its
     /// effect runs, by the effect task's payment frames, which size X and
     /// the open symbols as nothing: a cost with either is plan E4's.
     fn mana_ability(&mut self, a: &ActivatedAbility) -> Lowered<ManaAbilityDef> {
@@ -374,23 +394,20 @@ impl<'a> Lowering<'a> {
             zone,
             cost_reduction,
         } = a;
-        if zone.is_some() {
+        let Some(zone) = ability_zone(*zone) else {
             return self.refuse(
                 "a mana ability that works outside the battlefield",
                 Plan::E4,
             );
-        }
+        };
         if cost_reduction.is_some() {
             return self.refuse("cost reduction", Plan::E4);
         }
-        if *timing != Timing::Any || *once_per_turn {
+        if *timing == Timing::Sorcery || *once_per_turn {
             return self.refuse(
                 "a mana ability with a limit on when it is activated",
                 Plan::E4,
             );
-        }
-        if condition.is_some() {
-            return self.refuse("a mana ability with a condition", Plan::E4);
         }
         let cost = self.cost(cost)?;
         if cost
@@ -403,21 +420,68 @@ impl<'a> Lowering<'a> {
                 Plan::E4,
             );
         }
-        let effect = self.effect(effect)?;
+        // CR 106.6 (decided 7 of plan E4g): what the mana may be spent on,
+        // when adding it is the whole effect. The ability keeps it and the
+        // effect adds the mana as any other; anywhere else "spend this mana
+        // only" is refused, as `effect` refuses it.
+        let (effect, restriction) = match effect {
+            Effect::AddMana {
+                mana,
+                spend_only_on: Some(spells),
+                uncounterable,
+                to,
+            } => (
+                Cow::Owned(Effect::AddMana {
+                    mana: mana.clone(),
+                    spend_only_on: None,
+                    uncounterable: false,
+                    to: to.clone(),
+                }),
+                Some(ManaRestriction {
+                    spells: self.filter(spells)?,
+                    uncounterable: *uncounterable,
+                }),
+            ),
+            other => (Cow::Borrowed(other), None),
+        };
+        let effect = self.effect(&effect)?;
         let Some(bags) = mana_outcomes(&effect) else {
             return self.refuse(
                 "a mana ability that doesn't add mana exactly once",
                 Plan::E4,
             );
         };
-        // CR 605.1a: the old engine's `tap_only`: its cost is exactly {T}.
-        let tap_only =
-            cost.mana.is_empty() && cost.parts.as_slice() == [Part::Tap] && choice_free(&effect);
+        // CR 602.5, CR 602.1b (decided 5 of plan E4g).
+        let condition = condition.as_ref().map(|c| self.cond(c)).transpose()?;
+        // CR 605.1a: the old engine's `tap_only`: its cost is exactly {T},
+        // and its mana pays for anything (a payment knows no spell to judge
+        // restricted mana by).
+        let tap_only = cost.mana.is_empty()
+            && cost.parts.as_slice() == [Part::Tap]
+            && choice_free(&effect)
+            && restriction.is_none();
         Ok(ManaAbilityDef {
             slot: self.slot(),
             bags,
             tap_only,
             cost,
+            effect,
+            zone,
+            condition,
+            restriction,
+        })
+    }
+
+    /// An action from an opening hand (CR 103.6): no target and no mode,
+    /// since it is neither cast nor activated.
+    fn opening_hand(&mut self, o: &ir::OpeningHand) -> Lowered<OpeningHandDef> {
+        if matches!(o.effect, Effect::Modal { .. }) {
+            return self.refuse("a modal action from an opening hand", Plan::E4);
+        }
+        let (_, effect, _) = self.body(&[], &o.effect)?;
+        Ok(OpeningHandDef {
+            slot: self.slot(),
+            not_starting_player: o.not_starting_player,
             effect,
         })
     }
@@ -518,7 +582,11 @@ impl<'a> Lowering<'a> {
             Trigger::LeavesBattlefield(_) => "trigger leaves the battlefield",
             Trigger::Discards { .. } => "trigger discards",
             Trigger::Attacks(_) => "trigger attacks",
-            Trigger::BecomesTapped(_) => "trigger becomes tapped",
+            // CR 603.2e, decided 9 of plan E4g: "this" alone.
+            Trigger::BecomesTapped(f) if f.this => {
+                return Ok(TriggerWhen::BecomesTapped(self.this_alone(f)?));
+            }
+            Trigger::BecomesTapped(_) => "trigger another permanent becomes tapped",
             Trigger::Searches { .. } => "trigger searches",
             Trigger::DealsCombatDamageToPlayer(_) => "trigger deals combat damage to a player",
             Trigger::Activates { .. } => "trigger activates an ability",
@@ -649,8 +717,15 @@ impl<'a> Lowering<'a> {
                 CostPart::Untap => Part::Untap,
                 CostPart::PayLife(q) => Part::PayLife(self.qty(q)?),
                 CostPart::Sacrifice(set) => Part::Sacrifice(self.set(set)?),
+                // "Discard this card" (channel, CR 207.2c) names the source.
+                CostPart::Discard(DiscardSpec::Chosen { count, filter }) => {
+                    Part::Discard(DiscardSel::Chosen {
+                        count: self.qty(count)?,
+                        filter: self.cost_card_filter(filter)?,
+                    })
+                }
                 CostPart::Discard(d) => Part::Discard(self.discard(d)?),
-                CostPart::ExileFromHand(f) => Part::ExileFromHand(self.filter(f)?),
+                CostPart::ExileFromHand(f) => Part::ExileFromHand(self.cost_card_filter(f)?),
                 CostPart::ExileFromGraveyard { count, other } => Part::ExileFromGraveyard {
                     count: *count,
                     other: *other,
@@ -966,15 +1041,21 @@ impl<'a> Lowering<'a> {
                     to: to.as_ref().map(|p| self.player(p)).transpose()?,
                 }
             }
-            // CR 903.4: dynamic, so no outcomes are precomputed (decided 9
-            // of plan E4f).
+            // S5, decided 6 of plan E4g: mana whose outcomes depend on the
+            // game (CR 106.7, CR 607.2a, CR 903.4f), so none is precomputed.
             Effect::AddMana {
-                mana: ManaSpec::CommanderIdentity,
+                mana:
+                    mana @ (ManaSpec::CommanderIdentity
+                    | ManaSpec::OpponentLandColors
+                    | ManaSpec::Times { .. }
+                    | ManaSpec::ColorOf(_)
+                    | ManaSpec::ColorsAmong(_)),
                 spend_only_on: None,
                 uncounterable: false,
                 to,
-            } => Eff::AddManaIdentity {
+            } => Eff::AddManaDynamic {
                 to: to.as_ref().map(|p| self.player(p)).transpose()?,
+                spec: self.dynamic_mana(mana)?,
             },
             Effect::AddMana {
                 mana,
@@ -1215,6 +1296,8 @@ impl<'a> Lowering<'a> {
             Condition::ControlCommander => Ok(Cond::ControlCommander),
             // Decided 17, L9
             Condition::UnusedThisTurn => Ok(Cond::UnusedThisTurn),
+            // CR 603.4, decided 10 of plan E4g
+            Condition::ThisTapped => Ok(Cond::ThisTapped),
             Condition::Not(c) => Ok(Cond::Not(Box::new(self.cond(c)?))),
             other => self.refuse(&format!("condition {}", words(other)), Plan::E4),
         }
@@ -1278,6 +1361,15 @@ impl<'a> Lowering<'a> {
             QuantityExpr::CountersOn { what, counter } => {
                 Qty::CountersOn(self.obj(what)?, CounterKind::of_ir(*counter))
             }
+            // S11: the filter's own controller is not looked at, as in the
+            // old engine's `CountOf`; the player says whose they are.
+            QuantityExpr::CountOf { filter, controller } => Qty::CountOf {
+                filter: Filter {
+                    controller: None,
+                    ..self.filter(filter)?
+                },
+                controller: self.player(controller)?,
+            },
             other => return self.refuse(&format!("quantity {}", words(other)), Plan::E4),
         })
     }
@@ -1475,6 +1567,17 @@ impl<'a> Lowering<'a> {
         self.lower_filter(f, true)
     }
 
+    /// The filter of the card a cost discards or exiles from a hand: "this
+    /// card" names the source (a channel ability's, a Spirit Guide's;
+    /// decided 3 of plan E4g), which the cost judges as the old engine's
+    /// `(filter.this || id != source)` does. "Another" is still plan E4's.
+    fn cost_card_filter(&mut self, f: &ObjectFilter) -> Lowered<Filter> {
+        if f.other {
+            return self.refuse("filter other", Plan::E4);
+        }
+        self.source_filter(f)
+    }
+
     fn lower_filter(&mut self, f: &ObjectFilter, source: bool) -> Lowered<Filter> {
         let ObjectFilter {
             this,
@@ -1604,6 +1707,30 @@ impl<'a> Lowering<'a> {
         Ok(expand_bags(&alternatives))
     }
 
+    /// The kind of mana an [`Eff::AddManaDynamic`] adds (S5, decided 6 of
+    /// plan E4g). `Times`' mana is counted by type, as the old engine's
+    /// (`dynamic_mana_bags`).
+    fn dynamic_mana(&mut self, mana: &ManaSpec) -> Lowered<DynMana> {
+        Ok(match mana {
+            ManaSpec::CommanderIdentity => DynMana::CommanderIdentity,
+            ManaSpec::OpponentLandColors => DynMana::OpponentLandColors,
+            ManaSpec::Times { mana, times } => {
+                let units = self.units(mana)?;
+                let per = ManaType::ALL.map(|t| {
+                    let n = units.iter().filter(|u| **u == 1 << t.index()).count();
+                    u8::try_from(n).unwrap_or(0)
+                });
+                DynMana::Times {
+                    per,
+                    times: self.qty(times)?,
+                }
+            }
+            ManaSpec::ColorOf(r) => DynMana::ColorOf(self.obj(r)?),
+            ManaSpec::ColorsAmong(f) => DynMana::ColorsAmong(self.filter(f)?),
+            other => return self.refuse(&format!("mana {}", words(other)), Plan::E4),
+        })
+    }
+
     /// One unit per symbol of mana such as `{B}{B}{B}`: bit i is `ManaType::ALL[i]`.
     fn units(&self, s: &str) -> Lowered<Vec<u8>> {
         let cost: ManaCost = s
@@ -1621,9 +1748,10 @@ impl<'a> Lowering<'a> {
 }
 
 /// The outcomes of a mana ability's effect (J12, the old engine's
-/// `ability_mana_output`): those of the one `AddMana` of the effect, which
-/// is the effect or a step of its sequence; none if it adds mana otherwise.
-/// Mana of the commander's identity has none here: its outcomes are dynamic.
+/// `ability_mana_output`): those of the one mana step of the effect (see
+/// [`Eff::mana_steps`]); none if it adds mana otherwise. Mana that depends
+/// on the game, or that a condition picks, has none here: its outcomes are
+/// the game's to work out (S5, decided 6 of plan E4g).
 fn mana_outcomes(e: &Eff) -> Option<SmallVec<[ManaBag; 1]>> {
     let mut adds = e.mana_steps();
     let only = adds.next()?;
@@ -1632,7 +1760,6 @@ fn mana_outcomes(e: &Eff) -> Option<SmallVec<[ManaBag; 1]>> {
     }
     match only {
         Eff::AddMana { bags, .. } => Some(bags.clone()),
-        // The identity's outcomes are the game's to work out.
         _ => Some(SmallVec::new()),
     }
 }
@@ -1642,7 +1769,7 @@ fn mana_outcomes(e: &Eff) -> Option<SmallVec<[ManaBag; 1]>> {
 /// life lost for its controller (CR 605.1a; Ancient Tomb, the Talismans).
 fn choice_free(e: &Eff) -> bool {
     match e {
-        Eff::AddMana { .. } | Eff::AddManaIdentity { .. } => true,
+        Eff::AddMana { .. } | Eff::AddManaDynamic { .. } => true,
         Eff::Seq(steps) => steps.iter().all(choice_free),
         Eff::If {
             then, otherwise, ..
@@ -1679,6 +1806,18 @@ pub(super) fn player_rule(k: &ir::PlayerRuleKind) -> Option<PlayerRule> {
         ir::PlayerRuleKind::LifeCantChange => Some(PlayerRule::LifeCantChange),
         ir::PlayerRuleKind::ProtectionFromEverything => Some(PlayerRule::ProtectionFromEverything),
         _ => None,
+    }
+}
+
+/// CR 113.6b, 113.6m: the zone an activated ability works from: the battlefield
+/// unless it names one, or its owner's hand (the old engine's
+/// `ability_works_in`; decided 3 of plan E4g). `None` for any other zone,
+/// which is plan E4's.
+fn ability_zone(z: Option<ZoneName>) -> Option<AbilityZone> {
+    match z {
+        None => Some(AbilityZone::Battlefield),
+        Some(ZoneName::Hand) => Some(AbilityZone::Hand),
+        Some(_) => None,
     }
 }
 

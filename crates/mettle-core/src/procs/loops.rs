@@ -209,10 +209,21 @@ impl Game {
         let mut max = MAX_ITERATIONS;
         let mut terminal = false;
         let cap = |have: i64, per: i64| u64::try_from(have.max(0) / per).unwrap_or(0);
+        let state = self.state();
         for (p, pool) in d.pools.iter().enumerate() {
+            // Restricted mana (CR 106.6) is not what the loop spends: its
+            // units stay in the pool (decided 7 of plan E4g; the old
+            // engine's loops.rs:285-298).
+            let restricted = u8::try_from(p)
+                .ok()
+                .and_then(|p| state.player(PlayerId(p)))
+                .map_or(&[][..], PlayerState::restricted);
             for (t, &per) in pool.iter().enumerate() {
                 if per < 0 {
-                    max = max.min(cap(i64::from(now.pools[p][t]), -per));
+                    let marked = restricted.iter().filter(|r| r.mana.index() == t).count();
+                    let have =
+                        i64::from(now.pools[p][t]) - i64::try_from(marked).unwrap_or(i64::MAX);
+                    max = max.min(cap(have, -per));
                 }
             }
         }
@@ -942,6 +953,45 @@ mod tests {
             g.iteration_limit(&delta(CounterKind::CHARGE, -1), &now),
             (0, false)
         );
+    }
+
+    #[test] // CR 106.6, decided 7 of plan E4g: the old engine's loops.rs:285-298
+    fn a_loop_limit_leaves_restricted_mana_out() {
+        use crate::card::{AbilityRef, AbilitySlot, ManaType};
+        use crate::ids::DefId;
+        use crate::state::RestrictedMana;
+        let mut g = game(2);
+        // Three {G} in P1's pool, one of them restricted.
+        g.state_mut().player_mut(P1).add_mana([0, 0, 0, 0, 3, 0]);
+        g.state_mut().player_mut(P1).add_restricted(RestrictedMana {
+            mana: ManaType::Green,
+            ability: AbilityRef {
+                card: DefId(0),
+                face: 0,
+                slot: AbilitySlot::Printed(0),
+            },
+            uncounterable: false,
+        });
+        let now = g.monotonic();
+        // A loop that spends {G} each time: only the two plain ones pay.
+        let mut pools: SmallVec<[[i64; 6]; 8]> = SmallVec::from_elem([0; 6], 2);
+        pools[0][ManaType::Green.index()] = -1;
+        let spends = LoopDelta {
+            pools,
+            ..LoopDelta::default()
+        };
+        assert_eq!(g.iteration_limit(&spends, &now), (2, false));
+        // P1's mark doesn't limit P2's {G}.
+        g.state_mut().player_mut(P2).add_mana([0, 0, 0, 0, 3, 0]);
+        let now = g.monotonic();
+        let mut pools: SmallVec<[[i64; 6]; 8]> = SmallVec::from_elem([0; 6], 2);
+        pools[1][ManaType::Green.index()] = -1;
+        let theirs = LoopDelta {
+            pools,
+            ..LoopDelta::default()
+        };
+        assert_eq!(g.iteration_limit(&theirs, &now), (3, false));
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
     fn point(key: u64) -> LoopPoint {

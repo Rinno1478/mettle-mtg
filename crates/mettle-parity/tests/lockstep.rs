@@ -1,7 +1,7 @@
 //! Whole games in lockstep: the old engine and mettle-core with the same seeds
 //! and the old engine's AI streams (F1), stopping at the first divergence.
 
-use mettle_parity::cards::{card_sets, card_sets_e4f};
+use mettle_parity::cards::{card_sets, card_sets_e4f, card_sets_e4g};
 use mettle_parity::run::{
     DEFAULT_MAX_DECISIONS, DeckKind, DivergenceKind, GameSpec, Input, Pilots, run_game,
 };
@@ -331,6 +331,40 @@ fn a_commander_game_agrees_to_the_end() {
     assert!(r.end.is_some_and(|e| !e.is_capped()));
     assert!(r.command_casts > 0);
     assert!(r.commander_offers > 0);
+}
+
+/// A 4-player E4g game, with the E4f commanders, to its end (plan E4g,
+/// decided 12). Seed 8 stops at the turn limit; on the way a player begins
+/// the game with a card from their opening hand (CR 103.6a), abilities are
+/// activated from a hand (CR 113.6m), mana that can be spent only on some
+/// spells is added (CR 106.6) and a trigger fires when a permanent becomes
+/// tapped (CR 603.2e).
+#[test] // plan E4g, Task 6
+fn an_e4g_game_agrees_to_the_end() {
+    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let spec = GameSpec {
+        players: 4,
+        deck_size: 60,
+        starting_life: 40,
+        max_turns: 60,
+        max_decisions: DEFAULT_MAX_DECISIONS,
+        pass_permille: 300,
+        keep_permille: 700,
+        concede_permille: 0,
+        checks: true,
+        seed: 8,
+        deck: DeckKind::E4g { land_permille: 400 },
+        pilots: Pilots::Random,
+        concede_other_permille: 0,
+        game: 0,
+    };
+    let r = run_game(&cards, &spec, &[]);
+    assert!(r.divergence.is_none(), "{:?}", r.divergence);
+    assert!(r.end.as_ref().is_some_and(|e| !e.is_capped()));
+    assert!(r.opening_hand_actions > 0);
+    assert!(r.hand_activations > 0);
+    assert!(r.restricted_mana > 0);
+    assert!(r.tapped_triggers > 0);
 }
 
 /// A game stopped by a divergence counts its casts from the command zone and

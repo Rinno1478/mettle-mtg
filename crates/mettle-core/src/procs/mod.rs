@@ -5,6 +5,8 @@
 //! `escapes` holds the card-specific procedures.
 
 mod activate;
+#[cfg(test)]
+mod activation_tests;
 mod attach;
 mod cast;
 mod cleanup;
@@ -22,17 +24,24 @@ pub(crate) mod escapes;
 mod links;
 pub(crate) mod loops;
 mod mana;
+#[cfg(test)]
+mod mana_tests;
 mod mulligan;
 mod pay;
 mod phasing;
+mod pregame;
 mod priority;
 pub(crate) mod replace;
 mod resolve;
+#[cfg(test)]
+mod restricted_tests;
 mod sba;
 mod setup;
 #[cfg(test)]
 mod shock_tests;
 mod statics;
+#[cfg(test)]
+mod tapped_tests;
 mod targets;
 mod triggers;
 mod turn;

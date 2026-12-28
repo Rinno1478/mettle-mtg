@@ -499,14 +499,22 @@ impl Game {
             return MoveOutcome::Refused;
         }
         // CR 903.9b: its owner may have chosen the command zone instead of
-        // their hand or library; the answer is used up here.
+        // their hand or library; the answer is used up here. A commander
+        // that goes there unasked is counted (decided 11 of plan E4g).
         let to = match to {
             ZoneId::Hand(p) | ZoneId::Library(p)
-                if p == owner
-                    && self.state().commanders().has_answers()
-                    && self.state_mut().commanders_mut().take_answer(id) == Some(true) =>
+                if p == owner && !self.state().commanders().is_empty() =>
             {
-                ZoneId::Command
+                let from = self.state().zone_of(id);
+                let commanders = self.state_mut().commanders_mut();
+                if from.is_some_and(|z| commanders.choice_needed(id, z, to, owner)) {
+                    commanders.note_unasked();
+                    to
+                } else if commanders.take_answer(id) == Some(true) {
+                    ZoneId::Command
+                } else {
+                    to
+                }
             }
             to => to,
         };

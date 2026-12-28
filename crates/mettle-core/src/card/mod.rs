@@ -157,29 +157,74 @@ pub struct AbilityRef {
     pub slot: AbilitySlot,
 }
 
+/// The zone an activated ability works from (CR 113.6b, 113.6m; decided 3
+/// of plan E4g): the battlefield, unless it says otherwise. The other zones an
+/// ability can work from are plan E4's (lowering refuses them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum AbilityZone {
+    Battlefield,
+    /// Its controller's hand: a card's channel ability, a Spirit Guide's.
+    Hand,
+}
+
+/// What mana a mana ability adds may be spent on (CR 106.6; decided 7 of
+/// plan E4g): only spells its filter matches, read with the mana's player
+/// as "you", and whether a spell it pays for can't be countered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ManaRestriction {
+    pub(crate) spells: Filter,
+    /// "... and that spell can't be countered" (CR 101.2).
+    pub(crate) uncounterable: bool,
+}
+
 /// A mana ability (CR 605.1a) with its outcomes precomputed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManaAbilityDef {
     pub slot: AbilitySlot,
-    /// Every distinct outcome of one activation.
+    /// Every distinct outcome of one activation; empty when they are the
+    /// game's to work out (`is_dynamic`), which `Game::mana_ability_bags`
+    /// does.
     pub bags: SmallVec<[ManaBag; 1]>,
-    /// J12: the cost is exactly {T} and the effect is only mana and life or
-    /// damage for its controller; only these pay for costs (decided 7).
+    /// J12: the cost is exactly {T}, the effect is only mana and life or
+    /// damage for its controller, and the mana has no restriction; only
+    /// these pay for costs (decided 7).
     pub tap_only: bool,
     /// What activating it costs (CR 605.3b): paid first, over the effect.
     pub(crate) cost: CostShape,
     /// What it does: adds mana (CR 106.3) and maybe more.
     pub(crate) effect: Eff,
+    /// Where it works from (CR 113.6b, 113.6m; decided 3 of plan E4g).
+    pub(crate) zone: AbilityZone,
+    /// "Activate only if [condition]" (CR 602.5, CR 602.1b; decided 5 of
+    /// plan E4g): judged as it is offered, as a payment source and as a
+    /// spell's cost is judged payable, not as it is activated.
+    pub(crate) condition: Option<Cond>,
+    /// What the mana it adds may be spent on (CR 106.6; decided 7 of plan
+    /// E4g): `None` for mana that pays for anything.
+    pub(crate) restriction: Option<ManaRestriction>,
 }
 
 impl ManaAbilityDef {
-    /// Whether its mana is of the commander's identity (CR 903.4), so that
-    /// its outcomes are the game's to work out and `bags` is empty.
-    pub(crate) fn adds_identity_mana(&self) -> bool {
+    /// Whether its outcomes are the game's to work out (S5, decided 6 of
+    /// plan E4g): its mana depends on the game, or a condition picks it.
+    /// Then `bags` is empty and `Game::mana_ability_bags` works them out.
+    pub(crate) fn is_dynamic(&self) -> bool {
         self.effect
             .mana_steps()
-            .any(|e| matches!(e, Eff::AddManaIdentity { .. }))
+            .any(|e| !matches!(e, Eff::AddMana { .. }))
     }
+}
+
+/// An action a player may take with the card from their opening hand once
+/// the mulligans are done (CR 103.6; decided 8 of plan E4g): its effect runs
+/// with the card in the hand as its source, outside the stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OpeningHandDef {
+    pub(crate) slot: AbilitySlot,
+    /// "... and you're not the starting player": the starting player can't
+    /// take it.
+    pub(crate) not_starting_player: bool,
+    pub(crate) effect: Eff,
 }
 
 /// One compiled face. Types and subtypes are small integers; names are ids.
@@ -230,6 +275,9 @@ pub struct FaceDef {
     /// The triggered abilities a copy effect of this face grants (CR 707.9a),
     /// slots `Granted`; the face itself doesn't have them.
     pub(crate) granted: Vec<TriggeredDef>,
+    /// Its action from an opening hand (CR 103.6; decided 8 of plan E4g):
+    /// at most one, as the old engine reads one (lowering refuses a second).
+    pub(crate) opening_hand: Vec<OpeningHandDef>,
 }
 
 /// A static ability that changes characteristics (CR 613.1), compiled: one
@@ -425,7 +473,8 @@ impl FaceDef {
     }
 
     /// Every effect of every ability of the face, mana abilities,
-    /// replacements and granted abilities included.
+    /// replacements, granted abilities and actions from an opening hand
+    /// included.
     pub(crate) fn effects(&self) -> impl Iterator<Item = &Eff> {
         self.spell
             .iter()
@@ -435,6 +484,7 @@ impl FaceDef {
             .chain(self.triggered.iter().map(|t| &t.effect))
             .chain(self.replacements.iter().filter_map(|r| r.kind.effect()))
             .chain(self.granted.iter().map(|t| &t.effect))
+            .chain(self.opening_hand.iter().map(|o| &o.effect))
     }
 
     pub fn name(&self) -> NameId {
@@ -560,6 +610,12 @@ pub struct ActivatedDef {
     pub(crate) once_per_turn: bool,
     /// "Activate only if [condition]" (CR 602.1b).
     pub(crate) condition: Option<Cond>,
+    /// Where it works from (CR 113.6b, 113.6m; decided 3 of plan E4g).
+    pub(crate) zone: AbilityZone,
+    /// "This ability costs {1} less to activate for each [quantity]"
+    /// (CR 602.2b, CR 601.2f; decided 4 of plan E4g): `Game::ability_shape`
+    /// takes it from the cost's generic mana.
+    pub(crate) reduction: Option<Qty>,
 }
 
 /// An alternative cost (CR 118.9): a cost that may be paid rather than the
@@ -623,6 +679,10 @@ pub(crate) enum TriggerWhen {
     /// An object matching `what` becomes the target of a spell or ability a
     /// player controls (CR 702.21a).
     BecomesTarget { by: Rel, what: Filter },
+    /// A permanent matching the filter becomes tapped (CR 603.2e): only
+    /// "this" (decided 9 of plan E4g, S9). Entering tapped is no becoming
+    /// tapped (CR 110.5b).
+    BecomesTapped(Filter),
 }
 
 impl TriggerWhen {
@@ -638,6 +698,7 @@ impl TriggerWhen {
             TriggerWhen::TapsForMana { .. } => TriggerKinds::TAPS_FOR_MANA,
             TriggerWhen::BeginningOf { .. } => TriggerKinds::BEGINNING_OF,
             TriggerWhen::BecomesTarget { .. } => TriggerKinds::BECOMES_TARGET,
+            TriggerWhen::BecomesTapped(_) => TriggerKinds::BECOMES_TAPPED,
         }
     }
 }
@@ -671,6 +732,7 @@ impl TriggerKinds {
     pub(crate) const TAPS_FOR_MANA: TriggerKinds = TriggerKinds(1 << 6);
     pub(crate) const BEGINNING_OF: TriggerKinds = TriggerKinds(1 << 7);
     pub(crate) const BECOMES_TARGET: TriggerKinds = TriggerKinds(1 << 8);
+    pub(crate) const BECOMES_TAPPED: TriggerKinds = TriggerKinds(1 << 9);
 
     /// Whether every kind of `k` is here.
     pub(crate) fn has(self, k: TriggerKinds) -> bool {
@@ -821,6 +883,17 @@ impl CardDef {
     /// The token definitions this card can create (decided 7).
     pub fn creates(&self) -> &[DefId] {
         &self.creates
+    }
+
+    /// Whether a face has an activated ability, mana ability or not, that
+    /// works from a hand (CR 113.6b, 113.6m; the old engine's
+    /// `has_hand_abilities`): only then are a card's abilities looked at in
+    /// its owner's hand.
+    pub(crate) fn has_hand_abilities(&self) -> bool {
+        self.faces.iter().any(|f| {
+            f.mana_abilities.iter().any(|m| m.zone == AbilityZone::Hand)
+                || f.activated.iter().any(|a| a.zone == AbilityZone::Hand)
+        })
     }
 
     /// The kinds of trigger its faces have, the ones keywords make and copy

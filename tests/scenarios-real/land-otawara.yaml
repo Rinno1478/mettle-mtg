@@ -1,6 +1,6 @@
 scenario: mettle-scenario/1
 name: "Otawara: channel from the hand, {1} less for each legendary creature you control"
-cr: ["113.6b", "602.2b", "601.2f"]
+cr: ["113.6m", "602.2b", "601.2f"]
 verifies: ["Otawara, Soaring City"]
 players:
   - battlefield: [Island, Island, Island, "Kinnan, Bonder Prodigy"]

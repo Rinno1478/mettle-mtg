@@ -121,6 +121,11 @@ pub(crate) struct EffectCtx {
     /// battlefield tapped, so this effect's move of it there does too
     /// (decided 11 of plan E4f).
     pub(crate) outer_tapped: bool,
+    /// CR 400.7j: the object `source` became when this effect moved it to a
+    /// public zone, which the rest of the effect can find (the old engine's
+    /// `follow_source`). A mana ability whose cost sacrificed or exiled its
+    /// source asks for its mana from there (S4 of plan E4g).
+    pub(crate) moved_source: Option<ObjectId>,
 }
 
 impl EffectCtx {
@@ -142,7 +147,23 @@ impl EffectCtx {
             trigger: None,
             applied: SmallVec::new(),
             outer_tapped: false,
+            moved_source: None,
         }
+    }
+
+    /// CR 400.7j: notes that this effect moved `old` to `to` as `new`; if
+    /// `old` is the source and `to` a public zone, the source is found there.
+    pub(crate) fn follow_source(&mut self, old: ObjectId, new: ObjectId, to: ZoneId) {
+        let public = !matches!(to, ZoneId::Hand(_) | ZoneId::Library(_));
+        if public && (old == self.source || Some(old) == self.moved_source) {
+            self.moved_source = Some(new);
+        }
+    }
+
+    /// The object the source is now, where this effect can still find it
+    /// (CR 400.7j).
+    pub(crate) fn source_now(&self) -> ObjectId {
+        self.moved_source.unwrap_or(self.source)
     }
 
     /// The context of a triggered ability that saw `info` as it triggered
@@ -190,6 +211,9 @@ pub(crate) struct Known {
     pub(crate) abilities: bool,
     /// Its keywords after the layers (CR 608.2h).
     pub(crate) keywords: Keywords,
+    /// Whether it was tapped (CR 110.5; decided 10 of plan E4g): what "if
+    /// this is tapped" reads once its source has left (CR 608.2h).
+    pub(crate) tapped: bool,
 }
 
 /// One step of an effect. A `path` names the effect node the step is about.
@@ -302,7 +326,8 @@ fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p 
         .faces()
         .get(usize::from(ability.face))?;
     // A spell's effect, an activated ability's (J11), a mana ability's (J12),
-    // a triggered ability's (E4b decided 4) or what a replacement effect does
+    // a triggered ability's (E4b decided 4), an action from an opening hand
+    // (CR 103.6, decided 8 of plan E4g) or what a replacement effect does
     // instead (decided 8): the slots of a face's abilities are all different.
     let slot = ability.slot;
     let root = if let Some(spell) = face.spell.as_ref().filter(|s| s.slot == slot) {
@@ -313,6 +338,8 @@ fn node<'p>(pool: &'p CardPool, ability: AbilityRef, path: &[u8]) -> Option<&'p 
         &m.effect
     } else if let Some(t) = pool.triggered_ability(ability) {
         &t.effect
+    } else if let Some(o) = face.opening_hand.iter().find(|o| o.slot == slot) {
+        &o.effect
     } else {
         face.replacements()
             .iter()
@@ -532,9 +559,13 @@ impl Game {
                 let n = u8::try_from(self.amount(&t.ctx, amount)).unwrap_or(u8::MAX);
                 self.add_mana(t, to.as_ref(), &mana::x_mana_bags(*kind, n));
             }
-            // CR 903.4, decided 9 of plan E4f.
-            Eff::AddManaIdentity { to } => {
-                let bags = self.identity_bags(t.ctx.controller);
+            // S5 5: a payment's outcome is added as it is; otherwise the
+            // outcomes are worked out now.
+            Eff::AddManaDynamic { to, spec } => {
+                let bags = match t.ctx.forced_mana {
+                    Some(_) => SmallVec::new(),
+                    None => self.dynamic_bags(&t.ctx, spec),
+                };
                 self.add_mana(t, to.as_ref(), &bags);
             }
             Eff::AddManaProduced { to } => {
@@ -631,9 +662,7 @@ impl Game {
                 };
                 let to = t.ctx.controller;
                 for id in self.set_now(&t.ctx, what) {
-                    if self.state().zone_of(id) == Some(ZoneId::Battlefield) {
-                        self.gain_control(id, to, duration);
-                    }
+                    self.gain_control(id, to, duration);
                 }
             }
             // CR 701.3a, CR 702.6a: the source attaches to the chosen target,

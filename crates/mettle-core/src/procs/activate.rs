@@ -4,7 +4,7 @@
 //! (J10, `begin_activate`): the ability goes on the stack at once and the
 //! casting procedure's stages choose and pay (CR 602.2a, CR 602.2b).
 
-use crate::card::{AbilityRef, ActivatedDef, Keywords, TriggeredDef};
+use crate::card::{AbilityRef, AbilityZone, ActivatedDef, Keywords, TriggeredDef};
 use crate::engine::{CastStage, CastTask, Task};
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
@@ -25,24 +25,22 @@ impl Game {
         ability: AbilityRef,
         refusals: &mut Vec<Refusal>,
     ) {
-        // CR 602.2: only the controller activates; the abilities E3b runs
-        // work from the battlefield (CR 113.6b), where a phased-out
-        // permanent doesn't count (CR 702.26b).
-        let yours = self.on_battlefield(source)
-            && self.state().object(source).map(GameObject::controller) == Some(p);
-        if !yours {
+        // CR 602.2: only the controller activates, where the ability works
+        // (CR 113.6b, 113.6m; decided 3 of plan E4g).
+        let def = self
+            .chars(source)
+            .and_then(|c| c.activated_ability(ability));
+        let zone = def.map_or(AbilityZone::Battlefield, |d| d.zone);
+        if !self.works_from_here(p, source, zone) {
             refusals.push(Refusal::NotYourPermanent);
             return;
         }
-        let Some(def) = self
-            .chars(source)
-            .and_then(|c| c.activated_ability(ability))
-        else {
+        let Some(def) = def else {
             refusals.push(Refusal::NoSuchAbility);
             return;
         };
         // CR 101.2: a static ability says its permanent's abilities can't be
-        // activated.
+        // activated; a card in a hand is no permanent (CR 109.2).
         if let Some(blocker) = self.activation_blocker(p, source) {
             refusals.push(Refusal::CantActivate { source: blocker });
         }
@@ -82,13 +80,28 @@ impl Game {
             refusals.push(Refusal::ConditionFalse);
         }
         // CR 601.2h via CR 602.2b, with X = 0 and the open symbols chosen
-        // freely; the source's own {T} or {Q} keeps it from paying mana.
+        // freely; the source's own {T} or {Q} keeps it from paying mana, and
+        // no restricted mana pays for an ability (CR 106.6).
         if refusals.is_empty()
             && !self
-                .ability_shape(ability)
-                .is_some_and(|shape| self.shape_payable(p, source, &shape, 0, &[]))
+                .ability_shape(ability, source)
+                .is_some_and(|shape| self.shape_payable(p, source, None, &shape, 0, &[]))
         {
             refusals.push(Refusal::CannotPay);
+        }
+    }
+
+    /// CR 113.6b, 113.6m, CR 602.2: whether `source` is where an ability of
+    /// it that works from `zone` can be activated by `p`: a permanent `p`
+    /// controls, phased in (CR 702.26b), or a card in `p`'s hand (decided 3
+    /// of plan E4g).
+    pub(crate) fn works_from_here(&self, p: PlayerId, source: ObjectId, zone: AbilityZone) -> bool {
+        match zone {
+            AbilityZone::Battlefield => {
+                self.on_battlefield(source)
+                    && self.state().object(source).map(GameObject::controller) == Some(p)
+            }
+            AbilityZone::Hand => self.state().zone_of(source) == Some(ZoneId::Hand(p)),
         }
     }
 

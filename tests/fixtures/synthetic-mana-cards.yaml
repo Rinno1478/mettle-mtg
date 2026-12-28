@@ -1,0 +1,208 @@
+# Made-up cards (not real Magic cards) with the mana and land mechanisms of
+# plan E4g (decided 2). Each one's abilities are the card IR of a real
+# card's `cards/defs` file, copied as they are; the name, cost, types and
+# power/toughness are made up. mettle-core's E4g pool and the parity suites
+# put them after the E4f pool's 142 cards, in this order (DefId 142 on).
+# Every card here is one both mettle-core and the old engine accept.
+
+# The abilities of `cards/defs/exotic-orchard.yaml` (CR 106.7).
+- name: Test Orchard
+  types: Land
+  abilities:
+    - activated: { cost: [tap], effect: { add_mana: { mana: opponent_land_colors } } }
+
+# The abilities of `cards/defs/gaea-s-cradle.yaml`.
+- name: Test Cradle
+  types: Legendary Land
+  abilities:
+    - activated:
+        cost: [tap]
+        effect: { add_mana: { mana: { times: { mana: "{G}", times: { count: { types: [creature], controller: you } } } } } }
+
+# The abilities of `cards/defs/chrome-mox.yaml`: the two abilities are
+# linked (CR 607.2a).
+- name: Test Chrome
+  cost: "{0}"
+  types: Artifact
+  abilities:
+    - triggered:
+        trigger: { enters: { this: true } }
+        effect:
+          may:
+            exile:
+              what:
+                chosen_from:
+                  who: you
+                  zone: hand
+                  filter: { not_types: [artifact, land] }
+                  count: 1
+              remember: imprinted
+    - activated:
+        cost: [tap]
+        effect: { add_mana: { mana: { color_of: { remembered: imprinted } } } }
+
+# The abilities of `cards/defs/mox-amber.yaml`.
+- name: Test Amber
+  cost: "{0}"
+  types: Legendary Artifact
+  abilities:
+    - activated:
+        cost: [tap]
+        effect:
+          add_mana:
+            mana: { colors_among: { types: [creature, planeswalker], supertypes: [legendary], controller: you } }
+
+# The abilities of `cards/defs/carpet-of-flowers.yaml`: it targets, so it is
+# no mana ability (CR 605.1b).
+- name: Test Carpet
+  cost: "{G}"
+  types: Enchantment
+  abilities:
+    - triggered:
+        trigger: { beginning_of: { step: main, whose: you } }
+        condition: unused_this_turn
+        targets: [{ what: { player: opponent } }]
+        effect:
+          may:
+            add_mana:
+              mana: { any_one_color: { count_of: { filter: { subtypes: [Island] }, controller: { target: 0 } } } }
+
+# The abilities of `cards/defs/boseiju-who-endures.yaml`: the second works
+# from a hand (CR 113.6m) and costs {1} less for each legendary creature its
+# controller controls.
+- name: Test Channel Grove
+  types: Legendary Land
+  abilities:
+    - activated: { cost: [tap], effect: { add_mana: { mana: { fixed: "{G}" } } } }
+    - activated:
+        zone: hand
+        cost: [{ mana: "{1}{G}" }, { discard: { chosen: { count: 1, filter: { this: true } } } }]
+        cost_reduction: { count: { types: [creature], supertypes: [legendary], controller: you } }
+        targets: [{ what: { object: { types: [artifact, enchantment, land], not_supertypes: [basic], controller: opponent } } }]
+        effect:
+          seq:
+            - destroy: { one: { target: 0 } }
+            - if_does:
+                who: { controller_of: { target: 0 } }
+                action:
+                  seq:
+                    - search: { who: { controller_of: { target: 0 } }, filter: { types: [land], subtypes: [Plains, Island, Swamp, Mountain, Forest] }, count: 1, to: battlefield, reveal: false }
+                    - shuffle: { controller_of: { target: 0 } }
+                then: { seq: [] }
+
+# The abilities of `cards/defs/otawara-soaring-city.yaml`.
+- name: Test Channel Shoal
+  types: Legendary Land
+  abilities:
+    - activated: { cost: [tap], effect: { add_mana: { mana: { fixed: "{U}" } } } }
+    - activated:
+        zone: hand
+        cost: [{ mana: "{3}{U}" }, { discard: { chosen: { count: 1, filter: { this: true } } } }]
+        cost_reduction: { count: { types: [creature], supertypes: [legendary], controller: you } }
+        targets: [{ what: { object: { types: [artifact, creature, enchantment, planeswalker] } } }]
+        effect: { move: { what: { one: { target: 0 } }, to: hand } }
+
+# The abilities of `cards/defs/elvish-spirit-guide.yaml`: a mana ability
+# that works from a hand.
+- name: Test Spirit Guide
+  cost: "{2}{G}"
+  types: Creature — Elf Spirit
+  pt: [2, 2]
+  abilities:
+    - activated:
+        zone: hand
+        cost: [{ exile_from_hand: { this: true } }]
+        effect: { add_mana: { mana: { fixed: "{G}" } } }
+
+# The abilities of `cards/defs/mox-opal.yaml`: a mana ability with a
+# condition (CR 602.5).
+- name: Test Metal Mox
+  cost: "{0}"
+  types: Legendary Artifact
+  abilities:
+    - activated:
+        cost: [tap]
+        condition: { at_least: [{ count: { types: [artifact], controller: you } }, 3] }
+        effect: { add_mana: { mana: { any_color: 1 } } }
+
+# The abilities of `cards/defs/lions-eye-diamond.yaml`: a mana ability
+# activated only as an instant (CR 602.5e).
+- name: Test Lens
+  cost: "{0}"
+  types: Artifact
+  abilities:
+    - activated:
+        cost: [{ discard: hand }, { sacrifice: { one: this } }]
+        effect: { add_mana: { mana: { any_one_color: 3 } } }
+        timing: instant
+
+# The abilities of `cards/defs/delighted-halfling.yaml`: the second adds
+# mana that can be spent only on some spells and makes them uncounterable
+# (CR 106.6).
+- name: Test Burrower
+  cost: "{G}"
+  types: Creature — Halfling Citizen
+  pt: [1, 2]
+  abilities:
+    - activated: { cost: [tap], effect: { add_mana: { mana: { fixed: "{C}" } } } }
+    - activated:
+        cost: [tap]
+        effect:
+          add_mana:
+            mana: { any_color: 1 }
+            spend_only_on: { supertypes: [legendary] }
+            uncounterable: true
+
+# The abilities of `cards/defs/gemstone-caverns.yaml`: an action from an
+# opening hand for a player who is not the starting player (CR 103.6), and
+# a mana ability whose mana a luck counter picks (CR 106.7).
+- name: Test Caverns
+  types: Legendary Land
+  abilities:
+    - opening_hand:
+        not_starting_player: true
+        effect:
+          seq:
+            - move: { what: { one: this }, to: battlefield }
+            - put_counters: { what: { one: this }, counter: luck, amount: 1 }
+            - exile: { what: { chosen_from: { who: you, zone: hand, filter: {}, count: 1 } } }
+    - activated:
+        cost: [tap]
+        effect:
+          if:
+            condition: { at_least: [{ counters_on: { what: this, counter: luck } }, 1] }
+            then: { add_mana: { mana: { any_color: 1 } } }
+            otherwise: { add_mana: { mana: { fixed: "{C}" } } }
+
+# The abilities of `cards/defs/city-of-brass.yaml`: a trigger when this
+# becomes tapped (CR 603.2e).
+- name: Test Brass
+  types: Land
+  abilities:
+    - triggered:
+        trigger: { becomes_tapped: { this: true } }
+        effect: { deal_damage: { to: { player: you }, amount: 1 } }
+    - activated: { cost: [tap], effect: { add_mana: { mana: { any_color: 1 } } } }
+
+# The abilities of `cards/defs/mana-vault.yaml`: an intervening "if this is
+# tapped" (CR 603.4).
+- name: Test Strongbox
+  cost: "{1}"
+  types: Artifact
+  abilities:
+    - static:
+        effect: { doesnt_untap: { this: true } }
+    - triggered:
+        trigger: { beginning_of: { step: upkeep, whose: you } }
+        effect:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ mana: "{4}" }] } }
+            then: { untap: { one: this } }
+    - triggered:
+        trigger: { beginning_of: { step: draw, whose: you } }
+        condition: this_tapped
+        effect: { deal_damage: { to: { player: you }, amount: 1 } }
+    - activated:
+        cost: [tap]
+        effect: { add_mana: { mana: { fixed: "{C}{C}{C}" } } }

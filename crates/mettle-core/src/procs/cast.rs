@@ -133,7 +133,7 @@ impl Game {
             CastWhen::Priority => !self.cost_options(p, card).is_empty(),
             CastWhen::Resolution => self
                 .spell_shape(card, CastCost::WithoutPaying, false)
-                .is_some_and(|shape| self.shape_payable(p, card, &shape, 0, &[])),
+                .is_some_and(|shape| self.shape_payable(p, card, Some(card), &shape, 0, &[])),
         };
         if refusals.is_empty() && !payable() {
             refusals.push(Refusal::CannotPay);
@@ -336,9 +336,9 @@ impl Game {
                     .and_then(|c| c.spell())
                     .is_some_and(|s| s.kicker.is_some());
                 let kickable = has_kicker
-                    && self
-                        .spell_shape(t.spell, cost, true)
-                        .is_some_and(|shape| self.shape_payable(t.caster, t.spell, &shape, 0, &[]));
+                    && self.spell_shape(t.spell, cost, true).is_some_and(|shape| {
+                        self.shape_payable(t.caster, t.spell, Some(t.spell), &shape, 0, &[])
+                    });
                 if !kickable {
                     return self.push_task(Task::Cast(CastTask {
                         stage: CastStage::X,
@@ -368,7 +368,8 @@ impl Game {
                     }));
                 }
                 // Always asked, even when only 0 can be paid.
-                let max = self.max_x(t.caster, t.spell, &shape);
+                let spell = item.is_spell().then_some(t.spell);
+                let max = self.max_x(t.caster, t.spell, spell, &shape);
                 self.decide(
                     t.caster,
                     DecisionKind::ChooseNumber {
@@ -395,12 +396,13 @@ impl Game {
                         ..t
                     }));
                 };
+                let spell = item.is_spell().then_some(t.spell);
                 let options: Vec<SymbolPay> = symbol_options(symbol)
                     .into_iter()
                     .filter(|&o| {
                         let mut with = pays.to_vec();
                         with.push(o);
-                        self.shape_payable(t.caster, t.spell, &shape, x, &with)
+                        self.shape_payable(t.caster, t.spell, spell, &shape, x, &with)
                     })
                     .collect();
                 match options.as_slice() {
@@ -517,8 +519,9 @@ impl Game {
                         ..t
                     }));
                 }
-                let pool = self.pool_of(t.caster);
-                // The source's own {T} or {Q} keeps it from paying (J7).
+                // A spell's restricted mana may pay for it (CR 106.6); the
+                // source's own {T} or {Q} keeps it from paying (J7).
+                let pool = self.usable_pool(t.caster, item.is_spell().then_some(t.spell));
                 let plans =
                     enumerate_plans(&req, &pool, &self.mana_sources_except(t.caster, except));
                 self.decide(
@@ -778,7 +781,8 @@ impl Game {
         // conceded, the old engine's `manual_pay_step` (kiln `cast.rs`) asks
         // the departed payer an empty ManaStep and `concede` discards the ask.
         // Asking too keeps decision ids equal (CR 800.4a).
-        let steps = self.manual_steps(t.payer, &t.remaining, t.except);
+        let spell = self.paying_for_spell(&t);
+        let steps = self.manual_steps(t.payer, &t.remaining, t.except, spell);
         if steps.is_empty() && self.in_game(t.payer) {
             // Only a cast's payment may rewind (CR 601.2); an effect's or a
             // mana ability's has no cast to rewind and is out of reach, as
@@ -827,7 +831,8 @@ impl Game {
                 if t.remaining.pay_one(m) {
                     let mut spend = [0; 6];
                     spend[m.index()] = 1;
-                    self.state_mut().player_mut(t.payer).spend_mana(spend);
+                    let spell = self.paying_for_spell(&t);
+                    self.spend_mana_for(t.payer, spend, spell);
                 }
                 self.push_task(Task::ManualPay(t));
             }
@@ -898,7 +903,7 @@ impl Game {
             StackItemKind::Spell => {
                 self.spell_shape(item.object(), item.cast().cost(), item.cast().kicked())
             }
-            StackItemKind::Ability { ability } => self.ability_shape(ability),
+            StackItemKind::Ability { ability } => self.ability_shape(ability, item.object()),
             // CR 603.3d: a triggered ability has no cost.
             StackItemKind::Triggered { .. } => None,
         }

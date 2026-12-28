@@ -49,12 +49,31 @@ fn die(g: &mut Game, p: PlayerId) {
 }
 
 /// Moves `p`'s commander to `zone` without asking the pending decision
-/// again: nothing has checked state-based actions yet.
+/// again: nothing has checked state-based actions yet. Into its owner's
+/// hand or library, its owner is taken to have said no to the command zone
+/// (CR 903.9b), so the move is not one made unasked.
 fn move_unchecked(g: &mut Game, p: PlayerId, zone: ZoneId) {
     let id = commander_of(g, p);
+    decline_command_zone(g, id, zone);
     g.move_object(MoveRequest::new(id, zone))
         .moved()
         .unwrap_or_else(|| panic!("no move"));
+}
+
+/// Records its owner's "no" for the set-up move of commander `id` to
+/// `zone`, if CR 903.9b would ask about it.
+fn decline_command_zone(g: &mut Game, id: ObjectId, zone: ZoneId) {
+    let Some(from) = g.state().zone_of(id) else {
+        return;
+    };
+    let owner = g
+        .state()
+        .object(id)
+        .map(GameObject::owner)
+        .unwrap_or_else(|| panic!("no object"));
+    if g.state().commanders().choice_needed(id, from, zone, owner) {
+        g.state_mut().commanders_mut().answer(id, false);
+    }
 }
 
 /// `p` puts `card` into hand with `lands` to pay for it, then casts it at
@@ -115,6 +134,7 @@ fn offered(g: &Game, label: &str) -> bool {
 /// Moves `p`'s commander to `zone` under `controller` and asks again.
 fn move_commander(g: &mut Game, p: PlayerId, zone: ZoneId, controller: PlayerId) {
     let id = commander_of(g, p);
+    decline_command_zone(g, id, zone);
     g.move_object(MoveRequest::new(id, zone).controller(controller))
         .moved()
         .unwrap_or_else(|| panic!("no move"));
@@ -348,6 +368,33 @@ fn tucked() -> Game {
     );
     pass_until_resolved(&mut g);
     g
+}
+
+#[test] // CR 903.9b: decided 11 of plan E4g, the old engine's invariant 9
+fn unasked_counts_a_commander_moved_without_an_answer() {
+    let mut g = commander_main([&["Test Commander"], &[]]);
+    let id = commander_of(&g, P1);
+    g.move_object(MoveRequest::new(id, ZoneId::Hand(P1)))
+        .moved()
+        .unwrap_or_else(|| panic!("no move"));
+    assert_eq!(g.state().commanders().unasked(), 1);
+    let err = g
+        .check_invariants()
+        .err()
+        .unwrap_or_else(|| panic!("no error"));
+    assert!(err.contains("unasked"), "{err}");
+
+    // Asked by Test Tuck's move, then moved: nothing is counted.
+    let mut g = tucked();
+    assert_eq!(asked(&g).map(|a| a.2), Some(ZoneId::Library(P1)));
+    choose(&mut g, "Put Test Commander into library");
+    assert_eq!(zone_of_commander(&g, P1), Some(ZoneId::Library(P1)));
+    assert_eq!(g.state().commanders().unasked(), 0);
+    sound(&g);
+    // So is a move to the zone it is in.
+    let id = commander_of(&g, P1);
+    g.move_object(MoveRequest::new(id, ZoneId::Library(P1)));
+    assert_eq!(g.state().commanders().unasked(), 0);
 }
 
 #[test] // CR 903.9b

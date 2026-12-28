@@ -7,7 +7,9 @@
 //! cards with replacement effects and rule-modifying static abilities. E4d:
 //! made-up cards with continuous effects (layers), attachments and copies.
 //! E4e: made-up cards with player rules and remembered exile.
-//! E4f: made-up commanders, Test Tower and Test Guardianship.
+//! E4f: made-up commanders, Test Tower and Test Guardianship. E4g: made-up
+//! cards with the mana and land mechanisms of the verified decks
+//! (`tests/fixtures/synthetic-mana-cards.yaml`).
 
 use std::sync::Arc;
 
@@ -423,6 +425,44 @@ pub const E4F_CARDS: [&str; 142] = {
     cards
 };
 
+/// The E4g cards after the E4f ones (plan E4g, decided 2): the 14 cards of
+/// `tests/fixtures/synthetic-mana-cards.yaml` in the file's order (142 to
+/// 155). None makes a token.
+const E4G_ADDED: [&str; 14] = [
+    "Test Orchard",
+    "Test Cradle",
+    "Test Chrome",
+    "Test Amber",
+    "Test Carpet",
+    "Test Channel Grove",
+    "Test Channel Shoal",
+    "Test Spirit Guide",
+    "Test Metal Mox",
+    "Test Lens",
+    "Test Burrower",
+    "Test Caverns",
+    "Test Brass",
+    "Test Strongbox",
+];
+
+/// Decided 2 (plan E4g): new DefId i is E4G_CARDS[i] (E4F_CARDS, then the
+/// 14 cards of the mana YAML). The token definitions follow them in each
+/// pool as in [`E4D_CARDS`]'s.
+pub const E4G_CARDS: [&str; 156] = {
+    let mut cards = [""; 156];
+    let mut i = 0;
+    while i < E4F_CARDS.len() {
+        cards[i] = E4F_CARDS[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < E4G_ADDED.len() {
+        cards[E4F_CARDS.len() + j] = E4G_ADDED[j];
+        j += 1;
+    }
+    cards
+};
+
 /// [`E3B_CARDS`] and Test Rod (DefId 59), the one card only a parity test
 /// uses ([`card_sets_e3b_with_rod`]).
 const E3B_CARDS_WITH_ROD: [&str; 60] = {
@@ -511,6 +551,14 @@ pub fn card_sets_e4f() -> Result<CardSets, String> {
     sets_of(&E4F_CARDS)
 }
 
+/// Decided 2 (plan E4g): the E4f sets, then the 14 cards of the mana YAML,
+/// built as [`card_sets_e4f`] is. Each pool then has the same five tokens:
+/// mettle-core's after the 156 cards, the old engine's each right after the
+/// first card that makes it (K8, N14).
+pub fn card_sets_e4g() -> Result<CardSets, String> {
+    sets_of(&E4G_CARDS)
+}
+
 /// Both pools of `names`; new DefId i is `names[i]`, and its old DefId is
 /// `old_ids[i]`.
 fn sets_of(names: &[&str]) -> Result<CardSets, String> {
@@ -575,15 +623,19 @@ fn inputs_of(
     Ok((old, old_ids, inputs))
 }
 
-/// The made-up cards named `names`, in that order: from the synthetic YAML
-/// and the parity-only `cards/escapes.yaml`, `cards/rod.yaml` and
-/// `cards/bloom.yaml`.
+/// The made-up cards named `names`, in that order: from the synthetic YAML,
+/// the E4g mana YAML (plan E4g, decided 2) and the parity-only
+/// `cards/escapes.yaml`, `cards/rod.yaml` and `cards/bloom.yaml`.
 fn synthetic_cards(names: &[&str]) -> Result<Vec<SyntheticCard>, String> {
     let read = |text: &str, file: &str| parse_synthetic(text, file).map_err(|e| e.to_string());
     let mut cards = read(
         include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
         "synthetic-ir-cards.yaml",
     )?;
+    cards.extend(read(
+        include_str!("../../../tests/fixtures/synthetic-mana-cards.yaml"),
+        "synthetic-mana-cards.yaml",
+    )?);
     cards.extend(read(include_str!("../cards/escapes.yaml"), "escapes.yaml")?);
     cards.extend(read(include_str!("../cards/rod.yaml"), "rod.yaml")?);
     cards.extend(read(include_str!("../cards/bloom.yaml"), "bloom.yaml")?);
@@ -1501,6 +1553,135 @@ mod tests {
             } else {
                 assert!(printed.starts_with(&face.abilities), "{name}");
             }
+        }
+    }
+
+    #[test] // plan E4g, decided 2
+    fn e4g_sets_line_up_156_cards() {
+        let c = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(&E4G_CARDS[..142], &E4F_CARDS[..]);
+        assert_eq!(
+            &E4G_CARDS[142..],
+            &[
+                "Test Orchard",
+                "Test Cradle",
+                "Test Chrome",
+                "Test Amber",
+                "Test Carpet",
+                "Test Channel Grove",
+                "Test Channel Shoal",
+                "Test Spirit Guide",
+                "Test Metal Mox",
+                "Test Lens",
+                "Test Burrower",
+                "Test Caverns",
+                "Test Brass",
+                "Test Strongbox",
+            ]
+        );
+        // The 14 are the whole mana YAML, in its order.
+        let yaml = parse_synthetic(
+            include_str!("../../../tests/fixtures/synthetic-mana-cards.yaml"),
+            "synthetic-mana-cards.yaml",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let names: Vec<&str> = yaml.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, &E4G_CARDS[142..]);
+
+        // 156 cards in each pool, then mettle-core's five tokens (the E4g
+        // cards make none).
+        assert_eq!((c.new.len(), c.old_ids.len()), (161, 156));
+        assert!((156..161).all(|i| c.new.get(mettle_core::DefId(i)).is_token()));
+        let old_names: Vec<&str> = (0..c.old.len())
+            .map(|i| c.old.get(kiln_engine::DefId(i as u32)))
+            .filter(|d| !d.token && !d.name.ends_with("(intrinsic)"))
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(old_names, E4G_CARDS);
+        let (old, old_ids, inputs) = inputs_of(&E4G_CARDS).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(old_ids, c.old_ids);
+        for (i, name) in E4G_CARDS.iter().enumerate() {
+            let new = mettle_core::DefId(def_id(i));
+            assert!(!c.new.get(new).is_token(), "{name}");
+            assert_eq!(c.new.card_name(new), *name);
+            let def = c.old.get(c.old_ids[i]);
+            assert_eq!((def.name.as_str(), def.token), (*name, false));
+            // CR 903.4: the same color identity in both pools.
+            assert_eq!(
+                def.color_identity,
+                c.new.get(new).color_identity(),
+                "{name}"
+            );
+            // The same land-ness, and the same mana abilities: their
+            // outcomes where they are known before the game (a dynamic
+            // one's are the game's to work out, which mettle-core's empty
+            // bags say and the old engine's flag), and which ones pay costs.
+            assert_eq!(
+                def.type_line.has_type(CardType::Land),
+                c.new.get(new).front().is_land(),
+                "{name}"
+            );
+            let old_mana: Vec<(Vec<[u8; 6]>, bool)> = def
+                .mana_abilities
+                .iter()
+                .map(|m| {
+                    let bags = if m.dynamic {
+                        Vec::new()
+                    } else {
+                        m.bags.to_vec()
+                    };
+                    (bags, m.tap_only)
+                })
+                .collect();
+            let new_mana: Vec<(Vec<[u8; 6]>, bool)> = c
+                .new
+                .get(new)
+                .front()
+                .mana_abilities()
+                .iter()
+                .map(|m| (m.bags.to_vec(), m.tap_only))
+                .collect();
+            assert_eq!(old_mana, new_mana, "{name}");
+            // What mettle-core is given: the old definition's
+            // characteristics and printed abilities, in order.
+            let def = old.get(old_ids[i]);
+            let [face] = inputs[i].faces.as_slice() else {
+                panic!("{name}: one face")
+            };
+            assert_eq!(
+                (
+                    &face.name,
+                    &face.mana_cost,
+                    &face.type_line,
+                    face.colors,
+                    face.power,
+                    face.toughness,
+                    face.loyalty
+                ),
+                (
+                    &def.name,
+                    &def.mana_cost,
+                    &def.type_line,
+                    def.colors,
+                    def.power,
+                    def.toughness,
+                    def.loyalty
+                ),
+                "{name}"
+            );
+            let printed = printed_abilities(def).unwrap_or_else(|e| panic!("{e}"));
+            if i >= 136 {
+                // The commander cards and the 14 E4g cards: the old engine
+                // appends nothing to them.
+                assert_eq!(printed, face.abilities, "{name}");
+                assert_eq!(def.hidden_from, None, "{name}");
+            } else {
+                assert!(printed.starts_with(&face.abilities), "{name}");
+            }
+        }
+        // The E4g cards' abilities are the YAML's, as both engines read them.
+        for (i, card) in yaml.iter().enumerate() {
+            assert_eq!(inputs[142 + i].faces[0].abilities, card.abilities);
         }
     }
 }

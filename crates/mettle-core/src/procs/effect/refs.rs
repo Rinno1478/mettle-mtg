@@ -62,6 +62,26 @@ impl Game {
                 .first()
                 .and_then(|id| self.state().object(*id))
                 .map_or(0, |o| i64::from(o.counter(*k))),
+            // S11: the permanents the player controls matching the filter
+            // (lowering took the filter's own controller away); the
+            // battlefield's list has no phased-out one (CR 702.26b).
+            Qty::CountOf { filter, controller } => {
+                let Some(p) = self.player_ref(ctx, controller) else {
+                    return 0;
+                };
+                let n = self
+                    .state()
+                    .zone(ZoneId::Battlefield)
+                    .iter()
+                    .filter(|id| {
+                        self.state()
+                            .object(**id)
+                            .is_some_and(|o| o.controller() == p)
+                            && self.matches(filter, **id, ctx.controller, Some(ctx))
+                    })
+                    .count();
+                i64::try_from(n).unwrap_or(i64::MAX)
+            }
         }
     }
 
@@ -95,7 +115,10 @@ impl Game {
     /// The objects `r` names: the source, or a slot's legal object targets.
     pub(crate) fn object_refs(&self, ctx: &EffectCtx, r: &ObjRef) -> SmallVec<[ObjectId; 2]> {
         match r {
-            ObjRef::This => smallvec![ctx.source],
+            // CR 400.7j: where this effect moved it to, as in the old engine
+            // ("this" is the Gemstone Caverns it put onto the battlefield,
+            // decided 8 of plan E4g).
+            ObjRef::This => smallvec![ctx.source_now()],
             ObjRef::Target(n) => ctx
                 .targets
                 .iter()
@@ -187,6 +210,14 @@ impl Game {
                 .object_refs(ctx, r)
                 .first()
                 .is_some_and(|id| self.on_battlefield(*id)),
+            // Decided 10 of plan E4g: the source while it is still the same
+            // object, on the battlefield phased out or not (as the old
+            // engine reads it), else what it last was (CR 608.2h; the old
+            // engine reads false, a KD candidate).
+            Cond::ThisTapped => match self.state().object(ctx.source) {
+                Some(o) => o.tapped(),
+                None => self.known(ctx, ctx.source).is_some_and(|k| k.tapped),
+            },
         }
     }
 
@@ -228,6 +259,7 @@ impl Game {
             colors: now.colors(),
             abilities: now.has_abilities(),
             keywords: now.keywords(),
+            tapped: o.tapped(),
         })
     }
 
@@ -632,6 +664,7 @@ mod tests {
     fn known_falls_back_to_what_was_recorded() {
         let mut g = main_phase(2, vec![MURDER; 20]);
         let wall = put(&mut g, WALL, P2, ZoneId::Battlefield);
+        g.state_mut().set_tapped(wall, true);
         let mut c = ctx(&g, P1);
         let printed = crate::chars::Chars::printed(g.pool(), WALL);
         let now = Known {
@@ -647,6 +680,7 @@ mod tests {
             colors: printed.colors(),
             abilities: true,
             keywords: printed.keywords(),
+            tapped: true,
         };
         assert_eq!(g.known(&c, wall), Some(now));
         g.record_known(&mut c, wall);

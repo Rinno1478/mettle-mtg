@@ -72,7 +72,10 @@ pub enum DecisionDetail {
         kind: String,
     },
     /// The next card for `purpose` (the variant's name: `Search`,
-    /// `PutOnTop`, …) while `source`'s effect resolves; `None` stops.
+    /// `PutOnTop`, …) while `source`'s effect resolves; `None` stops. For
+    /// `BeginOnBattlefield`, the next card of the opening hand to take an
+    /// action with (CR 103.6), `None` (`Stop`) first and `source` the first
+    /// of the cards, in the hand: both engines ask it so.
     ChooseCard {
         source: ObjRef,
         purpose: String,
@@ -331,8 +334,10 @@ impl DecisionSnapshot {
                 purpose: format!("{purpose:?}"),
                 cards: cards.iter().map(|c| c.map(|id| old_ref(g, id))).collect(),
             },
+            // CR 400.7j: both engines ask from where a mana ability's cost
+            // moved its source (S4 of plan E4g), so the place is compared.
             K::ChooseMana { source, options } => DecisionDetail::ChooseMana {
-                source: old_source(g, *source),
+                source: old_ref(g, *source),
                 options: options.clone(),
             },
             K::ChooseName { source, names } => DecisionDetail::ChooseName {
@@ -800,14 +805,21 @@ fn new_ref(g: &mettle_core::Game, id: mettle_core::ObjectId) -> ObjRef {
     }
 }
 
-/// The `source` of a `ChooseMana` or `ChooseCard` decision, by name and
-/// place. A permanent that left the battlefield as the cost of its own ability
-/// (a sacrificed Test Petal or Test Fetch) is a new object in a graveyard
-/// (CR 400.7). The old engine's reference follows it there, against that
-/// rule; mettle-core's names the object it was, which is gone, and the ability
-/// has no last known information about it (CR 113.7a; Q56). Both ask the same
-/// decision with the same options, so the old side shows it as gone too. Only
-/// where this was observed; mettle-core's side is [`new_ref`] as it is.
+/// The `source` of a `ChooseCard` decision, by name and place, with an old
+/// source in a graveyard shown as gone. It was written for a permanent that
+/// left the battlefield as the cost of its own activated ability (a
+/// sacrificed Test Fetch), a new object in a graveyard (CR 400.7), whose
+/// mettle-core source was gone. Since plan E4g mettle-core's pick asks from
+/// where its own effect moved the source (`EffectCtx::source_now`), as the
+/// old engine does, and no run takes this branch any more: instrumented in
+/// plan E4g's Task 8c, the smoke suites, the e3b gate and the e4g gate never
+/// took it. It would compare a pick whose effect moved its own source to a
+/// graveyard wrongly, showing a source both engines follow as gone on the
+/// old side only. It stays until the first card that reaches it, which
+/// removes it or narrows it to a source a cost moved (Q56, plan E5).
+/// mettle-core's side is [`new_ref`] as it is. A mana ability's `ChooseMana`
+/// is compared by place: there both follow the source (CR 400.7j, S4 of plan
+/// E4g).
 fn old_source(g: &kiln_engine::Game, id: mettle_types::ObjectId) -> ObjRef {
     let r = old_ref(g, id);
     if r.zone.starts_with("Graveyard") {
@@ -1394,7 +1406,7 @@ mod tests {
     use super::*;
     use crate::cards::{
         CardSets, E3_CARDS, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b,
-        card_sets_e4d, card_sets_e4f,
+        card_sets_e4d, card_sets_e4f, card_sets_e4g,
     };
 
     /// A two-player game in both engines with these decks (new DefIds).
@@ -1983,17 +1995,16 @@ mod tests {
         assert_eq!(totem.modes, Vec::<u8>::new());
     }
 
-    /// A sacrificed Test Petal asks its color with the Petal gone (CR 400.7,
-    /// 113.7a): both engines' snapshots agree (the old reference follows the
-    /// card into the graveyard, shown as gone), and a source still on the
-    /// battlefield is compared by place.
+    /// A sacrificed Test Petal asks its color from the graveyard it went to
+    /// (CR 400.7j, S4 of plan E4g): both engines' snapshots agree, by place,
+    /// and a source still on the battlefield is compared by place too.
     #[test]
     fn a_sacrificed_sources_choose_mana_compares_equal() {
         let cards = card_sets_e3b().unwrap_or_else(|e| panic!("{e}"));
         let deck = cycle_deck(&cards, &["Test Petal", "Test Island", "Test Prism"]);
         let (mut old, mut new) = games(&cards, &[deck.clone(), deck], 7);
-        let (mut gone_seen, mut stack_seen) = (false, false);
-        while new.result().is_none() && !(gone_seen && stack_seen) {
+        let (mut graveyard_seen, mut stack_seen) = (false, false);
+        while new.result().is_none() && !(graveyard_seen && stack_seen) {
             let d = snapshot(&old, &new);
             let s = new.state();
             let mine = s.turn().active().0 == d.player && s.stack().is_empty();
@@ -2007,9 +2018,9 @@ mod tests {
                 0
             };
             if let DecisionDetail::ChooseMana { source, .. } = &d.detail {
-                if source.name == "?" {
-                    assert_eq!((source.zone.as_str(), source.index), ("gone", 0));
-                    gone_seen = true;
+                if source.name == "Test Petal" {
+                    assert!(source.zone.starts_with("Graveyard"), "{d:?}");
+                    graveyard_seen = true;
                 } else {
                     stack_seen = true;
                     // Test Prism resolving: on the stack, by place.
@@ -2018,7 +2029,10 @@ mod tests {
             }
             apply(&mut old, &mut new, choice);
         }
-        assert!(gone_seen && stack_seen, "{gone_seen} {stack_seen}");
+        assert!(
+            graveyard_seen && stack_seen,
+            "{graveyard_seen} {stack_seen}"
+        );
     }
 
     /// The pilot of the E4a tests below: on its turn with an empty stack, a
@@ -2440,10 +2454,9 @@ mod tests {
     }
 
     /// Test Treasure Maker's Treasures (CR 111.10a): one is activated at
-    /// priority, sacrificing itself as its cost, and its color is asked with
-    /// the Treasure gone (CR 400.7). The old engine's source follows the
-    /// token into the graveyard until state-based actions (CR 704.5d) and is
-    /// shown as gone too (R12, Q56): the snapshots agree.
+    /// priority, sacrificing itself as its cost, and its color is asked from
+    /// the graveyard the token is in until state-based actions (CR 400.7j,
+    /// CR 704.5d; S4 of plan E4g): the snapshots agree, by place.
     #[test] // CR 111.10a, CR 106.4, CR 605.3b
     fn a_treasures_color_choice_snapshots_alike() {
         let cards = card_sets_e4a().unwrap_or_else(|e| panic!("{e}"));
@@ -2471,19 +2484,21 @@ mod tests {
             apply(&mut old, &mut new, choice);
         }
         let asked = asked.unwrap_or_else(|| panic!("no Treasure was activated"));
+        let DecisionDetail::ChooseMana { source, options } = asked.detail else {
+            panic!("{asked:?}");
+        };
         assert_eq!(
-            asked.detail,
-            DecisionDetail::ChooseMana {
-                source: gone("?".to_owned()),
-                options: (0..5)
-                    .map(|c| {
-                        let mut bag = [0; 6];
-                        bag[c] = 1;
-                        bag
-                    })
-                    .collect(),
-            }
+            (source.name.as_str(), source.zone.as_str()),
+            ("Treasure", "Graveyard(P1)")
         );
+        let colors: Vec<[u8; 6]> = (0..5)
+            .map(|c| {
+                let mut bag = [0; 6];
+                bag[c] = 1;
+                bag
+            })
+            .collect();
+        assert_eq!(options, colors);
     }
 
     #[test] // decided 15
@@ -2795,5 +2810,81 @@ mod tests {
         );
         assert_eq!(at.commanders[0].casts, 2);
         assert_eq!(PublicSummary::of_old(&old), PublicSummary::of_new(&new));
+    }
+
+    /// After the mulligans, the player who does not start is asked which
+    /// card of its opening hand to begin the game with (CR 103.6): `Stop`,
+    /// then each Test Caverns of the hand by place, the first of them the
+    /// decision's source. It begins with one, exiles a card of its hand for
+    /// it, is asked again and stops; the starting player is never asked.
+    #[test] // CR 103.6, CR 103.6a
+    fn a_begin_on_battlefield_decision_has_the_same_detail_on_both_sides() {
+        let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+        let cycle = ["Test Caverns", "Test Forest"].map(|n| def(&cards, n));
+        let deck: Vec<u32> = (0..40).map(|i| cycle[i % cycle.len()]).collect();
+        let (mut old, mut new) = games(&cards, &[deck.clone(), deck], 7);
+        let starter = new.state().turn().starting_player().0;
+        let mut asked = Vec::new();
+        loop {
+            let d = snapshot(&old, &new);
+            assert_eq!(PublicSummary::of_old(&old), PublicSummary::of_new(&new));
+            if d.tag == "Priority" {
+                break;
+            }
+            let choice = match &d.detail {
+                DecisionDetail::ChooseCard { purpose, .. } if purpose == "BeginOnBattlefield" => {
+                    asked.push((d.clone(), PublicSummary::of_new(&new)));
+                    // Begin with the first Caverns, then stop.
+                    u32::from(asked.len() == 1)
+                }
+                // The card to exile: a Forest.
+                DecisionDetail::ChooseCard { cards, .. } => cards
+                    .iter()
+                    .position(|c| c.as_ref().is_some_and(|c| c.name == "Test Forest"))
+                    .map_or(0, |i| u32::try_from(i).unwrap_or(0)),
+                _ => 0,
+            };
+            apply(&mut old, &mut new, choice);
+        }
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        for (d, s) in &asked {
+            assert_ne!(d.player, starter);
+            assert_eq!((d.tag.as_str(), d.cr.as_str()), ("ChooseCard", "103.6"));
+            let zone = format!("Hand({})", PlayerId(d.player));
+            let held: Vec<ObjRef> = s.players[usize::from(d.player)]
+                .hand
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| *name == "Test Caverns")
+                .map(|(i, name)| obj(name, &zone, i))
+                .collect();
+            let mut labels = vec!["Stop".to_owned()];
+            labels.extend(
+                held.iter()
+                    .map(|_| "Begin the game with Test Caverns".to_owned()),
+            );
+            assert_eq!(d.labels, labels);
+            assert_eq!(
+                d.detail,
+                DecisionDetail::ChooseCard {
+                    source: held[0].clone(),
+                    purpose: "BeginOnBattlefield".to_owned(),
+                    cards: std::iter::once(None)
+                        .chain(held.into_iter().map(Some))
+                        .collect(),
+                }
+            );
+        }
+        // The first Caverns is on the battlefield with a luck counter, and a
+        // Forest of the hand is exiled (CR 103.6a).
+        let s = PublicSummary::of_new(&new);
+        let caverns: Vec<&PermanentSummary> = s
+            .battlefield
+            .iter()
+            .filter(|p| p.name == "Test Caverns")
+            .collect();
+        assert_eq!(caverns.len(), 1, "{s:?}");
+        assert_eq!(caverns[0].counters, [("luck".to_owned(), 1)]);
+        assert_eq!(s.exile, ["Test Forest"], "{s:?}");
     }
 }

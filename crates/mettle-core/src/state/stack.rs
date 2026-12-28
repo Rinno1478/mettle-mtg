@@ -202,6 +202,10 @@ pub struct StackItem {
     /// An ability's: what its source last was, if it left the battlefield
     /// while this waited (CR 608.2h, 113.7a). Boxed like `trigger`.
     source_lki: Option<Box<Known>>,
+    /// A spell's: mana spent on it made it uncounterable (CR 106.6, CR
+    /// 101.2; decided 7 of plan E4g). It goes with the item, so with the
+    /// object leaving the stack.
+    uncounterable: bool,
 }
 
 impl StackItem {
@@ -214,6 +218,7 @@ impl StackItem {
             trigger: None,
             delayed: None,
             source_lki: None,
+            uncounterable: false,
         }
     }
 
@@ -234,6 +239,7 @@ impl StackItem {
             trigger: None,
             delayed: None,
             source_lki: None,
+            uncounterable: false,
         }
     }
 
@@ -256,6 +262,7 @@ impl StackItem {
             trigger: Some(Box::new(info)),
             delayed: None,
             source_lki: None,
+            uncounterable: false,
         }
     }
 
@@ -278,6 +285,7 @@ impl StackItem {
             trigger: Some(Box::new(info)),
             delayed: Some(d),
             source_lki: None,
+            uncounterable: false,
         }
     }
 
@@ -323,9 +331,20 @@ impl StackItem {
         self.source_lki = Some(Box::new(k));
     }
 
+    /// Whether mana spent on the spell made it uncounterable (CR 106.6).
+    pub(crate) fn uncounterable(&self) -> bool {
+        self.uncounterable
+    }
+
+    /// CR 106.6: mana spent on the spell makes it uncounterable.
+    pub(crate) fn make_uncounterable(&mut self) {
+        self.uncounterable = true;
+    }
+
     /// Decided 13: hashes what a loop's key takes of the item: all but its
-    /// source's last known information (derived from what left, and not in
-    /// the old engine's key).
+    /// source's last known information (derived from what left) and whether
+    /// it is uncounterable (decided 7 of plan E4g), neither of them in the
+    /// old engine's key.
     fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
         // Every field named: a new one must be decided here.
         let StackItem {
@@ -336,6 +355,7 @@ impl StackItem {
             trigger,
             delayed,
             source_lki: _,
+            uncounterable: _,
         } = self;
         (object, controller, cast, kind, trigger, delayed).hash(h);
     }

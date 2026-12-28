@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-use crate::card::{ManaBag, ManaType};
+use crate::card::{AbilityRef, ManaBag, ManaType};
 use crate::ids::PlayerId;
 
 /// Why a player lost (CR 104.3).
@@ -42,6 +42,19 @@ impl ManaPool {
     }
 }
 
+/// One mana in a pool that can be spent only on some spells (CR 106.6;
+/// decided 7 of plan E4g, the old engine's `RestrictedMana`). The unit is
+/// counted in the pool too: this marks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) struct RestrictedMana {
+    pub(crate) mana: ManaType,
+    /// The mana ability that made it: its restriction says what the mana
+    /// may pay for.
+    pub(crate) ability: AbilityRef,
+    /// "... and that spell can't be countered" (CR 101.2).
+    pub(crate) uncounterable: bool,
+}
+
 /// A rule an effect gives a player for a while (plan E4e, decided 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) enum PlayerRule {
@@ -72,6 +85,9 @@ pub struct PlayerState {
     empty_draw: bool,
     /// The rules effects gave the player, sorted, without repeats.
     rules: SmallVec<[(PlayerRule, RuleEnd); 2]>,
+    /// The units of `pool` that can be spent only on some spells, in the
+    /// order they were added (CR 106.6; decided 7 of plan E4g).
+    restricted: Vec<RestrictedMana>,
 }
 
 impl PlayerState {
@@ -85,6 +101,7 @@ impl PlayerState {
             kept: false,
             empty_draw: false,
             rules: SmallVec::new(),
+            restricted: Vec::new(),
         }
     }
 
@@ -134,9 +151,24 @@ impl PlayerState {
             self.pool.0[t.index()] = self.pool.get(t).saturating_sub(n);
         }
     }
-    /// CR 500.5: mana empties from pools at the end of steps and phases.
+    /// CR 500.5: mana empties from pools at the end of steps and phases,
+    /// restricted mana with the rest.
     pub(crate) fn empty_pool(&mut self) {
         self.pool = ManaPool::default();
+        self.restricted.clear();
+    }
+    /// The units of the pool that can be spent only on some spells, in the
+    /// order they were added (CR 106.6).
+    pub(crate) fn restricted(&self) -> &[RestrictedMana] {
+        &self.restricted
+    }
+    /// CR 106.6: marks one unit of the pool, added to it as any mana is.
+    pub(crate) fn add_restricted(&mut self, r: RestrictedMana) {
+        self.restricted.push(r);
+    }
+    /// The mark at `index` goes: its unit was spent.
+    pub(crate) fn remove_restricted(&mut self, index: usize) -> RestrictedMana {
+        self.restricted.remove(index)
     }
     pub(crate) fn play_land(&mut self) {
         self.lands_played += 1;
@@ -194,12 +226,14 @@ impl PlayerState {
     }
 
     /// Decided 18: hashes what a loop's key takes of the player: all but the
-    /// life total and the mana pool, which a loop may change.
+    /// life total and the mana pool, which a loop may change, with the
+    /// pool's marks (not in the old engine's key).
     fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
         let PlayerState {
             life: _,
             status,
             pool: _,
+            restricted: _,
             lands_played,
             mulligans,
             kept,
@@ -352,6 +386,33 @@ mod tests {
         assert_eq!(ps.get(P2).map(PlayerState::life), Some(40));
         assert!(ps.get(PlayerId(2)).is_none());
         assert_eq!(ps.seats().collect::<Vec<_>>(), vec![P1, P2]);
+    }
+
+    #[test] // CR 106.6, CR 500.5, decided 7 of plan E4g
+    fn restricted_mana_is_marked_and_empties_with_the_pool() {
+        use crate::card::{AbilityRef, AbilitySlot};
+        use crate::ids::DefId;
+        let mark = |mana| RestrictedMana {
+            mana,
+            ability: AbilityRef {
+                card: DefId(0),
+                face: 0,
+                slot: AbilitySlot::Printed(1),
+            },
+            uncounterable: true,
+        };
+        let mut ps = Players::new(2, 40);
+        let p = ps.get_mut(P1);
+        p.add_mana([0, 0, 0, 0, 1, 1]);
+        p.add_restricted(mark(ManaType::Green));
+        p.add_restricted(mark(ManaType::Colorless));
+        // The marked units are in the pool.
+        assert_eq!(p.mana_pool(), ManaPool([0, 0, 0, 0, 1, 1]));
+        assert_eq!(p.remove_restricted(0), mark(ManaType::Green));
+        assert_eq!(p.restricted(), [mark(ManaType::Colorless)]);
+        p.empty_pool();
+        assert!(p.restricted().is_empty());
+        assert_eq!(p.mana_pool(), ManaPool::default());
     }
 
     #[test]

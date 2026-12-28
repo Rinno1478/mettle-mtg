@@ -363,6 +363,19 @@ pub(crate) fn commander_table(commanders: &[&[&str]]) -> Game {
     g
 }
 
+/// Two players over [`e4g`] with these commanders and 20 Test Wastes each,
+/// at P1's first priority in turn 1's precombat main phase (plan E4g).
+pub(crate) fn e4g_commander_main(commanders: [&[&str]; 2]) -> Game {
+    let mut s = setup(vec![vec![WASTES; 20]; 2], Some(PlayerId(0)));
+    s.commanders = commanders
+        .iter()
+        .map(|c| c.iter().map(|name| def_e4g(name)).collect())
+        .collect();
+    let mut g = Game::new(e4g(), &s).unwrap_or_else(|e| panic!("{e}"));
+    to_main_phase(&mut g);
+    g
+}
+
 /// Three players with `mixed(10)` each, seed 7, no fixed first player: P1's
 /// commander is Test Commander, P3's the two partners, P2 has none.
 pub(crate) fn commander_setup() -> GameSetup {
@@ -1170,6 +1183,161 @@ pub(crate) fn def_e4e(name: &str) -> DefId {
         .unwrap_or_else(|| panic!("no {name:?} in the E4e pool"))
 }
 
+/// Decided 2 (plan E4f): the 6 commander cards of the E4f pool (DefId 136 to
+/// 141), in the order of `tests/fixtures/synthetic-ir-cards.yaml`.
+const E4F_SYNTHETIC: [&str; 6] = [
+    "Test Commander",
+    "Test Titan",
+    "Test Partner Red",
+    "Test Partner Blue",
+    "Test Tower",
+    "Test Guardianship",
+];
+
+/// Every card of `tests/fixtures/synthetic-mana-cards.yaml` (plan E4g,
+/// decided 2), in the file's order.
+fn synthetic_mana_cards() -> &'static [SyntheticCard] {
+    static CARDS: OnceLock<Vec<SyntheticCard>> = OnceLock::new();
+    CARDS.get_or_init(|| {
+        let text = include_str!("../../../tests/fixtures/synthetic-mana-cards.yaml");
+        parse_synthetic(text, "synthetic-mana-cards.yaml").unwrap_or_else(|e| panic!("{e}"))
+    })
+}
+
+/// The card `name` of `tests/fixtures/synthetic-mana-cards.yaml`, as a
+/// pool input.
+pub(crate) fn synthetic_mana(name: &str) -> CardInput {
+    let card = synthetic_mana_cards().iter().find(|c| c.name == name);
+    synthetic_input(card.unwrap_or_else(|| panic!("no {name:?} in the synthetic mana YAML")))
+}
+
+/// The inputs of the E4f pool (decided 2 of plan E4f): the E4e pool, then
+/// the 6 E4f cards (to DefId 141). The token definitions follow the inputs.
+fn e4f_inputs() -> Vec<CardInput> {
+    let mut inputs = e4e_inputs();
+    inputs.extend(E4F_SYNTHETIC.iter().map(|name| synthetic(name)));
+    inputs
+}
+
+/// The E4f pool (decided 2 of plan E4f), built once: a pool with no card
+/// that has an action from an opening hand.
+pub(crate) fn e4f() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e4f_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// The inputs of the E4g pool (decided 2 of plan E4g): the E4f pool's (to
+/// DefId 141), then the cards of the E4g fixture (DefId 142 on). The token
+/// definitions follow the inputs.
+fn e4g_inputs() -> Vec<CardInput> {
+    let mut inputs = e4f_inputs();
+    inputs.extend(synthetic_mana_cards().iter().map(synthetic_input));
+    inputs
+}
+
+/// The E4g pool (decided 2 of plan E4g), built once.
+pub(crate) fn e4g() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e4g_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// [`e4g`]'s cards, then `extra` before the token definitions: a test's own
+/// made-up cards. Built each time, not cached.
+pub(crate) fn e4g_with(extra: Vec<CardInput>) -> Arc<CardPool> {
+    let mut inputs = e4g_inputs();
+    inputs.extend(extra);
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// The DefId of `name` in [`e4g`]; panics if absent.
+pub(crate) fn def_e4g(name: &str) -> DefId {
+    e4g()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E4g pool"))
+}
+
+/// A made-up land named `name` whose one ability is ability 1 of
+/// `cards/defs/gemstone-caverns.yaml`, copied as it is: {C}, or one mana of
+/// any color while it has a luck counter (decided 6 of plan E4g).
+pub(crate) fn luck_land(name: &str) -> CardInput {
+    let yaml = format!(
+        r#"
+- name: {name}
+  types: Land
+  abilities:
+    - activated:
+        cost: [tap]
+        effect:
+          if:
+            condition: {{ at_least: [{{ counters_on: {{ what: this, counter: luck }} }}, 1] }}
+            then: {{ add_mana: {{ mana: {{ any_color: 1 }} }} }}
+            otherwise: {{ add_mana: {{ mana: {{ fixed: "{{C}}" }} }} }}
+"#
+    );
+    let cards = parse_synthetic(&yaml, "testing.rs (luck land)").unwrap_or_else(|e| panic!("{e}"));
+    let [card] = cards.as_slice() else {
+        panic!("one luck land, not {}", cards.len());
+    };
+    synthetic_input(card)
+}
+
+/// A made-up `{1}` artifact named `name` with "{G}: Draw a card." (plan
+/// E4g, Task 3): an ability whose cost restricted mana can't pay (CR
+/// 106.6).
+pub(crate) fn green_drawer(name: &str) -> CardInput {
+    let yaml = format!(
+        r#"
+- name: {name}
+  cost: "{{1}}"
+  types: Artifact
+  abilities:
+    - activated: {{ cost: [{{ mana: "{{G}}" }}], effect: {{ draw: {{ who: you, amount: 1 }} }} }}
+"#
+    );
+    let cards =
+        parse_synthetic(&yaml, "testing.rs (green drawer)").unwrap_or_else(|e| panic!("{e}"));
+    let [card] = cards.as_slice() else {
+        panic!("one green drawer, not {}", cards.len());
+    };
+    synthetic_input(card)
+}
+
+/// A made-up `{1}` 1/1 creature named `name` with Test Brass's trigger
+/// ("whenever this becomes tapped, it deals 1 damage to you", copied from
+/// `cards/defs/city-of-brass.yaml`; plan E4g, Task 5), with vigilance if
+/// `vigilant` (CR 702.20b).
+pub(crate) fn brass_creature(name: &str, vigilant: bool) -> CardInput {
+    let vigilance = if vigilant {
+        "\n    - keyword: vigilance"
+    } else {
+        ""
+    };
+    let yaml = format!(
+        r#"
+- name: {name}
+  cost: "{{1}}"
+  types: Creature — Golem
+  pt: [1, 1]
+  abilities:{vigilance}
+    - triggered:
+        trigger: {{ becomes_tapped: {{ this: true }} }}
+        effect: {{ deal_damage: {{ to: {{ player: you }}, amount: 1 }} }}
+"#
+    );
+    let cards =
+        parse_synthetic(&yaml, "testing.rs (brass creature)").unwrap_or_else(|e| panic!("{e}"));
+    let [card] = cards.as_slice() else {
+        panic!("one brass creature, not {}", cards.len());
+    };
+    synthetic_input(card)
+}
+
 /// Makes `id` not summoning sick (CR 302.6): it came under its controller's
 /// control on turn 0. A player who has had no turn yet has last turn 0, so a
 /// creature of theirs stays sick whatever it is given (K5): start from a turn
@@ -1298,9 +1466,11 @@ pub(crate) fn run_pushed(g: &mut Game) {
     loop {
         match g.state_mut().procedure_mut().pop_task() {
             Some(Task::Effect(t)) => g.effect_step(t),
-            Some(Task::SpendMana { player, spend }) => {
-                g.state_mut().player_mut(player).spend_mana(spend);
-            }
+            Some(Task::SpendMana {
+                player,
+                spend,
+                spell,
+            }) => g.spend_mana_for(player, spend, spell),
             Some(other) => {
                 g.push_task(other);
                 break;

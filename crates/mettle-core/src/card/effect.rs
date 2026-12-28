@@ -141,11 +141,12 @@ pub(crate) enum Eff {
     AddManaProduced {
         to: Option<PlayerSel>,
     },
-    /// CR 903.4: one mana of a color in the controller's commander identity
-    /// (decided 9 of plan E4f): its outcomes depend on the commanders, so
-    /// they are worked out as the mana is asked for.
-    AddManaIdentity {
+    /// CR 106.3: mana whose outcomes depend on the game (S5, decided 6 of
+    /// plan E4g): worked out now by `Game::dynamic_bags`, whether it is
+    /// added, shown or planned.
+    AddManaDynamic {
         to: Option<PlayerSel>,
+        spec: DynMana,
     },
     /// CR 701.23
     Search {
@@ -267,6 +268,24 @@ pub(crate) struct CopyExcept {
     pub(crate) granted: SmallVec<[AbilitySlot; 1]>,
 }
 
+/// The kinds of mana whose outcomes depend on the game (S5, decided 6 of
+/// plan E4g), the old engine's dynamic mana specs. Each outcome is one bag.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum DynMana {
+    /// CR 903.4f: one mana of a color in the controller's commander
+    /// identity (decided 9 of plan E4f).
+    CommanderIdentity,
+    /// CR 106.7: one mana of a color a land an opponent controls could
+    /// produce.
+    OpponentLandColors,
+    /// `per` added `times` times, as one outcome.
+    Times { per: ManaBag, times: Qty },
+    /// CR 607.2a: one mana of a color of the object (an imprinted card).
+    ColorOf(ObjRef),
+    /// One mana of a color among the permanents matching the filter.
+    ColorsAmong(Filter),
+}
+
 /// What an amount of mana is of (J4): the three specs the old engine counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ManaCount {
@@ -303,6 +322,13 @@ pub(crate) enum Qty {
     /// The number of counters of a kind on the object (CR 122.1); 0 once it
     /// has left the battlefield (CR 122.2).
     CountersOn(ObjRef, CounterKind),
+    /// "The number of [objects] [player] controls" (S11): the permanents of
+    /// that player matching the filter, whose own controller is not looked
+    /// at; 0 with no player.
+    CountOf {
+        filter: Filter,
+        controller: PlayerSel,
+    },
 }
 
 /// A player an effect refers to.
@@ -420,23 +446,57 @@ pub(crate) enum Cond {
     /// cumulative upkeep (CR 702.24a, decided 15), which the old engine
     /// leaves out (L14 (9b)).
     OnBattlefield(ObjRef),
+    /// "If this is tapped" (CR 603.4; decided 10 of plan E4g, S10): the
+    /// source's tapped status while it is on the battlefield, phased out or
+    /// not (as the old engine reads it), else its last known information's
+    /// (CR 608.2h).
+    ThisTapped,
     /// "If not [condition]".
     Not(Box<Cond>),
 }
 
 impl Eff {
     /// The steps of this effect that add mana: the effect itself, or those
-    /// of a sequence's steps that do (CR 605.1a). The one place that knows
-    /// where a mana ability's mana is, so that what finds its outcomes and
-    /// what asks whether they are the commander's identity agree.
+    /// of a sequence's steps that do (CR 605.1a), and, as the whole effect,
+    /// an "if" each of whose branches adds mana (decided 6 of plan E4g; the
+    /// old engine's `conditional_mana`). The one place that knows where a
+    /// mana ability's mana is, so that what finds its outcomes and what
+    /// asks whether they are the game's to work out agree.
     pub(crate) fn mana_steps(&self) -> impl Iterator<Item = &Eff> {
-        let steps = match self {
-            Eff::Seq(steps) => &steps[..],
-            e => std::slice::from_ref(e),
+        let (steps, whole) = match self {
+            Eff::Seq(steps) => (&steps[..], false),
+            e => (std::slice::from_ref(e), true),
         };
         steps
             .iter()
-            .filter(|e| matches!(e, Eff::AddMana { .. } | Eff::AddManaIdentity { .. }))
+            .filter(move |e| e.adds_mana_once() || (whole && e.is_conditional_mana()))
+    }
+
+    /// Mana added once: fixed outcomes, or ones the game works out.
+    fn adds_mana_once(&self) -> bool {
+        matches!(self, Eff::AddMana { .. } | Eff::AddManaDynamic { .. })
+    }
+
+    /// "Add A. If [condition], instead add B": an "if" both of whose
+    /// branches add mana (the old engine's `conditional_mana`).
+    fn is_conditional_mana(&self) -> bool {
+        matches!(self, Eff::If { then, otherwise: Some(o), .. }
+            if then.adds_mana_once() && o.adds_mana_once())
+    }
+
+    /// Whether this effect or a child adds mana of a color an opponent's
+    /// land could produce (CR 106.7): such an ability defines no type of
+    /// mana for another of its kind (decided 6 of plan E4g).
+    pub(crate) fn adds_opponent_land_colors(&self) -> bool {
+        matches!(
+            self,
+            Eff::AddManaDynamic {
+                spec: DynMana::OpponentLandColors,
+                ..
+            }
+        ) || (0..=u8::MAX)
+            .map_while(|i| self.child(i))
+            .any(Eff::adds_opponent_land_colors)
     }
 
     /// Child `i` by the old engine's numbering (decided 3): Seq's i-th
@@ -559,8 +619,11 @@ impl Eff {
                         }
                     }
             }
-            Eff::AddMana { to, .. } | Eff::AddManaProduced { to } | Eff::AddManaIdentity { to } => {
+            Eff::AddMana { to, .. } | Eff::AddManaProduced { to } => {
                 to.as_ref().map_or(0, PlayerSel::target_mask)
+            }
+            Eff::AddManaDynamic { to, spec } => {
+                to.as_ref().map_or(0, PlayerSel::target_mask) | spec.target_mask()
             }
             Eff::AddManaX { to, amount, .. } => {
                 to.as_ref().map_or(0, PlayerSel::target_mask) | amount.target_mask()
@@ -600,7 +663,7 @@ impl Cond {
             Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
             Cond::OnBattlefield(r) => r.target_mask(),
             Cond::Not(c) => c.target_mask(),
-            Cond::Kicked | Cond::ControlCommander | Cond::UnusedThisTurn => 0,
+            Cond::Kicked | Cond::ControlCommander | Cond::UnusedThisTurn | Cond::ThisTapped => 0,
         }
     }
 }
@@ -612,8 +675,20 @@ impl Qty {
                 0
             }
             Qty::PowerOf(r) | Qty::ManaValueOf(r) | Qty::CountersOn(r, _) => r.target_mask(),
-            Qty::LifeOf(p) | Qty::CardsInLibrary(p) => p.target_mask(),
+            Qty::LifeOf(p) | Qty::CardsInLibrary(p) | Qty::CountOf { controller: p, .. } => {
+                p.target_mask()
+            }
             Qty::HalfRoundedUp(q) => q.target_mask(),
+        }
+    }
+}
+
+impl DynMana {
+    fn target_mask(&self) -> u32 {
+        match self {
+            DynMana::Times { times, .. } => times.target_mask(),
+            DynMana::ColorOf(r) => r.target_mask(),
+            DynMana::CommanderIdentity | DynMana::OpponentLandColors | DynMana::ColorsAmong(_) => 0,
         }
     }
 }

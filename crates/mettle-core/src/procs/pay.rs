@@ -6,13 +6,14 @@
 
 use smallvec::SmallVec;
 
-use crate::card::ManaType;
+use crate::card::{AbilityZone, ManaType};
 use crate::cost::{CostReq, Source, payable};
 use crate::decision::{ManaStep, PaymentPlan};
 use crate::engine::{ManualPayTask, Task};
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
-use crate::state::{ManaPool, PlayerState, ZoneId};
+use crate::procs::effect::EffectCtx;
+use crate::state::{ManaPool, RestrictedMana, StackItem, ZoneId};
 
 impl Game {
     /// G4: `p`'s untapped permanents with {T}-only mana abilities, battlefield order.
@@ -48,8 +49,15 @@ impl Game {
             };
             let abilities: SmallVec<[_; 2]> = c
                 .mana_abilities()
-                .filter(|m| m.tap_only)
-                .map(|m| (c.ability(m.slot), self.mana_ability_bags(m, p)))
+                .filter(|m| m.tap_only && m.zone == AbilityZone::Battlefield)
+                // CR 602.5, CR 602.1b: an ability whose condition is false
+                // can't be activated (decided 5 of plan E4g).
+                .filter(|m| {
+                    m.condition.as_ref().is_none_or(|cond| {
+                        self.condition(&EffectCtx::new(id, p, c.ability(m.slot)), cond)
+                    })
+                })
+                .map(|m| (c.ability(m.slot), self.mana_ability_bags(m, id, p)))
                 // Mana that makes nothing now can't help pay.
                 .filter(|(_, bags)| !bags.is_empty())
                 .collect();
@@ -65,23 +73,92 @@ impl Game {
         out
     }
 
-    /// `p`'s mana pool; empty for a seat that isn't there.
-    pub(crate) fn pool_of(&self, p: PlayerId) -> ManaPool {
-        self.state()
+    /// S7, decided 7 of plan E4g: the mana of `p`'s pool that can pay for
+    /// `spell` (CR 106.6), the one view every payment and every judge of
+    /// one reads: the pool without each restricted unit that can't be spent
+    /// on it. `spell` is the spell being cast, or the card whose cast is
+    /// judged; an ability's cost and an effect's payment have none, so no
+    /// restricted mana pays for them. Empty for a seat that isn't there.
+    pub(crate) fn usable_pool(&self, p: PlayerId, spell: Option<ObjectId>) -> ManaPool {
+        let Some(player) = self.state().player(p) else {
+            return ManaPool::default();
+        };
+        let mut pool = player.mana_pool();
+        for r in player.restricted() {
+            if !self.restriction_allows(p, r, spell) {
+                let n = &mut pool.0[r.mana.index()];
+                *n = n.saturating_sub(1);
+            }
+        }
+        pool
+    }
+
+    /// CR 106.6: whether `p`'s restricted unit `r` can pay for `spell`: the
+    /// spell matches what its mana ability's mana may be spent on, read
+    /// with `p` as "you" (the old engine's `restriction_allows`).
+    fn restriction_allows(&self, p: PlayerId, r: &RestrictedMana, spell: Option<ObjectId>) -> bool {
+        let Some(spell) = spell else {
+            return false;
+        };
+        self.mana_ability_def(r.ability)
+            .and_then(|m| m.restriction.as_ref())
+            .is_some_and(|x| self.matches(&x.spells, spell, p, None))
+    }
+
+    /// CR 601.2h: `p` spends `spend` from their pool, by [`ManaType`]
+    /// index, for `spell` (see [`Game::usable_pool`]). Of each type, the
+    /// restricted units that can pay for `spell` go first, in the order
+    /// they were added: the old engine's `consume_restricted`, never worse
+    /// for the player, though CR 106.6 and CR 601.2h leave the choice to
+    /// them (decided 13 of plan E4g). If one of them makes the spell
+    /// uncounterable, the spell's item is marked so (CR 101.2).
+    pub(crate) fn spend_mana_for(&mut self, p: PlayerId, spend: [u32; 6], spell: Option<ObjectId>) {
+        self.state_mut().player_mut(p).spend_mana(spend);
+        if self
+            .state()
             .player(p)
-            .map(PlayerState::mana_pool)
-            .unwrap_or_default()
+            .is_none_or(|x| x.restricted().is_empty())
+        {
+            return;
+        }
+        let mut uncounterable = false;
+        for t in ManaType::ALL {
+            let mut left = spend[t.index()];
+            let mut i = 0;
+            while left > 0 {
+                let Some(&r) = self.state().player(p).and_then(|x| x.restricted().get(i)) else {
+                    break;
+                };
+                if r.mana == t && self.restriction_allows(p, &r, spell) {
+                    self.state_mut().player_mut(p).remove_restricted(i);
+                    uncounterable |= r.uncounterable;
+                    left -= 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        if uncounterable && let Some(item) = spell.and_then(|s| self.state_mut().stack_item_mut(s))
+        {
+            item.make_uncounterable();
+        }
     }
 
     /// Pays with the plan (decided 8, J12, the old engine's `execute_plan`):
     /// its sources' mana abilities run in order, then `p` spends from the
-    /// pool. Pushes tasks, the spending first so it comes last, and the
-    /// activations in reverse so the first runs first; callers push what
-    /// follows the payment before.
-    pub(crate) fn pay_with_plan(&mut self, p: PlayerId, plan: &PaymentPlan) {
+    /// pool for `spell` (see [`Game::spend_mana_for`]). Pushes tasks, the
+    /// spending first so it comes last, and the activations in reverse so
+    /// the first runs first; callers push what follows the payment before.
+    pub(crate) fn pay_with_plan(
+        &mut self,
+        p: PlayerId,
+        plan: &PaymentPlan,
+        spell: Option<ObjectId>,
+    ) {
         self.push_task(Task::SpendMana {
             player: p,
             spend: plan.spend,
+            spell,
         });
         for &(source, ability, bag) in plan.activations.iter().rev() {
             self.activate_mana(source, ability, Some(bag));
@@ -100,21 +177,36 @@ impl Game {
         pay: ManualPayTask,
     ) {
         match plans.get(option) {
-            Some(plan) => self.pay_with_plan(pay.payer, plan),
+            Some(plan) => {
+                let spell = self.paying_for_spell(&pay);
+                self.pay_with_plan(pay.payer, plan, spell);
+            }
             None => self.push_task(Task::ManualPay(pay)),
         }
     }
 
+    /// The spell a payment is for, whose restricted mana it may spend (CR
+    /// 106.6): that of a spell being cast, not of an ability being
+    /// activated or of an effect (the old engine's `spell_being_cast`).
+    pub(crate) fn paying_for_spell(&self, pay: &ManualPayTask) -> Option<ObjectId> {
+        let spell = self
+            .state()
+            .stack_item(pay.spell)
+            .is_some_and(StackItem::is_spell);
+        (pay.for_cast && spell).then_some(pay.spell)
+    }
+
     /// Manual steps that keep `remaining` payable (cast.rs:1410-1453): Spend for
-    /// each type in the pool, W U B R G C order, then Activate for each source,
-    /// ability and outcome.
+    /// each type in the pool `spell` may use, W U B R G C order, then Activate
+    /// for each source, ability and outcome.
     pub(crate) fn manual_steps(
         &self,
         p: PlayerId,
         remaining: &CostReq,
         except: Option<ObjectId>,
+        spell: Option<ObjectId>,
     ) -> Vec<ManaStep> {
-        let pool = self.pool_of(p);
+        let pool = self.usable_pool(p, spell);
         let sources = self.mana_sources_except(p, except);
         let mut steps = Vec::new();
         for m in ManaType::ALL {
@@ -232,7 +324,7 @@ mod tests {
         assert_eq!(plans[0].spend, [0, 0, 2, 1, 0, 0]);
         assert_eq!(plans[1].spend, [0, 0, 2, 0, 1, 0]);
         let before = g.events().len();
-        g.pay_with_plan(P1, &plans[1]);
+        g.pay_with_plan(P1, &plans[1], None);
         run_pushed(&mut g);
         assert_eq!(pool(&g), Some(ManaPool::default()));
         let is_tapped = |id| g.state().object(id).is_some_and(GameObject::tapped);
@@ -260,7 +352,7 @@ mod tests {
         }
         g.state_mut().player_mut(P1).add_mana([0, 0, 0, 0, 1, 0]);
         let mut left = cost_1bb();
-        let steps = g.manual_steps(P1, &left, None);
+        let steps = g.manual_steps(P1, &left, None, None);
         assert_eq!(
             names(&g, &steps),
             [
@@ -272,13 +364,13 @@ mod tests {
         );
         left.pay_one(ManaType::Green);
         g.state_mut().player_mut(P1).spend_mana([0, 0, 0, 0, 1, 0]);
-        assert_eq!(names(&g, &g.manual_steps(P1, &left, None)).len(), 3);
+        assert_eq!(names(&g, &g.manual_steps(P1, &left, None, None)).len(), 3);
         let mountain = g.mana_sources(P1)[2].clone();
         g.activate_mana(mountain.object, mountain.abilities[0].0, None);
         run_pushed(&mut g);
         // {R} can pay neither {B}: no Spend step; the two Swamps remain.
         assert_eq!(
-            names(&g, &g.manual_steps(P1, &left, None)),
+            names(&g, &g.manual_steps(P1, &left, None, None)),
             ["Tap Test Swamp for {B}", "Tap Test Swamp for {B}"]
         );
     }

@@ -1,13 +1,13 @@
 use mettle_parity::cards::{
     CardSets, card_sets, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b, card_sets_e4c,
-    card_sets_e4d, card_sets_e4e, card_sets_e4f,
+    card_sets_e4d, card_sets_e4e, card_sets_e4f, card_sets_e4g,
 };
 use mettle_parity::report::render_json;
 use mettle_parity::run::{DeckKind, GameReport};
 use mettle_parity::snapshot::EndSnapshot;
 use mettle_parity::suite::{
     Config, SuiteReport, e1, e2, e2_smoke, e3_smoke, e3b_smoke, e4a_smoke, e4b_smoke, e4c_smoke,
-    e4d_smoke, e4e_smoke, e4f_smoke, run_suite, select, smoke,
+    e4d_smoke, e4e_smoke, e4f_smoke, e4g_smoke, run_suite, select, smoke,
 };
 
 /// Runs a smoke set on two threads and checks that it played `games` games
@@ -258,6 +258,35 @@ fn e4f_smoke_has_no_unexplained_divergence() {
         sum(|g| g.commander_damage_losses),
     ];
     assert_eq!(counts, [115, 36, 2, 0]);
+    let capped: Vec<(&str, u64)> = r
+        .games
+        .iter()
+        .filter(|g| g.report.end.as_ref().is_some_and(EndSnapshot::is_capped))
+        .map(|g| (g.config.as_str(), g.index))
+        .collect();
+    assert_eq!(capped, Vec::<(&str, u64)>::new());
+    assert_eq!(r.capped(), 0);
+}
+
+#[test] // plan E4g, Task 7
+fn e4g_smoke_has_no_unexplained_divergence() {
+    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let r = run_smoke(&cards, &e4g_smoke(), 120);
+    // Abilities activated from a hand (CR 113.6m), actions from an opening
+    // hand (CR 103.6), restricted mana added (CR 106.6) and abilities that
+    // triggered as their permanent became tapped (CR 603.2e). The counts are
+    // as measured. No smoke game adds Test Burrower's restricted mana, so
+    // that 0 is no coverage of CR 106.6; mettle-core's unit tests
+    // (`procs/restricted_tests.rs`) cover it, and the lockstep game
+    // `an_e4g_game_agrees_to_the_end` (seed 8) adds some.
+    let sum = |f: fn(&GameReport) -> u64| r.games.iter().map(|g| f(&g.report)).sum::<u64>();
+    let counts = [
+        sum(|g| g.hand_activations),
+        sum(|g| g.opening_hand_actions),
+        sum(|g| g.restricted_mana),
+        sum(|g| g.tapped_triggers),
+    ];
+    assert_eq!(counts, [46, 32, 0, 287]);
     let capped: Vec<(&str, u64)> = r
         .games
         .iter()

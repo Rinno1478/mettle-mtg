@@ -110,6 +110,7 @@ impl Game {
                 .move_object_with(MoveRequest::new(id, ZoneId::Graveyard(p)), &ctx.applied)
                 .moved()
             {
+                ctx.follow_source(id, new, ZoneId::Graveyard(p));
                 n += 1;
                 self.log(Event::Discarded {
                     player: p,

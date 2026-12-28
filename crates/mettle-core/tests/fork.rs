@@ -3,13 +3,11 @@
 mod common;
 
 use common::*;
-use mettle_cards::defs::parse_synthetic;
 use mettle_cards::ir::{self, Ability};
 use mettle_core::{
-    CardInput, DecisionKind, DefId, Event, FaceInput, Game, GameLimits, GameObject, Layout,
-    ManaPool, OptionalKind, PlayerState, Step, ZoneId,
+    CardInput, DecisionKind, DefId, Event, Game, GameLimits, GameObject, ManaPool, OptionalKind,
+    PlayerState, Step, ZoneId,
 };
-use mettle_types::{Colors, ManaCost};
 
 #[test]
 fn fork_copies_the_state_but_not_the_events() {
@@ -54,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 7_975_767_373_244_757_354);
+    assert_eq!(g.state_hash(), 13_962_610_864_102_131_205);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -400,37 +398,11 @@ fn maybe() -> CardInput {
 
 /// The card `name` of the synthetic IR cards, as a pool input.
 fn synthetic(name: &str) -> CardInput {
-    let cards = parse_synthetic(
+    card_from(
         include_str!("../../../tests/fixtures/synthetic-ir-cards.yaml"),
         "synthetic-ir-cards.yaml",
+        name,
     )
-    .unwrap_or_else(|e| panic!("{e}"));
-    let c = cards
-        .iter()
-        .find(|c| c.name == name)
-        .unwrap_or_else(|| panic!("no {name}"));
-    let cost: Option<ManaCost> = c.cost.as_deref().map(|s| {
-        s.parse()
-            .unwrap_or_else(|e| panic!("{name}: cost {s:?}: {e:?}"))
-    });
-    CardInput {
-        oracle_id: None,
-        layout: Layout::Normal,
-        color_identity: Colors::COLORLESS,
-        faces: vec![FaceInput {
-            name: c.name.clone(),
-            colors: cost.as_ref().map_or(Colors::COLORLESS, ManaCost::colors),
-            mana_cost: cost,
-            type_line: c
-                .types
-                .parse()
-                .unwrap_or_else(|e| panic!("{name}: types {:?}: {e:?}", c.types)),
-            power: c.pt.map(|[p, _]| p),
-            toughness: c.pt.map(|[_, t]| t),
-            loyalty: None,
-            abilities: c.abilities.clone(),
-        }],
-    }
 }
 
 #[test]
@@ -558,6 +530,134 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
     assert_eq!(g.state_hash(), PINNED_WITH_EFFECTS);
 }
 
+#[test]
+fn state_hash_with_restricted_mana_in_a_pool_is_pinned() {
+    // P1 (Test Forest x7, Test Burrower) plays lands, casts the Burrower as
+    // soon as it can (CR 601.2) and, once it is no longer summoning sick
+    // (CR 302.6), activates its second ability for {G} with priority: mana
+    // that can be spent only on legendary spells (CR 106.6). The pool and
+    // its mark are hashed.
+    const BURROWER: DefId = DefId(9);
+    let pool = spells_with(vec![mana_card("Test Burrower")]);
+    let mut deck = vec![FOREST; 7];
+    deck.push(BURROWER);
+    let mut s = setup(
+        vec![deck, vec![PLAINS; 12]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    s.rules.starting_hand_size = 4;
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    let can = |g: &Game, label: &str| {
+        g.pending()
+            .is_some_and(|d| d.player == P1 && d.kind.tag() == "Priority")
+            && labels(g).iter().any(|l| l == label)
+    };
+    passive_playing_lands(&mut g, |g| can(g, "Cast Test Burrower"));
+    choose_label(&mut g, "Cast Test Burrower");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}")); // pay
+    passive_playing_lands(&mut g, |g| can(g, "Activate Test Burrower for mana"));
+    choose_label(&mut g, "Activate Test Burrower for mana");
+    choose_label(&mut g, "Add {G}");
+    assert_eq!(
+        g.state().player(P1).map(PlayerState::mana_pool),
+        Some(ManaPool([0, 0, 0, 0, 1, 0]))
+    );
+    assert!(g.check_invariants().is_ok());
+    assert_eq!(g.state_hash(), PINNED_WITH_RESTRICTED_MANA);
+}
+
+#[test]
+fn state_hash_at_an_opening_hand_action_is_pinned() {
+    // P1 starts; P2 opens with exactly Test Caverns and three Test Plains
+    // (four-card decks, four-card hands). Once both keep, P2 is asked
+    // whether to begin the game with Test Caverns on the battlefield (CR
+    // 103.6): the pregame task waits under the question.
+    const CAVERNS: DefId = DefId(9);
+    let pool = spells_with(vec![mana_card("Test Caverns")]);
+    let mut s = setup(
+        vec![vec![PLAINS; 4], vec![CAVERNS, PLAINS, PLAINS, PLAINS]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    s.rules.starting_hand_size = 4;
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    until(&mut g, |g| {
+        g.pending().is_some_and(|d| d.kind.tag() == "ChooseCard")
+    });
+    assert_eq!(labels(&g), ["Stop", "Begin the game with Test Caverns"]);
+    assert!(g.check_invariants().is_ok());
+    assert_eq!(g.state_hash(), PINNED_AT_PREGAME);
+}
+
+#[test]
+fn state_hash_with_a_departed_sources_trigger_on_the_stack_is_pinned() {
+    // P1 (Island x10, Test Strongbox x3, Test Channel Shoal x3) plays only
+    // Islands, casts one Strongbox as soon as it can (CR 601.2) and taps it
+    // for {C}{C}{C} (CR 605.3b): it doesn't untap (CR 502.3), and P1 never
+    // pays {4} at its upkeep trigger. Once P1 has four Islands, Strongbox's
+    // draw step trigger (CR 603.4) is on the stack and P1 returns the
+    // Strongbox to its hand with Channel Shoal's ability from the hand (CR
+    // 113.6m). The trigger waits with what its source last was, tapped (CR
+    // 608.2h): that last known information is hashed.
+    const STRONGBOX: DefId = DefId(9);
+    const SHOAL: DefId = DefId(10);
+    let pool = spells_with(vec![
+        mana_card("Test Strongbox"),
+        mana_card("Test Channel Shoal"),
+    ]);
+    let mut deck = vec![ISLAND; 10];
+    deck.extend([STRONGBOX; 3]);
+    deck.extend([SHOAL; 3]);
+    let s = setup(
+        vec![deck, vec![PLAINS; 20]],
+        Some(P1),
+        GameLimits::default(),
+    );
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    let can = |g: &Game, label: &str| {
+        g.pending()
+            .is_some_and(|d| d.player == P1 && d.kind.tag() == "Priority")
+            && labels(g).iter().any(|l| l == label)
+    };
+    islands_only(&mut g, |g| {
+        g.state().stack().is_empty() && can(g, "Cast Test Strongbox")
+    });
+    choose_label(&mut g, "Cast Test Strongbox");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}")); // pay
+    islands_only(&mut g, |g| can(g, "Tap Test Strongbox for {C}{C}{C}"));
+    choose_label(&mut g, "Tap Test Strongbox for {C}{C}{C}");
+    islands_only(&mut g, |g| {
+        g.state().turn().step() == Step::Draw
+            && g.state().stack().len() == 1
+            && can(g, "Activate Test Channel Shoal ability 2")
+    });
+    choose_label(&mut g, "Activate Test Channel Shoal ability 2");
+    choose_label(&mut g, "Target Test Strongbox (P1)");
+    g.apply_option(0).unwrap_or_else(|e| panic!("{e}")); // pay
+    choose_label(&mut g, "Pass");
+    choose_label(&mut g, "Pass");
+    assert!(hand_names(&g, P1).iter().any(|n| n == "Test Strongbox"));
+    let [item] = g.state().stack() else {
+        panic!("{:?}", g.state().stack());
+    };
+    assert_eq!(item.source_lki_power(), Some(0));
+    assert!(g.pending().is_some_and(|d| d.player == P1));
+    assert!(g.check_invariants().is_ok());
+    assert_eq!(g.state_hash(), PINNED_DEPARTED_SOURCE);
+}
+
+/// Option 0 for every decision, except that a Test Island is played whenever
+/// one can be, until `stop` holds or the game ends.
+fn islands_only(g: &mut Game, stop: impl Fn(&Game) -> bool) {
+    while g.pending().is_some() && !stop(g) {
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+        let play = labels(g).iter().position(|l| l == "Play Test Island");
+        let option = play.map_or(0, |i| u32::try_from(i).unwrap_or(u32::MAX));
+        g.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
 // Plan E4a: version 5 hashes GameObject.control_since and TurnState.last_turn
 // (task 1) and GameObject.counters (task 2). Task 3 (tokens) adds nothing to
 // the hashed bytes: a token is an ordinary object of the state, so these
@@ -631,19 +731,42 @@ fn state_hash_with_an_equipped_creature_and_a_pump_is_pinned() {
 // PINNED_AT_DRAW_REPLACEMENT (Q55, Minor 7: a draw task under a replacement
 // choice), new here. Task 6 adds EffectCtx's enters_tapped (decided 11),
 // hashed with every effect task: PINNED_AT_DIAMOND and PINNED_AT_MAY changed.
-const PINNED_COMMANDERS: u64 = 1_836_197_222_290_175_177;
-const PINNED_AT_DRAW_REPLACEMENT: u64 = 4_492_044_725_798_624_686;
-const PINNED_AFTER_IMPRINT: u64 = 5_087_058_562_196_577_107;
-const PINNED_AFTER_SHELTER: u64 = 13_757_247_416_058_811_104;
-const PINNED_WITH_EFFECTS: u64 = 15_900_332_861_684_369_572;
-const PINNED_AT_DIAMOND: u64 = 13_076_009_418_563_247_573;
-const PINNED_AT_MAY: u64 = 10_860_642_055_162_779_880;
-const PINNED_WITH_ACTIONS: u64 = 5_397_951_826_535_916_126;
-const PINNED_WITH_STACK: u64 = 6_980_286_585_027_425_490;
-const PINNED_MID_PAYMENT: u64 = 16_809_451_396_549_236_014;
-const PINNED_AFTER_CONCESSION: u64 = 18_172_695_946_834_127_212;
-const PINNED_AT_DISCARD: u64 = 12_080_310_496_804_110_983;
-const PINNED_WITH_MANA: u64 = 3_399_422_914_549_171_088;
+// Plan E4g: version 12 (decided 14). Task 2 adds Commanders.unasked (CR
+// 903.9b, the moves of a commander made without asking; 0 in a legal game),
+// which every state hashes, and EffectCtx.moved_source (CR 400.7j, where an
+// effect moved its source: any move of `place_as`, `sacrifice_all` or
+// `discard_all`, a mana ability's cost among them), hashed with every effect
+// task; with the version every value changed, the first one's too.
+// Task 3 adds PlayerState's restricted mana (CR 106.6, the marks on the
+// pool) and StackItem's uncounterable (CR 101.2), which every state and
+// every stack item hashes (the version stays 12, decided 14): every value
+// changed, the first one's too. It adds PINNED_WITH_RESTRICTED_MANA (a
+// pool with a mark), new here.
+// Task 4 adds Task::Pregame (CR 103.6, decided 8), which only a game whose
+// pool has a card with an action from an opening hand pushes: no other
+// game here has one, so no value changed (the version stays 12). It adds
+// PINNED_AT_PREGAME (the task waiting under its question), new here.
+// Task 5 adds Known.tapped (CR 608.2h, whether a source that left was
+// tapped), hashed with every last known information a stack item or a
+// waiting trigger keeps: no other game here keeps one, so no value changed
+// (the version stays 12). It adds PINNED_DEPARTED_SOURCE (a draw step
+// trigger whose tapped source left), new here.
+const PINNED_DEPARTED_SOURCE: u64 = 10_186_314_514_520_291_735;
+const PINNED_AT_PREGAME: u64 = 13_261_448_941_168_423_215;
+const PINNED_WITH_RESTRICTED_MANA: u64 = 4_710_535_056_516_219_791;
+const PINNED_COMMANDERS: u64 = 4_318_320_420_958_355_742;
+const PINNED_AT_DRAW_REPLACEMENT: u64 = 6_326_361_285_948_165_703;
+const PINNED_AFTER_IMPRINT: u64 = 369_584_747_393_401_592;
+const PINNED_AFTER_SHELTER: u64 = 1_545_321_064_524_644_565;
+const PINNED_WITH_EFFECTS: u64 = 156_078_971_521_371_149;
+const PINNED_AT_DIAMOND: u64 = 909_974_651_627_790_902;
+const PINNED_AT_MAY: u64 = 9_667_068_894_087_079_865;
+const PINNED_WITH_ACTIONS: u64 = 12_209_375_987_111_678_307;
+const PINNED_WITH_STACK: u64 = 136_020_218_059_284_123;
+const PINNED_MID_PAYMENT: u64 = 8_887_983_322_502_126_719;
+const PINNED_AFTER_CONCESSION: u64 = 8_629_125_879_529_934_557;
+const PINNED_AT_DISCARD: u64 = 9_420_630_771_160_900_400;
+const PINNED_WITH_MANA: u64 = 9_018_209_164_351_658_513;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {
