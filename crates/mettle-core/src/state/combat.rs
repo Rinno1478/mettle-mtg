@@ -112,13 +112,7 @@ impl Combat {
 
     /// CR 508.1: `object` is declared as an attacker of `defending`.
     pub(crate) fn declare(&mut self, object: ObjectId, defending: PlayerId) {
-        self.attackers.push(Attacker {
-            object,
-            defending,
-            blocked: false,
-            blockers: SmallVec::new(),
-        });
-        self.declared = true;
+        self.push_attacker(object, defending);
     }
 
     /// CR 508.4: `object` is put onto the battlefield attacking `defending`,
@@ -126,6 +120,14 @@ impl Combat {
     /// declared, but the declare blockers and combat damage steps are not
     /// skipped for it (CR 508.8).
     pub(crate) fn enter(&mut self, object: ObjectId, defending: PlayerId) {
+        self.push_attacker(object, defending);
+    }
+
+    /// `object` attacks `defending`, unblocked, after the attackers there
+    /// are, whether declared (CR 508.1) or put onto the battlefield
+    /// attacking (CR 508.4); either way the declare blockers and combat
+    /// damage steps are not skipped (CR 508.8).
+    fn push_attacker(&mut self, object: ObjectId, defending: PlayerId) {
         self.attackers.push(Attacker {
             object,
             defending,
