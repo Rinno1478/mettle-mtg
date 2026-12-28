@@ -3,7 +3,9 @@
 //! cards) and the same with test-only cards after it (`extra`), the E4a and
 //! E4b pools (`e4a`, `e4b`), ways to reach a game position (`main_phase`,
 //! `put`, `stack_library`), and ways to play by option label (`choose`,
-//! `cast`, `pass_until_resolved`, `pass_until`, `zone_names`).
+//! `answer`, `cast`, `pass_until_resolved`, `pass_until`, `zone_names`), and
+//! what a test reads of a game (`asked`, `offered`, `mana_pool`, `tapped`,
+//! `life`).
 
 use std::sync::{Arc, OnceLock};
 
@@ -17,7 +19,7 @@ use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::{GameOptions, GameRules, GameSetup};
 use crate::procs::{MoveCause, MoveRequest};
-use crate::state::{Place, Step, ZoneId};
+use crate::state::{GameObject, Place, PlayerState, Step, ZoneId};
 
 pub(crate) fn tap_for(symbol: &str) -> Ability {
     Ability::Activated(ActivatedAbility {
@@ -1508,11 +1510,46 @@ pub(crate) fn pass_until_resolved(g: &mut Game) {
     }
 }
 
-/// Option 0 until `stop` holds (or the game ends).
+/// Option 0 until `stop` holds (or the game ends), checking every decision
+/// on the way as [`answer`] does.
 pub(crate) fn pass_until(g: &mut Game, stop: impl Fn(&Game) -> bool) {
     while g.pending().is_some() && !stop(g) {
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
         g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
     }
+}
+
+/// Checks that the pending decision asks the same when asked again (Q55),
+/// then applies the option with this label, as [`choose`] does.
+pub(crate) fn answer(g: &mut Game, label: &str) {
+    g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+    choose(g, label);
+}
+
+/// The pending decision's tag, player and rule; panics if the game is over.
+pub(crate) fn asked(g: &Game) -> (&'static str, PlayerId, String) {
+    let d = g.pending().unwrap_or_else(|| panic!("the game is over"));
+    (d.kind.tag(), d.player, d.cr.to_string())
+}
+
+/// Whether the pending decision offers an option with this label.
+pub(crate) fn offered(g: &Game, label: &str) -> bool {
+    g.option_labels().iter().any(|l| l == label)
+}
+
+/// `p`'s mana pool: W, U, B, R, G, C.
+pub(crate) fn mana_pool(g: &Game, p: PlayerId) -> [u32; 6] {
+    g.state().player(p).map_or([0; 6], |s| s.mana_pool().0)
+}
+
+/// Whether `id` is tapped.
+pub(crate) fn tapped(g: &Game, id: ObjectId) -> bool {
+    g.state().object(id).is_some_and(GameObject::tapped)
+}
+
+/// `p`'s life total.
+pub(crate) fn life(g: &Game, p: PlayerId) -> i64 {
+    g.state().player(p).map_or(0, PlayerState::life)
 }
 
 /// The card names in zone `z`, in its order.

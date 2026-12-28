@@ -138,6 +138,12 @@ impl Game {
                 }
             }
         }
+        // Only the spell being paid for, on top of the stack, is marked: an
+        // ability of the same object is not.
+        let spell = spell.filter(|s| {
+            let top = self.state().stack().last();
+            top.is_some_and(|i| i.object() == *s && i.is_spell())
+        });
         if uncounterable && let Some(item) = spell.and_then(|s| self.state_mut().stack_item_mut(s))
         {
             item.make_uncounterable();

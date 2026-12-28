@@ -9,8 +9,8 @@ use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::state::{GameObject, PlayerState, ZoneId};
 use crate::testing::{
-    FOREST, MURDER, PLAINS, cast, choose, main_phase_in, pass_until_resolved, put, shock_pool,
-    stack_library,
+    FOREST, MURDER, PLAINS, cast, choose, life, main_phase_in, pass_until_resolved, put,
+    shock_pool, stack_library,
 };
 
 const P1: PlayerId = PlayerId(0);
@@ -42,10 +42,6 @@ fn asked(g: &Game) -> Option<(PlayerId, ObjectId, String)> {
         } => Some((d.player, source, d.cr.to_string())),
         _ => None,
     }
-}
-
-fn life(g: &Game) -> i64 {
-    g.state().player(P1).map_or(0, PlayerState::life)
 }
 
 fn lands_played(g: &Game) -> u32 {
@@ -124,7 +120,7 @@ fn a_played_shock_asks_to_pay_two_life() {
         }
         let vents = on_battlefield(&g, "Test Cinder Vent");
         assert_eq!(vents.iter().map(|v| v.1).collect::<Vec<_>>(), [tapped]);
-        assert_eq!((life(&g), lands_played(&g)), (left, 1));
+        assert_eq!((life(&g, P1), lands_played(&g)), (left, 1));
         sound(&g);
     }
 }
@@ -147,7 +143,7 @@ fn entered_tapped_unasked(g: &Game, card: ObjectId, from: usize, left: i64) {
     assert_eq!(asked(g), None);
     let vents = on_battlefield(g, "Test Cinder Vent");
     assert_eq!(vents.iter().map(|v| v.1).collect::<Vec<_>>(), [true]);
-    assert_eq!((life(g), lands_played(g)), (left, 1));
+    assert_eq!((life(g, P1), lands_played(g)), (left, 1));
     sound(g);
 }
 
@@ -210,7 +206,7 @@ fn a_shock_put_by_an_effect_is_asked_after_the_effect() {
     };
     assert_eq!(tapped("Test Tide Gate"), [false]);
     assert_eq!(tapped("Test Cinder Vent"), [true]);
-    assert_eq!((life(&g), lands_played(&g)), (18, 0));
+    assert_eq!((life(&g, P1), lands_played(&g)), (18, 0));
     sound(&g);
 }
 
@@ -228,7 +224,7 @@ fn an_outer_tapped_move_keeps_the_shock_tapped() {
                 .iter()
                 .any(|e| matches!(e, Event::Tapped { .. }))
         );
-        assert_eq!(life(&g), left);
+        assert_eq!(life(&g, P1), left);
         sound(&g);
     }
 }

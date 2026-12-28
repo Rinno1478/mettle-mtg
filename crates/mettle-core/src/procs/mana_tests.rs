@@ -4,7 +4,7 @@
 //! condition that picks the mana, and a count of a player's objects. Every
 //! decision asked is checked to be asked the same again (Q55).
 
-use mettle_cards::ir;
+use mettle_cards::ir::{self, Ability};
 use mettle_types::{Color, Colors};
 
 use crate::card::ManaBag;
@@ -15,10 +15,11 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::MoveRequest;
-use crate::state::{GameObject, Step, ZoneId};
+use crate::state::{Step, ZoneId};
 use crate::testing::{
-    FOREST, ISLAND, MOUNTAIN, SWAMP, WASTES, choose, def_e4g, e4g, e4g_with, luck_land,
-    main_phase_in, pass_until, pass_until_resolved, put, run_pushed,
+    FOREST, ISLAND, MOUNTAIN, SWAMP, WASTES, answer, asked, def_e4g, e4g, e4g_with, luck_land,
+    main_phase_in, mana_pool, offered, pass_until, pass_until_resolved, put, run_pushed,
+    synthetic_mana, tapped,
 };
 
 const P1: PlayerId = PlayerId(0);
@@ -56,27 +57,6 @@ fn luck_counter(g: &mut Game, id: ObjectId) {
     g.ask_again();
 }
 
-/// Checks that the pending decision asks the same when asked again (Q55),
-/// then applies the option with this label.
-fn answer(g: &mut Game, label: &str) {
-    g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
-    choose(g, label);
-}
-
-fn offered(g: &Game, label: &str) -> bool {
-    g.option_labels().iter().any(|l| l == label)
-}
-
-fn pool(g: &Game, p: PlayerId) -> [u32; 6] {
-    g.state().player(p).map_or([0; 6], |s| s.mana_pool().0)
-}
-
-/// The pending decision's tag, player and rule.
-fn asked(g: &Game) -> (&'static str, PlayerId, String) {
-    let d = g.pending().unwrap_or_else(|| panic!("the game is over"));
-    (d.kind.tag(), d.player, d.cr.to_string())
-}
-
 /// The mana abilities' outcomes of `id` as a payment source of P1, if it
 /// is one.
 fn source_bags(g: &Game, id: ObjectId) -> Option<Vec<ManaBag>> {
@@ -84,10 +64,6 @@ fn source_bags(g: &Game, id: ObjectId) -> Option<Vec<ManaBag>> {
         .iter()
         .find(|s| s.object == id)
         .map(|s| s.abilities.iter().flat_map(|(_, b)| b.to_vec()).collect())
-}
-
-fn tapped(g: &Game, id: ObjectId) -> bool {
-    g.state().object(id).is_some_and(GameObject::tapped)
 }
 
 /// P1 casts the {0} artifact `name` from hand and everyone passes until
@@ -133,7 +109,7 @@ fn orchard_adds_a_color_an_opponents_land_could_produce() {
     assert_eq!(asked(&g), ("ChooseMana", P1, "106.4".to_owned()));
     assert_eq!(g.option_labels(), ["Add {U}", "Add {R}"]);
     answer(&mut g, "Add {R}");
-    assert_eq!(pool(&g, P1), [0, 0, 0, 1, 0, 0]);
+    assert_eq!(mana_pool(&g, P1), [0, 0, 0, 1, 0, 0]);
     assert_eq!(asked(&g).0, "Priority");
 }
 
@@ -145,7 +121,7 @@ fn orchard_with_one_color_adds_it_without_asking() {
     assert_eq!(source_bags(&g, orchard), Some(vec![G]));
     answer(&mut g, "Tap Test Orchard for {G}");
     assert!(tapped(&g, orchard));
-    assert_eq!(pool(&g, P1), [0, 0, 0, 0, 1, 0]);
+    assert_eq!(mana_pool(&g, P1), [0, 0, 0, 0, 1, 0]);
     assert_eq!(asked(&g).0, "Priority");
 }
 
@@ -164,7 +140,7 @@ fn orchard_ignores_its_controllers_lands_and_other_orchards() {
     let before = g.events().len();
     answer(&mut g, "Tap Test Orchard for mana");
     assert_eq!(g.events()[before..], [Event::Tapped { object: orchard }]);
-    assert_eq!(pool(&g, P1), [0; 6]);
+    assert_eq!(mana_pool(&g, P1), [0; 6]);
     assert_eq!(asked(&g).0, "Priority");
 }
 
@@ -178,7 +154,7 @@ fn orchard_reads_a_conditional_land_as_it_would_resolve_now() {
     let before = g.events().len();
     answer(&mut g, "Tap Test Orchard for mana");
     assert_eq!(g.events()[before..], [Event::Tapped { object: orchard }]);
-    assert_eq!(pool(&g, P1), [0; 6]);
+    assert_eq!(mana_pool(&g, P1), [0; 6]);
 
     // With one, any color: what the old engine reads either way (S6 3).
     luck_counter(&mut g, land);
@@ -208,7 +184,7 @@ fn orchard_counts_tapped_lands_but_not_phased_out_ones() {
     answer(&mut g, "Tap Test Orchard for mana");
     assert_eq!(g.option_labels(), ["Add {U}", "Add {B}"]);
     answer(&mut g, "Add {B}");
-    assert_eq!(pool(&g, P1), [0, 0, 1, 0, 0, 0]);
+    assert_eq!(mana_pool(&g, P1), [0, 0, 1, 0, 0, 0]);
 }
 
 #[test] // S5, decided 6: {G} times the creatures P1 controls
@@ -237,7 +213,7 @@ fn cradle_adds_green_for_each_creature() {
     let cradle = put(&mut g, def_e4g("Test Cradle"), P1, BF);
     assert_eq!(source_bags(&g, cradle), None);
     answer(&mut g, "Tap Test Cradle for mana");
-    assert_eq!(pool(&g, P1), [0; 6]);
+    assert_eq!(mana_pool(&g, P1), [0; 6]);
     assert_eq!(asked(&g).0, "Priority");
 
     // CR 702.26b: a phased-out Bear is not counted.
@@ -248,7 +224,7 @@ fn cradle_adds_green_for_each_creature() {
     g.phase_out_all(&[out]);
     g.ask_again();
     answer(&mut g, "Tap Test Cradle for {G}");
-    assert_eq!(pool(&g, P1), [0, 0, 0, 0, 1, 0]);
+    assert_eq!(mana_pool(&g, P1), [0, 0, 0, 0, 1, 0]);
 }
 
 #[test] // CR 607.2a, CR 608.2d, S11: one candidate is exiled unasked
@@ -272,7 +248,7 @@ fn chrome_imprints_one_card_without_asking() {
     let chrome = one_in(&g, "Test Chrome", BF);
     assert_eq!(source_bags(&g, chrome), Some(vec![R]));
     answer(&mut g, "Tap Test Chrome for {R}");
-    assert_eq!(pool(&g, P1), [0, 0, 0, 1, 0, 0]);
+    assert_eq!(mana_pool(&g, P1), [0, 0, 0, 1, 0, 0]);
     assert_eq!(asked(&g).0, "Priority");
 }
 
@@ -315,7 +291,7 @@ fn chrome_without_a_card_adds_nothing() {
     let chrome = one_in(&g, "Test Chrome", BF);
     assert_eq!(source_bags(&g, chrome), None);
     answer(&mut g, "Tap Test Chrome for mana");
-    assert_eq!(pool(&g, P1), [0; 6]);
+    assert_eq!(mana_pool(&g, P1), [0; 6]);
     assert_eq!(asked(&g).0, "Priority");
 
     // "No": nothing imprinted.
@@ -337,7 +313,7 @@ fn chrome_without_a_card_adds_nothing() {
     g.move_object(MoveRequest::new(ogre, ZoneId::Hand(P1)));
     g.ask_again();
     answer(&mut g, "Tap Test Chrome for mana");
-    assert_eq!(pool(&g, P1), [0; 6]);
+    assert_eq!(mana_pool(&g, P1), [0; 6]);
     assert_eq!(asked(&g).0, "Priority");
 }
 
@@ -352,7 +328,7 @@ fn amber_adds_colors_among_legendary_creatures() {
     assert_eq!(asked(&g), ("ChooseMana", P1, "106.4".to_owned()));
     assert_eq!(g.option_labels(), ["Add {U}", "Add {R}"]);
     answer(&mut g, "Add {U}");
-    assert_eq!(pool(&g, P1), [0, 1, 0, 0, 0, 0]);
+    assert_eq!(mana_pool(&g, P1), [0, 1, 0, 0, 0, 0]);
 
     // Only an opponent's legendary creature: nothing.
     let mut g = game(2);
@@ -360,7 +336,7 @@ fn amber_adds_colors_among_legendary_creatures() {
     let amber = put(&mut g, def_e4g("Test Amber"), P1, BF);
     assert_eq!(source_bags(&g, amber), None);
     answer(&mut g, "Tap Test Amber for mana");
-    assert_eq!(pool(&g, P1), [0; 6]);
+    assert_eq!(mana_pool(&g, P1), [0; 6]);
     assert_eq!(asked(&g).0, "Priority");
 }
 
@@ -401,7 +377,7 @@ fn carpet_counts_the_islands_of_the_target_opponent() {
         ]
     );
     answer(&mut g, "Add {G}{G}{G}");
-    assert_eq!(pool(&g, P1), [0, 0, 0, 0, 3, 0]);
+    assert_eq!(mana_pool(&g, P1), [0, 0, 0, 0, 3, 0]);
 }
 
 #[test] // S11, decided 17 of plan E4b: used only once mana was added
@@ -411,7 +387,7 @@ fn carpet_with_no_islands_stays_unused() {
     pass_until_resolved(&mut g);
     assert_eq!(asked(&g).0, "Optional");
     answer(&mut g, "Yes");
-    assert_eq!(pool(&g, P1), [0; 6]);
+    assert_eq!(mana_pool(&g, P1), [0; 6]);
     assert_eq!(asked(&g).0, "Priority");
     // It triggers again at the beginning of the postcombat main phase.
     pass_until(&mut g, |g| {
@@ -486,7 +462,7 @@ fn a_plan_fixes_the_dynamic_bag() {
         g.events()[before..],
         [Event::Tapped { object: cradle }, green.clone(), green]
     );
-    assert_eq!(pool(&g, P1), [0; 6]);
+    assert_eq!(mana_pool(&g, P1), [0; 6]);
     assert_eq!(asked(&g).0, "Priority");
 
     // An Orchard of two colors: the plan's color, not a question.
@@ -518,4 +494,71 @@ fn a_plan_fixes_the_dynamic_bag() {
         ]
     );
     assert_eq!(asked(&g).0, "Priority");
+}
+
+#[test] // M1-2 (plan E4g's review): the old engine's `u8` amount and product
+fn times_saturates_at_255() {
+    // {G}{G} 200 times is 400, and {G} 300 times is an amount of 300.
+    for (mana, times) in [("{G}{G}", 200), ("{G}", 300)] {
+        let mut input = synthetic_mana("Test Cradle");
+        input.faces[0].name = "Test Deep Cradle".to_owned();
+        let Some(Ability::Activated(a)) = input.faces[0].abilities.get_mut(0) else {
+            panic!("Test Cradle's first ability is not activated");
+        };
+        a.effect = ir::Effect::AddMana {
+            mana: ir::ManaSpec::Times {
+                mana: mana.to_owned(),
+                times: ir::Quantity::Fixed(times),
+            },
+            spend_only_on: None,
+            uncounterable: false,
+            to: None,
+        };
+        let cards = e4g_with(vec![input]);
+        let deep = cards
+            .by_name("Test Deep Cradle")
+            .unwrap_or_else(|| panic!("the test's own card"));
+        let mut g = main_phase_in(cards, 2, vec![WASTES; 20]);
+        let cradle = put(&mut g, deep, P1, BF);
+        assert_eq!(source_bags(&g, cradle), Some(vec![[0, 0, 0, 0, 255, 0]]));
+        let tap = g
+            .option_labels()
+            .into_iter()
+            .find(|l| l.starts_with("Tap Test Deep Cradle "))
+            .unwrap_or_else(|| panic!("the Cradle is not offered"));
+        answer(&mut g, &tap);
+        assert_eq!(mana_pool(&g, P1), [0, 0, 0, 0, 255, 0], "{mana} {times}");
+        g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+#[test] // CR 702.26b: a phased-out permanent's colors are not among them
+fn colors_among_skips_phased_out_permanents() {
+    let mut g = game(2);
+    let amber = put(&mut g, def_e4g("Test Amber"), P1, BF);
+    put(&mut g, def_e4g("Test Partner Red"), P1, BF);
+    let blue = put(&mut g, def_e4g("Test Partner Blue"), P1, BF);
+    g.ask_again();
+    assert_eq!(source_bags(&g, amber), Some(vec![R, U]));
+    g.phase_out_all(&[blue]);
+    g.ask_again();
+    assert_eq!(source_bags(&g, amber), Some(vec![R]));
+    answer(&mut g, "Tap Test Amber for {R}");
+    assert_eq!(mana_pool(&g, P1), [0, 0, 0, 1, 0, 0]);
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test] // CR 106.7, CR 800.4a: a player who left has no lands to read
+fn a_departed_opponents_lands_add_no_colors() {
+    let mut g = game(3);
+    put(&mut g, ISLAND, P2, BF);
+    put(&mut g, SWAMP, P3, BF);
+    let orchard = put(&mut g, def_e4g("Test Orchard"), P1, BF);
+    assert_eq!(source_bags(&g, orchard), Some(vec![B, U]));
+    assert!(g.concede(P2));
+    assert_eq!(g.opponent_land_colors(P1), Colors::single(Color::Black));
+    assert_eq!(source_bags(&g, orchard), Some(vec![B]));
+    answer(&mut g, "Tap Test Orchard for {B}");
+    assert_eq!(mana_pool(&g, P1), [0, 0, 1, 0, 0, 0]);
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
 }

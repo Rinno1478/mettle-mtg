@@ -1716,10 +1716,14 @@ impl<'a> Lowering<'a> {
             ManaSpec::OpponentLandColors => DynMana::OpponentLandColors,
             ManaSpec::Times { mana, times } => {
                 let units = self.units(mana)?;
-                let per = ManaType::ALL.map(|t| {
+                let mut per: ManaBag = [0; 6];
+                for t in ManaType::ALL {
                     let n = units.iter().filter(|u| **u == 1 << t.index()).count();
-                    u8::try_from(n).unwrap_or(0)
-                });
+                    let Ok(n) = u8::try_from(n) else {
+                        return self.refuse("mana times more than 255 of one type", Plan::E4);
+                    };
+                    per[t.index()] = n;
+                }
                 DynMana::Times {
                     per,
                     times: self.qty(times)?,

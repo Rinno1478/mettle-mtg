@@ -6,6 +6,8 @@ mod input;
 mod lower;
 mod lower_effect;
 mod lower_static;
+#[cfg(test)]
+mod lower_tests;
 mod pool;
 pub(crate) mod tokens;
 

@@ -13,8 +13,9 @@ use crate::procs::MoveRequest;
 use crate::procs::priority::Refusal;
 use crate::state::{Commander, GameObject, StackItemKind, Step, ZoneId};
 use crate::testing::{
-    FOREST, ISLAND, MOUNTAIN, WASTES, choose, def_e4g, e4g, e4g_commander_main, main_phase_in,
-    pass_until, pass_until_resolved, put, stack_library, zone_names,
+    FOREST, ISLAND, MOUNTAIN, WASTES, answer, asked, def_e4g, e4g, e4g_commander_main,
+    main_phase_in, mana_pool, offered, pass_until, pass_until_resolved, put, stack_library,
+    zone_names,
 };
 
 const P1: PlayerId = PlayerId(0);
@@ -36,27 +37,6 @@ fn empty_hand(g: &mut Game, p: PlayerId) {
         g.move_object(MoveRequest::new(id, ZoneId::Library(p)));
     }
     g.ask_again();
-}
-
-/// Checks that the pending decision asks the same when asked again (Q55),
-/// then applies the option with this label.
-fn answer(g: &mut Game, label: &str) {
-    g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
-    choose(g, label);
-}
-
-fn offered(g: &Game, label: &str) -> bool {
-    g.option_labels().iter().any(|l| l == label)
-}
-
-fn mana_pool(g: &Game, p: PlayerId) -> [u32; 6] {
-    g.state().player(p).map_or([0; 6], |s| s.mana_pool().0)
-}
-
-/// The pending decision's tag, player and rule.
-fn asked(g: &Game) -> (&'static str, PlayerId, String) {
-    let d = g.pending().unwrap_or_else(|| panic!("the game is over"));
-    (d.kind.tag(), d.player, d.cr.to_string())
 }
 
 /// Puts a card named `name` for `owner` in `zone`.
@@ -375,7 +355,9 @@ fn spirit_guide_is_no_payment_source() {
     // {1}{G} needs the Guide's mana first (CR 605.3a), so it can't be cast.
     assert!(!offered(&g, "Cast Test Bear"), "{:?}", g.option_labels());
     answer(&mut g, "Activate Test Spirit Guide for {G}");
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     answer(&mut g, "Cast Test Bear");
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(asked(&g).0, "PayMana");
     let labels = g.option_labels();
     assert!(
@@ -383,6 +365,7 @@ fn spirit_guide_is_no_payment_source() {
         "{labels:?}"
     );
     answer(&mut g, "Pay manually");
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     let labels = g.option_labels();
     assert!(
         !labels.iter().any(|l| l.contains("Spirit Guide")),
@@ -402,6 +385,7 @@ fn spirit_guide_is_not_offered_under_split_second() {
         ability: ability_of(&g, guide, 0),
     };
     assert_eq!(g.check_action(P1, &action), [Refusal::SplitSecond]);
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
 }
 
 #[test] // CR 101.2, CR 109.2: decided 3 of plan E4g (a card in a hand is no permanent)
@@ -414,6 +398,7 @@ fn a_hand_ability_is_not_stopped_by_cant_activate() {
             && g.pending()
                 .is_some_and(|d| d.player == P1 && d.kind.tag() == "Priority")
     });
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     put_named(&mut g, "Test Abolisher", P2, BF);
     let rock = put_named(&mut g, "Test Rock", P1, BF);
     put_named(&mut g, "Test Spirit Guide", P1, ZoneId::Hand(P1));
@@ -433,6 +418,7 @@ fn a_hand_ability_is_not_stopped_by_cant_activate() {
             .any(|r| matches!(r, Refusal::CantActivate { .. }))
     );
     answer(&mut g, "Activate Test Spirit Guide for {G}");
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(mana_pool(&g, P1), [0, 0, 0, 0, 1, 0]);
 }
 
@@ -537,8 +523,10 @@ fn lens_works_with_an_empty_hand_and_under_split_second() {
         put(&mut g, land, P1, BF);
     }
     pass_until_resolved(&mut g);
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     put_named(&mut g, "Test Bear", P1, ZoneId::Hand(P1));
     answer(&mut g, "Cast Test Bear");
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     let labels = g.option_labels();
     assert!(
         !labels.iter().any(|l| l.contains("Test Lens")),

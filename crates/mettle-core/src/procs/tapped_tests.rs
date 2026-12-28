@@ -16,10 +16,10 @@ use crate::decision::{DecisionKind, OptionalKind};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
-use crate::state::{GameObject, PlayerState, StackItemKind, Step, Target, ZoneId};
+use crate::state::{GameObject, StackItemKind, Step, Target, ZoneId};
 use crate::testing::{
-    ISLAND, WASTES, brass_creature, choose, def_e4g, e4g, e4g_with, main_phase_in, put, ready,
-    stack_library, synthetic_input, zone_names,
+    ISLAND, WASTES, answer, asked, brass_creature, def_e4g, e4g, e4g_with, life, main_phase_in,
+    mana_pool, pass_until, put, ready, stack_library, synthetic_input, tapped, zone_names,
 };
 
 const P1: PlayerId = PlayerId(0);
@@ -30,13 +30,6 @@ const BF: ZoneId = ZoneId::Battlefield;
 /// precombat main phase.
 fn game() -> Game {
     main_phase_in(e4g(), 2, vec![WASTES; 20])
-}
-
-/// Checks that the pending decision asks the same when asked again (Q55),
-/// then applies the option with this label.
-fn answer(g: &mut Game, label: &str) {
-    g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
-    choose(g, label);
 }
 
 /// Checks the pending decision as [`answer`] does, then applies the first
@@ -50,33 +43,6 @@ fn answer_starting(g: &mut Game, prefix: &str) {
         .unwrap_or_else(|| panic!("no option {prefix}… among {labels:?}"));
     let option = u32::try_from(i).unwrap_or_else(|e| panic!("{e}"));
     g.apply_option(option).unwrap_or_else(|e| panic!("{e}"));
-}
-
-/// Option 0 until `stop` holds (or the game ends), checking every decision
-/// on the way as [`answer`] does.
-fn pass_until(g: &mut Game, stop: impl Fn(&Game) -> bool) {
-    while g.pending().is_some() && !stop(g) {
-        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
-        g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
-    }
-}
-
-/// The pending decision's tag, player and rule.
-fn asked(g: &Game) -> (&'static str, PlayerId, String) {
-    let d = g.pending().unwrap_or_else(|| panic!("the game is over"));
-    (d.kind.tag(), d.player, d.cr.to_string())
-}
-
-fn life(g: &Game, p: PlayerId) -> i64 {
-    g.state().player(p).map_or(0, PlayerState::life)
-}
-
-fn mana_pool(g: &Game, p: PlayerId) -> [u32; 6] {
-    g.state().player(p).map_or([0; 6], |s| s.mana_pool().0)
-}
-
-fn tapped(g: &Game, id: ObjectId) -> bool {
-    g.state().object(id).is_some_and(GameObject::tapped)
 }
 
 /// Puts a card named `name` for `owner` in `zone`.
@@ -342,7 +308,8 @@ fn strongbox_game(is_tapped: bool, lands: usize) -> (Game, ObjectId) {
 fn strongbox_does_not_untap_and_offers_to_pay_four() {
     let (mut g, strongbox) = strongbox_game(true, 4);
     pass_until(&mut g, priority_in(3, Step::Upkeep, P1));
-    // CR 502.3: it stayed tapped through P1's untap step.
+    // CR 502.3: it stayed tapped through P1's untap step, as Test Strongbox's
+    // own "doesn't untap" keeps it.
     assert!(tapped(&g, strongbox));
     assert_eq!(stack(&g), [(strongbox, triggered("Test Strongbox", 1))]);
     answer(&mut g, "Pass");
@@ -415,8 +382,8 @@ fn a_phased_out_strongbox_is_not_untapped() {
     assert_eq!(asked(&g).0, "Priority");
     assert!(g.state().stack().is_empty());
     g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
-    // CR 502.1: it phases in in P1's next untap step, still tapped, and
-    // doesn't untap there (CR 502.3).
+    // CR 502.1: it phases in in P1's next untap step, still tapped, and Test
+    // Strongbox's own "doesn't untap" keeps it so there (CR 502.3).
     pass_until(&mut g, priority_in(5, Step::Upkeep, P1));
     assert!(g.state().phased_out().is_empty());
     assert!(g.state().zone(BF).contains(&strongbox));

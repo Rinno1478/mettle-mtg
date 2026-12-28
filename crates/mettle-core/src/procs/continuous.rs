@@ -88,8 +88,6 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
-    use smallvec::SmallVec;
-
     use crate::card::Keywords;
     use crate::counters::CounterKind;
     use crate::events::Event;
@@ -290,19 +288,55 @@ mod tests {
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
     }
 
+    /// A made-up instant at a creature: `first`, then the creature gets
+    /// +3/+3 and gains haste until end of turn, and you gain control of it.
+    fn seizure(first: &str) -> String {
+        format!(
+            r#"
+- name: Test Seizure
+  cost: "{{G}}"
+  types: Instant
+  abilities:
+    - spell:
+        targets: [{{ what: {{ object: {{ types: [creature] }} }} }}]
+        effect:
+          seq:
+{first}            - pump: {{ what: {{ one: {{ target: 0 }} }}, power: 3, toughness: 3 }}
+            - gain_keyword: {{ what: {{ one: {{ target: 0 }} }}, keyword: haste }}
+            - gain_control: {{ what: {{ one: {{ target: 0 }} }} }}
+"#
+        )
+    }
+
+    /// P1 casts Test Seizure, with `first` in it, at P2's Test Bear, and it
+    /// resolves. The game and the Bear.
+    fn seized(first: &str) -> (Game, ObjectId) {
+        let cards = e4d_with(&seizure(first));
+        let spell = cards
+            .by_name("Test Seizure")
+            .unwrap_or_else(|| panic!("the test's own card"));
+        let mut g = main_phase_in(cards, 2, vec![MURDER; 20]);
+        let theirs = bear(&mut g, P2);
+        put(&mut g, spell, P1, ZoneId::Hand(P1));
+        put(&mut g, FOREST, P1, BF);
+        cast(&mut g, "Test Seizure", &["Target Test Bear (P2)"]);
+        pass_until_resolved(&mut g);
+        (g, theirs)
+    }
+
     #[test] // CR 702.26b, CR 611.2c, CR 613.1b: Task 6c, as the old engine
     fn a_phased_out_permanent_is_not_pumped_hastened_or_taken() {
-        let mut g = game(2);
-        let theirs = bear(&mut g, P2);
-        g.phase_out_all(&[theirs]);
-        g.ask_again();
-        let effects = |g: &Game| g.state().continuous().effects().len();
-        g.pump(SmallVec::from_elem(theirs, 1), 3, 3);
-        assert_eq!(effects(&g), 0, "pumped");
-        g.grant_keywords(SmallVec::from_elem(theirs, 1), Keywords::HASTE);
-        assert_eq!(effects(&g), 0, "hastened");
-        g.gain_control(theirs, P1, Duration::Permanent);
-        assert_eq!(effects(&g), 0, "taken");
+        // Without the phasing, each of the three takes hold.
+        let (g, theirs) = seized("");
+        assert_eq!(g.state().continuous().effects().len(), 3);
+        assert_eq!(pt(&g, theirs), (Some(5), Some(5)));
+        assert!(has_haste(&g, theirs));
+        assert_eq!(controller(&g, theirs), Some(P1));
+
+        // It phases out first, as the same spell resolves: its target was
+        // legal, so the three effects run and find nothing.
+        let (mut g, theirs) = seized("            - phase_out: { what: { one: { target: 0 } } }\n");
+        assert!(g.state().continuous().effects().is_empty());
         assert_eq!(controller(&g, theirs), Some(P2));
         assert!(g.state().phased_out().iter().any(|p| p.id == theirs));
         g.check_invariants().unwrap_or_else(|e| panic!("{e}"));

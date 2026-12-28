@@ -254,13 +254,24 @@ fn rule_def(ability: usize, s: &StaticAbility, names: &mut Names) -> Result<Stat
             },
             true,
         ),
-        StaticEffect::CantActivate { who, sources } => (
-            RuleStatic::CantActivate {
-                who: rel(*who),
-                sources: static_filter(ability, sources, names)?,
-            },
-            true,
-        ),
+        StaticEffect::CantActivate { who, sources } => {
+            // `activation_blocker` judges permanents, so neither is read.
+            for (unread, what) in [
+                (sources.zone.is_some(), "zone"),
+                (sources.named.is_some(), "named"),
+            ] {
+                if unread {
+                    return refuse(ability, &format!("a CantActivate filter on {what}"));
+                }
+            }
+            (
+                RuleStatic::CantActivate {
+                    who: rel(*who),
+                    sources: static_filter(ability, sources, names)?,
+                },
+                true,
+            )
+        }
         other => {
             return refuse(ability, &format!("static ability {}", words(other)));
         }

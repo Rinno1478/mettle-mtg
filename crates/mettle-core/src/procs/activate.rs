@@ -242,6 +242,7 @@ mod tests {
         // Ability 2 was activated this turn.
         let slot = AbilitySlot::Printed(1);
         g.state_mut().turn_mut().mark_activated(totem, slot);
+        g.ask_again();
         assert_eq!(g.check_action(P1, &gain), [Refusal::OncePerTurn]);
         assert!(g.check_action(P1, &draw).is_empty());
         // The opponent's turn: ability 1 is out of timing, ability 2 is back.

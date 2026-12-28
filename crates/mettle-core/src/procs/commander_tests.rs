@@ -16,7 +16,7 @@ use crate::state::{
 };
 use crate::testing::{
     BOLT, FOREST, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, cast, choose, commander_main,
-    commander_table, def_cmd, pass_until, pass_until_resolved, put, zone_names,
+    commander_table, def_cmd, life, offered, pass_until, pass_until_resolved, put, zone_names,
 };
 
 const P1: PlayerId = PlayerId(0);
@@ -125,10 +125,6 @@ fn casts_of(g: &Game, p: PlayerId) -> u32 {
         .iter()
         .find(|c| c.owner() == p)
         .map_or(0, Commander::casts)
-}
-
-fn offered(g: &Game, label: &str) -> bool {
-    g.option_labels().iter().any(|l| l == label)
 }
 
 /// Moves `p`'s commander to `zone` under `controller` and asks again.
@@ -588,10 +584,6 @@ fn damage_to(g: &Game, commander: usize, p: PlayerId) -> u32 {
 
 fn status(g: &Game, p: PlayerId) -> Option<PlayerStatus> {
     g.state().player(p).map(PlayerState::status)
-}
-
-fn life(g: &Game, p: PlayerId) -> i64 {
-    g.state().player(p).map_or(0, PlayerState::life)
 }
 
 /// `p` gets 40 life more, so that 21 damage is not lethal by itself.

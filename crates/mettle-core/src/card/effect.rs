@@ -278,11 +278,12 @@ pub(crate) enum DynMana {
     /// CR 106.7: one mana of a color a land an opponent controls could
     /// produce.
     OpponentLandColors,
-    /// `per` added `times` times, as one outcome.
+    /// CR 106.4: `per` added to the mana pool `times` times, as one outcome.
     Times { per: ManaBag, times: Qty },
     /// CR 607.2a: one mana of a color of the object (an imprinted card).
     ColorOf(ObjRef),
-    /// One mana of a color among the permanents matching the filter.
+    /// CR 106.4: one mana of a color among the permanents matching the
+    /// filter; none if they have no color (CR 106.5).
     ColorsAmong(Filter),
 }
 
