@@ -195,6 +195,10 @@ impl Game {
                 // CR 508.8: if no creature was declared as an attacker, the
                 // declare blockers and combat damage steps are skipped. One
                 // declared and since gone does not skip them (KD-5, decided 11).
+                // The rule reads "declared as attackers or put onto the
+                // battlefield attacking", so the flag covers both; plan E4h's
+                // decided 4, to read the attackers there are now instead, was
+                // overridden (ruling R-3b).
                 if !self
                     .state()
                     .combat()

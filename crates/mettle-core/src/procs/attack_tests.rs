@@ -28,7 +28,8 @@ const P3: PlayerId = PlayerId(2);
 const P4: PlayerId = PlayerId(3);
 const BF: ZoneId = ZoneId::Battlefield;
 
-/// Test Blossom's activated ability (ability 1, numbered from 1).
+/// Test Blossom's activated ability (ability 2: labels number a card's
+/// abilities from 1).
 const ACTIVATE: &str = "Activate Test Blossom ability 2";
 
 /// Made-up cards: a Warrior with no abilities; a creature that puts an

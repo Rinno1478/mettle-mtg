@@ -3578,4 +3578,178 @@ mod tests {
         assert!(counted(0), "Test Shock");
         assert!(!counted(1), "Test Toll");
     }
+
+    /// The first priority of P1's own main phase, its stack empty, at which
+    /// `ready` holds of its untapped permanents' names and its hand's, in an
+    /// E4h game of the old engine alone: P1's 40 cards cycle through `cycle`,
+    /// P2's are Test Swamps. Until then P1 plays `lands`, in that order of
+    /// preference, pays 2 life for a
+    /// shockland, and passes; the first seed that gets there is taken.
+    fn old_game_where(
+        cycle: &[&str],
+        lands: &[&str],
+        ready: impl Fn(&[String], &[String]) -> bool,
+    ) -> kiln_engine::Game {
+        let cards = crate::cards::card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
+        let deck = |cycle: &[&str]| -> Vec<kiln_engine::DefId> {
+            (0..40)
+                .map(|i| {
+                    let name = cycle[i % cycle.len()];
+                    let new = cards
+                        .new
+                        .by_name(name)
+                        .unwrap_or_else(|| panic!("no {name}"));
+                    cards.old_ids[new.0 as usize]
+                })
+                .collect()
+        };
+        for seed in 0..200 {
+            let mut g = kiln_engine::Game::new(
+                cards.old.clone(),
+                &kiln_engine::GameSetup {
+                    rules: kiln_engine::GameRules {
+                        starting_life: 20,
+                        starting_hand_size: 7,
+                        max_hand_size: 7,
+                        turn_limit: Some(20),
+                        log_events: true,
+                    },
+                    decks: vec![deck(cycle), deck(&["Test Swamp"])],
+                    seed,
+                    first_player: None,
+                    commanders: Vec::new(),
+                },
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+            while let Some(d) = DecisionSnapshot::of_old(&g) {
+                let s = PublicSummary::of_old(&g);
+                let own_main = d.player == 0
+                    && d.tag == "Priority"
+                    && s.active == 0
+                    && s.step.ends_with("Main")
+                    && s.stack.is_empty();
+                let untapped: Vec<String> = s
+                    .battlefield
+                    .iter()
+                    .filter(|p| p.controller == 0 && !p.tapped)
+                    .map(|p| p.name.clone())
+                    .collect();
+                let hand: Vec<String> = g
+                    .objects_in(kiln_engine::ZoneId::Hand(PlayerId(0)))
+                    .iter()
+                    .filter_map(|id| g.object(*id))
+                    .map(|o| g.card_pool().get(o.def).name.clone())
+                    .collect();
+                if own_main && ready(&untapped, &hand) {
+                    return g;
+                }
+                let option = if own_main {
+                    lands.iter().find_map(|l| {
+                        let has = s.battlefield.iter().any(|p| p.name == *l);
+                        // One of each but the last, the basic to repeat.
+                        (!has || Some(l) == lands.last())
+                            .then(|| starting(&d, &format!("Play {l}")))
+                            .flatten()
+                    })
+                } else if d.player == 0 {
+                    starting(&d, "Yes")
+                } else {
+                    None
+                };
+                g.apply_option(option.unwrap_or(0))
+                    .unwrap_or_else(|e| panic!("{e:?}"));
+            }
+        }
+        panic!("no seed reaches it")
+    }
+
+    fn times(names: &[String], name: &str) -> usize {
+        names.iter().filter(|n| *n == name).count()
+    }
+
+    /// The option of the old game `g`'s pending decision labelled `label`.
+    fn old_option(g: &kiln_engine::Game, label: &str) -> usize {
+        let d = DecisionSnapshot::of_old(g).unwrap_or_else(|| panic!("the game ended"));
+        d.labels
+            .iter()
+            .position(|l| l == label)
+            .unwrap_or_else(|| panic!("no {label:?}: {:?}", d.labels))
+    }
+
+    /// [`land_bound`] of the option `label`, the permanent being `name`.
+    fn bound_to(g: &kiln_engine::Game, name: &str, label: &str) -> bool {
+        let at = g
+            .objects_in(kiln_engine::ZoneId::Battlefield)
+            .iter()
+            .position(|id| {
+                g.object(*id)
+                    .is_some_and(|o| g.card_pool().get(o.def).name == name)
+            })
+            .unwrap_or_else(|| panic!("no {name}"));
+        land_bound(g, at)[old_option(g, label)]
+    }
+
+    #[test] // CR 118.9, CR 601.2b, CR 601.2h: each way to pay a cost
+    fn a_spell_with_an_alternative_cost_is_not_the_lands() {
+        // Test Will costs {3}{U}{U}, or 1 life and a blue card exiled from
+        // hand. With one Test Island, three Test Mountains and a Test Shock
+        // Grave untapped, its mana cost needs the Shock Grave for the second
+        // {U}; a Test Petal of P1's is on the stack for it to target.
+        let game = |blue_cards: usize| {
+            let mut g = old_game_where(
+                &[
+                    "Test Shock Grave",
+                    "Test Mountain",
+                    "Test Will",
+                    "Test Island",
+                    "Test Petal",
+                    "Test Mountain",
+                    "Test Probe",
+                    "Test Mountain",
+                ],
+                &["Test Shock Grave", "Test Island", "Test Mountain"],
+                |untapped, hand| {
+                    times(untapped, "Test Shock Grave") == 1
+                        && times(untapped, "Test Island") == 1
+                        && times(untapped, "Test Mountain") >= 3
+                        && times(hand, "Test Petal") >= 1
+                        && times(hand, "Test Will") == 1
+                        && times(hand, "Test Will") + times(hand, "Test Probe") == blue_cards
+                },
+            );
+            let petal = old_option(&g, "Cast Test Petal");
+            g.apply_option(u32::try_from(petal).unwrap_or_else(|e| panic!("{e}")))
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            g
+        };
+        // With another blue card the alternative cost needs no land.
+        assert!(!bound_to(&game(2), "Test Shock Grave", "Cast Test Will"));
+        // Without one there is only the mana cost, which needs it.
+        assert!(bound_to(&game(1), "Test Shock Grave", "Cast Test Will"));
+    }
+
+    #[test] // CR 107.4e, CR 601.2b, CR 601.2h: each way to pay a symbol
+    fn a_hybrid_symbol_needs_the_permanent_only_if_both_ways_do() {
+        // Test Flare costs {R/G}. P1's Test Brass, which adds any color, is
+        // its only source of either beside its Test Islands; with a Test
+        // Mountain the {R} way needs no Brass.
+        let game = |mountain: bool| {
+            let (lands, fourth): (&[&str], &str) = if mountain {
+                (
+                    &["Test Brass", "Test Mountain", "Test Island"],
+                    "Test Mountain",
+                )
+            } else {
+                (&["Test Brass", "Test Island"], "Test Island")
+            };
+            let cycle = ["Test Island", "Test Brass", "Test Flare", fourth];
+            old_game_where(&cycle, lands, |untapped, hand| {
+                times(untapped, "Test Brass") == 1
+                    && times(hand, "Test Flare") >= 1
+                    && (!mountain || times(untapped, "Test Mountain") >= 1)
+            })
+        };
+        assert!(bound_to(&game(false), "Test Brass", "Cast Test Flare"));
+        assert!(!bound_to(&game(true), "Test Brass", "Cast Test Flare"));
+    }
 }

@@ -15,7 +15,7 @@ use common::{
     script_of,
 };
 use mettle_parity::cards::{CardSets, card_sets_e4d, card_sets_e4h};
-use mettle_parity::known::explain;
+use mettle_parity::known::{KNOWN, explain};
 use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, run_game_with_decks,
 };
@@ -1300,6 +1300,9 @@ fn kd_16_is_only_an_opals_enchantment_entering_tapped_under_an_orb() {
         s.battlefield[2].token = true;
     }
     assert_eq!(explain(&token), Some("KD-11"));
+    // KD-16's own matcher refuses it, whatever explains it first.
+    let kd_16 = KNOWN.iter().find(|k| k.id == "KD-16");
+    assert_eq!(kd_16.map(|k| (k.matches)(&token)), Some(false));
     refused_from(&opal_enchantment_entered(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield.push(permanent("Test Abstainer", 1));

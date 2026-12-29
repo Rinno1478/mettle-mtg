@@ -1,5 +1,5 @@
 //! Token copies that the ability making them remembers (CR 707.9a, CR
-//! 603.7b, CR 607.2a), copy exceptions with a triggered ability (CR 707.9a,
+//! 603.7b, CR 603.7c), copy exceptions with a triggered ability (CR 707.9a,
 //! CR 707.9b), and the turn's count of the cards each player draws with a
 //! trigger on a player's second card each turn (CR 121.2, CR 121.2c):
 //! decided 12 and 13 of plan E4h, S10 and S11. Test Mirror Breaker has
@@ -246,7 +246,7 @@ fn breaker_resolved(g: &Game, from: usize, breaker: ObjectId) -> bool {
     })
 }
 
-#[test] // CR 400.7, CR 111.8, CR 701.21a, CR 603.7b; decided 12 of plan E4h, S10
+#[test] // CR 400.7, CR 111.8, CR 701.21a, CR 603.7b, CR 603.7c; decided 12 of plan E4h, S10
 fn breaker_leaves_a_flickered_or_stolen_token_alone() {
     // Flickered by Test Kitten's trigger (Test Petal is a noncreature
     // spell): a token can't come back (CR 111.8), and what returns of an
@@ -321,7 +321,7 @@ fn breaker_leaves_a_phased_out_token_alone() {
     g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
 }
 
-#[test] // CR 603.7b, CR 607.2a; decided 12 of plan E4h, S10
+#[test] // CR 603.7b, CR 603.7c; decided 12 of plan E4h, S10
 fn breaker_twice_remembers_each_token_apart() {
     let mut g = game(2);
     let breaker = permanent(&mut g, "Test Mirror Breaker", P1, true);

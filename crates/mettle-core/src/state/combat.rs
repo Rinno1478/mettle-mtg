@@ -116,8 +116,10 @@ impl Combat {
     }
 
     /// CR 508.4: `object` is put onto the battlefield attacking `defending`,
-    /// after the attackers there are, unblocked (CR 508.4d). It was not
-    /// declared, but the declare blockers and combat damage steps are not
+    /// after the attackers there are, with no blocker: one that enters before
+    /// blockers are declared may still be blocked (CR 508.4), and one that
+    /// enters during the declare blockers step or later is an unblocked
+    /// creature (CR 508.4d). It was not declared, but the declare blockers and combat damage steps are not
     /// skipped for it (CR 508.8).
     pub(crate) fn enter(&mut self, object: ObjectId, defending: PlayerId) {
         self.push_attacker(object, defending);
