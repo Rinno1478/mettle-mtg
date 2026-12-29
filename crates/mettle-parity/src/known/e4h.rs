@@ -138,8 +138,9 @@ pub const BLOSSOM_TOKEN: &str = "Warrior Token";
 /// asked, and the states are the same but one more permanent in
 /// mettle-core's battlefield: a 1/1 [`BLOSSOM_TOKEN`] that the player owns
 /// and controls, tapped, with no damage, counters or block. In two forms:
-/// - a state divergence, the token attacking an opponent still in the game
-///   (the only one, in a 2-player game);
+/// - a state divergence, the token attacking the player's only opponent
+///   still in the game (as in a 2-player game; with two or more,
+///   mettle-core asks which one it attacks, CR 508.4);
 /// - a decision divergence with the same id (seen in a 4-player E4h game,
 ///   seed 318): mettle-core asks the player which defending player the
 ///   token attacks as it enters (CR 508.4), the token attacking none yet
@@ -192,7 +193,8 @@ fn kd_31(d: &Divergence) -> bool {
         .filter(|p| *p != player && old.players[usize::from(*p)].in_game)
         .collect();
     match (d.kind, attacking) {
-        (DivergenceKind::Summary, Some(p)) => opponents.contains(&p),
+        // With two opponents or more, mettle-core asks (CR 508.4).
+        (DivergenceKind::Summary, Some(p)) => opponents == [p],
         (DivergenceKind::Decision, None) => {
             let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
                 return false;

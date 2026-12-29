@@ -635,6 +635,19 @@ fn refused_outside_kd_31(d: &Divergence) {
     if d.kind == DivergenceKind::Summary {
         refused_from(d, |d| token(d, &|t| t.attacking = None));
         refused_from(d, |d| token(d, &|t| t.attacking = Some(0)));
+        // A third player still in the game: with two opponents, mettle-core
+        // asks which one the token attacks (CR 508.4), so a token attacking
+        // one unasked is no KD-31.
+        refused_from(d, |d| {
+            for s in [&mut d.old_summary, &mut d.new_summary]
+                .into_iter()
+                .flatten()
+            {
+                let mut third = s.players[1].clone();
+                third.in_game = true;
+                s.players.push(third);
+            }
+        });
         // Not a state divergence.
         refused_from(d, |d| d.kind = DivergenceKind::Decision);
     }
