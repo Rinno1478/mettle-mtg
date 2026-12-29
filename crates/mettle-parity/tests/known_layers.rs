@@ -583,18 +583,31 @@ fn kd_13_damage_is_only_the_protected_creatures_in_combat() {
     refused_from(&shape(), |d| d.kind = DivergenceKind::Decision);
 }
 
-/// The red creature cards of the E4d pool are the ones KD-13 names, and
-/// Test Paladin has the pool's only protection from red.
+/// The red creature cards of the E4h pool are the ones KD-13 names, Test
+/// Paladin has the pool's only protection from red, and the cards that
+/// enter as a copy of a creature are the ones KD-13 names, none of them red
+/// (ruling R-7a of plan E4h).
 #[test] // CR 702.16e, CR 707.2
 fn kd_13_names_match_the_pool() {
     use mettle_cards::ir::{Ability, Keyword};
-    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    /// Whether `v` holds an "enters as a copy" effect.
+    fn copies(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(m) => {
+                m.contains_key("enter_as_copy") || m.values().any(copies)
+            }
+            serde_json::Value::Array(xs) => xs.iter().any(copies),
+            _ => false,
+        }
+    }
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
     let mut red: Vec<&str> = Vec::new();
     let mut protected: Vec<&str> = Vec::new();
+    let mut enterers: Vec<&str> = Vec::new();
     for id in &cards.old_ids {
         let def = cards.old.get(*id);
-        if def.is(mettle_types::CardType::Creature) && def.colors.contains(mettle_types::Color::Red)
-        {
+        let is_red = def.colors.contains(mettle_types::Color::Red);
+        if def.is(mettle_types::CardType::Creature) && is_red {
             red.push(def.name.as_str());
         }
         if def
@@ -604,12 +617,21 @@ fn kd_13_names_match_the_pool() {
         {
             protected.push(def.name.as_str());
         }
+        if def
+            .abilities
+            .iter()
+            .any(|a| serde_json::to_value(a).is_ok_and(|v| copies(&v)))
+        {
+            assert!(!is_red, "{}", def.name);
+            enterers.push(def.name.as_str());
+        }
     }
     red.sort_unstable();
     let mut listed = mettle_parity::known::RED_CREATURES.to_vec();
     listed.sort_unstable();
     assert_eq!(red, listed);
     assert_eq!(protected, mettle_parity::known::PROTECTED_FROM_RED);
+    assert_eq!(enterers, mettle_parity::known::COPY_ENTERERS);
 }
 
 /// P1 (seat 0) casts each of `casts` it does not control yet, in its own

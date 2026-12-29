@@ -1126,10 +1126,11 @@ fn with_more_damage(o: &PermanentSummary, n: &PermanentSummary) -> bool {
     same == *o && n.damage >= o.damage
 }
 
-/// The creature cards of the E4d pool that are red, and so a token copy of
-/// one is (CR 707.2) though the Copy token, which the old engine's
-/// protection check reads, is colorless; a test checks the list against the
-/// pool.
+/// The creature cards of the E4h pool that are red, and so a copy of one is
+/// (CR 707.2) though the card the old engine's protection check reads is
+/// not: a token copy's Copy token is colorless, and an object that entered
+/// as a copy is its own card ([`COPY_ENTERERS`]); a test checks the list
+/// against the pool.
 pub const RED_CREATURES: &[&str] = &[
     "Test Ogre",
     "Test Duelist",
@@ -1137,23 +1138,34 @@ pub const RED_CREATURES: &[&str] = &[
     "Test Pinger",
     "Test Echo Mage",
     "Test Usurper",
+    "Test Partner Red",
+    "Test Blossom",
+    "Test Mirror Breaker",
 ];
 
 /// The cards with protection from red: Test Paladin's only.
 pub const PROTECTED_FROM_RED: &[&str] = &["Test Paladin"];
 
+/// The cards of the E4h pool that may enter as a copy of a creature (CR
+/// 707.2, 614.1c), none of them red: Test Mimic's only (blue). A test
+/// checks the list against the pool.
+pub const COPY_ENTERERS: &[&str] = &["Test Mimic"];
+
 /// KD-13. A creature with protection from a color can't be blocked by
 /// creatures of that color, and damage that a source of that color would
-/// deal to it is prevented (CR 702.16e, CR 702.16f). A token copy has the
-/// copiable values of what it copies, its color too (CR 707.2). The old
-/// engine judges a blocker's and a damage source's color by the object's own
-/// definition (kiln `combat.rs` and `engine.rs`, N7), which for a token copy
-/// is the Copy token, colorless: a red creature's token copy can block a
-/// Test Paladin there and damages it there. Recognised only as that, in
-/// one of two shapes, with the token copy a red creature's ([`RED_CREATURES`])
-/// and the protected one a [`PROTECTED_FROM_RED`] card:
+/// deal to it is prevented (CR 702.16e, CR 702.16f). A copy has the
+/// copiable values of what it copies, its color too (CR 707.2): a token
+/// copy, and an object that entered as a copy (a Test Mimic's, CR 707.2,
+/// 614.1c). The old engine judges a blocker's and a damage source's color
+/// by the object's own definition (kiln `combat.rs` and `engine.rs`, N7):
+/// for a token copy the Copy token, colorless, and for an object that
+/// entered as a copy its own card ([`COPY_ENTERERS`], not red). So a red
+/// creature's token copy can block a Test Paladin there, and a red copy
+/// damages it there. Recognised only as that, in one of three shapes, with
+/// the copy a red creature's ([`RED_CREATURES`]) and the protected one a
+/// [`PROTECTED_FROM_RED`] card:
 ///
-/// - a `DeclareBlocker` of the old engine for that token copy, whose
+/// - a `DeclareBlocker` of the old engine for a red token copy, whose
 ///   attackers (the ones that mettle-core offers, in order, and more) are
 ///   protected from red beyond those, in a state both engines show alike:
 ///   mettle-core asks the token copy nothing if no attacker is left to
@@ -1161,20 +1173,114 @@ pub const PROTECTED_FROM_RED: &[&str] = &["Test Paladin"];
 /// - a state divergence whose only differences are the damage marked on
 ///   protected creatures that were in combat, more in the old engine, right
 ///   after a red token copy was in combat (the state at the last input shows
-///   them attacking or blocking).
+///   them attacking or blocking);
+/// - a state divergence at combat damage whose only difference is one
+///   protected creature, not a token, that mettle-core still has and the
+///   old engine put into its owner's graveyard (the damage was lethal, CR
+///   704.5g; its card is the creature's or a [`COPY_ENTERERS`] card, a copy
+///   of it): at the last input it blocked a red copy that is not a token and
+///   attacked its controller, and that copy has died in both engines, its
+///   card a [`COPY_ENTERERS`] card (ruling R-7a of plan E4h: a Test Mimic
+///   copying Test Partner Red, blocked by a Test Mimic copying Test Paladin,
+///   in a 4-player E4h game).
 pub const KD_13: KnownDifference = KnownDifference {
     id: "KD-13",
     cr: "702.16e, 702.16f, 707.2",
-    summary: "old engine judges a token copy's color by the colorless Copy token",
+    summary: "old engine judges a copy's color by its own card (a colorless Copy token, a Test Mimic)",
     matches: kd_13,
 };
 
 fn kd_13(d: &Divergence) -> bool {
     match d.kind {
         DivergenceKind::Decision => kd_13_block(d),
-        DivergenceKind::Summary => kd_13_damage(d),
+        DivergenceKind::Summary => kd_13_damage(d) || kd_13_death(d),
         _ => false,
     }
+}
+
+/// KD-13's third shape: a protected creature that only the old engine put
+/// into its owner's graveyard, after it blocked an attacking red copy that
+/// is not a token and has died in both engines.
+fn kd_13_death(d: &Divergence) -> bool {
+    let (Some(before), Some(old), Some(new)) =
+        (&d.previous_summary, &d.old_summary, &d.new_summary)
+    else {
+        return false;
+    };
+    if d.step != "CombatDamage" || new.battlefield.len() != old.battlefield.len() + 1 {
+        return false;
+    }
+    // The one permanent only mettle-core has, at the first place where the
+    // battlefields differ.
+    let at = old
+        .battlefield
+        .iter()
+        .zip(&new.battlefield)
+        .position(|(o, n)| o != n)
+        .unwrap_or(old.battlefield.len());
+    let protected = &new.battlefield[at];
+    if protected.token || !PROTECTED_FROM_RED.contains(&protected.name.as_str()) {
+        return false;
+    }
+    // The old engine's state is mettle-core's with that permanent's card in
+    // its owner's graveyard instead.
+    let owner = usize::from(protected.owner);
+    let Some(card) = old.players.get(owner).and_then(|p| p.graveyard.last()) else {
+        return false;
+    };
+    if *card != protected.name && !COPY_ENTERERS.contains(&card.as_str()) {
+        return false;
+    }
+    let mut same = new.clone();
+    same.battlefield.remove(at);
+    if let Some(p) = same.players.get_mut(owner) {
+        p.graveyard.push(card.clone());
+    }
+    if same != *old {
+        return false;
+    }
+    // At the last input it was there as it is in mettle-core, blocking a red
+    // copy that attacked its controller.
+    before.battlefield.iter().any(|b| {
+        let mut was = b.clone();
+        was.blocking = None;
+        was == *protected
+            && b.blocking.as_ref().is_some_and(|r| {
+                r.zone == "Battlefield"
+                    && before.battlefield.get(r.index).is_some_and(|a| {
+                        a.name == r.name
+                            && a.attacking == Some(protected.controller)
+                            && red_copy_died(before, new, a)
+                    })
+            })
+    })
+}
+
+/// Whether `a`, a permanent of `before`, is a red creature's copy that is no
+/// token and has died by `after`: there is one permanent fewer like it, and
+/// its owner's graveyard has one card more, a [`COPY_ENTERERS`] one (its own
+/// card, which is not red).
+fn red_copy_died(before: &PublicSummary, after: &PublicSummary, a: &PermanentSummary) -> bool {
+    let like = |s: &PublicSummary| {
+        s.battlefield
+            .iter()
+            .filter(|p| {
+                (p.name.as_str(), p.owner, p.controller, p.token)
+                    == (a.name.as_str(), a.owner, a.controller, false)
+            })
+            .count()
+    };
+    let owner = usize::from(a.owner);
+    let (Some(was), Some(now)) = (before.players.get(owner), after.players.get(owner)) else {
+        return false;
+    };
+    !a.token
+        && RED_CREATURES.contains(&a.name.as_str())
+        && like(after) + 1 == like(before)
+        && match (was.graveyard.as_slice(), now.graveyard.as_slice()) {
+            (b, [kept @ .., card]) => kept == b && COPY_ENTERERS.contains(&card.as_str()),
+            _ => false,
+        }
 }
 
 /// Whether `p` is a red creature's token copy.

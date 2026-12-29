@@ -2,12 +2,14 @@
 //! E4h): KD-30 (a shockland that an effect puts onto the battlefield tapped,
 //! which the old engine puts there untapped once its 2 life is paid), KD-31
 //! (an attacking Test Blossom or Najeela that left before its own attack
-//! trigger resolved, whose token mettle-core still makes), and KD-26's form
-//! of an ability of a permanent the player controls (ruling R-6b), and
-//! KD-27 counting a phased-out creature token. Each is recognised as exactly
-//! its shapes and nothing else, and reproduced by E4h games on made-up cards
-//! against the old engine (spec §5.9): a scripted game's inputs come from a
-//! pilot played on the old engine alone ([`common::pilot_to_end`]), and two
+//! trigger resolved, whose token mettle-core still makes), KD-26's form of
+//! an ability of a permanent the player controls (ruling R-6b), KD-27
+//! counting a phased-out creature token, and KD-13's form of a red copy that
+//! is not a token (a Test Mimic's) whose damage kills a Test Paladin in the
+//! old engine only (ruling R-7a). Each is recognised as exactly its shapes
+//! and nothing else, and reproduced by E4h games on made-up cards against
+//! the old engine (spec §5.9): a scripted game's inputs come from a pilot
+//! played on the old engine alone ([`common::pilot_to_end`]), and three
 //! 4-player games with random pilots show the shapes they first appeared in.
 
 mod common;
@@ -901,5 +903,306 @@ fn kd_31_explains_its_pod_form_in_a_4_player_game() {
     assert_eq!(
         d.new_decision.map(|n| (n.tag, n.player)),
         Some(("ChooseAttacked".to_owned(), 2))
+    );
+}
+
+/// What attacks P2's Test Paladin in [`mimic_game`].
+#[derive(Clone, Copy)]
+enum Attacker {
+    /// A Test Mimic that entered as a copy of P1's Test Echo Mage, a red
+    /// creature: the copy is red (CR 707.2).
+    RedCopy,
+    /// The Test Echo Mage itself (no Mimic is cast).
+    RedCard,
+    /// A Test Mimic that entered as a copy of P1's Test Bear, a green
+    /// creature.
+    GreenCopy,
+}
+
+const PALADIN: &str = "Test Paladin";
+const MIMIC: &str = "Test Mimic";
+
+/// P1 (seat 0) casts a Test Echo Mage (a red 2/2) or a Test Bear (a green
+/// 2/2) and then, unless `attacker` is that card itself, a Test Mimic that
+/// enters as a copy of it (CR 707.2); then P2 casts a Test Paladin (a 2/2
+/// with protection from red, CR 702.16), and nobody plays a land any more:
+/// the Paladin is the last permanent on the battlefield. Once P2 has its
+/// Paladin, P1 attacks P2 with `attacker` alone (the last creature of its
+/// name P1 controls) and the Paladin blocks it: each deals the other lethal
+/// damage, but damage that a red source would deal the Paladin is prevented
+/// (CR 702.16e). Nobody else attacks or blocks. With how many times the
+/// Paladin blocked in the game the pilot played on the old engine.
+fn mimic_game(attacker: Attacker) -> (GameReport, u32) {
+    let (creature, mimic) = match attacker {
+        Attacker::RedCopy => ("Test Echo Mage", true),
+        Attacker::RedCard => ("Test Echo Mage", false),
+        Attacker::GreenCopy => ("Test Bear", true),
+    };
+    let land = match attacker {
+        Attacker::GreenCopy => "Test Forest",
+        _ => "Test Mountain",
+    };
+    let p1: &[&str] = &[land, "Test Island", land, creature, MIMIC];
+    let p2: &[&str] = &["Test Plains", "Test Plains", PALADIN];
+    let mut blocks = 0;
+    let r = e4h_game(&[p1, p2], 1, &mut |d, s| {
+        let mine = |s: &PublicSummary, at: usize| {
+            s.battlefield
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.controller == 0 && p.name == creature)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+                .last()
+                == Some(&at)
+        };
+        let count = s
+            .battlefield
+            .iter()
+            .filter(|p| p.controller == 0 && p.name == creature)
+            .count();
+        let ready = count == if mimic { 2 } else { 1 };
+        let paladin = controls(s, 1, PALADIN);
+        let play = || (!paladin).then(|| labelled(d, "Play ")).flatten();
+        match &d.detail {
+            DecisionDetail::Priority { .. } if own_main(d, s) && d.player == 0 => play()
+                .or_else(|| {
+                    (count == 0)
+                        .then(|| labelled(d, &format!("Cast {creature}")))
+                        .flatten()
+                })
+                .or_else(|| {
+                    (mimic && count == 1)
+                        .then(|| labelled(d, &format!("Cast {MIMIC}")))
+                        .flatten()
+                }),
+            DecisionDetail::Priority { .. } if own_main(d, s) => play().or_else(|| {
+                (ready && !paladin)
+                    .then(|| labelled(d, &format!("Cast {PALADIN}")))
+                    .flatten()
+            }),
+            DecisionDetail::ChooseCard { purpose, .. } if purpose == "Copy" => d
+                .labels
+                .iter()
+                .position(|l| l.starts_with(&format!("Copy {creature}")))
+                .and_then(|i| u32::try_from(i).ok()),
+            DecisionDetail::DeclareAttacker {
+                creature: c,
+                targets,
+            } if d.player == 0 && paladin && ready && mine(s, c.index) => targets
+                .iter()
+                .position(Option::is_some)
+                .and_then(|i| u32::try_from(i).ok()),
+            DecisionDetail::DeclareBlocker {
+                creature: c,
+                attackers,
+            } if c.name == PALADIN => {
+                let at = attackers.iter().position(Option::is_some);
+                blocks += u32::from(at.is_some());
+                at.and_then(|i| u32::try_from(i).ok())
+            }
+            _ => None,
+        }
+    });
+    (r, blocks)
+}
+
+#[test] // CR 702.16e, CR 707.2, ruling R-7a: a test that reproduces it
+fn kd_13_a_red_copy_that_is_no_token_kills_the_paladin_in_the_old_engine() {
+    let (r, blocks) = mimic_game(Attacker::RedCopy);
+    assert!(blocks >= 1);
+    let d = divergence_of(r, DivergenceKind::Summary, "KD-13");
+    let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+        panic!("{d:?}")
+    };
+    // The copy and the Paladin dealt each other 2 damage: the copy died in
+    // both engines (its card, a Test Mimic, is in P1's graveyard), and the
+    // Paladin only in the old engine, which judged the copy's color by its
+    // own card, a blue Test Mimic.
+    assert_eq!(d.step, "CombatDamage");
+    assert_eq!(
+        old.players[0].graveyard.last().map(String::as_str),
+        Some(MIMIC)
+    );
+    assert_eq!(
+        new.players[0].graveyard.last().map(String::as_str),
+        Some(MIMIC)
+    );
+    assert_eq!(
+        old.players[1].graveyard.last().map(String::as_str),
+        Some(PALADIN)
+    );
+    assert!(controls(new, 1, PALADIN) && !controls(old, 1, PALADIN));
+    refused_outside_kd_13_copy(&d);
+}
+
+/// Each change of `d`, a reproduced KD-13 copy death, that no known
+/// difference may explain.
+fn refused_outside_kd_13_copy(d: &Divergence) {
+    let Some(before) = &d.previous_summary else {
+        panic!("{d:?}")
+    };
+    let src = before
+        .battlefield
+        .iter()
+        .position(|p| p.attacking.is_some())
+        .unwrap_or_else(|| panic!("{before:?}"));
+    let blocker = before
+        .battlefield
+        .iter()
+        .position(|p| p.blocking.is_some())
+        .unwrap_or_else(|| panic!("{before:?}"));
+    let new_at = |d: &Divergence| {
+        d.new_summary
+            .as_ref()
+            .and_then(|s| s.battlefield.iter().position(|p| p.name == PALADIN))
+            .unwrap_or_else(|| panic!("{d:?}"))
+    };
+    let at = new_at(d);
+    let each = |d: &mut Divergence, change: &dyn Fn(&mut PublicSummary)| {
+        for s in [
+            &mut d.old_summary,
+            &mut d.new_summary,
+            &mut d.previous_summary,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            change(s);
+        }
+    };
+    // The source is the red card itself, not a Test Mimic: both engines
+    // prevent that damage.
+    refused_from(d, |d| {
+        each(d, &|s| {
+            if let Some(c) = s.players[0].graveyard.last_mut()
+                && c == MIMIC
+            {
+                *c = "Test Echo Mage".into();
+            }
+        });
+    });
+    // A copy of a creature that is not red, or a token one.
+    refused_from(d, |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield[src].name = "Test Bear".into();
+        }
+    });
+    refused_from(d, |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield[src].token = true;
+        }
+    });
+    // The copy did not attack the Paladin's controller, or the Paladin did
+    // not block it, or the copy is still there.
+    refused_from(d, |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield[src].attacking = Some(0);
+        }
+    });
+    refused_from(d, |d| {
+        if let Some(b) = &mut d.previous_summary {
+            b.battlefield[blocker].blocking = None;
+        }
+    });
+    refused_from(d, |d| {
+        if let Some(b) = &mut d.previous_summary {
+            let mut gone = b.battlefield[src].clone();
+            gone.attacking = None;
+            if let Some(s) = &mut d.new_summary {
+                s.battlefield.push(gone.clone());
+            }
+            if let Some(s) = &mut d.old_summary {
+                s.battlefield.push(gone);
+            }
+        }
+    });
+    // The permanent only mettle-core has is no protected one, or a token.
+    refused_from(d, |d| {
+        each(d, &|s| {
+            for p in &mut s.battlefield {
+                if p.name == PALADIN {
+                    p.name = "Test Bear".into();
+                }
+            }
+        });
+    });
+    refused_from(d, |d| {
+        let at = new_at(d);
+        if let Some(s) = &mut d.new_summary {
+            s.battlefield[at].token = true;
+        }
+    });
+    // The old engine's graveyard has another card, or none more (a
+    // permanent missing for another reason).
+    refused_from(d, |d| {
+        if let Some(c) = d
+            .old_summary
+            .as_mut()
+            .and_then(|s| s.players[1].graveyard.last_mut())
+        {
+            *c = "Test Bear".into();
+        }
+    });
+    refused_from(d, |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.players[1].graveyard.pop();
+        }
+    });
+    // The Paladin was dealt the damage in mettle-core too, or it differs in
+    // another way, or anything else differs.
+    refused_from(d, |d| {
+        if let Some(s) = &mut d.new_summary {
+            s.battlefield[at].damage = 2;
+        }
+    });
+    refused_from(d, |d| {
+        if let Some(s) = &mut d.new_summary {
+            s.battlefield[at].tapped = !s.battlefield[at].tapped;
+        }
+    });
+    refused_from(d, |d| {
+        if let Some(s) = &mut d.new_summary {
+            s.players[1].life -= 1;
+        }
+    });
+    refused_from(d, |d| {
+        if let Some(s) = &mut d.old_summary {
+            s.players[0].graveyard.pop();
+        }
+    });
+    // Not at combat damage, not a state divergence, or the other way round.
+    refused_from(d, |d| d.step = "End".into());
+    refused_from(d, |d| d.kind = DivergenceKind::Decision);
+    refused_from(d, |d| {
+        std::mem::swap(&mut d.old_summary, &mut d.new_summary);
+    });
+}
+
+#[test] // CR 702.16e, CR 707.2, ruling R-7a: what KD-13's copy form is not
+fn kd_13_a_red_card_or_a_copy_of_another_color_agrees() {
+    // The red card itself: both engines prevent its damage to the Paladin.
+    let (r, blocks) = mimic_game(Attacker::RedCard);
+    assert!(blocks >= 1);
+    agrees(&r);
+    // A copy of a green creature: both engines deal it.
+    let (r, blocks) = mimic_game(Attacker::GreenCopy);
+    assert!(blocks >= 1);
+    agrees(&r);
+}
+
+#[test] // CR 702.16e, CR 707.2: the game where KD-13's copy form was seen
+fn kd_13_explains_its_copy_form_in_a_4_player_game() {
+    // P3's Test Mimic, a copy of Test Partner Red, attacks P4 and is blocked
+    // by P4's Test Mimic, a copy of Test Paladin (seed 973): both copies die
+    // in the old engine, the attacker alone in mettle-core.
+    let d = divergence_of(pod_game(973), DivergenceKind::Summary, "KD-13");
+    let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+        panic!("{d:?}")
+    };
+    assert_eq!((old.battlefield.len(), new.battlefield.len()), (29, 30));
+    assert_eq!(
+        old.players[3].graveyard.last().map(String::as_str),
+        Some(MIMIC)
     );
 }
