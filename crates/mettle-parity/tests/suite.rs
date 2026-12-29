@@ -1,13 +1,13 @@
 use mettle_parity::cards::{
     CardSets, card_sets, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b, card_sets_e4c,
-    card_sets_e4d, card_sets_e4e, card_sets_e4f, card_sets_e4g,
+    card_sets_e4d, card_sets_e4e, card_sets_e4f, card_sets_e4g, card_sets_e4h,
 };
 use mettle_parity::report::render_json;
 use mettle_parity::run::{DeckKind, GameReport};
 use mettle_parity::snapshot::EndSnapshot;
 use mettle_parity::suite::{
     Config, SuiteReport, e1, e2, e2_smoke, e3_smoke, e3b_smoke, e4a_smoke, e4b_smoke, e4c_smoke,
-    e4d_smoke, e4e_smoke, e4f_smoke, e4g_smoke, run_suite, select, smoke,
+    e4d_smoke, e4e_smoke, e4f_smoke, e4g_smoke, e4h_smoke, run_suite, select, smoke,
 };
 
 /// Runs a smoke set on two threads and checks that it played `games` games
@@ -287,6 +287,40 @@ fn e4g_smoke_has_no_unexplained_divergence() {
         sum(|g| g.tapped_triggers),
     ];
     assert_eq!(counts, [46, 32, 0, 287]);
+    let capped: Vec<(&str, u64)> = r
+        .games
+        .iter()
+        .filter(|g| g.report.end.as_ref().is_some_and(EndSnapshot::is_capped))
+        .map(|g| (g.config.as_str(), g.index))
+        .collect();
+    assert_eq!(capped, Vec::<(&str, u64)>::new());
+    assert_eq!(r.capped(), 0);
+}
+
+#[test] // plan E4h, Task 8
+fn e4h_smoke_has_no_unexplained_divergence() {
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
+    let r = run_smoke(&cards, &e4h_smoke(), 120);
+    // Attack triggers (CR 508.3a), tokens entering attacking (CR 508.4),
+    // additional combat phases (CR 500.8), casts from a graveyard, flickered
+    // permanents, `TapOrUntap` questions (CR 701.26a), modes of modal
+    // triggers (CR 700.2b) and triggers on a second card drawn (CR 121.2).
+    // The counts are as measured. No smoke game flickers a permanent (Test
+    // Kitten's triggers there exile nothing), so that 0 is no coverage of CR
+    // 400.7; mettle-core's unit tests (`procs/permanent_tests.rs`) cover it,
+    // and the lockstep game `an_e4h_game_agrees_to_the_end` (seed 1063).
+    let sum = |f: fn(&GameReport) -> u64| r.games.iter().map(|g| f(&g.report)).sum::<u64>();
+    let counts = [
+        sum(|g| g.attack_triggers),
+        sum(|g| g.entered_attacking),
+        sum(|g| g.extra_combats),
+        sum(|g| g.graveyard_casts),
+        sum(|g| g.flickered),
+        sum(|g| g.tap_or_untap),
+        sum(|g| g.trigger_modes),
+        sum(|g| g.second_draw_triggers),
+    ];
+    assert_eq!(counts, [110, 109, 11, 9, 0, 12, 19, 5]);
     let capped: Vec<(&str, u64)> = r
         .games
         .iter()

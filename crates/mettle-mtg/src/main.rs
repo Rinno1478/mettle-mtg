@@ -246,7 +246,9 @@ struct ParityArgs {
     /// games of the four verified decks, from the local card database),
     /// `e4f-real-smoke`, `e4g` (3,460 games with the E4g cards and
     /// commanders), `e4g-smoke`, `e4g-real` (the rows of `e4f-real` with
-    /// other seeds) or `e4g-real-smoke`.
+    /// other seeds), `e4g-real-smoke`, `e4h` (3,460 games with the E4h cards
+    /// and commanders), `e4h-smoke`, `e4h-real` (the rows of `e4f-real` with
+    /// other seeds) or `e4h-real-smoke`.
     #[arg(long, default_value = "e1")]
     suite: String,
     /// Worker threads (default: all cores).
@@ -575,12 +577,12 @@ mod spike;
 fn parity(a: &ParityArgs) -> Result<ExitCode> {
     use mettle_parity::cards::{
         CardSets, card_sets, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b,
-        card_sets_e4c, card_sets_e4d, card_sets_e4e, card_sets_e4f, card_sets_e4g,
+        card_sets_e4c, card_sets_e4d, card_sets_e4e, card_sets_e4f, card_sets_e4g, card_sets_e4h,
     };
     use mettle_parity::real::load_real_cards;
     use mettle_parity::{report, suite};
 
-    // The E3a to E4g suites' decks hold DefIds of their pools; the others keep
+    // The E3a to E4h suites' decks hold DefIds of their pools; the others keep
     // E2's. The real suites (`None`) take theirs from the local card database.
     type Cards = Option<fn() -> Result<CardSets, String>>;
     let (configs, cards): (_, Cards) = match a.suite.as_str() {
@@ -610,9 +612,13 @@ fn parity(a: &ParityArgs) -> Result<ExitCode> {
         "e4g-smoke" => (suite::e4g_smoke(), Some(card_sets_e4g)),
         "e4g-real" => (suite::e4g_real(), None),
         "e4g-real-smoke" => (suite::e4g_real_smoke(), None),
+        "e4h" => (suite::e4h(), Some(card_sets_e4h)),
+        "e4h-smoke" => (suite::e4h_smoke(), Some(card_sets_e4h)),
+        "e4h-real" => (suite::e4h_real(), None),
+        "e4h-real-smoke" => (suite::e4h_real_smoke(), None),
         other => {
             eprintln!(
-                "unknown suite {other} (e1, smoke, e2, e2-smoke, e3, e3-smoke, e3b, e3b-smoke, e4a, e4a-smoke, e4b, e4b-smoke, e4c, e4c-smoke, e4d, e4d-smoke, e4e, e4e-smoke, e4f, e4f-smoke, e4f-real, e4f-real-smoke, e4g, e4g-smoke, e4g-real or e4g-real-smoke)"
+                "unknown suite {other} (e1, smoke, e2, e2-smoke, e3, e3-smoke, e3b, e3b-smoke, e4a, e4a-smoke, e4b, e4b-smoke, e4c, e4c-smoke, e4d, e4d-smoke, e4e, e4e-smoke, e4f, e4f-smoke, e4f-real, e4f-real-smoke, e4g, e4g-smoke, e4g-real, e4g-real-smoke, e4h, e4h-smoke, e4h-real or e4h-real-smoke)"
             );
             return Ok(ExitCode::from(2));
         }

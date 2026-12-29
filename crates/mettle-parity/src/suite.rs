@@ -481,8 +481,35 @@ pub fn e4g_real() -> Vec<Config> {
     })
 }
 
-/// The rows of [`e4f_real`], [`e4f_real_smoke`], [`e4g_real`] and
-/// [`e4g_real_smoke`].
+/// The decision cap of [`e4h`]'s rows: [`E4G_MAX_DECISIONS`], as its decks
+/// keep the E4b cards and with them Test Mirror's endless chain (plan E4h,
+/// Task 8).
+pub const E4H_MAX_DECISIONS: u64 = E4G_MAX_DECISIONS;
+
+/// The E4h gate: E2's 84 rows with E4h decks and their commanders; seeds
+/// splitmix64(0x2026_E480 ^ i), and the decision cap [`E4H_MAX_DECISIONS`].
+/// The decks hold lands and the other E4h cards ([`DeckKind::E4h`]), so the
+/// suite needs [`crate::cards::card_sets_e4h`]: 3,460 games.
+pub fn e4h() -> Vec<Config> {
+    spell_configs(e2_rows(), 0x2026_E480, E4H_MAX_DECISIONS, |land_permille| {
+        DeckKind::E4h { land_permille }
+    })
+}
+
+/// The decision cap of [`e4h_real`]'s and [`e4h_real_smoke`]'s rows.
+pub const E4H_REAL_MAX_DECISIONS: u64 = E4G_REAL_MAX_DECISIONS;
+
+/// The E4h gate on real cards: the rows of [`e4f_real`], 800 games, with
+/// seeds splitmix64(0x2026_E488 ^ i) and the decision cap
+/// [`E4H_REAL_MAX_DECISIONS`]. Needs [`crate::real::load_real_cards`].
+pub fn e4h_real() -> Vec<Config> {
+    spell_configs(e4f_real_rows(), 0x2026_E488, E4H_REAL_MAX_DECISIONS, |_| {
+        DeckKind::Real
+    })
+}
+
+/// The rows of [`e4f_real`], [`e4f_real_smoke`], [`e4g_real`],
+/// [`e4g_real_smoke`], [`e4h_real`] and [`e4h_real_smoke`].
 fn e4f_real_rows() -> Vec<E2Row> {
     // (name, seats, pass, keep, concede, pilots, games)
     [
@@ -545,7 +572,7 @@ fn e4f_real_rows() -> Vec<E2Row> {
 }
 
 /// The rows of [`e2`], [`e3`], [`e3b`], [`e4a`], [`e4b`], [`e4c`], [`e4d`],
-/// [`e4e`], [`e4f`] and [`e4g`].
+/// [`e4e`], [`e4f`], [`e4g`] and [`e4h`].
 fn e2_rows() -> Vec<E2Row> {
     // (label, deck size, life, turn limit)
     const DECKS: [(&str, usize, i64, u32); 2] = [("c40", 40, 20, 200), ("x100", 100, 40, 500)];
@@ -811,9 +838,40 @@ pub fn e4g_real_smoke() -> Vec<Config> {
         .collect()
 }
 
+/// The decision cap of [`e4h_smoke`]'s rows: [`E4G_SMOKE_MAX_DECISIONS`]
+/// (plan E4h, Task 8).
+pub const E4H_SMOKE_MAX_DECISIONS: u64 = E4G_SMOKE_MAX_DECISIONS;
+
+/// 30 games in each of E2-smoke's four rows, with E4h decks and their
+/// commanders and the same seed formula as [`e4h`]:
+/// `splitmix64(0x2026_E480 ^ i)`, and the decision cap
+/// [`E4H_SMOKE_MAX_DECISIONS`]. Needs [`crate::cards::card_sets_e4h`].
+pub fn e4h_smoke() -> Vec<Config> {
+    const GAMES: u64 = 30;
+    let rows = e2_smoke_rows()
+        .into_iter()
+        .map(|r| E2Row { games: GAMES, ..r })
+        .collect();
+    spell_configs(
+        rows,
+        0x2026_E480,
+        E4H_SMOKE_MAX_DECISIONS,
+        |land_permille| DeckKind::E4h { land_permille },
+    )
+}
+
+/// [`e4h_real`]'s rows with 8 games each: 40 games.
+pub fn e4h_real_smoke() -> Vec<Config> {
+    const GAMES: u64 = 8;
+    e4h_real()
+        .into_iter()
+        .map(|c| Config { games: GAMES, ..c })
+        .collect()
+}
+
 /// The rows of [`e2_smoke`], [`e3_smoke`], [`e3b_smoke`], [`e4a_smoke`],
-/// [`e4b_smoke`], [`e4c_smoke`], [`e4d_smoke`], [`e4e_smoke`], [`e4f_smoke`]
-/// and [`e4g_smoke`].
+/// [`e4b_smoke`], [`e4c_smoke`], [`e4d_smoke`], [`e4e_smoke`], [`e4f_smoke`],
+/// [`e4g_smoke`] and [`e4h_smoke`].
 fn e2_smoke_rows() -> Vec<E2Row> {
     let random = |name: &str, players, deck_size, turns, land, pass, keep, concede| E2Row {
         name: name.to_owned(),
@@ -1333,6 +1391,56 @@ mod tests {
         assert_eq!(e4g_real_smoke(), smoke);
     }
 
+    #[test] // plan E4h, Task 8
+    fn e4h_has_the_e2_rows_with_e4h_decks() {
+        let configs = e4h();
+        assert_eq!(configs.len(), 84);
+        assert_eq!(configs.iter().map(|c| c.games).sum::<u64>(), 3_460);
+        assert!(
+            configs
+                .iter()
+                .all(|c| matches!(c.deck, DeckKind::E4h { .. }))
+        );
+        let e4h = |land_permille| DeckKind::E4h { land_permille };
+        // The gate's rows and the smoke rows have their own decision caps.
+        let e2_capped = e2()
+            .into_iter()
+            .map(|c| Config {
+                max_decisions: E4H_MAX_DECISIONS,
+                ..c
+            })
+            .collect();
+        assert_derived_from_e2(e2_capped, configs, 0x2026_E480, e4h);
+        let smoke = e4h_smoke();
+        assert_eq!(smoke.iter().map(|c| c.games).sum::<u64>(), 120);
+        let e2_smoke_capped = e2_smoke_with_30_games()
+            .into_iter()
+            .map(|c| Config {
+                max_decisions: E4H_SMOKE_MAX_DECISIONS,
+                ..c
+            })
+            .collect();
+        assert_derived_from_e2(e2_smoke_capped, smoke, 0x2026_E480, e4h);
+    }
+
+    #[test] // plan E4h, Task 8
+    fn e4h_real_has_the_five_real_rows() {
+        let want: Vec<Config> = e4f_real()
+            .into_iter()
+            .zip(0u64..)
+            .map(|(c, i)| Config {
+                seed: splitmix64(0x2026_E488 ^ i),
+                max_decisions: E4H_REAL_MAX_DECISIONS,
+                ..c
+            })
+            .collect();
+        assert_eq!(want.len(), 5);
+        assert_eq!(want.iter().map(|c| c.games).sum::<u64>(), 800);
+        assert_eq!(e4h_real(), want);
+        let smoke: Vec<Config> = want.into_iter().map(|c| Config { games: 8, ..c }).collect();
+        assert_eq!(e4h_real_smoke(), smoke);
+    }
+
     #[test] // plan E4b, Task 10, and plan E4c, Task 9: the harness's decision cap
     fn every_suite_row_has_its_decision_cap() {
         for (cap, configs) in [
@@ -1352,6 +1460,10 @@ mod tests {
             (E4G_SMOKE_MAX_DECISIONS, e4g_smoke()),
             (E4G_REAL_MAX_DECISIONS, e4g_real()),
             (E4G_REAL_MAX_DECISIONS, e4g_real_smoke()),
+            (E4H_MAX_DECISIONS, e4h()),
+            (E4H_SMOKE_MAX_DECISIONS, e4h_smoke()),
+            (E4H_REAL_MAX_DECISIONS, e4h_real()),
+            (E4H_REAL_MAX_DECISIONS, e4h_real_smoke()),
         ] {
             for c in configs {
                 assert_eq!(c.max_decisions, cap, "{}", c.name);

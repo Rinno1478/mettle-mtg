@@ -12,7 +12,9 @@ use mettle_cards::ir;
 use mettle_data::CardDb;
 use mettle_parity::real::{DeckList, RealCards, load_real_cards, real_cards, verified_decks};
 use mettle_parity::run::{DEFAULT_MAX_DECISIONS, DeckKind, GameReport, GameSpec, Pilots, run_game};
-use mettle_parity::suite::{Config, SuiteReport, e4f_real_smoke, e4g_real_smoke, run_suite};
+use mettle_parity::suite::{
+    Config, SuiteReport, e4f_real_smoke, e4g_real_smoke, e4h_real_smoke, run_suite,
+};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -104,6 +106,31 @@ fn the_real_decks_keep_their_size() {
             .filter(|c| refused.contains(c.as_str()))
             .count();
         assert_eq!(replaced, count, "{}", list.name);
+    }
+}
+
+#[test] // plan E4h, decided 15, CR 702.124
+fn the_real_decks_have_their_partners() {
+    let Some(real) = real() else {
+        return;
+    };
+    let name = |i: &u32| real.sets.new.card_name(mettle_core::DefId(*i)).to_owned();
+    for (at, deck, partners) in [
+        (
+            1,
+            "thrasios-tymna",
+            ["Thrasios, Triton Hero", "Tymna the Weaver"],
+        ),
+        (
+            3,
+            "rograkh-silas",
+            ["Rograkh, Son of Rohgahh", "Silas Renn, Seeker Adept"],
+        ),
+    ] {
+        let had = &real.sets.decks[at];
+        assert_eq!(had.name, deck);
+        let commanders: Vec<String> = had.commanders.iter().map(name).collect();
+        assert_eq!(commanders, partners, "{deck}");
     }
 }
 
@@ -199,8 +226,8 @@ fn the_accepted_count_is_printed() {
         println!("  refused {card}: {reason}");
         *reasons.entry(reason).or_default() += 1;
     }
-    // The cards of plan E4g (the verified decks' mana and lands) are all
-    // accepted.
+    // The cards of plan E4g (the verified decks' mana and lands) and of plan
+    // E4h (their commanders and combat) are all accepted.
     for card in [
         "Exotic Orchard",
         "Fellwar Stone",
@@ -217,6 +244,16 @@ fn the_accepted_count_is_printed() {
         "Gemstone Caverns",
         "City of Brass",
         "Mana Vault",
+        "Thrasios, Triton Hero",
+        "Tymna the Weaver",
+        "Silas Renn, Seeker Adept",
+        "Najeela, the Blade-Blossom",
+        "Pestermite",
+        "Deceiver Exarch",
+        "Displacer Kitten",
+        "Kiki-Jiki, Mirror Breaker",
+        "Heat Shimmer",
+        "Faerie Mastermind",
     ] {
         assert!(distinct.contains(card), "{card} is in no deck");
         assert!(
@@ -310,5 +347,32 @@ fn e4g_real_smoke_has_no_unexplained_divergence() {
         sum(|g| g.opening_hand_actions),
         sum(|g| g.restricted_mana),
         sum(|g| g.tapped_triggers),
+    );
+}
+
+#[test] // plan E4h, Task 8
+fn e4h_real_smoke_has_no_unexplained_divergence() {
+    let Some(real) = real() else {
+        return;
+    };
+    let r = run_real_smoke(&real, &e4h_real_smoke());
+    // The counts depend on the database's version: printed, not pinned.
+    let sum = |f: fn(&GameReport) -> u64| r.games.iter().map(|g| f(&g.report)).sum::<u64>();
+    println!(
+        "e4h-real-smoke: {} decisions, {} explained, {} capped, command casts {}, attack \
+         triggers {}, entered attacking {}, extra combats {}, graveyard casts {}, flickered {}, \
+         tap or untap {}, trigger modes {}, second draw triggers {}",
+        r.decisions(),
+        r.explained(),
+        r.capped(),
+        sum(|g| g.command_casts),
+        sum(|g| g.attack_triggers),
+        sum(|g| g.entered_attacking),
+        sum(|g| g.extra_combats),
+        sum(|g| g.graveyard_casts),
+        sum(|g| g.flickered),
+        sum(|g| g.tap_or_untap),
+        sum(|g| g.trigger_modes),
+        sum(|g| g.second_draw_triggers),
     );
 }
