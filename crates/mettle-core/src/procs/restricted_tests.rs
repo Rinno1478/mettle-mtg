@@ -2,8 +2,9 @@
 //! CR 106.6): Test Burrower's second ability adds mana marked on the pool,
 //! which pays only for a legendary spell, goes first when it does and makes
 //! that spell uncounterable (CR 101.2). It is no payment source, it empties
-//! with the pool (CR 500.5) and it leaves with its player (CR 800.4a). Every
-//! decision answered is checked to be asked the same again (Q55).
+//! with the pool (CR 500.5) and it leaves with its player (CR 800.4a). What
+//! goes through the `answer` helper (and `pass_until`) is checked to be asked
+//! the same again (Q55); what goes through `cast` or `apply_option` is not.
 
 use std::sync::Arc;
 
@@ -14,8 +15,8 @@ use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::state::{RestrictedMana, StackItem, Step, ZoneId};
 use crate::testing::{
-    FOREST, ISLAND, WASTES, cast, choose, def_e4g, e4g, e4g_with, green_drawer, main_phase_in,
-    pass_until, pass_until_resolved, put, ready, zone_names,
+    FOREST, ISLAND, WASTES, answer, cast, def_e4g, e4g, e4g_with, green_drawer, main_phase_in,
+    mana_pool, offered, pass_until, pass_until_resolved, put, ready, zone_names,
 };
 
 const P1: PlayerId = PlayerId(0);
@@ -33,21 +34,6 @@ fn burrower_game(pool: Arc<CardPool>, players: usize) -> (Game, ObjectId) {
     ready(&mut g, burrower);
     g.ask_again();
     (g, burrower)
-}
-
-/// Checks that the pending decision asks the same when asked again (Q55),
-/// then applies the option with this label.
-fn answer(g: &mut Game, label: &str) {
-    g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
-    choose(g, label);
-}
-
-fn offered(g: &Game, label: &str) -> bool {
-    g.option_labels().iter().any(|l| l == label)
-}
-
-fn pool(g: &Game, p: PlayerId) -> [u32; 6] {
-    g.state().player(p).map_or([0; 6], |s| s.mana_pool().0)
 }
 
 /// `p`'s restricted mana, in the order it was added.
@@ -158,7 +144,7 @@ fn burrower_offers_restricted_mana_at_priority_only() {
         ["Add {W}", "Add {U}", "Add {B}", "Add {R}", "Add {G}"]
     );
     answer(&mut g, "Add {G}");
-    assert_eq!(pool(&g, P1), G);
+    assert_eq!(mana_pool(&g, P1), G);
     assert_eq!(
         restricted(&g, P1),
         [RestrictedMana {
@@ -182,7 +168,7 @@ fn restricted_mana_pays_only_for_legendary_spells() {
     let commander = put(&mut g, def_e4g("Test Commander"), P1, ZoneId::Hand(P1));
     put(&mut g, drawer, P1, BF);
     burrow(&mut g, "{G}");
-    assert_eq!(pool(&g, P1), G);
+    assert_eq!(mana_pool(&g, P1), G);
     // {1}{G} with the marked {G} and the Forest: Test Bear can't spend the
     // mark, legendary Test Commander can.
     assert!(!offered(&g, "Cast Test Bear"), "{:?}", g.option_labels());
@@ -210,10 +196,10 @@ fn restricted_mana_is_spent_first_and_makes_the_spell_uncounterable() {
     let (mut g, _) = counter_scene();
     answer(&mut g, "Tap Test Forest for {G}");
     burrow(&mut g, "{G}");
-    assert_eq!(pool(&g, P1), [0, 0, 0, 0, 2, 0]);
+    assert_eq!(mana_pool(&g, P1), [0, 0, 0, 0, 2, 0]);
     let titan = titan_meets_a_counterspell(&mut g);
     // The plan spent the marked {G}; the plain one is left.
-    assert_eq!(pool(&g, P1), G);
+    assert_eq!(mana_pool(&g, P1), G);
     assert!(restricted(&g, P1).is_empty());
     assert!(
         g.state()
@@ -241,7 +227,7 @@ fn paying_by_hand_spends_the_restricted_mana_first() {
     // One step: the two {G} are one type to spend.
     assert_eq!(g.option_labels(), ["Spend {G}"]);
     answer(&mut g, "Spend {G}");
-    assert_eq!(pool(&g, P1), G);
+    assert_eq!(mana_pool(&g, P1), G);
     assert!(restricted(&g, P1).is_empty());
     assert!(g.cant_be_countered(titan));
     assert_eq!(
@@ -258,7 +244,7 @@ fn a_spell_paid_with_plain_mana_can_be_countered() {
     // A marked {W}: Test Titan's {G} can't be paid with it.
     burrow(&mut g, "{W}");
     let titan = titan_meets_a_counterspell(&mut g);
-    assert_eq!(pool(&g, P1), [1, 0, 0, 0, 0, 0]);
+    assert_eq!(mana_pool(&g, P1), [1, 0, 0, 0, 0, 0]);
     assert_eq!(
         restricted(&g, P1),
         [RestrictedMana {
@@ -283,7 +269,7 @@ fn restricted_mana_empties_with_the_pool() {
     assert_eq!(g.view(P2).player(P1).map(|p| p.mana_pool), Some(G));
     pass_until(&mut g, |g| g.state().turn().step() != Step::PrecombatMain);
     assert_eq!(g.state().turn().step(), Step::BeginCombat);
-    assert_eq!(pool(&g, P1), [0; 6]);
+    assert_eq!(mana_pool(&g, P1), [0; 6]);
     assert!(restricted(&g, P1).is_empty());
     g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
 }
@@ -294,7 +280,7 @@ fn a_leaving_player_takes_their_restricted_mana() {
     burrow(&mut g, "{G}");
     assert_eq!(restricted(&g, P1).len(), 1);
     assert!(g.concede(P1));
-    assert_eq!(pool(&g, P1), [0; 6]);
+    assert_eq!(mana_pool(&g, P1), [0; 6]);
     assert!(restricted(&g, P1).is_empty());
     g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
 }

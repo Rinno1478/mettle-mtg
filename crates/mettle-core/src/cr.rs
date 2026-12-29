@@ -28,6 +28,12 @@ pub(crate) const MANA_STEP: CrRef = CrRef::from_parts(601, Some(2), Some('g'));
 pub(crate) const RESOLUTION_CHOICE: CrRef = CrRef::from_parts(608, Some(2), Some('d'));
 /// CR 700.2a: choosing the modes of a modal spell as it is cast.
 pub(crate) const MODES: CrRef = CrRef::from_parts(700, Some(2), Some('a'));
+/// CR 700.2b: choosing the modes of a modal triggered ability as it is put
+/// on the stack.
+pub(crate) const TRIGGER_MODES: CrRef = CrRef::from_parts(700, Some(2), Some('b'));
+/// CR 303.4f: choosing what an Aura put onto the battlefield other than by
+/// resolving enchants.
+pub(crate) const AURA_HOST: CrRef = CrRef::from_parts(303, Some(4), Some('f'));
 /// CR 701.23a: finding a card while searching.
 pub(crate) const SEARCH: CrRef = CrRef::from_parts(701, Some(23), Some('a'));
 /// CR 701.9a: choosing a card to discard.
@@ -44,6 +50,8 @@ pub(crate) const COMMANDER_INSTEAD: CrRef = CrRef::from_parts(903, Some(9), Some
 pub(crate) const LEGEND_RULE: CrRef = CrRef::from_parts(704, Some(5), Some('j'));
 /// CR 508.1a: declaring one attacker.
 pub(crate) const DECLARE_ATTACKER: CrRef = CrRef::from_parts(508, Some(1), Some('a'));
+/// CR 508.4: the player a creature put onto the battlefield attacking attacks.
+pub(crate) const ENTER_ATTACKING: CrRef = CrRef::from_parts(508, Some(4), None);
 /// CR 509.1a: declaring one blocker.
 pub(crate) const DECLARE_BLOCKER: CrRef = CrRef::from_parts(509, Some(1), Some('a'));
 /// CR 510.1c: assigning one point of a blocked creature's combat damage.
@@ -83,6 +91,8 @@ mod tests {
             (MANA_STEP, "601.2g"),
             (RESOLUTION_CHOICE, "608.2d"),
             (MODES, "700.2a"),
+            (TRIGGER_MODES, "700.2b"),
+            (AURA_HOST, "303.4f"),
             (SEARCH, "701.23a"),
             (DISCARD, "701.9a"),
             (SACRIFICE, "701.21a"),
@@ -92,6 +102,7 @@ mod tests {
             (COMMANDER_INSTEAD, "903.9b"),
             (LEGEND_RULE, "704.5j"),
             (DECLARE_ATTACKER, "508.1a"),
+            (ENTER_ATTACKING, "508.4"),
             (DECLARE_BLOCKER, "509.1a"),
             (ASSIGN_DAMAGE, "510.1c"),
             (ORDER_TRIGGERS, "603.3b"),

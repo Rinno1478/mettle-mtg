@@ -275,14 +275,17 @@ pub(crate) enum Frame {
     Draws { who: PlayerId, left: u32 },
     /// Puts `ids` at `to` (`who` controls what enters), once the owner of
     /// each commander among them has said whether it goes to the command
-    /// zone instead (CR 903.9b), asked in `ids` order; nothing moves before
-    /// the last answer. A later plan adds the "as it enters" choices
-    /// (CR 614.12) and an Aura's host (CR 303.4f) to this frame, asked after
-    /// that question.
+    /// zone instead (CR 903.9b), and then `who` has chosen what each Aura
+    /// among them with two or more possible hosts enchants (CR 303.4f;
+    /// ruling R-5a of plan E4h), each asked in `ids` order; nothing moves
+    /// before the last answer. `hosts` holds the hosts chosen, as (Aura,
+    /// host). A later plan adds the "as it enters" choices (CR 614.12),
+    /// asked between the two.
     Place {
         ids: SmallVec<[ObjectId; 2]>,
         to: Dest,
         who: PlayerId,
+        hosts: SmallVec<[(ObjectId, ObjectId); 1]>,
     },
     /// CR 707.10c: `chooser` keeps or changes target number `index` of the
     /// copy `copy` (decided 12). Asked, or passed over, one target at a
@@ -292,6 +295,15 @@ pub(crate) enum Frame {
         index: u8,
         chooser: PlayerId,
     },
+    /// CR 508.4: the token `creature`, made tapped, attacks a player the
+    /// active player chooses, asked while two or more can be attacked
+    /// (decided 4 of plan E4h, S2).
+    EnterAttacking { creature: ObjectId },
+    /// CR 608.2d: the effect's controller chooses whether `ids`, the
+    /// objects on the battlefield as the effect ran, tap or untap (CR
+    /// 701.26a; decided 9 of plan E4h, S8). The question is about the
+    /// first of them.
+    TapOrUntap { ids: SmallVec<[ObjectId; 2]> },
 }
 
 /// What running one frame did. `Asked`: the frame pushed itself back and
@@ -422,12 +434,30 @@ impl Game {
             }
             Frame::Escape(f) => (escapes::procedure(f.id).step)(self, t, f),
             Frame::Draws { who, left } => self.draws(t, who, left),
-            Frame::Place { ids, to, who } => self.place_frame(t, ids, to, who),
+            Frame::Place {
+                ids,
+                to,
+                who,
+                hosts,
+            } => self.place_frame(t, ids, to, who, hosts),
             Frame::ChangeTargets {
                 copy,
                 index,
                 chooser,
             } => self.change_target_step(t, copy, index, chooser),
+            Frame::EnterAttacking { creature } => self.enter_attacking_step(t, creature),
+            // Decided 9 of plan E4h: both are offered, whatever the objects'
+            // status; option 0 taps, option 1 untaps.
+            Frame::TapOrUntap { ids } => {
+                let source = ids[0];
+                let who = t.ctx.controller;
+                let kind = DecisionKind::Optional {
+                    source,
+                    kind: OptionalKind::TapOrUntap,
+                };
+                let frame = Frame::TapOrUntap { ids };
+                self.effect_ask(t, frame, who, kind, cr::RESOLUTION_CHOICE)
+            }
         }
     }
 
@@ -544,7 +574,8 @@ impl Game {
                 token,
                 count,
                 controller,
-            } => self.create_token_effect(&t.ctx, *token, count, controller),
+                attacking,
+            } => self.create_token_effect(t, *token, count, controller, *attacking),
             Eff::Amass { subtype, count } => self.amass(t, *subtype, count),
             Eff::WinGame(who) => self.win_game(&t.ctx, who),
             Eff::LoseGame(who) => self.lose_game(&t.ctx, who),
@@ -682,13 +713,12 @@ impl Game {
                 }
             }
             // CR 707.2, CR 111.2: a token that is a copy of each object (decided
-            // 11), with the exception's keywords (CR 707.9a).
-            Eff::CreateTokenCopy { of, keywords } => {
-                let you = t.ctx.controller;
-                for id in self.set_now(&t.ctx, of) {
-                    self.create_token_copy(id, you, *keywords);
-                }
-            }
+            // 11), with what the exception grants (CR 707.9a).
+            Eff::CreateTokenCopy {
+                of,
+                except,
+                remember,
+            } => self.token_copies(&mut t.ctx, of, except, *remember),
             // CR 707.10: a copy of each spell, on top of the stack (decided
             // 12). With new targets, its controller then chooses them, copy
             // by copy (CR 707.10c, N15): the frames go the other way, the
@@ -727,6 +757,24 @@ impl Game {
             Eff::Cast(what) => return self.cast_effect(t, what),
             // CR 707.5, CR 614.1c: what to copy is chosen as it would enter.
             Eff::EnterAsCopy { of, except } => self.enter_as_copy(t, of, except),
+            // CR 500.8: whoever controls the effect, the turn gets it.
+            Eff::AdditionalCombatPhase => self.state_mut().turn_mut().add_extra_combat(),
+            // CR 601.3, decided 7 of plan E4h (S5): a permission for the
+            // effect's controller, for each card (its target, still in a
+            // graveyard, CR 608.2b).
+            Eff::MayCastThisTurn(what) => {
+                let you = t.ctx.controller;
+                for id in self.set_now(&t.ctx, what) {
+                    self.state_mut().turn_mut().permit_cast(id, you);
+                }
+            }
+            // CR 701.20a, decided 8 of plan E4h (S7).
+            Eff::Reveal(what) => self.reveal(&t.ctx, what),
+            // CR 701.26a, decided 9 of plan E4h (S8).
+            Eff::Tap(what) => self.tap_set(&t.ctx, what),
+            Eff::TapOrUntap(what) => self.tap_or_untap(t, what),
+            // CR 400.7, CR 111.8, decided 11 of plan E4h (S9).
+            Eff::Flicker(what) => self.flicker(t, what),
         }
         Flow::Continue
     }
@@ -767,7 +815,13 @@ impl Game {
                     }
                     // CR 702.33a: asked as a spell is cast, never by an effect.
                     OptionalKind::Kicker => unreachable!("an effect asked for the kicker"),
+                    // Asked by its own frame, never by `Ask`.
+                    OptionalKind::TapOrUntap => unreachable!("a node asked to tap or untap"),
                 }
+            }
+            // CR 701.26a: option 0 taps, option 1 untaps.
+            (Some(Frame::TapOrUntap { ids }), DecisionKind::Optional { .. }) => {
+                self.tapped_or_untapped(&ids, option == 1);
             }
             (Some(Frame::Pick(p)), DecisionKind::ChooseCard { cards, .. }) => {
                 self.pick_answer(&mut t, p, cards[option]);
@@ -778,6 +832,24 @@ impl Game {
                     .commanders_mut()
                     .answer(*commander, option == 1);
                 t.frames.push(frame);
+            }
+            // CR 303.4f: the host chosen is recorded, then the frame runs again.
+            (
+                Some(Frame::Place {
+                    ids,
+                    to,
+                    who,
+                    mut hosts,
+                }),
+                DecisionKind::ChooseCard { source, cards, .. },
+            ) => {
+                hosts.extend(cards[option].map(|host| (*source, host)));
+                t.frames.push(Frame::Place {
+                    ids,
+                    to,
+                    who,
+                    hosts,
+                });
             }
             (Some(Frame::ChooseName { who, store }), DecisionKind::ChooseName { names, .. }) => {
                 self.name_chosen(&mut t, who, store, names[option]);
@@ -819,6 +891,11 @@ impl Game {
                     chooser,
                 });
             }
+            // CR 508.4: the token attacks the player chosen.
+            (
+                Some(Frame::EnterAttacking { creature }),
+                DecisionKind::ChooseAttacked { players, .. },
+            ) => self.enter_attacking(creature, players[option]),
             // A card-specific procedure answers its own questions (decided 13).
             (Some(Frame::Escape(f)), _) => {
                 (escapes::procedure(f.id).answer)(self, &mut t, f, decision, option);

@@ -195,6 +195,10 @@ impl Game {
                 // CR 508.8: if no creature was declared as an attacker, the
                 // declare blockers and combat damage steps are skipped. One
                 // declared and since gone does not skip them (KD-5, decided 11).
+                // The rule reads "declared as attackers or put onto the
+                // battlefield attacking", so the flag covers both; plan E4h's
+                // decided 4, to read the attackers there are now instead, was
+                // overridden (ruling R-3b).
                 if !self
                     .state()
                     .combat()
@@ -223,8 +227,14 @@ impl Game {
                     self.state_mut().turn_mut().skip_steps(&[Step::Draw]);
                 }
             }
-            // CR 511.3: the combat is over, with no event (K1).
-            Step::EndCombat => self.state_mut().end_combat(),
+            // CR 511.3: the combat is over, with no event (K1). CR 500.8:
+            // an additional combat phase comes next, its steps added only
+            // now, so that no skip of this combat's steps (CR 508.8) takes
+            // the next one's (decided 5 of plan E4h).
+            Step::EndCombat => {
+                self.state_mut().end_combat();
+                self.state_mut().turn_mut().take_extra_combat();
+            }
             // CR 514.3a: another cleanup step begins at once (decided 8).
             Step::Cleanup if self.state().turn().extra_cleanup() => {
                 let turn = self.state_mut().turn_mut();

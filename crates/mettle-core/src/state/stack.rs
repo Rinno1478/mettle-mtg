@@ -56,6 +56,11 @@ pub struct CastInfo {
     /// remembers the old one must follow. It matters only while the spell is
     /// being cast: a copy that inherits it is never reversed.
     exiled_as: Option<ObjectId>,
+    /// Whether it was cast from a graveyard by a permission to cast it this
+    /// turn (CR 601.3, decided 7 of plan E4h): a reversed cast gives the
+    /// card it becomes the permission back (CR 733.1), as `exiled_as` does
+    /// its link.
+    by_permission: bool,
 }
 
 impl CastInfo {
@@ -73,6 +78,7 @@ impl CastInfo {
             pays: SmallVec::new(),
             any_color: false,
             exiled_as: None,
+            by_permission: false,
         }
     }
 
@@ -158,6 +164,15 @@ impl CastInfo {
 
     pub(crate) fn set_exiled_as(&mut self, id: ObjectId) {
         self.exiled_as = Some(id);
+    }
+
+    /// Whether it is cast from a graveyard by a permission (CR 601.3).
+    pub(crate) fn by_permission(&self) -> bool {
+        self.by_permission
+    }
+
+    pub(crate) fn set_by_permission(&mut self) {
+        self.by_permission = true;
     }
 
     /// The chosen modes, ascending (CR 700.2a).

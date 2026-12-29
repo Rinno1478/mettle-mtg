@@ -11,12 +11,13 @@ use mettle_parity::cards::CardSets;
 use mettle_parity::decks::{
     e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck, e4e_deck,
 };
+use mettle_parity::known::explain;
 use mettle_parity::run::{
     DEFAULT_MAX_DECISIONS, DeckKind, Divergence, DivergenceKind, GameSpec, Input, Pilots,
 };
 use mettle_parity::snapshot::{
-    DecisionDetail, DecisionSnapshot, ObjRef, PermanentSummary, PlayerSummary, PublicSummary,
-    StackSummary,
+    DecisionDetail, DecisionSnapshot, ObjRef, PermanentSummary, PlanSnapshot, PlayerSummary,
+    PublicSummary, StackSummary,
 };
 use mettle_types::PlayerId;
 
@@ -112,6 +113,11 @@ pub fn divergence(kind: DivergenceKind, old: PublicSummary, new: PublicSummary) 
         new_manual_steps: Vec::new(),
         new_dry_readers: Vec::new(),
         new_phased_creatures: Vec::new(),
+        new_artifact_counts: Vec::new(),
+        old_mox_bound: Vec::new(),
+        old_paid_entries: Vec::new(),
+        old_land_bound: Vec::new(),
+        old_only_sacrificed: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }
@@ -152,6 +158,44 @@ pub fn spell(name: &str, controller: u8) -> StackSummary {
         triggered: false,
         modes: Vec::new(),
     }
+}
+
+/// A 40-card deck cycling through `cycle` (names of `cards`' pool).
+pub fn deck(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
+    let ids: Vec<u32> = cycle
+        .iter()
+        .map(|n| {
+            cards
+                .new
+                .by_name(n)
+                .map_or_else(|| panic!("no {n:?} in the pool"), |d| d.0)
+        })
+        .collect();
+    (0..40).map(|i| ids[i % ids.len()]).collect()
+}
+
+/// `d` changed by `change`, which no known difference may explain.
+#[track_caller]
+pub fn refused_from(d: &Divergence, change: impl Fn(&mut Divergence)) {
+    let mut d = d.clone();
+    change(&mut d);
+    assert_eq!(explain(&d), None, "{d:#?}");
+}
+
+/// The label both engines give `plan`: the sources it taps, then the mana it
+/// takes from the pool.
+pub fn plan_label(plan: &PlanSnapshot) -> String {
+    let mut parts: Vec<String> = plan.activations.iter().map(|a| a.0.name.clone()).collect();
+    let produced: u32 = plan
+        .activations
+        .iter()
+        .map(|a| a.2.iter().map(|n| u32::from(*n)).sum::<u32>())
+        .sum();
+    let from_pool = plan.spend.iter().sum::<u32>().saturating_sub(produced);
+    if from_pool > 0 {
+        parts.push(format!("{from_pool} from pool"));
+    }
+    format!("Pay with {}", parts.join(", "))
 }
 
 /// A 3-player game of E3a decks with random pilots, where only the script

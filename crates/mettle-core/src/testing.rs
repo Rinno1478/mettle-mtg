@@ -3,7 +3,9 @@
 //! cards) and the same with test-only cards after it (`extra`), the E4a and
 //! E4b pools (`e4a`, `e4b`), ways to reach a game position (`main_phase`,
 //! `put`, `stack_library`), and ways to play by option label (`choose`,
-//! `cast`, `pass_until_resolved`, `pass_until`, `zone_names`).
+//! `answer`, `cast`, `pass_until_resolved`, `pass_until`, `zone_names`), and
+//! what a test reads of a game (`asked`, `offered`, `mana_pool`, `tapped`,
+//! `life`).
 
 use std::sync::{Arc, OnceLock};
 
@@ -17,7 +19,7 @@ use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::{GameOptions, GameRules, GameSetup};
 use crate::procs::{MoveCause, MoveRequest};
-use crate::state::{Place, Step, ZoneId};
+use crate::state::{Commander, GameObject, Place, PlayerState, Step, ZoneId};
 
 pub(crate) fn tap_for(symbol: &str) -> Ability {
     Ability::Activated(ActivatedAbility {
@@ -366,14 +368,7 @@ pub(crate) fn commander_table(commanders: &[&[&str]]) -> Game {
 /// Two players over [`e4g`] with these commanders and 20 Test Wastes each,
 /// at P1's first priority in turn 1's precombat main phase (plan E4g).
 pub(crate) fn e4g_commander_main(commanders: [&[&str]; 2]) -> Game {
-    let mut s = setup(vec![vec![WASTES; 20]; 2], Some(PlayerId(0)));
-    s.commanders = commanders
-        .iter()
-        .map(|c| c.iter().map(|name| def_e4g(name)).collect())
-        .collect();
-    let mut g = Game::new(e4g(), &s).unwrap_or_else(|e| panic!("{e}"));
-    to_main_phase(&mut g);
-    g
+    commander_main_in(e4g(), &commanders)
 }
 
 /// Three players with `mixed(10)` each, seed 7, no fixed first player: P1's
@@ -1262,6 +1257,87 @@ pub(crate) fn def_e4g(name: &str) -> DefId {
         .unwrap_or_else(|| panic!("no {name:?} in the E4g pool"))
 }
 
+/// Every card of `tests/fixtures/synthetic-combat-cards.yaml` (plan E4h,
+/// decided 2), in the file's order.
+fn synthetic_combat_cards() -> &'static [SyntheticCard] {
+    static CARDS: OnceLock<Vec<SyntheticCard>> = OnceLock::new();
+    CARDS.get_or_init(|| {
+        let text = include_str!("../../../tests/fixtures/synthetic-combat-cards.yaml");
+        parse_synthetic(text, "synthetic-combat-cards.yaml").unwrap_or_else(|e| panic!("{e}"))
+    })
+}
+
+/// The inputs of the E4h pool (decided 2 of plan E4h): the E4g pool's (to
+/// DefId 155), then the cards of the E4h fixture (DefId 156 on). The token
+/// definitions follow the inputs.
+fn e4h_inputs() -> Vec<CardInput> {
+    let mut inputs = e4g_inputs();
+    inputs.extend(synthetic_combat_cards().iter().map(synthetic_input));
+    inputs
+}
+
+/// The E4h pool (decided 2 of plan E4h), built once.
+pub(crate) fn e4h() -> Arc<CardPool> {
+    static POOL: OnceLock<Arc<CardPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        Arc::new(CardPool::from_inputs(&e4h_inputs()).unwrap_or_else(|e| panic!("{e}")))
+    })
+    .clone()
+}
+
+/// [`e4h`]'s cards, then `extra` before the token definitions: a test's own
+/// made-up cards. Built each time, not cached.
+pub(crate) fn e4h_with(extra: Vec<CardInput>) -> Arc<CardPool> {
+    let mut inputs = e4h_inputs();
+    inputs.extend(extra);
+    Arc::new(CardPool::from_inputs(&inputs).unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// The DefId of `name` in [`e4h`]; panics if absent.
+pub(crate) fn def_e4h(name: &str) -> DefId {
+    e4h()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the E4h pool"))
+}
+
+/// The made-up cards of `yaml` (the synthetic file's shape), as pool inputs;
+/// `file` names where they come from in an error.
+pub(crate) fn made_up(yaml: &str, file: &str) -> Vec<CardInput> {
+    let cards = parse_synthetic(yaml, file).unwrap_or_else(|e| panic!("{e}"));
+    cards.iter().map(synthetic_input).collect()
+}
+
+/// `times` lands of each color for `p`, in WUBRG order (Test Blossom's
+/// ability costs {W}{U}{B}{R}{G}).
+pub(crate) fn wubrg(g: &mut Game, p: PlayerId, times: usize) {
+    for _ in 0..times {
+        for land in [PLAINS, ISLAND, SWAMP, MOUNTAIN, FOREST] {
+            put(g, land, p, ZoneId::Battlefield);
+        }
+    }
+}
+
+/// As many players as `commanders` has seats over `pool`, each with those
+/// commanders and 20 Test Wastes, at P1's first priority in turn 1's
+/// precombat main phase.
+pub(crate) fn commander_main_in(pool: Arc<CardPool>, commanders: &[&[&str]]) -> Game {
+    let mut s = setup(vec![vec![WASTES; 20]; commanders.len()], Some(PlayerId(0)));
+    s.commanders = commanders
+        .iter()
+        .map(|c| {
+            c.iter()
+                .map(|name| {
+                    pool.by_name(name)
+                        .unwrap_or_else(|| panic!("no {name:?} in the pool"))
+                })
+                .collect()
+        })
+        .collect();
+    let mut g = Game::new(pool, &s).unwrap_or_else(|e| panic!("{e}"));
+    to_main_phase(&mut g);
+    g
+}
+
 /// A made-up land named `name` whose one ability is ability 1 of
 /// `cards/defs/gemstone-caverns.yaml`, copied as it is: {C}, or one mana of
 /// any color while it has a luck counter (decided 6 of plan E4g).
@@ -1344,6 +1420,74 @@ pub(crate) fn brass_creature(name: &str, vigilant: bool) -> CardInput {
 /// after their first for one that must be ready.
 pub(crate) fn ready(g: &mut Game, id: ObjectId) {
     g.state_mut().set_control_since(id, 0);
+}
+
+/// The DefId of `name` in `g`'s pool; panics if absent.
+pub(crate) fn named(g: &Game, name: &str) -> DefId {
+    g.pool()
+        .by_name(name)
+        .unwrap_or_else(|| panic!("no {name:?} in the game's pool"))
+}
+
+/// `owner`'s permanent named `name`; one that can attack this turn if
+/// `ready_to_attack` (CR 302.6).
+pub(crate) fn permanent(
+    g: &mut Game,
+    name: &str,
+    owner: PlayerId,
+    ready_to_attack: bool,
+) -> ObjectId {
+    let card = named(g, name);
+    let id = put(g, card, owner, ZoneId::Battlefield);
+    if ready_to_attack {
+        ready(g, id);
+        g.ask_again();
+    }
+    id
+}
+
+/// Moves `p`'s commander to `zone` without asking the pending decision
+/// again: nothing has checked state-based actions yet. Into its owner's
+/// hand or library, its owner is taken to have said no to the command zone
+/// (CR 903.9b), so the move is not one made unasked.
+pub(crate) fn move_unchecked(g: &mut Game, p: PlayerId, zone: ZoneId) {
+    let id = commander_of(g, p);
+    decline_command_zone(g, id, zone);
+    g.move_object(MoveRequest::new(id, zone))
+        .moved()
+        .unwrap_or_else(|| panic!("no move"));
+}
+
+/// Records its owner's "no" for the set-up move of commander `id` to
+/// `zone`, if CR 903.9b would ask about it.
+pub(crate) fn decline_command_zone(g: &mut Game, id: ObjectId, zone: ZoneId) {
+    let Some(from) = g.state().zone_of(id) else {
+        return;
+    };
+    let owner = g
+        .state()
+        .object(id)
+        .map(GameObject::owner)
+        .unwrap_or_else(|| panic!("no object"));
+    if g.state().commanders().choice_needed(id, from, zone, owner) {
+        g.state_mut().commanders_mut().answer(id, false);
+    }
+}
+
+/// The object of the first commander `p` owns.
+pub(crate) fn commander_of(g: &Game, p: PlayerId) -> ObjectId {
+    g.state()
+        .commanders()
+        .list()
+        .iter()
+        .find(|c| c.owner() == p)
+        .and_then(Commander::object)
+        .unwrap_or_else(|| panic!("no commander"))
+}
+
+/// Whether the pending decision is of kind `tag`.
+pub(crate) fn asks(tag: &'static str) -> impl Fn(&Game) -> bool {
+    move |g| g.pending().is_some_and(|d| d.kind.tag() == tag)
 }
 
 /// [`e3b`]'s cards, then the test-only cards (after the last E3b DefId), built once.
@@ -1508,11 +1652,46 @@ pub(crate) fn pass_until_resolved(g: &mut Game) {
     }
 }
 
-/// Option 0 until `stop` holds (or the game ends).
+/// Option 0 until `stop` holds (or the game ends), checking every decision
+/// on the way as [`answer`] does.
 pub(crate) fn pass_until(g: &mut Game, stop: impl Fn(&Game) -> bool) {
     while g.pending().is_some() && !stop(g) {
+        g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
         g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
     }
+}
+
+/// Checks that the pending decision asks the same when asked again (Q55),
+/// then applies the option with this label, as [`choose`] does.
+pub(crate) fn answer(g: &mut Game, label: &str) {
+    g.check_rerun().unwrap_or_else(|e| panic!("{e}"));
+    choose(g, label);
+}
+
+/// The pending decision's tag, player and rule; panics if the game is over.
+pub(crate) fn asked(g: &Game) -> (&'static str, PlayerId, String) {
+    let d = g.pending().unwrap_or_else(|| panic!("the game is over"));
+    (d.kind.tag(), d.player, d.cr.to_string())
+}
+
+/// Whether the pending decision offers an option with this label.
+pub(crate) fn offered(g: &Game, label: &str) -> bool {
+    g.option_labels().iter().any(|l| l == label)
+}
+
+/// `p`'s mana pool: W, U, B, R, G, C.
+pub(crate) fn mana_pool(g: &Game, p: PlayerId) -> [u32; 6] {
+    g.state().player(p).map_or([0; 6], |s| s.mana_pool().0)
+}
+
+/// Whether `id` is tapped.
+pub(crate) fn tapped(g: &Game, id: ObjectId) -> bool {
+    g.state().object(id).is_some_and(GameObject::tapped)
+}
+
+/// `p`'s life total.
+pub(crate) fn life(g: &Game, p: PlayerId) -> i64 {
+    g.state().player(p).map_or(0, PlayerState::life)
 }
 
 /// The card names in zone `z`, in its order.
@@ -1522,6 +1701,27 @@ pub(crate) fn zone_names(g: &Game, z: ZoneId) -> Vec<String> {
         .iter()
         .filter_map(|id| g.state().object(*id))
         .map(|o| g.pool().card_name(o.card()).to_owned())
+        .collect()
+}
+
+/// `p`'s priority in `step` of turn `turn`.
+pub(crate) fn priority_in(turn: u32, step: Step, p: PlayerId) -> impl Fn(&Game) -> bool {
+    move |g| {
+        g.state().turn().number() == turn
+            && g.state().turn().step() == step
+            && g.pending()
+                .is_some_and(|d| d.player == p && d.kind.tag() == "Priority")
+    }
+}
+
+/// The steps that began since event `from`, in order.
+pub(crate) fn steps_began(g: &Game, from: usize) -> Vec<Step> {
+    g.events()[from..]
+        .iter()
+        .filter_map(|e| match e {
+            crate::events::Event::StepBegan { step } => Some(*step),
+            _ => None,
+        })
         .collect()
 }
 

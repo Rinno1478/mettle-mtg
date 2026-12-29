@@ -59,11 +59,13 @@ impl Game {
     ) {
         let priority = when == CastWhen::Priority;
         let c = match self.chars(card) {
-            // CR 903.8: or their commander in the command zone.
+            // CR 903.8: or their commander in the command zone; CR 601.3:
+            // or a card in their graveyard they may cast this turn.
             Some(c)
                 if !priority
                     || self.may_play_from_here(p, card)
-                    || self.is_own_commander_in_command_zone(p, card) =>
+                    || self.is_own_commander_in_command_zone(p, card)
+                    || self.may_cast_this_turn(card, p) =>
             {
                 c
             }
@@ -147,12 +149,22 @@ impl Game {
             && self.state().object(card).map(GameObject::owner) == Some(p)
     }
 
+    /// CR 601.3: whether `p` may cast `card`, in their graveyard, by a
+    /// permission to cast it this turn (decided 7 of plan E4h, S5).
+    pub(crate) fn may_cast_this_turn(&self, card: ObjectId, p: PlayerId) -> bool {
+        self.state().zone_of(card) == Some(ZoneId::Graveyard(p))
+            && self.state().turn().cast_permissions().contains(&(card, p))
+    }
+
     /// G3: priority to the caster (CR 117.3c), the card to the stack (CR 601.2a), the procedure.
     pub(crate) fn begin_cast(&mut self, p: PlayerId, card: ObjectId, face: u8) {
         self.state_mut().turn_mut().set_priority(Some(p));
         // The permission is read where the card is, before it moves (P12).
         let any_color = self.exile_permission(card).is_some_and(|(_, any)| any);
         let exiled = self.state().zone_of(card) == Some(ZoneId::Exile);
+        // Decided 7 of plan E4h: cast by a permission to cast it this turn,
+        // which its move ends (CR 400.7), recorded as the cast begins.
+        let permitted = self.may_cast_this_turn(card, p);
         let Some(spell) = self.cast_to_stack(p, card, face) else {
             return;
         };
@@ -162,6 +174,9 @@ impl Game {
             }
             if exiled {
                 item.cast_mut().set_exiled_as(card);
+            }
+            if permitted {
+                item.cast_mut().set_by_permission();
             }
         }
         self.push_cast(spell, p);
@@ -239,7 +254,8 @@ impl Game {
         };
         match t.stage {
             // H13, CR 601.2b, CR 700.2a: one mode per decision, asked again
-            // after each.
+            // after each; a triggered ability's as it is put on the stack
+            // (CR 700.2b, decided 10 of plan E4h).
             CastStage::Modes => {
                 let casting = self.casting(item);
                 let modal = casting.as_ref().and_then(|c| match c.effect {
@@ -280,13 +296,18 @@ impl Game {
                         ..t
                     }));
                 }
+                let rule = if matches!(item.kind(), StackItemKind::Triggered { .. }) {
+                    cr::TRIGGER_MODES
+                } else {
+                    cr::MODES
+                };
                 self.decide(
                     t.caster,
                     DecisionKind::ChooseMode {
                         spell: t.spell,
                         modes,
                     },
-                    cr::MODES,
+                    rule,
                     Task::Cast(t),
                 );
             }
@@ -847,13 +868,12 @@ impl Game {
     /// slot, it is removed from the stack (CR 603.3d).
     pub(crate) fn rewind_cast(&mut self, spell: ObjectId, caster: PlayerId) {
         // The item left the stack: its caster left the game (CR 800.4a).
-        let Some((kind, from, exiled_as)) = self
-            .state()
-            .stack_item(spell)
-            .map(|i| (i.kind(), i.cast().from(), i.cast().exiled_as()))
-        else {
+        let Some(item) = self.state().stack_item(spell) else {
             return;
         };
+        let (kind, cast) = (item.kind(), item.cast());
+        let (from, exiled_as, by_permission) =
+            (cast.from(), cast.exiled_as(), cast.by_permission());
         match kind {
             StackItemKind::Spell => {
                 self.state_mut().commanders_mut().uncast(spell);
@@ -864,6 +884,11 @@ impl Game {
                 // makes a new object that nothing remembers).
                 if let (Some(old), Some(new)) = (exiled_as, back) {
                     self.state_mut().links_mut().replace(old, new);
+                }
+                // Likewise the permission to cast it from a graveyard this
+                // turn (decided 7 of plan E4h).
+                if let (true, Some(new)) = (by_permission, back) {
+                    self.state_mut().turn_mut().permit_cast(new, caster);
                 }
             }
             // An ability only ceases to exist; its costs paid stay paid (J11).
@@ -941,14 +966,14 @@ impl Game {
                     mode_masks: &a.mode_masks,
                 })
             }
-            // A modal triggered ability is not lowered yet (plan E4), so it
-            // has no mode masks.
+            // CR 700.2b: a modal triggered ability's modes (decided 10 of
+            // plan E4h).
             StackItemKind::Triggered { ability } => {
                 let a = self.triggered_def(ability)?;
                 Some(Casting {
                     targets: Cow::Borrowed(&a.targets),
                     effect: Some(&a.effect),
-                    mode_masks: &[],
+                    mode_masks: &a.mode_masks,
                 })
             }
         }

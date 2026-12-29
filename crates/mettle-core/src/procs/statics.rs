@@ -523,6 +523,7 @@ mod tests {
         let land = put(&mut g, PLAINS, P1, ZoneId::Battlefield);
         g.state_mut().set_tapped(vault, true);
         g.state_mut().set_tapped(land, true);
+        g.ask_again();
         let start = g.events().len();
         pass_until(&mut g, |g| at(g, 3, Step::Upkeep));
         let tapped = |id: ObjectId| g.state().object(id).map(GameObject::tapped);
@@ -556,6 +557,7 @@ mod tests {
         let theirs = put(&mut g, PLAINS, P2, ZoneId::Battlefield);
         g.state_mut().set_tapped(mine, true);
         g.state_mut().set_tapped(theirs, true);
+        g.ask_again();
         let start = g.events().len();
         // Through P2's untap step (turn 2) and P1's (turn 3).
         pass_until(&mut g, |g| at(g, 3, Step::Upkeep));

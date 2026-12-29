@@ -11,10 +11,11 @@
 mod common;
 
 use common::{
-    creature, divergence, e3_spec, labelled, obj, permanent, piloted, priority, script_of,
+    creature, deck, divergence, e3_spec, labelled, obj, permanent, piloted, priority, refused_from,
+    script_of,
 };
-use mettle_parity::cards::{CardSets, card_sets_e4d, card_sets_e4g};
-use mettle_parity::known::explain;
+use mettle_parity::cards::{CardSets, card_sets_e4d, card_sets_e4h};
+use mettle_parity::known::{KNOWN, explain};
 use mettle_parity::run::{
     DeckKind, Divergence, DivergenceKind, GameReport, GameSpec, Input, run_game_with_decks,
 };
@@ -30,20 +31,6 @@ fn e4d_spec(seed: u64) -> GameSpec {
         deck: DeckKind::E4d { land_permille: 400 },
         ..e3_spec(seed)
     }
-}
-
-/// A 40-card deck cycling through `cycle` (names of the E4d pool).
-fn deck(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
-    let ids: Vec<u32> = cycle
-        .iter()
-        .map(|n| {
-            cards
-                .new
-                .by_name(n)
-                .map_or_else(|| panic!("no {n:?} in the E4d pool"), |d| d.0)
-        })
-        .collect();
-    (0..40).map(|i| ids[i % ids.len()]).collect()
 }
 
 /// Plays `pilot`'s game on the old engine alone, then in lockstep with its
@@ -197,12 +184,6 @@ fn kicked_copy_resolved() -> Divergence {
     d
 }
 
-/// `d` changed by `change`, which no known difference may explain.
-fn refused_from(mut d: Divergence, change: impl Fn(&mut Divergence)) {
-    change(&mut d);
-    assert_eq!(explain(&d), None, "{d:?}");
-}
-
 /// Changes mettle-core's state now.
 fn new_now(d: &mut Divergence, f: impl Fn(&mut PublicSummary)) {
     if let Some(s) = &mut d.new_summary {
@@ -242,7 +223,7 @@ fn kd_12_is_only_damage_from_a_kicked_copy() {
 fn kd_12_not_for_an_unkicked_copy() {
     // The same difference, with no kicked copy resolved since the last
     // decision both engines agreed on.
-    refused_from(kicked_copy_resolved(), |d| {
+    refused_from(&kicked_copy_resolved(), |d| {
         d.new_kicked_copies_resolved = 0;
     });
     // An unkicked copy (the pilot does not pay the kicker): both engines'
@@ -260,45 +241,45 @@ fn kd_12_not_for_an_unkicked_copy() {
 fn kd_12_not_with_other_differences() {
     // Something besides damage differs: a hand, the stack, a player's mana,
     // a permanent's name or tapped state, or mettle-core has more life.
-    refused_from(kicked_copy_resolved(), |d| {
+    refused_from(&kicked_copy_resolved(), |d| {
         new_now(d, |s| s.players[0].hand.push("Test Bolt".into()));
     });
-    refused_from(kicked_copy_resolved(), |d| {
+    refused_from(&kicked_copy_resolved(), |d| {
         new_now(d, |s| s.stack.clear());
     });
-    refused_from(kicked_copy_resolved(), |d| {
+    refused_from(&kicked_copy_resolved(), |d| {
         new_now(d, |s| s.players[0].mana_pool[3] = 1);
     });
-    refused_from(kicked_copy_resolved(), |d| {
+    refused_from(&kicked_copy_resolved(), |d| {
         new_now(d, |s| s.battlefield[1].tapped = true);
     });
-    refused_from(kicked_copy_resolved(), |d| {
+    refused_from(&kicked_copy_resolved(), |d| {
         new_now(d, |s| s.players[1].life = 19);
     });
     // More damage than the kicker adds: 4 more than the old engine's for one
     // copy (a kicked Bolt deals 4 where an unkicked one deals 2, and the old
     // engine's copy dealt 2 too), but allowed for two copies.
-    refused_from(kicked_copy_resolved(), |d| {
+    refused_from(&kicked_copy_resolved(), |d| {
         new_now(d, |s| s.players[1].life = 14);
     });
     let mut two = kicked_copy_resolved();
     two.new_kicked_copies_resolved = 2;
     new_now(&mut two, |s| s.players[1].life = 14);
     assert_eq!(explain(&two), Some("KD-12"));
-    refused_from(two, |d| new_now(d, |s| s.players[1].life = 13));
+    refused_from(&two, |d| new_now(d, |s| s.players[1].life = 13));
     // A creature's damage on top of the player's, for one copy: two targets.
-    refused_from(kicked_copy_resolved(), |d| {
+    refused_from(&kicked_copy_resolved(), |d| {
         if let Some(s) = &mut d.old_summary {
             s.battlefield[1].damage = 0;
         }
         new_now(d, |s| s.battlefield[1].damage = 2);
     });
     // The life is equal: nothing differs.
-    refused_from(kicked_copy_resolved(), |d| {
+    refused_from(&kicked_copy_resolved(), |d| {
         new_now(d, |s| s.players[1].life = 18);
     });
     // Not a state divergence.
-    refused_from(kicked_copy_resolved(), |d| {
+    refused_from(&kicked_copy_resolved(), |d| {
         d.kind = DivergenceKind::Decision;
     });
 }
@@ -459,7 +440,7 @@ fn kd_13_is_only_a_red_token_copy_and_a_protected_attacker() {
     nothing.new_decision = Some(priority(60, 1));
     assert_eq!(explain(&nothing), Some("KD-13"), "{nothing:?}");
     // That next decision is no other kind (a mulligan, say).
-    refused_from(nothing, |d| {
+    refused_from(&nothing, |d| {
         d.new_decision = Some(common::decision(
             60,
             "Mulligan",
@@ -473,7 +454,7 @@ fn kd_13_is_only_a_red_token_copy_and_a_protected_attacker() {
 fn kd_13_not_for_a_nontoken_blocker() {
     let shape = token_copy_may_block_the_paladin;
     // The blocker is the red creature card, not its token copy.
-    refused_from(shape(), |d| {
+    refused_from(&shape(), |d| {
         for s in [&mut d.old_summary, &mut d.new_summary]
             .into_iter()
             .flatten()
@@ -482,7 +463,7 @@ fn kd_13_not_for_a_nontoken_blocker() {
         }
     });
     // A token copy of a creature that is not red.
-    refused_from(shape(), |d| {
+    refused_from(&shape(), |d| {
         for s in [&mut d.old_summary, &mut d.new_summary]
             .into_iter()
             .flatten()
@@ -491,7 +472,7 @@ fn kd_13_not_for_a_nontoken_blocker() {
         }
     });
     // The Copy token's own name (a token that copies nothing).
-    refused_from(shape(), |d| {
+    refused_from(&shape(), |d| {
         for s in [&mut d.old_summary, &mut d.new_summary]
             .into_iter()
             .flatten()
@@ -505,7 +486,7 @@ fn kd_13_not_for_a_nontoken_blocker() {
 fn kd_13_not_without_protection() {
     let shape = token_copy_may_block_the_paladin;
     // The attacker only the old engine offers has no protection from red.
-    refused_from(shape(), |d| {
+    refused_from(&shape(), |d| {
         for s in [&mut d.old_summary, &mut d.new_summary]
             .into_iter()
             .flatten()
@@ -514,13 +495,13 @@ fn kd_13_not_without_protection() {
         }
     });
     // The new engine offers an attacker the old one does not.
-    refused_from(shape(), |d| {
+    refused_from(&shape(), |d| {
         std::mem::swap(&mut d.old_decision, &mut d.new_decision);
     });
     // Both offer the same.
-    refused_from(shape(), |d| d.new_decision = d.old_decision.clone());
+    refused_from(&shape(), |d| d.new_decision = d.old_decision.clone());
     // The states differ.
-    refused_from(shape(), |d| new_now(d, |s| s.battlefield[0].tapped = true));
+    refused_from(&shape(), |d| new_now(d, |s| s.battlefield[0].tapped = true));
 }
 
 /// KD-13's damage shape: P1's token copy of a Test Pinger attacked P2 and
@@ -574,19 +555,19 @@ fn kd_13_damage_is_only_the_protected_creatures_in_combat() {
     };
     assert_eq!(explain(&shape()), Some("KD-13"));
     // Not with no red token copy in combat then, or no combat.
-    refused_from(shape(), |d| {
+    refused_from(&shape(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield[0].attacking = None;
         }
     });
-    refused_from(shape(), |d| {
+    refused_from(&shape(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield[0].token = false;
         }
     });
     // Not for a creature that is no protected one, or less damage in the old
     // engine, or other differences.
-    refused_from(shape(), |d| {
+    refused_from(&shape(), |d| {
         for s in [&mut d.old_summary, &mut d.new_summary]
             .into_iter()
             .flatten()
@@ -594,26 +575,39 @@ fn kd_13_damage_is_only_the_protected_creatures_in_combat() {
             s.battlefield[1].name = "Test Bear".into();
         }
     });
-    refused_from(shape(), |d| {
+    refused_from(&shape(), |d| {
         std::mem::swap(&mut d.old_summary, &mut d.new_summary);
     });
-    refused_from(shape(), |d| new_now(d, |s| s.players[0].life = 19));
-    refused_from(shape(), |d| new_now(d, |s| s.battlefield[0].damage = 1));
-    refused_from(shape(), |d| d.kind = DivergenceKind::Decision);
+    refused_from(&shape(), |d| new_now(d, |s| s.players[0].life = 19));
+    refused_from(&shape(), |d| new_now(d, |s| s.battlefield[0].damage = 1));
+    refused_from(&shape(), |d| d.kind = DivergenceKind::Decision);
 }
 
-/// The red creature cards of the E4d pool are the ones KD-13 names, and
-/// Test Paladin has the pool's only protection from red.
+/// The red creature cards of the E4h pool are the ones KD-13 names, Test
+/// Paladin has the pool's only protection from red, and the cards that
+/// enter as a copy of a creature are the ones KD-13 names, none of them red
+/// (ruling R-7a of plan E4h).
 #[test] // CR 702.16e, CR 707.2
 fn kd_13_names_match_the_pool() {
     use mettle_cards::ir::{Ability, Keyword};
-    let cards = card_sets_e4d().unwrap_or_else(|e| panic!("{e}"));
+    /// Whether `v` holds an "enters as a copy" effect.
+    fn copies(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(m) => {
+                m.contains_key("enter_as_copy") || m.values().any(copies)
+            }
+            serde_json::Value::Array(xs) => xs.iter().any(copies),
+            _ => false,
+        }
+    }
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
     let mut red: Vec<&str> = Vec::new();
     let mut protected: Vec<&str> = Vec::new();
+    let mut enterers: Vec<&str> = Vec::new();
     for id in &cards.old_ids {
         let def = cards.old.get(*id);
-        if def.is(mettle_types::CardType::Creature) && def.colors.contains(mettle_types::Color::Red)
-        {
+        let is_red = def.colors.contains(mettle_types::Color::Red);
+        if def.is(mettle_types::CardType::Creature) && is_red {
             red.push(def.name.as_str());
         }
         if def
@@ -623,12 +617,21 @@ fn kd_13_names_match_the_pool() {
         {
             protected.push(def.name.as_str());
         }
+        if def
+            .abilities
+            .iter()
+            .any(|a| serde_json::to_value(a).is_ok_and(|v| copies(&v)))
+        {
+            assert!(!is_red, "{}", def.name);
+            enterers.push(def.name.as_str());
+        }
     }
     red.sort_unstable();
     let mut listed = mettle_parity::known::RED_CREATURES.to_vec();
     listed.sort_unstable();
     assert_eq!(red, listed);
     assert_eq!(protected, mettle_parity::known::PROTECTED_FROM_RED);
+    assert_eq!(enterers, mettle_parity::known::COPY_ENTERERS);
 }
 
 /// P1 (seat 0) casts each of `casts` it does not control yet, in its own
@@ -879,46 +882,46 @@ fn kd_14_is_only_one_death_trigger_of_a_humbler_or_an_opal() {
 #[test] // CR 603.10a
 fn kd_14_not_without_humbler_or_opal() {
     // No Humbler in the state before, or no Martyr that left it.
-    refused_from(humbled_martyr_died(), |d| {
+    refused_from(&humbled_martyr_died(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield.remove(0);
         }
     });
-    refused_from(humbled_martyr_died(), |d| {
+    refused_from(&humbled_martyr_died(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield[1].name = "Test Bear".into();
         }
     });
-    refused_from(humbled_martyr_orders(), |d| {
+    refused_from(&humbled_martyr_orders(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield.remove(0);
         }
     });
     // An Opal where the Humbler was: it is the old engine that triggers.
-    refused_from(humbled_martyr_died(), |d| {
+    refused_from(&humbled_martyr_died(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield[0].name = "Test Opal".into();
         }
     });
     // No Opal, or the permanent that left prints a power (a creature card).
-    refused_from(animated_enchantment_died(), |d| {
+    refused_from(&animated_enchantment_died(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield.remove(0);
         }
     });
-    refused_from(animated_enchantment_died(), |d| {
+    refused_from(&animated_enchantment_died(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield[1] = creature("Test Bear", 0, 2, 2);
         }
     });
     // A Humbler where the Opal was: it is mettle-core that triggers.
-    refused_from(animated_enchantment_died(), |d| {
+    refused_from(&animated_enchantment_died(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield[0].name = "Test Humbler".into();
         }
     });
     // The state before is unknown.
-    refused_from(humbled_martyr_died(), |d| d.previous_summary = None);
+    refused_from(&humbled_martyr_died(), |d| d.previous_summary = None);
 }
 
 #[test] // CR 603.10a
@@ -929,48 +932,48 @@ fn kd_14_not_with_other_differences() {
         }
     };
     // Besides the trigger: a life, a hand, a graveyard, a tapped permanent.
-    refused_from(humbled_martyr_died(), |d| {
+    refused_from(&humbled_martyr_died(), |d| {
         both(d, &|s| s.players[1].life = 17);
     });
-    refused_from(humbled_martyr_died(), |d| {
+    refused_from(&humbled_martyr_died(), |d| {
         both(d, &|s| s.players[0].hand.push("Test Forest".into()));
     });
-    refused_from(humbled_martyr_died(), |d| {
+    refused_from(&humbled_martyr_died(), |d| {
         both(d, &|s| s.players[0].graveyard.clear());
     });
-    refused_from(humbled_martyr_died(), |d| {
+    refused_from(&humbled_martyr_died(), |d| {
         both(d, &|s| s.battlefield[0].tapped = true);
     });
     // Two more triggers on the old stack, or one that is no trigger (a spell).
-    refused_from(humbled_martyr_died(), |d| {
+    refused_from(&humbled_martyr_died(), |d| {
         if let Some(s) = &mut d.old_summary {
             s.stack.push(trigger("Test Martyr", 0));
         }
     });
-    refused_from(humbled_martyr_died(), |d| {
+    refused_from(&humbled_martyr_died(), |d| {
         if let Some(s) = &mut d.old_summary {
             s.stack[0] = common::spell("Test Martyr", 0);
         }
     });
     // Both engines have a trigger the other lacks.
-    refused_from(humbled_martyr_died(), |d| {
+    refused_from(&humbled_martyr_died(), |d| {
         both(d, &|s| s.stack.push(trigger("Test Mourner", 0)));
     });
     // The orders differ in more than one trigger, or in their decider.
-    refused_from(humbled_martyr_orders(), |d| {
+    refused_from(&humbled_martyr_orders(), |d| {
         if let Some(n) = &mut d.new_decision {
             n.detail = DecisionDetail::OrderTriggers {
                 triggers: vec![("Test Watcher".to_owned(), 1)],
             };
         }
     });
-    refused_from(humbled_martyr_orders(), |d| {
+    refused_from(&humbled_martyr_orders(), |d| {
         if let Some(n) = &mut d.new_decision {
             n.player = 1;
         }
     });
     // Not a decision or state divergence.
-    refused_from(humbled_martyr_died(), |d| d.kind = DivergenceKind::Ending);
+    refused_from(&humbled_martyr_died(), |d| d.kind = DivergenceKind::Ending);
 }
 
 /// KD-14's lists are what the pool says: the cards with a dies trigger on
@@ -979,7 +982,7 @@ fn kd_14_not_with_other_differences() {
 #[test] // CR 603.10a
 fn kd_14_names_match_the_pool() {
     use mettle_cards::ir::{Ability, Trigger};
-    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
     let (mut this, mut other, mut animated) = (Vec::new(), Vec::new(), Vec::new());
     for id in &cards.old_ids {
         let def = cards.old.get(*id);
@@ -1027,24 +1030,24 @@ fn kd_14_not_for_unrelated_triggers_or_departures() {
     if let Some(s) = &mut land.old_summary {
         s.players[0].graveyard = vec!["Test Mountain".into()];
     }
-    refused_from(land.clone(), |_| {});
+    refused_from(&land, |_| {});
     // Even with the Mourner's trigger, a land left is no Opal's creature.
-    refused_from(land, |d| {
+    refused_from(&land, |d| {
         new_now(d, |s| s.stack = vec![trigger("Test Mourner", 0)]);
     });
     // Opal present, an Anthem left, but the core-only trigger is no dies one.
-    refused_from(animated_enchantment_died(), |d| {
+    refused_from(&animated_enchantment_died(), |d| {
         new_now(d, |s| s.stack = vec![trigger("Test Watcher", 0)]);
     });
     // Humbler present, a different creature died, an unrelated old trigger.
-    refused_from(humbled_martyr_died(), |d| {
+    refused_from(&humbled_martyr_died(), |d| {
         if let Some(s) = &mut d.old_summary {
             s.stack = vec![trigger("Test Watcher", 0)];
         }
     });
     // Humbler present, but the Martyr is still on the battlefield: nothing
     // of that name left.
-    refused_from(humbled_martyr_died(), |d| {
+    refused_from(&humbled_martyr_died(), |d| {
         new_now(d, |s| s.battlefield.push(creature("Test Martyr", 0, 1, 1)));
         if let Some(s) = &mut d.old_summary {
             s.battlefield.push(creature("Test Martyr", 0, 1, 1));
@@ -1100,7 +1103,7 @@ fn kd_15_is_only_a_land_that_entered_tapped_under_a_moon() {
 #[test] // CR 614.12, CR 305.7
 fn kd_15_not_without_a_moon_or_for_other_differences() {
     // No Moon on mettle-core's battlefield.
-    refused_from(moon_tapland_entered(), |d| {
+    refused_from(&moon_tapland_entered(), |d| {
         new_now(d, |s| {
             s.battlefield.remove(0);
         });
@@ -1109,34 +1112,34 @@ fn kd_15_not_without_a_moon_or_for_other_differences() {
         }
     });
     // Another land: the difference is no Tapland's.
-    refused_from(moon_tapland_entered(), |d| {
+    refused_from(&moon_tapland_entered(), |d| {
         new_now(d, |s| s.battlefield[2].name = "Test Island".into());
         if let Some(s) = &mut d.old_summary {
             s.battlefield[2].name = "Test Island".into();
         }
     });
     // Tapped in mettle-core and untapped in the old engine: the other way.
-    refused_from(moon_tapland_entered(), |d| {
+    refused_from(&moon_tapland_entered(), |d| {
         new_now(d, |s| s.battlefield[2].tapped = true);
         if let Some(s) = &mut d.old_summary {
             s.battlefield[2].tapped = false;
         }
     });
     // A Tapland that was there before the last input.
-    refused_from(moon_tapland_entered(), |d| {
+    refused_from(&moon_tapland_entered(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield.push(permanent("Test Tapland", 0));
         }
     });
     // Something else differs too: a life, a tapped Mountain.
-    refused_from(moon_tapland_entered(), |d| {
+    refused_from(&moon_tapland_entered(), |d| {
         new_now(d, |s| s.players[1].life = 17);
     });
-    refused_from(moon_tapland_entered(), |d| {
+    refused_from(&moon_tapland_entered(), |d| {
         new_now(d, |s| s.battlefield[1].tapped = true);
     });
     // A decision of another kind, another asker, or another rule.
-    refused_from(moon_tapland_decision(), |d| {
+    refused_from(&moon_tapland_decision(), |d| {
         for x in [&mut d.old_decision, &mut d.new_decision]
             .into_iter()
             .flatten()
@@ -1144,19 +1147,19 @@ fn kd_15_not_without_a_moon_or_for_other_differences() {
             x.tag = "DeclareAttacker".to_owned();
         }
     });
-    refused_from(moon_tapland_decision(), |d| {
+    refused_from(&moon_tapland_decision(), |d| {
         if let Some(n) = &mut d.new_decision {
             n.player = 1;
         }
     });
-    refused_from(moon_tapland_decision(), |d| {
+    refused_from(&moon_tapland_decision(), |d| {
         if let Some(n) = &mut d.new_decision {
             n.cr = "117.1".to_owned();
         }
     });
     // The state before is unknown, or it is not a decision or state divergence.
-    refused_from(moon_tapland_entered(), |d| d.previous_summary = None);
-    refused_from(moon_tapland_entered(), |d| d.kind = DivergenceKind::Ending);
+    refused_from(&moon_tapland_entered(), |d| d.previous_summary = None);
+    refused_from(&moon_tapland_entered(), |d| d.kind = DivergenceKind::Ending);
 }
 
 /// P1 casts a Test Moon, then plays a Test Tapland: mettle-core's is an
@@ -1229,16 +1232,16 @@ fn humbled_martyr_died_earlier() -> Divergence {
 fn kd_14_a_martyr_that_died_earlier_in_the_resolution() {
     assert_eq!(explain(&humbled_martyr_died_earlier()), Some("KD-14"));
     // Without the events that show a trigger's source leave.
-    refused_from(humbled_martyr_died_earlier(), |d| {
+    refused_from(&humbled_martyr_died_earlier(), |d| {
         d.old_trigger_leavers.clear();
     });
     // The trigger that left with its source is another object's, not the
     // Martyr's (the events alone cannot say so).
-    refused_from(humbled_martyr_died_earlier(), |d| {
+    refused_from(&humbled_martyr_died_earlier(), |d| {
         d.old_trigger_leavers = vec!["Test Mourner".to_owned()];
     });
     // Without a Humbler.
-    refused_from(humbled_martyr_died_earlier(), |d| {
+    refused_from(&humbled_martyr_died_earlier(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield.remove(0);
         }
@@ -1267,18 +1270,18 @@ fn opal_enchantment_entered() -> Divergence {
 fn kd_16_is_only_an_opals_enchantment_entering_tapped_under_an_orb() {
     assert_eq!(explain(&opal_enchantment_entered()), Some("KD-16"));
     // No Opal, no Orb, or an Orb of the permanent's own controller.
-    refused_from(opal_enchantment_entered(), |d| {
+    refused_from(&opal_enchantment_entered(), |d| {
         new_now(d, |s| s.battlefield[1].name = "Test Anthem".into());
     });
-    refused_from(opal_enchantment_entered(), |d| {
+    refused_from(&opal_enchantment_entered(), |d| {
         new_now(d, |s| s.battlefield[0].name = "Test Rock".into());
     });
-    refused_from(opal_enchantment_entered(), |d| {
+    refused_from(&opal_enchantment_entered(), |d| {
         new_now(d, |s| s.battlefield[0].controller = 1);
     });
     // A card an Opal does not animate (a land), a token, an Aura-less
     // permanent that was there before, or the other way round.
-    refused_from(opal_enchantment_entered(), |d| {
+    refused_from(&opal_enchantment_entered(), |d| {
         for s in [&mut d.old_summary, &mut d.new_summary]
             .into_iter()
             .flatten()
@@ -1286,33 +1289,39 @@ fn kd_16_is_only_an_opals_enchantment_entering_tapped_under_an_orb() {
             s.battlefield[2].name = "Test Mountain".into();
         }
     });
-    refused_from(opal_enchantment_entered(), |d| {
-        for s in [&mut d.old_summary, &mut d.new_summary]
-            .into_iter()
-            .flatten()
-        {
-            s.battlefield[2].token = true;
-        }
-    });
-    refused_from(opal_enchantment_entered(), |d| {
+    // A token is not KD-16's: the old engine applies no replacement effect
+    // to a token (KD-11), which the Opal makes a creature as it enters (plan
+    // E4h, Task 9).
+    let mut token = opal_enchantment_entered();
+    for s in [&mut token.old_summary, &mut token.new_summary]
+        .into_iter()
+        .flatten()
+    {
+        s.battlefield[2].token = true;
+    }
+    assert_eq!(explain(&token), Some("KD-11"));
+    // KD-16's own matcher refuses it, whatever explains it first.
+    let kd_16 = KNOWN.iter().find(|k| k.id == "KD-16");
+    assert_eq!(kd_16.map(|k| (k.matches)(&token)), Some(false));
+    refused_from(&opal_enchantment_entered(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield.push(permanent("Test Abstainer", 1));
         }
     });
-    refused_from(opal_enchantment_entered(), |d| {
+    refused_from(&opal_enchantment_entered(), |d| {
         new_now(d, |s| s.battlefield[2].tapped = false);
         if let Some(s) = &mut d.old_summary {
             s.battlefield[2].tapped = true;
         }
     });
     // Something else differs, or it is a decision divergence.
-    refused_from(opal_enchantment_entered(), |d| {
+    refused_from(&opal_enchantment_entered(), |d| {
         new_now(d, |s| s.players[0].life = 3);
     });
-    refused_from(opal_enchantment_entered(), |d| {
+    refused_from(&opal_enchantment_entered(), |d| {
         d.kind = DivergenceKind::Decision;
     });
-    refused_from(opal_enchantment_entered(), |d| d.previous_summary = None);
+    refused_from(&opal_enchantment_entered(), |d| d.previous_summary = None);
 }
 
 /// KD-17's shape: P1's Test Ballista cast for 3 entered under P2's Test
@@ -1338,12 +1347,12 @@ fn humbled_ballista_entered() -> Divergence {
 fn kd_17_is_only_a_ballistas_counters_under_a_humbler() {
     assert_eq!(explain(&humbled_ballista_entered()), Some("KD-17"));
     // No Humbler.
-    refused_from(humbled_ballista_entered(), |d| {
+    refused_from(&humbled_ballista_entered(), |d| {
         new_now(d, |s| s.battlefield[0].name = "Test Opal".into());
     });
     // Another creature, other counters, or a different number of counters
     // from the points.
-    refused_from(humbled_ballista_entered(), |d| {
+    refused_from(&humbled_ballista_entered(), |d| {
         for s in [&mut d.old_summary, &mut d.new_summary]
             .into_iter()
             .flatten()
@@ -1351,32 +1360,32 @@ fn kd_17_is_only_a_ballistas_counters_under_a_humbler() {
             s.battlefield[1].name = "Test Bear".into();
         }
     });
-    refused_from(humbled_ballista_entered(), |d| {
+    refused_from(&humbled_ballista_entered(), |d| {
         if let Some(s) = &mut d.old_summary {
             s.battlefield[1].counters = vec![("-1/-1".to_owned(), 3)];
         }
     });
-    refused_from(humbled_ballista_entered(), |d| {
+    refused_from(&humbled_ballista_entered(), |d| {
         if let Some(s) = &mut d.old_summary {
             s.battlefield[1].power = Some(5);
         }
     });
     // Counters in mettle-core too, or one that was there before.
-    refused_from(humbled_ballista_entered(), |d| {
+    refused_from(&humbled_ballista_entered(), |d| {
         new_now(d, |s| {
             s.battlefield[1].counters = vec![("+1/+1".to_owned(), 1)];
         });
     });
-    refused_from(humbled_ballista_entered(), |d| {
+    refused_from(&humbled_ballista_entered(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield.push(creature("Test Ballista", 0, 1, 1));
         }
     });
     // Something else differs, or it is a decision divergence.
-    refused_from(humbled_ballista_entered(), |d| {
+    refused_from(&humbled_ballista_entered(), |d| {
         new_now(d, |s| s.players[1].life = 3);
     });
-    refused_from(humbled_ballista_entered(), |d| {
+    refused_from(&humbled_ballista_entered(), |d| {
         d.kind = DivergenceKind::Decision;
     });
 }
@@ -1400,7 +1409,7 @@ fn kd_14_has_one_trigger_for_each_mourner() {
     }
     assert_eq!(explain(&d), Some("KD-14"));
     // Three would be more than a Mourner each.
-    refused_from(d, |d| {
+    refused_from(&d, |d| {
         new_now(d, |s| s.stack.push(trigger("Test Mourner", 0)));
     });
 }
@@ -1441,7 +1450,7 @@ fn humbled_mourner_orders() -> Divergence {
 fn kd_14_a_humbled_mourner_that_died_with_others() {
     assert_eq!(explain(&humbled_mourner_orders()), Some("KD-14"));
     // More triggers than the creatures that left with it can give.
-    refused_from(humbled_mourner_orders(), |d| {
+    refused_from(&humbled_mourner_orders(), |d| {
         if let Some(o) = &mut d.old_decision {
             o.detail = DecisionDetail::OrderTriggers {
                 triggers: vec![("Test Mourner".to_owned(), 1); 4],
@@ -1449,18 +1458,18 @@ fn kd_14_a_humbled_mourner_that_died_with_others() {
         }
     });
     // No Humbler, or no Mourner that left.
-    refused_from(humbled_mourner_orders(), |d| {
+    refused_from(&humbled_mourner_orders(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield.remove(0);
         }
     });
-    refused_from(humbled_mourner_orders(), |d| {
+    refused_from(&humbled_mourner_orders(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield[1].name = "Test Bear".into();
         }
     });
     // The states differ besides.
-    refused_from(humbled_mourner_orders(), |d| {
+    refused_from(&humbled_mourner_orders(), |d| {
         new_now(d, |s| s.players[0].life = 3);
     });
     // The triggers' controller orders them and need not be the active
@@ -1474,12 +1483,12 @@ fn kd_14_a_humbled_mourner_that_died_with_others() {
     // The other engine asks another kind of decision, or a player who is
     // not the active one, not the priority it goes on to with nothing to
     // order.
-    refused_from(humbled_mourner_orders(), |d| {
+    refused_from(&humbled_mourner_orders(), |d| {
         if let Some(n) = &mut d.new_decision {
             n.tag = "PayMana".to_owned();
         }
     });
-    refused_from(humbled_mourner_orders(), |d| {
+    refused_from(&humbled_mourner_orders(), |d| {
         if let Some(n) = &mut d.new_decision {
             n.player = 1;
             n.decider = 1;
@@ -1498,12 +1507,12 @@ fn kd_14_a_priority_decision_with_the_triggers_on_a_stack() {
     d.new_decision = Some(priority(90, 0));
     assert_eq!(explain(&d), Some("KD-14"));
     // Of another kind of decision, or another asker.
-    refused_from(d.clone(), |d| {
+    refused_from(&d, |d| {
         if let Some(n) = &mut d.new_decision {
             n.tag = "PayMana".to_owned();
         }
     });
-    refused_from(d, |d| {
+    refused_from(&d, |d| {
         if let Some(n) = &mut d.new_decision {
             n.player = 1;
         }
@@ -1536,7 +1545,7 @@ fn kd_11_decision_base() -> Divergence {
 fn kd_11_a_decision_that_reads_the_tapped_token() {
     let d = kd_11_decision_base();
     assert_eq!(explain(&d), Some("KD-11"));
-    refused_from(d.clone(), |d| {
+    refused_from(&d, |d| {
         for x in [&mut d.old_decision, &mut d.new_decision]
             .into_iter()
             .flatten()
@@ -1544,7 +1553,7 @@ fn kd_11_a_decision_that_reads_the_tapped_token() {
             x.tag = "DeclareBlocker".to_owned();
         }
     });
-    refused_from(d, |d| {
+    refused_from(&d, |d| {
         if let Some(n) = &mut d.new_decision {
             n.player = 1;
         }
@@ -1614,7 +1623,7 @@ fn kd_16_an_opal_under_another_opal() {
     }
     assert_eq!(explain(&d), Some("KD-16"));
     // With no other Opal it animates nothing (it does not animate itself).
-    refused_from(d, |d| {
+    refused_from(&d, |d| {
         for s in [&mut d.old_summary, &mut d.new_summary]
             .into_iter()
             .flatten()

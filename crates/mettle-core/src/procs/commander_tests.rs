@@ -16,7 +16,8 @@ use crate::state::{
 };
 use crate::testing::{
     BOLT, FOREST, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, cast, choose, commander_main,
-    commander_table, def_cmd, pass_until, pass_until_resolved, put, zone_names,
+    commander_of, commander_table, decline_command_zone, def_cmd, life, move_unchecked, offered,
+    pass_until, pass_until_resolved, put, zone_names,
 };
 
 const P1: PlayerId = PlayerId(0);
@@ -46,34 +47,6 @@ fn zone_of_commander(g: &Game, p: PlayerId) -> Option<ZoneId> {
 /// state-based actions.
 fn die(g: &mut Game, p: PlayerId) {
     move_commander(g, p, ZoneId::Graveyard(p), p);
-}
-
-/// Moves `p`'s commander to `zone` without asking the pending decision
-/// again: nothing has checked state-based actions yet. Into its owner's
-/// hand or library, its owner is taken to have said no to the command zone
-/// (CR 903.9b), so the move is not one made unasked.
-fn move_unchecked(g: &mut Game, p: PlayerId, zone: ZoneId) {
-    let id = commander_of(g, p);
-    decline_command_zone(g, id, zone);
-    g.move_object(MoveRequest::new(id, zone))
-        .moved()
-        .unwrap_or_else(|| panic!("no move"));
-}
-
-/// Records its owner's "no" for the set-up move of commander `id` to
-/// `zone`, if CR 903.9b would ask about it.
-fn decline_command_zone(g: &mut Game, id: ObjectId, zone: ZoneId) {
-    let Some(from) = g.state().zone_of(id) else {
-        return;
-    };
-    let owner = g
-        .state()
-        .object(id)
-        .map(GameObject::owner)
-        .unwrap_or_else(|| panic!("no object"));
-    if g.state().commanders().choice_needed(id, from, zone, owner) {
-        g.state_mut().commanders_mut().answer(id, false);
-    }
 }
 
 /// `p` puts `card` into hand with `lands` to pay for it, then casts it at
@@ -107,17 +80,6 @@ fn commander_moves(g: &Game, from: usize) -> Vec<(PlayerId, ZoneId)> {
         .collect()
 }
 
-/// The object of the first commander `p` owns.
-fn commander_of(g: &Game, p: PlayerId) -> ObjectId {
-    g.state()
-        .commanders()
-        .list()
-        .iter()
-        .find(|c| c.owner() == p)
-        .and_then(Commander::object)
-        .unwrap_or_else(|| panic!("no commander"))
-}
-
 fn casts_of(g: &Game, p: PlayerId) -> u32 {
     g.state()
         .commanders()
@@ -125,10 +87,6 @@ fn casts_of(g: &Game, p: PlayerId) -> u32 {
         .iter()
         .find(|c| c.owner() == p)
         .map_or(0, Commander::casts)
-}
-
-fn offered(g: &Game, label: &str) -> bool {
-    g.option_labels().iter().any(|l| l == label)
 }
 
 /// Moves `p`'s commander to `zone` under `controller` and asks again.
@@ -588,10 +546,6 @@ fn damage_to(g: &Game, commander: usize, p: PlayerId) -> u32 {
 
 fn status(g: &Game, p: PlayerId) -> Option<PlayerStatus> {
     g.state().player(p).map(PlayerState::status)
-}
-
-fn life(g: &Game, p: PlayerId) -> i64 {
-    g.state().player(p).map_or(0, PlayerState::life)
 }
 
 /// `p` gets 40 life more, so that 21 damage is not lethal by itself.

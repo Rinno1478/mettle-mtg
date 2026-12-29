@@ -51,7 +51,8 @@ pub(crate) enum Eff {
         players: Rel,
         effect: Box<Eff>,
     },
-    /// "Choose N —" (CR 700.2); only at the root of a spell's effect.
+    /// "Choose N —" (CR 700.2); only at the root of a spell's or an
+    /// ability's effect (a triggered one's from plan E4h, decided 10).
     Modal {
         min: u8,
         max: u8,
@@ -84,11 +85,15 @@ pub(crate) enum Eff {
         amount: Qty,
     },
     /// CR 111.2: `count` tokens of definition `token` under the control of
-    /// `controller` (K8).
+    /// `controller` (K8). With `attacking`, each enters tapped and attacking
+    /// (CR 508.4; decided 4 of plan E4h, S2): it is created untapped, then
+    /// tapped with no event, and then, in the order made, it attacks a
+    /// player the active player chooses.
     CreateToken {
         token: DefId,
         count: Qty,
         controller: PlayerSel,
+        attacking: bool,
     },
     /// CR 701.47a: amass [subtype] `count` (L10). The subtype is an id of
     /// the pool's subtype table; the pool knows its Army token
@@ -220,10 +225,14 @@ pub(crate) enum Eff {
         until_end_of_turn: bool,
     },
     /// CR 707.2, CR 707.9a: for each object of the set, a token that is a
-    /// copy of it, with `keywords` besides (the copy's exception).
+    /// copy of it, with the keywords and abilities of `except` besides. The
+    /// tokens made replace what this resolution remembers under `remember`,
+    /// and nothing else does (decided 12 of plan E4h, S10: not the source's
+    /// link, so a second resolution keeps its own).
     CreateTokenCopy {
         of: ObjSet,
-        keywords: Keywords,
+        except: CopyExcept,
+        remember: Option<u8>,
     },
     /// CR 707.10, CR 707.10c: a copy of each spell of the set, its
     /// controller choosing new targets if `new_targets`.
@@ -257,14 +266,43 @@ pub(crate) enum Eff {
         of: Filter,
         except: CopyExcept,
     },
+    /// CR 500.8: another combat phase directly after this one (decided 5 of
+    /// plan E4h, S3), with no main phase after it: the IR has none (Q55).
+    AdditionalCombatPhase,
+    /// CR 601.3: the effect's controller may cast each card of the set this
+    /// turn, from the graveyard it is in (decided 7 of plan E4h, S5). The
+    /// permission ends as the card moves (CR 400.7) and in the cleanup step
+    /// (CR 514.2). Lowering takes a target alone.
+    MayCastThisTurn(ObjSet),
+    /// CR 701.20a: the cards are revealed (decided 8 of plan E4h, S7): one
+    /// `Revealed` event, by the owner of the first, nothing if there are
+    /// none; no card moves.
+    Reveal(ObjSet),
+    /// CR 701.26a: each object on the battlefield taps, in order; one that
+    /// is tapped already logs nothing (decided 9 of plan E4h, S8).
+    Tap(ObjSet),
+    /// CR 608.2d, CR 701.26a: the effect's controller chooses to tap or to
+    /// untap the objects (decided 9 of plan E4h, S8), asked when one of
+    /// them is on the battlefield.
+    TapOrUntap(ObjSet),
+    /// CR 406.3, CR 400.7: each object on the battlefield is exiled, then
+    /// returned to the battlefield under its owner's control as a new
+    /// object (decided 11 of plan E4h, S9). A token stays in exile
+    /// (CR 111.8).
+    Flicker(ObjSet),
 }
 
 /// What a copy has besides what it copies (CR 707.9).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct CopyExcept {
     /// Subtypes added (CR 707.9b).
     pub(crate) subtypes: SmallVec<[u32; 1]>,
-    /// Abilities granted (CR 707.9a): slots of the face's `granted`.
+    /// Keyword abilities granted (CR 707.9a), as the marks the engine runs.
+    /// Each takes a number of the face's granted slots, though only the
+    /// triggered abilities are kept there (decided 12 of plan E4h).
+    pub(crate) keywords: Keywords,
+    /// Triggered abilities granted (CR 707.9a): slots of the face's
+    /// `granted`.
     pub(crate) granted: SmallVec<[AbilitySlot; 1]>,
 }
 
@@ -278,11 +316,12 @@ pub(crate) enum DynMana {
     /// CR 106.7: one mana of a color a land an opponent controls could
     /// produce.
     OpponentLandColors,
-    /// `per` added `times` times, as one outcome.
+    /// CR 106.4: `per` added to the mana pool `times` times, as one outcome.
     Times { per: ManaBag, times: Qty },
     /// CR 607.2a: one mana of a color of the object (an imprinted card).
     ColorOf(ObjRef),
-    /// One mana of a color among the permanents matching the filter.
+    /// CR 106.4: one mana of a color among the permanents matching the
+    /// filter; none if they have no color (CR 106.5).
     ColorsAmong(Filter),
 }
 
@@ -329,6 +368,10 @@ pub(crate) enum Qty {
         filter: Filter,
         controller: PlayerSel,
     },
+    /// The players other than the controller dealt combat damage this turn,
+    /// those who have left the game too (decided 6 of plan E4h, S4; CR
+    /// 510.2).
+    OpponentsDealtCombatDamageThisTurn,
 }
 
 /// A player an effect refers to.
@@ -453,6 +496,13 @@ pub(crate) enum Cond {
     ThisTapped,
     /// "If not [condition]".
     Not(Box<Cond>),
+    /// "Activate only during combat": the step is one of the combat phase's
+    /// (CR 506.1), in anyone's turn (decided 5 of plan E4h, S3).
+    InCombat,
+    /// "If the top card of [who]'s library is [filter]" (decided 8 of plan
+    /// E4h, S7): false with an empty library. The filter has no zone (the
+    /// old engine's `matches_card` reads none).
+    TopOfLibraryMatches { who: PlayerSel, filter: Filter },
 }
 
 impl Eff {
@@ -588,9 +638,14 @@ impl Eff {
             | Eff::Counter(s)
             | Eff::PhaseOut(s)
             | Eff::CopyCard { what: s, .. }
-            | Eff::Cast(s) => s.target_mask(),
+            | Eff::Cast(s)
+            | Eff::MayCastThisTurn(s)
+            | Eff::Reveal(s)
+            | Eff::Tap(s)
+            | Eff::TapOrUntap(s)
+            | Eff::Flicker(s) => s.target_mask(),
             Eff::PlayerRule { who, .. } => who.target_mask(),
-            Eff::EnterAsCopy { .. } => 0,
+            Eff::EnterAsCopy { .. } | Eff::AdditionalCombatPhase => 0,
             Eff::PutCounters { what, amount, .. } | Eff::RemoveCounters { what, amount, .. } => {
                 what.target_mask() | amount.target_mask()
             }
@@ -658,12 +713,33 @@ fn slot(n: u8) -> u32 {
 }
 
 impl Cond {
+    /// Whether this reads whether its source is tapped ("if this is
+    /// tapped", CR 603.4), alone or negated.
+    pub(crate) fn reads_tapped(&self) -> bool {
+        match self {
+            Cond::ThisTapped => true,
+            Cond::Not(c) => c.reads_tapped(),
+            Cond::AtLeast(..)
+            | Cond::Kicked
+            | Cond::ControlCommander
+            | Cond::UnusedThisTurn
+            | Cond::OnBattlefield(_)
+            | Cond::InCombat
+            | Cond::TopOfLibraryMatches { .. } => false,
+        }
+    }
+
     fn target_mask(&self) -> u32 {
         match self {
             Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
             Cond::OnBattlefield(r) => r.target_mask(),
             Cond::Not(c) => c.target_mask(),
-            Cond::Kicked | Cond::ControlCommander | Cond::UnusedThisTurn | Cond::ThisTapped => 0,
+            Cond::TopOfLibraryMatches { who, .. } => who.target_mask(),
+            Cond::Kicked
+            | Cond::ControlCommander
+            | Cond::UnusedThisTurn
+            | Cond::ThisTapped
+            | Cond::InCombat => 0,
         }
     }
 }
@@ -671,9 +747,12 @@ impl Cond {
 impl Qty {
     fn target_mask(&self) -> u32 {
         match self {
-            Qty::Fixed(_) | Qty::X | Qty::Count(_) | Qty::MostDiscarded | Qty::TriggeringAmount => {
-                0
-            }
+            Qty::Fixed(_)
+            | Qty::X
+            | Qty::Count(_)
+            | Qty::MostDiscarded
+            | Qty::TriggeringAmount
+            | Qty::OpponentsDealtCombatDamageThisTurn => 0,
             Qty::PowerOf(r) | Qty::ManaValueOf(r) | Qty::CountersOn(r, _) => r.target_mask(),
             Qty::LifeOf(p) | Qty::CardsInLibrary(p) | Qty::CountOf { controller: p, .. } => {
                 p.target_mask()

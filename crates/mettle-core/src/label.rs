@@ -135,6 +135,8 @@ impl Game {
                 (OptionalKind::PayUnless, _) => "Pay",
                 (OptionalKind::Kicker, 0) => "Don't kick",
                 (OptionalKind::Kicker, _) => "Kick",
+                (OptionalKind::TapOrUntap, 0) => "Tap",
+                (OptionalKind::TapOrUntap, _) => "Untap",
             }
             .to_owned(),
             // H16: a permanent with its controller; `Stop` declines.
@@ -156,6 +158,7 @@ impl Game {
                         Purpose::PutCounters => "Put counters on",
                         Purpose::Copy => "Copy",
                         Purpose::BeginOnBattlefield => "Begin the game with",
+                        Purpose::Enchant => "Enchant",
                     };
                     format!("{verb} {}", self.name_and_controller(id))
                 }
@@ -187,6 +190,10 @@ impl Game {
                     (0, false) => format!("Put {name} into {zone}"),
                     _ => format!("Put {name} into the command zone"),
                 }
+            }
+            // CR 508.4: the old engine's `<name> attacks <player>`.
+            DecisionKind::ChooseAttacked { creature, players } => {
+                format!("{} attacks {}", self.name_of(*creature), players[i])
             }
             // K2: option 0 is no attack.
             DecisionKind::DeclareAttacker { creature, targets } => match targets[i] {
@@ -446,6 +453,7 @@ mod tests {
             (OptionalKind::IfDoes, ["No", "Yes"]),
             (OptionalKind::PayUnless, ["Don't pay", "Pay"]),
             (OptionalKind::Kicker, ["Don't kick", "Kick"]),
+            (OptionalKind::TapOrUntap, ["Tap", "Untap"]),
         ] {
             g.decide(
                 P1,
@@ -600,6 +608,7 @@ mod tests {
             (Purpose::PutCounters, "Put counters on"),
             (Purpose::Copy, "Copy"),
             (Purpose::BeginOnBattlefield, "Begin the game with"),
+            (Purpose::Enchant, "Enchant"),
         ] {
             assert_eq!(
                 ask(purpose, vec![Some(bolt)]),

@@ -500,8 +500,10 @@ fn option_objects(kind: &DecisionKind) -> Vec<ObjectId> {
         // The commander: in a public zone, or its owner's card about to
         // move (CR 903.3: which card is a commander is public).
         DecisionKind::CommanderZone { commander, .. } => vec![*commander],
-        // The attacker is the active player's own permanent, in public view.
-        DecisionKind::DeclareAttacker { creature, .. } => vec![*creature],
+        // The attacker is the active player's own permanent, in public view;
+        // so is the creature put onto the battlefield attacking.
+        DecisionKind::DeclareAttacker { creature, .. }
+        | DecisionKind::ChooseAttacked { creature, .. } => vec![*creature],
         // The blocker is the defending player's own permanent, in public view.
         DecisionKind::DeclareBlocker { creature, .. } => vec![*creature],
         // The attacker and the blockers are in public view on the battlefield.

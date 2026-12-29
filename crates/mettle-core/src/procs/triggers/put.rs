@@ -4,13 +4,16 @@
 //! order they choose, then each other player in turn order (CR 101.4).
 //! A player is asked the order while two or more of theirs wait; the last
 //! one goes on without asking (L4). An ability with a target slot that
-//! has no legal target is removed instead (CR 603.3d, L5); the others
-//! choose their targets through the casting procedure's target stage.
+//! has no legal target is removed instead (CR 603.3d, L5), and a modal one
+//! with too few modes that can be chosen (CR 700.2b, decided 10 of plan
+//! E4h); the others choose their modes and targets through the casting
+//! procedure's mode and target stages.
 //! Once a round has started, state-based actions are performed again and
 //! another round looks for what triggered meanwhile (decided 8).
 
 use smallvec::SmallVec;
 
+use crate::card::effect::Eff;
 use crate::cr;
 use crate::decision::{DecisionKind, PendingDecision};
 use crate::engine::{CastStage, CastTask, PutTriggersTask, SbaTask, Task};
@@ -111,9 +114,11 @@ impl Game {
 
     /// L5: the `i`-th pending triggered ability leaves the queue. A delayed
     /// one goes on top of the stack as it is (L8). If one of the others'
-    /// target slots can't be satisfied, it is removed (CR 603.3d);
-    /// otherwise it goes on top of the stack and its targets are chosen
-    /// (CR 603.3d, CR 601.2c), with no cost to pay.
+    /// target slots can't be satisfied, it is removed (CR 603.3d); a modal
+    /// one is removed if fewer of its modes can be chosen than it needs,
+    /// and at least one (CR 700.2b, decided 10 of plan E4h). Otherwise it
+    /// goes on top of the stack, and its modes (CR 700.2b) and targets are
+    /// chosen (CR 603.3d, CR 601.2c), with no cost to pay.
     fn put_trigger(&mut self, i: usize) {
         let Some(w) = self.state_mut().take_pending_trigger(i) else {
             return;
@@ -137,10 +142,29 @@ impl Game {
             debug_assert!(false, "a pending trigger names a triggered ability");
             return;
         };
-        let satisfiable = def
-            .targets
-            .iter()
-            .all(|spec| self.slot_ok(spec, w.controller, None, w.ability.card));
+        // CR 700.2b: a modal one needs as many modes whose target slots can
+        // be satisfied as it chooses at least, and one; the slots of the
+        // modes not chosen need nothing (the old engine's `put_trigger`).
+        let modal_min = match def.effect {
+            Eff::Modal { min, .. } => Some(min),
+            _ => None,
+        };
+        let satisfiable = match modal_min {
+            Some(min) => {
+                let usable = self.usable_modes(
+                    &def.targets,
+                    &def.mode_masks,
+                    w.controller,
+                    None,
+                    w.ability.card,
+                );
+                usable.len() >= usize::from(min.max(1))
+            }
+            None => def
+                .targets
+                .iter()
+                .all(|spec| self.slot_ok(spec, w.controller, None, w.ability.card)),
+        };
         if !satisfiable {
             return self.log(Event::TriggerRemoved {
                 source: w.source,
@@ -152,10 +176,15 @@ impl Game {
             item.set_source_lki(*k);
         }
         self.state_mut().push_ability_item(item);
+        let stage = if modal_min.is_some() {
+            CastStage::Modes
+        } else {
+            CastStage::Targets { slot: 0 }
+        };
         self.push_task(Task::Cast(CastTask {
             spell: w.source,
             caster: w.controller,
-            stage: CastStage::Targets { slot: 0 },
+            stage,
         }));
     }
 }

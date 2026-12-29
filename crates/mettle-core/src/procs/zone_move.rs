@@ -485,8 +485,9 @@ impl Game {
             return MoveOutcome::Refused;
         }
         // CR 303.4f, CR 303.4g (plan E4d, decided 10): an Aura enters
-        // attached to what its spell targeted. One put onto the battlefield
-        // with no host chosen is refused; plan E4e gives it the choice of one.
+        // attached to what its spell targeted, or to the host an effect
+        // chose (`effect/pick.rs`). One put onto the battlefield with no
+        // host stays where it is.
         if to == ZoneId::Battlefield
             && host.is_none()
             && self
@@ -657,7 +658,10 @@ impl Game {
     /// the mark nor flags the player. CR 903.9b is applied inside the move,
     /// so a draw it sends to the command zone does come here: it logs
     /// [`Event::Drew`] and uses the mark, as in the old engine, though no
-    /// card was drawn (CR 121.1, CR 614.6; Q55).
+    /// card was drawn (CR 121.1, CR 614.6; Q55). A card drawn, the command
+    /// zone's too, counts in the turn's record before `Drew` is logged, so a
+    /// trigger on the second card each turn sees it; a replaced draw and one
+    /// from an empty library do not (decided 13 of plan E4h, S11).
     pub(crate) fn draw(&mut self, p: PlayerId) -> Option<ObjectId> {
         let Some(&top) = self.state().zone(ZoneId::Library(p)).last() else {
             self.state_mut().player_mut(p).flag_empty_draw();
@@ -667,6 +671,7 @@ impl Game {
         let new = self
             .move_object(MoveRequest::new(top, ZoneId::Hand(p)))
             .moved()?;
+        self.state_mut().turn_mut().count_draw(p);
         self.log(Event::Drew {
             player: p,
             object: new,

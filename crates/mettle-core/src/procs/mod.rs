@@ -8,13 +8,19 @@ mod activate;
 #[cfg(test)]
 mod activation_tests;
 mod attach;
+#[cfg(test)]
+mod attack_tests;
 mod cast;
 mod cleanup;
 mod combat;
 #[cfg(test)]
+mod combat_damage_tests;
+#[cfg(test)]
 mod commander_tests;
 mod continuous;
 mod copy;
+#[cfg(test)]
+mod copy_draw_tests;
 mod costs;
 mod creatures;
 mod damage;
@@ -28,6 +34,8 @@ mod mana;
 mod mana_tests;
 mod mulligan;
 mod pay;
+#[cfg(test)]
+mod permanent_tests;
 mod phasing;
 mod pregame;
 mod priority;

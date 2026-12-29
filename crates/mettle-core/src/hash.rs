@@ -4,7 +4,7 @@
 use std::hash::{Hash, Hasher};
 
 /// Bumped whenever the hashed byte layout changes.
-pub const STATE_HASH_VERSION: u32 = 12;
+pub const STATE_HASH_VERSION: u32 = 13;
 
 /// FNV-1a 64-bit hasher, identical across platforms and Rust versions.
 #[derive(Debug, Clone, Copy)]
@@ -71,9 +71,9 @@ pub fn stable_hash<T: Hash + ?Sized>(value: &T) -> u64 {
 mod tests {
     use super::*;
 
-    #[test] // plan E4g's 12 (decided 14) keeps the count of commanders moved unasked (CR 903.9b), the object an effect moved its source to (CR 400.7j: any move of `place_as`, `sacrifice_all` or `discard_all`, a mana ability's cost among them), a pool's restricted-mana marks (CR 106.6), an uncounterable stack item (CR 101.2), the opening-hand task `Task::Pregame` (CR 103.6) and whether a source that left was tapped (CR 608.2h); plan E4f's 11 (decided 14) kept the commander table (CR 903); a spell cast from exile keeps its card's exile id (CR 733.1); plan E4e's 9 (decided 13) kept player rules, phased-out permanents, links, this turn's spells, copies of cards and a source's last known information (plan E4d's 8 kept the continuous effects, attachments and spell copies)
-    fn the_state_hash_version_is_twelve() {
-        assert_eq!(STATE_HASH_VERSION, 12);
+    #[test] // plan E4h's 13 (decided 14) keeps the extra combat phases still to come this turn (CR 500.8), the players dealt combat damage this turn (CR 510.2), the permissions to cast a card from a graveyard this turn (CR 601.3) and whether a spell was cast by one; plan E4g's 12 (decided 14) kept the count of commanders moved unasked (CR 903.9b), the object an effect moved its source to (CR 400.7j: any move of `place_as`, `sacrifice_all` or `discard_all`, a mana ability's cost among them), a pool's restricted-mana marks (CR 106.6), an uncounterable stack item (CR 101.2), the opening-hand task `Task::Pregame` (CR 103.6) and whether a source that left was tapped (CR 608.2h); plan E4f's 11 (decided 14) kept the commander table (CR 903); a spell cast from exile keeps its card's exile id (CR 733.1); plan E4e's 9 (decided 13) kept player rules, phased-out permanents, links, this turn's spells, copies of cards and a source's last known information (plan E4d's 8 kept the continuous effects, attachments and spell copies)
+    fn the_state_hash_version_is_thirteen() {
+        assert_eq!(STATE_HASH_VERSION, 13);
     }
 
     #[test]

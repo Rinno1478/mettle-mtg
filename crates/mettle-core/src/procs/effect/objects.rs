@@ -14,7 +14,8 @@ use crate::card::effect::{CopyExcept, Dest, ObjRef, ObjSet, PlayerSel, Qty, Reci
 use crate::card::filter::{Filter, FilterZone};
 use crate::card::type_bit;
 use crate::counters::CounterKind;
-use crate::decision::Purpose;
+use crate::cr;
+use crate::decision::{DecisionKind, Purpose};
 use crate::engine::Task;
 use crate::events::Event;
 use crate::game::Game;
@@ -104,17 +105,64 @@ impl Game {
     }
 
     /// CR 111.2: the tokens of `token`, as many as `count` says, for the
-    /// player `controller` names; nothing if it names nobody (K8).
+    /// player `controller` names; nothing if it names nobody (K8). So an
+    /// attacker that left before its trigger resolved names nobody (decided
+    /// 4 of plan E4h; CR 608.2h is Q55's), unless that attacker is the
+    /// ability's source, whose last known information the effect has (CR
+    /// 113.7a, plan E4e). With `attacking` (CR 508.4, S2), each token is
+    /// created untapped (what triggers on it entering is judged then), then
+    /// tapped with no event, as the old engine does (Q55); then, in the
+    /// order made, each attacks.
     pub(super) fn create_token_effect(
         &mut self,
-        ctx: &EffectCtx,
+        t: &mut EffectTask,
         token: DefId,
         count: &Qty,
         controller: &PlayerSel,
+        attacking: bool,
     ) {
-        let n = self.amount(ctx, count);
-        if let Some(p) = self.player_ref(ctx, controller) {
-            self.create_tokens(token, p, n);
+        let n = self.amount(&t.ctx, count);
+        let Some(p) = self.player_ref(&t.ctx, controller) else {
+            return;
+        };
+        let made = self.create_tokens(token, p, n);
+        if attacking {
+            for &id in made.iter().rev() {
+                self.state_mut().set_tapped(id, true);
+                t.frames.push(Frame::EnterAttacking { creature: id });
+            }
+        }
+    }
+
+    /// CR 508.4: the token `creature` attacks a player: none if it has left
+    /// the battlefield, if the active player doesn't control it (CR 506.3b)
+    /// or if there is no combat; the one opponent of the active player
+    /// still in the game unasked; else the one the active player chooses
+    /// among them, in turn order (decided 4 of plan E4h, S2).
+    pub(super) fn enter_attacking_step(&mut self, t: &mut EffectTask, creature: ObjectId) -> Flow {
+        let active = self.state().turn().active();
+        let present = self.state().zone_of(creature) == Some(ZoneId::Battlefield)
+            && self
+                .state()
+                .object(creature)
+                .is_some_and(|o| o.controller() == active);
+        if !present || self.state().combat().is_none() {
+            return Flow::Continue;
+        }
+        let players = self.defenders_of(active);
+        match players[..] {
+            [] => Flow::Continue,
+            [only] => {
+                self.enter_attacking(creature, only);
+                Flow::Continue
+            }
+            _ => self.effect_ask(
+                t,
+                Frame::EnterAttacking { creature },
+                active,
+                DecisionKind::ChooseAttacked { creature, players },
+                cr::ENTER_ATTACKING,
+            ),
         }
     }
 
@@ -213,7 +261,8 @@ impl Game {
     /// H9: `who` sacrifices (CR 701.21a). Chosen permanents come from those
     /// they control matching the filter, in battlefield order, as many as
     /// asked or all there are (H5); as in the old engine, the effect's
-    /// `who` chooses. Any other set: its permanents that `who` controls.
+    /// `who` chooses. Any other set: its permanents that `who` controls,
+    /// none phased out (CR 702.26b).
     pub(super) fn sacrifice(&mut self, t: &mut EffectTask, who: &PlayerSel, what: &ObjSet) {
         let Some(p) = self.player_ref(&t.ctx, who) else {
             return;
@@ -233,7 +282,7 @@ impl Game {
             .set_now(&t.ctx, what)
             .into_iter()
             .filter(|id| {
-                self.state().zone_of(*id) == Some(ZoneId::Battlefield)
+                self.on_battlefield(*id)
                     && self
                         .state()
                         .object(*id)
@@ -245,11 +294,12 @@ impl Game {
 
     /// CR 701.21a: each permanent still on the battlefield goes to its
     /// owner's graveyard, in this order, with `Sacrificed` before its move
-    /// (H9). They leave together (CR 603.10a, L3).
+    /// (H9). They leave together (CR 603.10a, L3). One phased out is treated
+    /// as though it does not exist (CR 702.26b): it is not sacrificed.
     pub(super) fn sacrifice_all(&mut self, ctx: &mut EffectCtx, ids: &[ObjectId]) {
         self.begin_leaving(ids);
         for &id in ids {
-            if self.state().zone_of(id) != Some(ZoneId::Battlefield) {
+            if !self.on_battlefield(id) {
                 continue;
             }
             let Some(owner) = self.state().object(id).map(GameObject::owner) else {
@@ -367,11 +417,84 @@ impl Game {
     /// engine.
     pub(super) fn untap_set(&mut self, ctx: &EffectCtx, set: &ObjSet) {
         for id in self.set_now(ctx, set) {
-            let tapped = self.state().object(id).is_some_and(GameObject::tapped);
-            if tapped && self.on_battlefield(id) {
-                self.state_mut().set_tapped(id, false);
-                self.log(Event::Untapped { object: id });
+            if self.on_battlefield(id) {
+                self.untap_object(id);
             }
+        }
+    }
+
+    /// CR 701.26a: each untapped permanent of the set taps, in order;
+    /// `Tapped` only for those that change (decided 9 of plan E4h, S8). A
+    /// phased-out one is treated as though it does not exist (CR 702.26b).
+    pub(super) fn tap_set(&mut self, ctx: &EffectCtx, set: &ObjSet) {
+        let ids: SmallVec<[ObjectId; 2]> = self
+            .set_now(ctx, set)
+            .into_iter()
+            .filter(|&id| self.on_battlefield(id))
+            .collect();
+        self.tap_all(&ids);
+    }
+
+    /// CR 608.2d: the effect's controller is asked whether to tap or untap
+    /// the objects of the set on the battlefield now, if there are any
+    /// (decided 9 of plan E4h, S8).
+    pub(super) fn tap_or_untap(&mut self, t: &mut EffectTask, set: &ObjSet) {
+        let ids: SmallVec<[ObjectId; 2]> = self
+            .set_now(&t.ctx, set)
+            .into_iter()
+            .filter(|&id| self.on_battlefield(id))
+            .collect();
+        if !ids.is_empty() {
+            t.frames.push(Frame::TapOrUntap { ids });
+        }
+    }
+
+    /// The answer to [`Frame::TapOrUntap`] (CR 701.26a): option 0 taps,
+    /// option 1 untaps each of `ids` still on the battlefield, in order,
+    /// logging only those that change.
+    pub(super) fn tapped_or_untapped(&mut self, ids: &[ObjectId], untap: bool) {
+        let ids: SmallVec<[ObjectId; 2]> = ids
+            .iter()
+            .copied()
+            .filter(|&id| self.on_battlefield(id))
+            .collect();
+        if untap {
+            for id in ids {
+                self.untap_object(id);
+            }
+        } else {
+            self.tap_all(&ids);
+        }
+    }
+
+    /// CR 406.3, CR 400.7 (decided 11 of plan E4h, S9): each object of the
+    /// set on the battlefield is exiled, in order; then each one exiled
+    /// returns to the battlefield under its owner's control (CR 110.2), the
+    /// first first, through the `Place` frame. A token can't (CR 111.8): it
+    /// stays in exile, and ceases to exist at the next check of state-based
+    /// actions (CR 704.5d). A commander returns before any check, so its
+    /// owner is offered no command zone (CR 903.9a).
+    pub(super) fn flicker(&mut self, t: &mut EffectTask, set: &ObjSet) {
+        let you = t.ctx.controller;
+        let mut back: SmallVec<[(ObjectId, PlayerId); 2]> = SmallVec::new();
+        for id in self.set_now(&t.ctx, set) {
+            if !self.on_battlefield(id) {
+                continue;
+            }
+            let Some(owner) = self.state().object(id).map(GameObject::owner) else {
+                continue;
+            };
+            if let Some(new) = self.place(&mut t.ctx, id, Dest::Exile, you) {
+                back.push((new, owner));
+            }
+        }
+        for (new, owner) in back.into_iter().rev() {
+            t.frames.push(Frame::Place {
+                ids: smallvec![new],
+                to: Dest::Battlefield,
+                who: owner,
+                hosts: SmallVec::new(),
+            });
         }
     }
 

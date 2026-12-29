@@ -24,7 +24,7 @@ use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{ObjectId, PlayerId};
 use crate::procs::effect::{EffectCtx, Known};
-use crate::state::{PendingTrigger, Step, TriggerInfo, ZoneId};
+use crate::state::{PendingTrigger, Step, Target, TriggerInfo, ZoneId};
 
 /// The kind of trigger `e` can set off (decided 5, the events of L2's
 /// table), if any.
@@ -54,6 +54,15 @@ fn kind_of(e: &Event) -> Option<TriggerKinds> {
         // CR 603.2e: logged only as an untapped permanent taps (decided 9
         // of plan E4g), never as one enters tapped (CR 110.5b).
         Event::Tapped { .. } => Some(TriggerKinds::BECOMES_TAPPED),
+        // CR 508.3a: a declaration, never a creature put onto the
+        // battlefield attacking (`EnteredAttacking`, CR 508.4).
+        Event::AttackerDeclared { .. } => Some(TriggerKinds::ATTACKS),
+        // CR 510.3a: combat damage dealt to a player.
+        Event::Damage {
+            target: Target::Player(_),
+            combat: true,
+            ..
+        } => Some(TriggerKinds::COMBAT_DAMAGE_TO_PLAYER),
         _ => None,
     }
 }
@@ -206,6 +215,26 @@ impl Game {
                 object: Some(object),
                 ..TriggerInfo::default()
             },
+            // The attacker and the player it attacks, with no last known
+            // information (decided 3 of plan E4h, S1).
+            Event::AttackerDeclared { object, defending } => TriggerInfo {
+                object: Some(object),
+                player: Some(defending),
+                ..TriggerInfo::default()
+            },
+            // The source and the player it dealt combat damage to, with no
+            // amount (decided 6 of plan E4h, S4: the old engine's
+            // `seen(Some(by), Some(p))`).
+            Event::Damage {
+                source,
+                target: Target::Player(p),
+                combat: true,
+                ..
+            } => TriggerInfo {
+                object: Some(source),
+                player: Some(p),
+                ..TriggerInfo::default()
+            },
             _ => return None,
         };
         Some(info)
@@ -303,17 +332,25 @@ impl Game {
                             .count()
                             == 1)
             }
+            // CR 121.2, decided 13 of plan E4h (S11): "their second card
+            // each turn" is the `Drew` that makes the drawing player's count
+            // for the turn two, counted before it was logged.
             (
                 TriggerWhen::Draws {
                     by,
                     except_first_in_draw_step,
+                    second_each_turn,
                 },
                 Event::Drew {
                     player,
                     first_in_draw_step,
                     ..
                 },
-            ) => by.holds(you, *player) && !(*except_first_in_draw_step && *first_in_draw_step),
+            ) => {
+                by.holds(you, *player)
+                    && !(*except_first_in_draw_step && *first_in_draw_step)
+                    && (!*second_each_turn || self.state().turn().drawn(*player) == 2)
+            }
             (TriggerWhen::GainsLife(by), Event::LifeGained { player, .. })
             | (TriggerWhen::LosesLife(by), Event::LifeLost { player, .. }) => {
                 by.holds(you, *player)
@@ -332,9 +369,20 @@ impl Game {
                 },
             ) => by.holds(you, *controller) && self.matches(what, *target, you, Some(ctx)),
             // CR 603.2e
-            (TriggerWhen::BecomesTapped(f), Event::Tapped { object }) => {
-                self.matches(f, *object, you, Some(ctx))
-            }
+            (TriggerWhen::BecomesTapped(f), Event::Tapped { object })
+            // CR 508.3a, CR 603.2c: once for each attacker it matches.
+            | (TriggerWhen::Attacks(f), Event::AttackerDeclared { object, .. })
+            // CR 510.3a, CR 603.2c: once for each damage event, in each
+            // combat damage step.
+            | (
+                TriggerWhen::DealsCombatDamageToPlayer(f),
+                Event::Damage {
+                    source: object,
+                    target: Target::Player(_),
+                    combat: true,
+                    ..
+                },
+            ) => self.matches(f, *object, you, Some(ctx)),
             _ => false,
         }
     }
@@ -348,7 +396,8 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
-    use crate::card::{AbilitySlot, CardDef, Keywords, TriggerKinds, type_bit};
+    use crate::card::effect::CopyExcept;
+    use crate::card::{AbilitySlot, CardDef, TriggerKinds, type_bit};
     use crate::chars::Chars;
     use crate::events::Event;
     use crate::game::Game;
@@ -359,7 +408,7 @@ mod tests {
     use crate::testing::{
         BOLT, INSIGHT, ISLAND, MOUNTAIN, MURDER, PLAINS, RENEWAL, WALL, WASTES, cast, choose,
         def_e4b, def_e4d, def_e4e, def_e4g, e4a, e4b, e4d, e4e, e4g, main_phase, main_phase_in,
-        mixed, pass_until, pass_until_resolved, put, run_pushed, setup,
+        mixed, pass_until, pass_until_resolved, priority_in, put, run_pushed, setup,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -390,16 +439,6 @@ mod tests {
             g.apply_option(0).unwrap_or_else(|e| panic!("{e}"));
         }
         checked(g);
-    }
-
-    /// `p`'s priority in `step` of turn `turn`.
-    fn priority_in(turn: u32, step: Step, p: PlayerId) -> impl Fn(&Game) -> bool {
-        move |g| {
-            g.state().turn().number() == turn
-                && g.state().turn().step() == step
-                && g.pending()
-                    .is_some_and(|d| d.player == p && d.kind.tag() == "Priority")
-        }
     }
 
     /// The permanent named `name` of `owner`'s, on the battlefield.
@@ -844,7 +883,7 @@ mod tests {
         let mut g = game_d();
         let martyr = permanent_d(&mut g, "Test Martyr", P1);
         let token = g
-            .create_token_copy(martyr, P1, Keywords::default())
+            .create_token_copy(martyr, P1, &CopyExcept::default(), DefId(0), 0)
             .unwrap_or_else(|| panic!("no token copy"));
         kill(&mut g, token);
         let [t] = g.pending_triggers() else {

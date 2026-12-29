@@ -80,11 +80,11 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
-    use crate::card::Keywords;
+    use crate::card::effect::CopyExcept;
     use crate::card::filter::{TargetKind, TargetSpec};
     use crate::events::Event;
     use crate::game::Game;
-    use crate::ids::{ObjectId, PlayerId};
+    use crate::ids::{DefId, ObjectId, PlayerId};
     use crate::procs::MoveRequest;
     use crate::procs::combat::BlockRefusal;
     use crate::state::{Target, ZoneId};
@@ -133,7 +133,7 @@ mod tests {
 
     /// A token that is a copy of `of`, under `controller` (CR 707.2).
     fn copy_of(g: &mut Game, of: ObjectId, controller: PlayerId) -> ObjectId {
-        g.create_token_copy(of, controller, Keywords::default())
+        g.create_token_copy(of, controller, &CopyExcept::default(), DefId(0), 0)
             .unwrap_or_else(|| panic!("no token copy"))
     }
 

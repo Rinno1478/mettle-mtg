@@ -1,0 +1,215 @@
+# Made-up cards (not real Magic cards) with the commander and combat
+# mechanisms of plan E4h (decided 2). Each one's abilities are the card IR
+# of a real card's `cards/defs` file, copied as they are; the name, cost,
+# types and power/toughness are made up. mettle-core's E4h pool and the
+# parity suites put them after the E4g pool's 156 cards, in this order
+# (DefId 156 on). Every card here is one both mettle-core and the old engine
+# accept.
+
+# The abilities of `cards/defs/najeela-the-blade-blossom.yaml`: an attack
+# trigger (CR 508.3a) that makes a token attacking (CR 508.4), and an
+# ability for combat only (CR 506.1) that adds a combat phase (CR 500.8).
+- name: Test Blossom
+  cost: "{2}{R}"
+  types: Legendary Creature — Human Warrior
+  pt: [3, 2]
+  abilities:
+    - triggered:
+        trigger: { attacks: { subtypes: [Warrior] } }
+        effect:
+          may:
+            create_token:
+              token: { creature: { power: 1, toughness: 1, colors: W, subtypes: [Warrior] } }
+              count: 1
+              controller: { controller_of: triggering }
+              attacking: true
+    - activated:
+        cost: [{ mana: "{W}{U}{B}{R}{G}" }]
+        condition: in_combat
+        effect:
+          seq:
+            - untap: { all: { types: [creature], attacking: true } }
+            - gain_keyword: { what: { all: { types: [creature], attacking: true } }, keyword: trample }
+            - gain_keyword: { what: { all: { types: [creature], attacking: true } }, keyword: lifelink }
+            - gain_keyword: { what: { all: { types: [creature], attacking: true } }, keyword: haste }
+            - additional_combat_phase
+
+# The abilities of `cards/defs/tymna-the-weaver.yaml`: a number read from the
+# turn's record of the opponents dealt combat damage (CR 510.2), and a cost
+# of that much life the controller may pay (CR 119.4, CR 608.2d).
+- name: Test Weaver
+  cost: "{1}{W}{B}"
+  types: Legendary Creature — Human Cleric
+  pt: [2, 2]
+  abilities:
+    - keyword: lifelink
+    - triggered:
+        trigger: { beginning_of: { step: postcombat_main, whose: you } }
+        effect:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ pay_life: opponents_dealt_combat_damage_this_turn }] } }
+            then: { draw: { who: you, amount: opponents_dealt_combat_damage_this_turn } }
+    - keyword: partner
+
+# The abilities of `cards/defs/silas-renn-seeker-adept.yaml`: a trigger on
+# combat damage to a player (CR 510.3a), a target card in a graveyard, and
+# permission to cast it this turn (CR 601.3).
+- name: Test Seeker
+  cost: "{1}{U}{B}"
+  types: Legendary Creature — Human Wizard
+  pt: [2, 2]
+  abilities:
+    - keyword: deathtouch
+    - triggered:
+        trigger: { deals_combat_damage_to_player: { this: true } }
+        targets: [{ what: { object: { types: [artifact], zone: graveyard, controller: you } } }]
+        effect: { may_cast_this_turn: { one: { target: 0 } } }
+    - keyword: partner
+
+# The abilities of `cards/defs/thrasios-triton-hero.yaml`: a scry, the top
+# card of a library revealed (CR 701.20a), and a land put onto the
+# battlefield tapped from there or a card drawn, as the top card is (decided
+# 8 of plan E4h, S7).
+- name: Test Triton
+  cost: "{G}{U}"
+  types: Legendary Creature — Merfolk Soldier
+  pt: [1, 3]
+  abilities:
+    - activated:
+        cost: [{ mana: "{4}" }]
+        effect:
+          seq:
+            - scry: { who: you, amount: 1 }
+            - reveal: { top_of_library: { owner: you, count: 1 } }
+            - if:
+                condition: { top_of_library_matches: { who: you, filter: { types: [land] } } }
+                then: { move: { what: { top_of_library: { owner: you, count: 1 } }, to: battlefield_tapped } }
+                otherwise: { draw: { who: you, amount: 1 } }
+    - keyword: partner
+
+# The abilities of `cards/defs/pestermite.yaml`: a target tapped or untapped,
+# as its controller chooses as it resolves (CR 608.2d; decided 9 of plan
+# E4h, S8).
+- name: Test Pester
+  cost: "{2}{U}"
+  types: Creature — Faerie Rogue
+  pt: [2, 1]
+  abilities:
+    - keyword: flash
+    - keyword: flying
+    - triggered:
+        trigger: { enters: { this: true } }
+        targets: [{ what: { object: {} } }]
+        effect: { may: { tap_or_untap: { one: { target: 0 } } } }
+
+# The abilities of `cards/defs/deceiver-exarch.yaml`: a modal triggered
+# ability, its mode chosen as it is put on the stack (CR 700.2b), each mode
+# with a target of its own (decided 10 of plan E4h, S8).
+- name: Test Exarch
+  cost: "{2}{U}"
+  types: Creature — Phyrexian Cleric
+  pt: [1, 4]
+  abilities:
+    - keyword: flash
+    - triggered:
+        trigger: { enters: { this: true } }
+        targets:
+          - { what: { object: { controller: you } } }
+          - { what: { object: { controller: opponent } } }
+        effect:
+          modal:
+            min: 1
+            max: 1
+            modes:
+              - { untap: { one: { target: 0 } } }
+              - { tap: { one: { target: 1 } } }
+
+# The abilities of `cards/defs/displacer-kitten.yaml`: up to one target
+# exiled and returned under its owner's control as a new object (CR 400.7,
+# CR 111.8; decided 11 of plan E4h, S9).
+- name: Test Kitten
+  cost: "{3}{U}"
+  types: Creature — Cat Nightmare
+  pt: [2, 2]
+  abilities:
+    - triggered:
+        trigger: { cast: { by: you, spell: { not_types: [creature] } } }
+        targets: [{ what: { object: { not_types: [land], controller: you } }, up_to: 1 }]
+        effect: { flicker: { one: { target: 0 } } }
+
+# The abilities of `cards/defs/watery-grave.yaml`: a shock land (decided 11
+# of plan E4f), which Test Triton can put onto the battlefield tapped
+# (decided 8 of plan E4h, KD-30) and Test Fetch can find.
+- name: Test Shock Grave
+  types: Land — Island Swamp
+  abilities:
+    - replacement:
+        event: { would_enter: { this: true } }
+        instead:
+          if_does:
+            who: you
+            action: { pay: { who: you, cost: [{ pay_life: 2 }] } }
+            then: { move: { what: { one: this }, to: battlefield } }
+            otherwise: { move: { what: { one: this }, to: battlefield_tapped } }
+
+# The abilities of `cards/defs/kiki-jiki-mirror-breaker.yaml`: a token copy
+# with haste (CR 707.9a) that the ability remembers, and a delayed
+# triggered ability that sacrifices it at the beginning of the next end
+# step (CR 603.7b; decided 12 of plan E4h, S10). Not "Test Breaker", the
+# plan's name: the E4b pool has a Test Breaker already.
+- name: Test Mirror Breaker
+  cost: "{2}{R}{R}{R}"
+  types: Legendary Creature — Goblin Shaman
+  pt: [2, 2]
+  abilities:
+    - keyword: haste
+    - activated:
+        cost: [tap]
+        targets: [{ what: { object: { types: [creature], not_supertypes: [legendary], controller: you } } }]
+        effect:
+          seq:
+            - create_token_copy:
+                of: { one: { target: 0 } }
+                except: { abilities: [{ keyword: haste }] }
+                remember: token
+            - delayed:
+                at: { beginning_of: { step: end, whose: any } }
+                effect: { sacrifice: { who: you, what: { one: { remembered: token } } } }
+
+# The abilities of `cards/defs/heat-shimmer.yaml`: a token copy granted
+# haste and a triggered ability that exiles it at the beginning of each end
+# step (CR 707.9a; decided 12 of plan E4h, S10).
+- name: Test Shimmer
+  cost: "{2}{R}"
+  types: Sorcery
+  abilities:
+    - spell:
+        targets: [{ what: { object: { types: [creature] } } }]
+        effect:
+          create_token_copy:
+            of: { one: { target: 0 } }
+            except:
+              abilities:
+                - keyword: haste
+                - triggered:
+                    trigger: { beginning_of: { step: end, whose: any } }
+                    effect: { exile: { what: { one: this } } }
+
+# The abilities of `cards/defs/faerie-mastermind.yaml`: a trigger on an
+# opponent's second card drawn each turn (CR 121.2; decided 13 of plan E4h,
+# S11), and each player drawing a card in turn order from the active player
+# (CR 121.2c).
+- name: Test Mastermind
+  cost: "{1}{U}"
+  types: Creature — Faerie Rogue
+  pt: [2, 1]
+  abilities:
+    - keyword: flash
+    - keyword: flying
+    - triggered:
+        trigger: { draws: { by: opponent, second_each_turn: true } }
+        effect: { draw: { who: you, amount: 1 } }
+    - activated:
+        cost: [{ mana: "{3}{U}" }]
+        effect: { for_each_player: { players: any, effect: { draw: { who: each, amount: 1 } } } }

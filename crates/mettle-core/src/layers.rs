@@ -852,8 +852,8 @@ mod tests {
         let cv = g.copy_values_with(
             herald,
             &CopyExcept {
-                subtypes: Default::default(),
                 granted: SmallVec::from_elem(AbilitySlot::Granted(1), 1),
+                ..CopyExcept::default()
             },
             def_e4e("Test Mimic"),
             0,

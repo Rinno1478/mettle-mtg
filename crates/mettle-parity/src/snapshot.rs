@@ -120,6 +120,13 @@ pub enum DecisionDetail {
         creature: ObjRef,
         targets: Vec<Option<u8>>,
     },
+    /// Which player `creature`, put onto the battlefield attacking, attacks
+    /// (CR 508.4): the seats in option order. No planeswalker (plan E4h,
+    /// decided 1).
+    ChooseAttacked {
+        creature: ObjRef,
+        players: Vec<u8>,
+    },
     /// Whether `creature` blocks and which attacker (CR 509.1a), by place;
     /// `None` (no block) only when it is legal.
     DeclareBlocker {
@@ -373,6 +380,17 @@ impl DecisionSnapshot {
             } => DecisionDetail::DeclareAttacker {
                 creature: old_ref(g, *creature),
                 targets: old_attack_targets(targets, planeswalkers),
+            },
+            K::ChooseAttacked {
+                creature,
+                players,
+                planeswalkers,
+            } => DecisionDetail::ChooseAttacked {
+                creature: old_ref(g, *creature),
+                players: {
+                    no_planeswalkers(planeswalkers);
+                    players.iter().map(|p| p.0).collect()
+                },
             },
             K::DeclareBlocker {
                 creature,
@@ -656,6 +674,10 @@ impl DecisionSnapshot {
                 current: new_target(g, *current),
                 options: options.iter().map(|t| new_target(g, *t)).collect(),
             },
+            K::ChooseAttacked { creature, players } => DecisionDetail::ChooseAttacked {
+                creature: new_ref(g, *creature),
+                players: players.iter().map(|p| p.0).collect(),
+            },
         };
         Some(DecisionSnapshot {
             id: d.id.0,
@@ -773,7 +795,7 @@ pub fn new_option_for_old(g: &kiln_engine::Game, option: u32) -> u32 {
 }
 
 /// An old-engine object by name and place.
-fn old_ref(g: &kiln_engine::Game, id: mettle_types::ObjectId) -> ObjRef {
+pub(crate) fn old_ref(g: &kiln_engine::Game, id: mettle_types::ObjectId) -> ObjRef {
     let place = g.object(id).and_then(|o| {
         let library = matches!(o.zone, kiln_engine::ZoneId::Library(_));
         Some((o.zone, place_index(&g.objects_in(o.zone), &id, library)?))
@@ -829,20 +851,27 @@ fn old_source(g: &kiln_engine::Game, id: mettle_types::ObjectId) -> ObjRef {
     }
 }
 
-/// The players an old `DeclareAttacker` offers (CR 508.1a, 508.1b). Its
-/// planeswalkers, options after the players, are never offered with the
-/// suites' cards, which have no planeswalker (plan E4a, decided 13), and
-/// mettle-core offers none, so one here is an error of the comparison, not
-/// a difference to compare.
+/// The players an old `DeclareAttacker` offers (CR 508.1a, 508.1b), with
+/// no planeswalker ([`no_planeswalkers`]).
 fn old_attack_targets(
     players: &[Option<PlayerId>],
     planeswalkers: &[mettle_types::ObjectId],
 ) -> Vec<Option<u8>> {
+    no_planeswalkers(planeswalkers);
+    players.iter().map(|p| p.map(|p| p.0)).collect()
+}
+
+/// Checks that an old `DeclareAttacker` or `ChooseAttacked` (CR 508.1a,
+/// 508.4) offers no planeswalker. Its planeswalkers, options after the
+/// players, are never offered with the suites' cards, which have no
+/// planeswalker (plan E4a, decided 13; plan E4h, decided 1), and mettle-core
+/// offers none, so one here is an error of the comparison, not a difference
+/// to compare.
+fn no_planeswalkers(planeswalkers: &[mettle_types::ObjectId]) {
     assert!(
         planeswalkers.is_empty(),
-        "the old engine offers to attack planeswalkers {planeswalkers:?}, which E4a's cards never make (plan E4a, decided 13)"
+        "the old engine offers to attack planeswalkers {planeswalkers:?}, which the suites' cards never make (plan E4a, decided 13; plan E4h, decided 1)"
     );
-    players.iter().map(|p| p.map(|p| p.0)).collect()
 }
 
 /// Counters by kind name, in name order (plan E4a, decided 15).
@@ -1266,7 +1295,11 @@ pub struct EliminationSnapshot {
 /// The old engine's eliminations, read from its event log: the turn number
 /// and each player's own turns come from `TurnBegan`, and consecutive
 /// `PlayerLost` events are one group (the old `players_lose` logs every loss
-/// of a call before any `PlayerLeft`).
+/// of a call before any `PlayerLeft`). The losses of a group happen at once
+/// (CR 704.3), so a group is in seat order, as mettle-core records
+/// it; the old engine logs them in the order it found them (plan E4h, Task
+/// 9: a player at 0 life before one with 21 commander damage, in the
+/// e4h-real gate's `p4-real-pass300-keep700-concede0-random` game 106).
 pub fn old_eliminations(events: &[kiln_engine::Event]) -> Vec<EliminationSnapshot> {
     use kiln_engine::Event;
     let mut out = Vec::new();
@@ -1297,6 +1330,7 @@ pub fn old_eliminations(events: &[kiln_engine::Event]) -> Vec<EliminationSnapsho
             _ => in_group = false,
         }
     }
+    out.sort_by_key(|e| (e.group, e.player));
     out
 }
 
@@ -1406,7 +1440,7 @@ mod tests {
     use super::*;
     use crate::cards::{
         CardSets, E3_CARDS, card_sets_e3, card_sets_e3b, card_sets_e4a, card_sets_e4b,
-        card_sets_e4d, card_sets_e4f, card_sets_e4g,
+        card_sets_e4d, card_sets_e4f, card_sets_e4g, card_sets_e4h,
     };
 
     /// A two-player game in both engines with these decks (new DefIds).
@@ -2886,5 +2920,183 @@ mod tests {
         assert_eq!(caverns.len(), 1, "{s:?}");
         assert_eq!(caverns[0].counters, [("luck".to_owned(), 1)]);
         assert_eq!(s.exile, ["Test Forest"], "{s:?}");
+    }
+
+    /// Plays both games, each decision and state the same in both, with
+    /// `choose` picking each option, until it returns `None`: that decision
+    /// and the state then. `None` when the game ends first or after `limit`
+    /// decisions.
+    fn drive(
+        old: &mut kiln_engine::Game,
+        new: &mut mettle_core::Game,
+        limit: usize,
+        mut choose: impl FnMut(&DecisionSnapshot, &PublicSummary) -> Option<u32>,
+    ) -> Option<(DecisionSnapshot, PublicSummary)> {
+        for _ in 0..limit {
+            if new.result().is_some() {
+                return None;
+            }
+            let d = snapshot(old, new);
+            let s = PublicSummary::of_new(new);
+            assert_eq!(PublicSummary::of_old(old), s);
+            match choose(&d, &s) {
+                Some(o) => apply(old, new, o),
+                None => return Some((d, s)),
+            }
+        }
+        None
+    }
+
+    /// Whether `d` is seat 0's priority in its own main phase with an empty
+    /// stack.
+    fn own_main(d: &DecisionSnapshot, s: &PublicSummary) -> bool {
+        d.tag == "Priority"
+            && d.player == 0
+            && s.active == 0
+            && s.step.ends_with("Main")
+            && s.stack.is_empty()
+    }
+
+    /// A deck of 40 cycling through `cycle` (E4h names).
+    fn cycle_of(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
+        let ids: Vec<u32> = cycle.iter().map(|n| def(cards, n)).collect();
+        (0..40).map(|i| ids[i % ids.len()]).collect()
+    }
+
+    /// Seat 0's commander Test Blossom attacks in a 3-player game, and its
+    /// trigger's Warrior token enters attacking: seat 0 chooses which of the
+    /// other two it attacks, in turn order from it (CR 508.4).
+    #[test] // CR 508.4, CR 508.3a; plan E4h, Task 7
+    fn a_choose_attacked_decision_has_the_same_detail_on_both_sides() {
+        let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
+        let mountains = cycle_of(&cards, &["Test Mountain"]);
+        let forests = cycle_of(&cards, &["Test Forest"]);
+        let commanders = [vec![def(&cards, "Test Blossom")], Vec::new(), Vec::new()];
+        let (mut old, mut new) = commander_games(
+            &cards,
+            &[mountains, forests.clone(), forests],
+            &commanders,
+            7,
+        );
+        let asked = drive(&mut old, &mut new, 3000, |d, s| match &d.detail {
+            DecisionDetail::ChooseAttacked { .. } => None,
+            _ if own_main(d, s) => Some(
+                option(d, "Cast Test Blossom")
+                    .or_else(|| option(d, "Play "))
+                    .unwrap_or(0),
+            ),
+            DecisionDetail::DeclareAttacker { creature, .. } if creature.name == "Test Blossom" => {
+                option(d, "Test Blossom attacks P2")
+            }
+            DecisionDetail::Optional { kind, .. } if kind == "May" => option(d, "Yes"),
+            _ => Some(0),
+        });
+        let (d, s) = asked.unwrap_or_else(|| panic!("no ChooseAttacked"));
+        let at = s.battlefield.len() - 1;
+        let token = &s.battlefield[at];
+        assert!(token.token && token.controller == 0, "{s:?}");
+        assert_eq!(
+            (d.tag.as_str(), d.cr.as_str(), d.player),
+            ("ChooseAttacked", "508.4", 0)
+        );
+        assert_eq!(
+            d.labels,
+            [
+                format!("{} attacks P2", token.name),
+                format!("{} attacks P3", token.name)
+            ]
+        );
+        assert_eq!(
+            d.detail,
+            DecisionDetail::ChooseAttacked {
+                creature: obj(&token.name, "Battlefield", at),
+                players: vec![1, 2],
+            }
+        );
+    }
+
+    /// Seat 0 sacrifices its Test Petal for mana, then its commander Test
+    /// Seeker deals combat damage to seat 1: its trigger targets the Petal in
+    /// seat 0's graveyard (CR 115.1, 510.3a), alike in both engines, as an
+    /// option and on the stack.
+    #[test] // CR 510.3a, CR 115.1, CR 400.7; plan E4h, Task 7
+    fn a_graveyard_target_has_the_same_detail_on_both_sides() {
+        let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
+        let deck = cycle_of(
+            &cards,
+            &["Test Island", "Test Swamp", "Test Petal", "Test Island"],
+        );
+        let forests = cycle_of(&cards, &["Test Forest"]);
+        let commanders = [vec![def(&cards, "Test Seeker")], Vec::new()];
+        let (mut old, mut new) = commander_games(&cards, &[deck, forests], &commanders, 7);
+        let target = drive(&mut old, &mut new, 3000, |d, s| match &d.detail {
+            DecisionDetail::ChooseTarget { spell, .. } if spell.name == "Test Seeker" => None,
+            _ if own_main(d, s) => Some(
+                option(d, "Cast Test Petal")
+                    .or_else(|| option(d, "Tap Test Petal"))
+                    .or_else(|| option(d, "Activate Test Petal"))
+                    .or_else(|| option(d, "Cast Test Seeker"))
+                    .or_else(|| option(d, "Play "))
+                    .unwrap_or(0),
+            ),
+            DecisionDetail::DeclareAttacker { creature, .. } if creature.name == "Test Seeker" => {
+                option(d, "Test Seeker attacks P2")
+            }
+            _ => Some(0),
+        });
+        let (d, s) = target.unwrap_or_else(|| panic!("no target asked"));
+        // Every artifact card of seat 0's graveyard, by place.
+        let petals: Vec<Option<TargetRef>> = s.players[0]
+            .graveyard
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| *n == "Test Petal")
+            .map(|(i, n)| Some(TargetRef::Object(obj(n, "Graveyard(P1)", i))))
+            .collect();
+        assert!(!petals.is_empty(), "{s:?}");
+        let DecisionDetail::ChooseTarget { targets, .. } = &d.detail else {
+            panic!("{d:?}")
+        };
+        assert_eq!(targets, &petals);
+        let Some(Some(petal)) = petals.first().cloned() else {
+            panic!("{petals:?}")
+        };
+        apply(&mut old, &mut new, 0);
+        let s = PublicSummary::of_new(&new);
+        assert_eq!(PublicSummary::of_old(&old), s);
+        let top = s.stack.last().unwrap_or_else(|| panic!("{s:?}"));
+        assert_eq!(
+            (top.name.as_str(), top.triggered, &top.targets[..]),
+            ("Test Seeker", true, &[petal][..])
+        );
+    }
+
+    /// Seat 0 casts Test Pester and says yes to its trigger's "you may": both
+    /// engines ask whether to tap or untap the target (CR 608.2d), whatever
+    /// its state (S8), the target being the question's source.
+    #[test] // CR 608.2d, CR 701.26a; plan E4h, Task 7
+    fn a_tap_or_untap_decision_has_the_same_detail_on_both_sides() {
+        let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
+        let deck = cycle_of(&cards, &["Test Island", "Test Pester"]);
+        let forests = cycle_of(&cards, &["Test Forest"]);
+        let (mut old, mut new) = games(&cards, &[deck, forests], 7);
+        let asked = drive(&mut old, &mut new, 3000, |d, s| match &d.detail {
+            DecisionDetail::Optional { kind, .. } if kind == "TapOrUntap" => None,
+            DecisionDetail::Optional { kind, .. } if kind == "May" => option(d, "Yes"),
+            _ if own_main(d, s) => Some(
+                option(d, "Cast Test Pester")
+                    .or_else(|| option(d, "Play "))
+                    .unwrap_or(0),
+            ),
+            _ => Some(0),
+        });
+        let (d, _) = asked.unwrap_or_else(|| panic!("no TapOrUntap"));
+        assert_eq!((d.tag.as_str(), d.player), ("Optional", 0));
+        assert_eq!(d.labels, ["Tap", "Untap"]);
+        assert!(
+            matches!(&d.detail, DecisionDetail::Optional { source, kind }
+                if source.zone == "Battlefield" && kind == "TapOrUntap"),
+            "{d:?}"
+        );
     }
 }

@@ -12,8 +12,8 @@
 mod common;
 
 use common::{
-    creature, decision, divergence, e3_spec, labelled, obj, permanent, piloted, priority,
-    script_of, spell, summary,
+    creature, decision, deck, divergence, e3_spec, labelled, obj, permanent, piloted, priority,
+    refused_from, script_of, spell, summary,
 };
 use kiln_engine::CardDef;
 use kiln_engine::card::ManaAbility;
@@ -21,7 +21,7 @@ use mettle_cards::ir::{
     Ability, ActivatedAbility, CostPart, Effect, Keyword, ManaSpec, Quantity, StaticEffect, Timing,
     Trigger,
 };
-use mettle_parity::cards::{CardSets, card_sets_e4e, card_sets_e4g};
+use mettle_parity::cards::{CardSets, card_sets_e4e, card_sets_e4h};
 use mettle_parity::known::{
     BLUE_SOURCES, BONDER, CREATURE_MANA_SOURCES, LAND_TYPE_EFFECTS, LIFE_COST_SOURCES,
     MANA_SOURCES, PHYREXIAN_SPELLS, SORCERY_ABILITIES, SORCERY_SPEED_SPELLS, TYPELESS_LANDS,
@@ -44,20 +44,6 @@ fn e4e_spec(seed: u64) -> GameSpec {
         deck: DeckKind::E4e { land_permille: 400 },
         ..e3_spec(seed)
     }
-}
-
-/// A 40-card deck cycling through `cycle` (names of the E4e pool).
-fn deck(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
-    let ids: Vec<u32> = cycle
-        .iter()
-        .map(|n| {
-            cards
-                .new
-                .by_name(n)
-                .map_or_else(|| panic!("no {n:?} in the E4e pool"), |d| d.0)
-        })
-        .collect();
-    (0..40).map(|i| ids[i % ids.len()]).collect()
 }
 
 /// Plays `pilot`'s game with these cycles on the old engine alone, then in
@@ -100,13 +86,6 @@ fn first_divergence(r: GameReport, kind: DivergenceKind, id: &str) -> Divergence
     let d = r.divergence.unwrap_or_else(|| panic!("no divergence"));
     assert_eq!((d.kind, d.explained), (kind, Some(id)), "{d:#?}");
     d
-}
-
-/// `d` changed by `change`, which no known difference may explain.
-fn refused_from(d: &Divergence, change: impl Fn(&mut Divergence)) {
-    let mut d = d.clone();
-    change(&mut d);
-    assert_eq!(explain(&d), None, "{d:#?}");
 }
 
 /// Changes mettle-core's state now.
@@ -289,6 +268,31 @@ fn kd_18_a_cradle_counts_its_controllers_creatures() {
         );
         both_now(d, bear);
     });
+    // A tapped Cradle adds no mana, however many creatures there are.
+    let mut tapped = d.clone();
+    both_now(&mut tapped, |s| {
+        let mut cradle = permanent("Test Cradle", 1);
+        cradle.tapped = true;
+        s.battlefield.push(cradle);
+        s.battlefield.push(creature("Test Bear", 1, 2, 2));
+        s.battlefield.push(creature("Test Bear", 1, 2, 2));
+    });
+    assert_eq!(explain(&tapped), Some("KD-18"), "{tapped:#?}");
+    // KD-21 counts the same mana under a Test Overseer, where any mana pays
+    // for a card it exiled (CR 609.4b): a Cradle with a creature is mana to
+    // hand, one with none is not.
+    let mut overseer = first_divergence(probe_game(true), DivergenceKind::Decision, "KD-21");
+    both_now(&mut overseer, |s| {
+        s.battlefield.push(permanent("Test Overseer", 0));
+        for p in s.battlefield.iter_mut().filter(|p| p.controller == 0) {
+            p.tapped = true;
+        }
+        s.battlefield.push(permanent("Test Cradle", 0));
+    });
+    assert_eq!(explain(&overseer), Some("KD-21"), "{overseer:#?}");
+    refused_from(&overseer, |d| {
+        both_now(d, |s| s.battlefield.push(creature("Test Bear", 0, 2, 2)));
+    });
     // A single Opal is no creature, and a Carpet is none without one.
     for names in [
         &[("Test Cradle", 1), ("Test Opal", 1)][..],
@@ -439,6 +443,19 @@ fn the_pool_walks_reach_nested_effects() {
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(adds_mana(&Effect::May(Box::new(Effect::Seq(vec![add])))));
     assert!(!adds_mana(&Effect::May(Box::new(Effect::EntersTapped))));
+    let creatures = r#"{"count":{"types":["creature"],"controller":"you"}}"#;
+    let cradle: Effect = serde_json::from_str(&format!(
+        r#"{{"add_mana":{{"mana":{{"times":{{"mana":"{{G}}","times":{creatures}}}}}}}}}"#
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let specs = mana_specs(&Effect::May(Box::new(Effect::Seq(vec![cradle]))));
+    let [(spec, restricted)] = specs.as_slice() else {
+        panic!("{specs:?}")
+    };
+    assert!(per_creature(spec) && !restricted, "{specs:?}");
+    let fixed: Effect = serde_json::from_str(r#"{"add_mana":{"mana":{"fixed":"{G}"}}}"#)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(mana_specs(&fixed).iter().all(|(s, _)| !per_creature(s)));
 }
 
 /// The mana sources are the pool's permanents, tokens included, with a mana
@@ -449,7 +466,7 @@ fn the_pool_walks_reach_nested_effects() {
 /// and the sources that cost life are those listed.
 #[test] // CR 605.1a, CR 605.1b, CR 305.6, CR 119.8, CR 106.6, CR 113.6m
 fn mana_sources_are_the_pools() {
-    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
     let (mut sources, mut typeless, mut typing) = (Vec::new(), Vec::new(), Vec::new());
     let (mut bonders, mut for_life) = (Vec::new(), Vec::new());
     let (mut resolving, mut per_creatures) = (Vec::new(), Vec::new());
@@ -515,7 +532,7 @@ fn mana_sources_are_the_pools() {
 /// card, lands aside, that is no instant and has no flash.
 #[test] // CR 602.5d, CR 702.6a, CR 117.1a, CR 307.1, CR 702.8a
 fn sorcery_abilities_and_sorcery_speed_spells_are_the_pools() {
-    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
     let (mut abilities, mut spells) = (Vec::new(), Vec::new());
     for def in pool_defs(&cards) {
         for (i, ability) in def.abilities.iter().enumerate() {
@@ -1130,7 +1147,7 @@ fn kd_21_not_with_any_mana_under_an_overseer() {
 /// it make now.
 #[test] // CR 605.1a, CR 106.7
 fn blue_sources_are_the_pools() {
-    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
     let blue: Vec<&str> = pool_defs(&cards)
         .filter(|def| {
             tap_sources(def).iter().any(|(a, x)| {
@@ -1148,11 +1165,11 @@ fn blue_sources_are_the_pools() {
     assert_eq!(blue, BLUE_SOURCES);
 }
 
-/// The spells KD-21 is about are the E4g pool's cards with a Phyrexian mana
+/// The spells KD-21 is about are the E4h pool's cards with a Phyrexian mana
 /// symbol (CR 107.4f).
 #[test] // CR 107.4f
 fn the_phyrexian_spells_are_the_pools() {
-    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
     let phyrexian: Vec<&str> = cards
         .old_ids
         .iter()

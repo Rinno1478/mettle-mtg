@@ -1,8 +1,10 @@
 //! Auras and Equipment (CR 303.4, CR 301.5, CR 701.3; plan E4d, decided 10):
 //! attaching one to an object, and the state-based actions that put an Aura
 //! into its owner's graveyard (CR 704.5m) or unattach what is attached
-//! wrongly (CR 704.5n, CR 704.5p). An Aura spell's target and its entering
-//! attached are in `cast.rs`, `resolve.rs` and `zone_move.rs`.
+//! wrongly (CR 704.5n, CR 704.5p), and the hosts an Aura put onto the
+//! battlefield without being cast may choose (CR 303.4f). An Aura spell's
+//! target and its entering attached are in `cast.rs`, `resolve.rs` and
+//! `zone_move.rs`; an effect's choice of a host is in `effect/pick.rs`.
 
 use mettle_types::CardType;
 
@@ -76,6 +78,35 @@ impl Game {
             }
         }
         (auras, unattach)
+    }
+
+    /// CR 303.4f: the permanents the Aura `id` could enchant as it is put
+    /// onto the battlefield other than by resolving, in battlefield order,
+    /// judged as the state-based actions judge an Aura's host (CR 704.5m);
+    /// `None` unless it enchants something and is in a zone other than the
+    /// battlefield and the stack (the old engine's `aura_hosts`). A
+    /// phased-out permanent is not there (CR 702.26b). The old engine also
+    /// looks in graveyards, for an enchant ability whose filter names that
+    /// zone, which lowering refuses (plan E4).
+    pub(crate) fn aura_hosts(&self, id: ObjectId) -> Option<Vec<ObjectId>> {
+        if !self.pool().has_auras()
+            || matches!(
+                self.state().zone_of(id)?,
+                ZoneId::Battlefield | ZoneId::Stack
+            )
+        {
+            return None;
+        }
+        let c = self.chars(id)?;
+        c.enchant()?;
+        Some(
+            self.state()
+                .zone(ZoneId::Battlefield)
+                .iter()
+                .copied()
+                .filter(|&h| self.on_battlefield(h) && self.aura_is_legal(id, &c, Some(h)))
+                .collect(),
+        )
     }
 
     /// CR 704.5m, CR 303.4d: whether the Aura `id`, with characteristics

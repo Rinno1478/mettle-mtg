@@ -6,13 +6,13 @@ use crate::decision::{DecisionKind, PendingDecision};
 use crate::engine::{AttackTask, Task};
 use crate::events::Event;
 use crate::game::Game;
-use crate::ids::PlayerId;
+use crate::ids::{ObjectId, PlayerId};
 use crate::state::ZoneId;
 
 impl Game {
     /// The players the active player may attack, in turn order from them
     /// (CR 802.3): those still in the game, not the active player.
-    fn defenders_of(&self, active: PlayerId) -> Vec<PlayerId> {
+    pub(crate) fn defenders_of(&self, active: PlayerId) -> Vec<PlayerId> {
         self.turn_order_from(active)
             .into_iter()
             .filter(|p| *p != active)
@@ -95,6 +95,20 @@ impl Game {
         }
     }
 
+    /// CR 508.4: `creature`, put onto the battlefield attacking, attacks
+    /// `defending`, after the attackers there are (decided 4 of plan E4h,
+    /// S2). Nothing outside a combat.
+    pub(crate) fn enter_attacking(&mut self, creature: ObjectId, defending: PlayerId) {
+        if self.state().combat().is_none() {
+            return;
+        }
+        self.state_mut().enter_attacking(creature, defending);
+        self.log(Event::EnteredAttacking {
+            object: creature,
+            defending,
+        });
+    }
+
     /// The answer for the creature asked about: the player it attacks, or
     /// none (option 0).
     pub(crate) fn attack_answer(
@@ -125,6 +139,7 @@ mod tests {
     use crate::state::{Combat, GameObject, Step, ZoneId};
     use crate::testing::{
         BOLT, MOUNTAIN, cast, choose, def_a, e4a, main_phase_in, pass_until, put, ready,
+        steps_began,
     };
 
     const P1: PlayerId = PlayerId(0);
@@ -164,16 +179,6 @@ mod tests {
                 && g.pending().is_some_and(|d| d.kind.tag() == "Priority")
         });
         assert_eq!(g.state().turn().step(), step);
-    }
-
-    fn steps_began(g: &Game, from: usize) -> Vec<Step> {
-        g.events()[from..]
-            .iter()
-            .filter_map(|e| match e {
-                Event::StepBegan { step } => Some(*step),
-                _ => None,
-            })
-            .collect()
     }
 
     #[test] // CR 508.1a, K2

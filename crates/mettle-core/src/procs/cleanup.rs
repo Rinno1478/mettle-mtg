@@ -30,10 +30,12 @@ impl Game {
         } else {
             // CR 514.2: damage marked on permanents is removed and the
             // effects that last until end of turn end, at the same time;
-            // those with nothing left to affect go too (N8).
+            // those with nothing left to affect go too (N8), and so do the
+            // permissions to cast a card this turn (decided 7 of plan E4h).
             self.state_mut().clear_damage();
             self.end_turn_effects();
             self.end_player_rules(RuleEnd::EndOfTurn);
+            self.state_mut().turn_mut().end_cast_permissions();
             self.prune_links();
             // CR 514.3a: the check (CR 704.3) and the triggers come before
             // the priority, which `Task::Priority` does first (CR 117.5);

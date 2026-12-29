@@ -19,16 +19,17 @@ use serde_json::Value;
 use crate::cards::CardSets;
 use crate::decks::{
     e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck, e4e_deck,
-    e4f_commanders, e4f_deck, e4g_deck, land_deck, policy_seed, spell_deck,
+    e4f_commanders, e4f_deck, e4g_deck, e4h_commanders, e4h_deck, land_deck, policy_seed,
+    spell_deck,
 };
 use crate::known::{
-    CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES, OPPONENT_LAND_COLOR_SOURCES,
-    SENTINEL, SHELTER, TAPPED_TRIGGERS, explain,
+    ARTIFACT_COUNT_MOXES, CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES,
+    OPPONENT_LAND_COLOR_SOURCES, SENTINEL, SHELTER, TAPPED_TRIGGERS, explain,
 };
 use crate::real::RealDeck;
 use crate::snapshot::{
-    ActionSnapshot, DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, StepSnapshot,
-    new_option_for_old, old_eliminations,
+    ActionSnapshot, DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, StackSummary,
+    StepSnapshot, new_option_for_old, old_eliminations,
 };
 
 /// How many of each engine's last events a divergence carries.
@@ -85,6 +86,10 @@ pub enum DeckKind {
     /// each seat with its E4f commanders ([`e4f_commanders`], plan E4g,
     /// decided 12); needs [`crate::cards::card_sets_e4g`].
     E4g { land_permille: u64 },
+    /// The nineteen E4h lands and the 144 other E4h cards ([`e4h_deck`]),
+    /// each seat with its E4h commanders ([`e4h_commanders`], plan E4h,
+    /// decided 15); needs [`crate::cards::card_sets_e4h`].
+    E4h { land_permille: u64 },
     /// The verified decks of the real card sets with their commanders: seat
     /// s of game g ([`GameSpec::game`]) plays deck (s + g) mod their number
     /// ([`CardSets::decks`]), whatever [`GameSpec::deck_size`] says; needs
@@ -347,9 +352,57 @@ pub struct Divergence {
     /// priority again with the same mana pool (CR 117.3c). KD-26 reads it.
     pub new_dry_readers: Vec<usize>,
     /// For each seat, the number of mettle-core's phased-out permanents it
-    /// controls whose card (by name, in the old engine's card pool) is a
-    /// creature by its printed type line (CR 702.26b). KD-27 reads it.
+    /// controls whose card (by name, in the old engine's card pool, its
+    /// tokens included) is a creature by its printed type line (CR
+    /// 702.26b). KD-27 reads it.
     pub new_phased_creatures: Vec<u32>,
+    /// For each seat, the numbers of mettle-core's permanents it controls
+    /// whose card (as for [`Divergence::new_phased_creatures`]) is an
+    /// artifact by its printed type line: phased in, and phased out (CR
+    /// 702.26b). KD-27 reads it.
+    pub new_artifact_counts: Vec<(u32, u32)>,
+    /// When the old engine's pending decision at the divergence is priority
+    /// and offers the mana abilities of one [`ARTIFACT_COUNT_MOXES`]
+    /// permanent: for each option, whether its mana cost only that
+    /// permanent can pay, read as [`Divergence::old_land_bound`] reads it for
+    /// a land. Empty otherwise. KD-27 reads it.
+    pub old_mox_bound: Vec<bool>,
+    /// The lands the old engine put onto the battlefield since the last
+    /// decision both engines agreed on by their own "instead" as they would
+    /// enter (CR 614.1c), its 2 life paid: its log has the land's `Replaced`
+    /// by an ability that pays 2 life to enter, then a `LifeLost` of 2 by its
+    /// controller, then the land's move to the battlefield. Each is the
+    /// land's place in the old engine's battlefield, with whether the item on
+    /// top of the stack at that decision, the one resolving, puts a card onto
+    /// the battlefield tapped by its card IR (CR 110.5b), read in the old
+    /// pool by name: a spell's spell ability, or its ability at that place
+    /// among the card's printed abilities. KD-30 reads it.
+    pub old_paid_entries: Vec<(usize, bool)>,
+    /// When [`Divergence::old_paid_entries`] holds one land and the old
+    /// engine's pending decision at the divergence is priority: for each
+    /// option, whether it casts a spell or activates an ability whose mana
+    /// cost that player can pay only with that land, read from a copy of the
+    /// old game that takes it, until it asks to pay mana (CR 601.2g, 601.2h,
+    /// 602.2b) ([`Walk::needs_land`]). Each way to pay a cost or a hybrid or
+    /// Phyrexian symbol (CR 118.9, 107.4e, 107.4f) is tried, and each must
+    /// need the land; each other decision of that player is answered with
+    /// its first option, the least to pay (the lowest X, no kicker). Asked
+    /// to pay mana, it offers at least one plan and fewer than its most
+    /// (`MAX_PLANS`, so the list is whole), and every plan activates the
+    /// land and each other untapped permanent of the land's card that the
+    /// player controls (the old engine's plans take those as one source, in
+    /// order: one that taps some of them could tap the land's twin in its
+    /// place). With the list at its most, paying by hand instead: no way of
+    /// taking the steps the old engine offers, the land's left out, pays
+    /// the cost ([`pays_without`]; seen in the E4h real-card gate, plan E4h
+    /// Task 9). Empty otherwise. KD-30 reads it.
+    pub old_land_bound: Vec<bool>,
+    /// The objects, as (card name, owner), that the old engine's log shows
+    /// sacrificed more times than mettle-core's: a `Sacrificed` of an
+    /// object, then its move from the battlefield, named by the card that
+    /// move names (CR 701.21a). Sorted, once for each sacrifice more; empty
+    /// when either game is missing. KD-32 reads it.
+    pub old_only_sacrificed: Vec<(String, u8)>,
     /// The dies triggers that only one engine's log holds, each with what
     /// the logs show made it ([`trigger_extras`]). KD-14 and KD-24 read it.
     pub trigger_extras: Vec<TriggerExtra>,
@@ -505,6 +558,49 @@ pub struct GameReport {
     /// report's bytes either.
     #[serde(skip)]
     pub tapped_triggers: u64,
+    /// Attack triggers (CR 508.3a, 603.2): the `Triggered` events in
+    /// mettle-core's log whose ability triggers on attacking in its card's IR
+    /// ([`printed_ir`]); each is put on the stack next (CR 603.3), as it has
+    /// no target. Not in the report's bytes; the E4h smoke test is to read
+    /// it, and the seven counts below.
+    #[serde(skip)]
+    pub attack_triggers: u64,
+    /// Tokens put onto the battlefield attacking (CR 508.4): the
+    /// `EnteredAttacking` events in mettle-core's log. Not in the report's
+    /// bytes either.
+    #[serde(skip)]
+    pub entered_attacking: u64,
+    /// Additional combat phases (CR 500.8): the beginning of combat steps
+    /// in mettle-core's log that begin right after an end of combat step.
+    /// Not in the report's bytes either.
+    #[serde(skip)]
+    pub extra_combats: u64,
+    /// Cards cast from a graveyard (CR 601.2a, 601.3): chosen priority
+    /// actions that cast a card in a graveyard. Not in the report's bytes
+    /// either.
+    #[serde(skip)]
+    pub graveyard_casts: u64,
+    /// Permanents flickered (CR 400.7): in mettle-core's log, a zone change
+    /// from exile to the battlefield of an object that came to exile from
+    /// the battlefield, with no `Resolved` between them, so in one
+    /// resolution. A token, which stays in exile (CR 111.8), is not counted.
+    /// Not in the report's bytes either.
+    #[serde(skip)]
+    pub flickered: u64,
+    /// `TapOrUntap` questions answered (CR 608.2d, 701.26a). Not in the
+    /// report's bytes either.
+    #[serde(skip)]
+    pub tap_or_untap: u64,
+    /// Modes chosen for a modal triggered ability (`ChooseMode` under CR
+    /// 700.2b). Not in the report's bytes either.
+    #[serde(skip)]
+    pub trigger_modes: u64,
+    /// Triggers on a player's second card drawn each turn (CR 121.2): the
+    /// `Triggered` events in mettle-core's log whose ability has such a
+    /// trigger in its card's IR ([`printed_ir`]). Not in the report's bytes
+    /// either.
+    #[serde(skip)]
+    pub second_draw_triggers: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -550,6 +646,9 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             }
             DeckKind::E4g { land_permille } => {
                 e4g_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
+            DeckKind::E4h { land_permille } => {
+                e4h_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
             DeckKind::Real => real_deck(cards, spec, seat).cards.clone(),
         })
@@ -613,6 +712,14 @@ pub fn run_game_with_decks(
         opening_hand_actions: 0,
         restricted_mana: 0,
         tapped_triggers: 0,
+        attack_triggers: 0,
+        entered_attacking: 0,
+        extra_combats: 0,
+        graveyard_casts: 0,
+        flickered: 0,
+        tap_or_untap: 0,
+        trigger_modes: 0,
+        second_draw_triggers: 0,
         end: None,
         divergence: None,
     };
@@ -675,6 +782,16 @@ pub fn run_game_with_decks(
         });
         d.old_trigger_leavers = old.map(|g| trigger_leavers(g, cards)).unwrap_or_default();
         d.old_colored_costs = old.map(colored_costs).unwrap_or_default();
+        d.old_paid_entries = old
+            .map(|g| paid_entries(g, played.old_logged, d.previous_summary.as_ref()))
+            .unwrap_or_default();
+        d.old_land_bound = match (old, &d.old_paid_entries[..]) {
+            // A copy of a game that panicked may panic too: under a guard.
+            (Some(g), [(at, _)]) => {
+                catch_unwind(AssertUnwindSafe(|| land_bound(g, *at))).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         d.new_departed_sentinel = played.departed_sentinel;
         if let Some(g) = new {
             d.new_cleanup_phased = cleanup_phased(g, played.logged);
@@ -697,6 +814,9 @@ pub fn run_game_with_decks(
             d.new_dry_readers =
                 catch_unwind(AssertUnwindSafe(|| dry_readers(n))).unwrap_or_default();
             d.new_phased_creatures = phased_creatures(o, n);
+            d.new_artifact_counts = artifact_counts(o, n);
+            d.old_mox_bound = catch_unwind(AssertUnwindSafe(|| mox_bound(o))).unwrap_or_default();
+            d.old_only_sacrificed = old_only_sacrificed(o, n);
         }
         d.explained = explain(d);
     }
@@ -828,6 +948,332 @@ fn departed_tapped(
     Some((name.to_owned(), top.controller().0, tapped))
 }
 
+/// [`Divergence::old_paid_entries`] of the old game `g`: its log from
+/// `from`, its length at the last decision both engines agreed on, and
+/// `before`, its state then. A land's `Replaced` comes before that decision
+/// (it asks the "if you do" there), so the log is read back from each move
+/// as far as the land's own `Replaced`, or the move that made the land the
+/// object it is.
+fn paid_entries(
+    g: &kiln_engine::Game,
+    from: usize,
+    before: Option<&PublicSummary>,
+) -> Vec<(usize, bool)> {
+    use kiln_engine::{Event, ZoneId};
+    let events = g.events();
+    let pool = g.card_pool();
+    let tapped = before
+        .and_then(|s| s.stack.last())
+        .is_some_and(|top| puts_onto_battlefield_tapped(pool, top));
+    // The land as it was before the move, and its controller now.
+    let paid = |at: usize, land: mettle_types::ObjectId, controller: PlayerId| {
+        let mut lost = false;
+        for e in events[..at].iter().rev() {
+            match e {
+                Event::LifeLost { player, amount: 2 } if *player == controller => lost = true,
+                Event::Replaced { source, def, .. } if *source == land => {
+                    return lost && pays_two_life_to_enter(pool.get(*def));
+                }
+                Event::ZoneChange { new, .. } if *new == land => return false,
+                _ => {}
+            }
+        }
+        false
+    };
+    events
+        .iter()
+        .enumerate()
+        .skip(from)
+        .filter_map(|(at, e)| match e {
+            Event::ZoneChange {
+                to: ZoneId::Battlefield,
+                old,
+                new,
+                ..
+            } if g.object(*new).is_some_and(|o| paid(at, *old, o.controller)) => {
+                let place = crate::snapshot::old_ref(g, *new);
+                (place.zone == "Battlefield").then_some((place.index, tapped))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// [`Divergence::old_mox_bound`] of the old game `g`.
+fn mox_bound(g: &kiln_engine::Game) -> Vec<bool> {
+    use kiln_engine::{Action, DecisionKind, ZoneId};
+    let Some(DecisionKind::Priority { actions }) = g.pending().map(|d| &d.kind) else {
+        return Vec::new();
+    };
+    let mut moxes: Vec<mettle_types::ObjectId> = actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::ActivateMana { source, .. } => Some(*source),
+            _ => None,
+        })
+        .filter(|id| {
+            g.object(*id).is_some_and(|o| {
+                let name = g.card_pool().get(o.def).name.as_str();
+                ARTIFACT_COUNT_MOXES.iter().any(|(n, _)| *n == name)
+            })
+        })
+        .collect();
+    moxes.dedup();
+    let [mox] = moxes[..] else {
+        return Vec::new();
+    };
+    match g
+        .objects_in(ZoneId::Battlefield)
+        .iter()
+        .position(|id| *id == mox)
+    {
+        Some(at) => land_bound(g, at),
+        None => Vec::new(),
+    }
+}
+
+/// [`Divergence::old_land_bound`] of the old game `g`, the land at `at` in
+/// its battlefield (or, for [`Divergence::old_mox_bound`], the permanent
+/// there).
+fn land_bound(g: &kiln_engine::Game, at: usize) -> Vec<bool> {
+    use kiln_engine::{Action, DecisionKind, ZoneId};
+    let Some(d) = g.pending() else {
+        return Vec::new();
+    };
+    let DecisionKind::Priority { actions } = &d.kind else {
+        return Vec::new();
+    };
+    let player = d.player;
+    let battlefield = g.objects_in(ZoneId::Battlefield);
+    let (Some(land), Some(def)) = (
+        battlefield.get(at).copied(),
+        battlefield
+            .get(at)
+            .and_then(|id| g.object(*id))
+            .map(|o| o.def),
+    ) else {
+        return Vec::new();
+    };
+    // The land and each other untapped permanent of its card that the player
+    // controls: the old engine's plans take such permanents as one group of
+    // the same source, in order, so a plan that taps the land and not all of
+    // them could tap another in its place.
+    let group: Vec<_> = battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            *id == land
+                || g.object(*id)
+                    .is_some_and(|o| o.def == def && o.controller == player && !o.tapped)
+        })
+        .collect();
+    // What a copy that takes option `i` asks to pay, if it asks that player
+    // before priority comes back.
+    let bound = |i: usize| {
+        let mut g = g.clone();
+        let Ok(option) = u32::try_from(i) else {
+            return false;
+        };
+        if g.apply_option(option).is_err() {
+            return false;
+        }
+        let mut budget = PAYS_WITHOUT_BUDGET;
+        let walk = Walk {
+            player,
+            land,
+            group: &group,
+        };
+        walk.needs_land(&g, 16, &mut BTreeMap::new(), &mut budget)
+    };
+    actions
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let acts = match a {
+                Action::Cast(_) | Action::Activate { .. } => true,
+                Action::ActivateMana { source, .. } => *source != land,
+                Action::Pass | Action::PlayLand(_) => false,
+            };
+            acts && bound(i)
+        })
+        .collect()
+}
+
+/// What [`land_bound`] asks of a copy of the old game: whether `player`
+/// can pay what it is asked only with `land` (and `group`, the land with its
+/// untapped twins).
+struct Walk<'a> {
+    player: PlayerId,
+    land: mettle_types::ObjectId,
+    group: &'a [mettle_types::ObjectId],
+}
+
+impl Walk<'_> {
+    /// Whether every way of answering the old game `g`'s decisions of the
+    /// player, up to `steps` of them, until it asks to pay mana, leads to a
+    /// payment that needs the land. A choice of cost or of how to pay a
+    /// hybrid or Phyrexian symbol (CR 118.9, 107.4e, 107.4f) is tried each
+    /// way, as another way may cost less of the land's mana (2 life, the
+    /// other color); any other decision is answered with its first option,
+    /// the least to pay (the lowest X, no kicker). Priority back without a
+    /// payment, another player's decision, or `budget` (shared with
+    /// [`pays_without`], as `seen` is) run out: not the land's.
+    fn needs_land(
+        &self,
+        g: &kiln_engine::Game,
+        steps: u32,
+        seen: &mut BTreeMap<u64, Option<bool>>,
+        budget: &mut u32,
+    ) -> bool {
+        use kiln_engine::DecisionKind;
+        if steps == 0 || *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let Some(p) = g.pending().filter(|p| p.player == self.player) else {
+            return false;
+        };
+        // The copy that answers `option`, and what it asks next.
+        let mut then = |option: usize, seen: &mut BTreeMap<u64, Option<bool>>| {
+            let mut g = g.clone();
+            u32::try_from(option)
+                .ok()
+                .is_some_and(|o| g.apply_option(o).is_ok())
+                && self.needs_land(&g, steps - 1, seen, budget)
+        };
+        match &p.kind {
+            DecisionKind::PayMana { plans, .. } if plans.len() >= kiln_engine::mana::MAX_PLANS => {
+                // The list is not whole: pay by hand (the option after the
+                // plans) and search the steps.
+                let mut g = g.clone();
+                let Ok(by_hand) = u32::try_from(plans.len()) else {
+                    return false;
+                };
+                if g.apply_option(by_hand).is_err() {
+                    return false;
+                }
+                pays_without(&g, self.player, self.land, seen, budget) == Some(false)
+            }
+            DecisionKind::PayMana { plans, .. } => {
+                !plans.is_empty()
+                    && plans.iter().all(|p| {
+                        self.group
+                            .iter()
+                            .all(|x| p.activations.iter().any(|(s, ..)| s == x))
+                    })
+            }
+            DecisionKind::Priority { .. } => false,
+            DecisionKind::ChooseCost { options, .. } => {
+                !options.is_empty() && (0..options.len()).all(|o| then(o, seen))
+            }
+            DecisionKind::ChooseSymbolPay { options, .. } => {
+                !options.is_empty() && (0..options.len()).all(|o| then(o, seen))
+            }
+            _ => then(0, seen),
+        }
+    }
+}
+
+/// The most states [`pays_without`] looks at for one option.
+const PAYS_WITHOUT_BUDGET: u32 = 2048;
+
+/// Whether `player`, paying a cost by hand in the old game `g` (CR 601.2g,
+/// 601.2h), can finish without activating `land`: `Some(true)` if some way
+/// of taking the steps it offers does, `Some(false)` if none does, `None`
+/// if the search met another decision or looked at more than `budget`
+/// states. The old engine offers a step only if the cost stays payable
+/// after it, so a payment without the land is offered step by step. The
+/// search spends mana from the pool as soon as it can (spending one prefers
+/// a symbol of its own type, the old `pay_one`, so no order of spending
+/// pays less) and looks at each state once (`seen`, by the old state hash):
+/// mana stays in the pool, so the order of the activations does not matter.
+fn pays_without(
+    g: &kiln_engine::Game,
+    player: PlayerId,
+    land: mettle_types::ObjectId,
+    seen: &mut BTreeMap<u64, Option<bool>>,
+    budget: &mut u32,
+) -> Option<bool> {
+    use kiln_engine::{DecisionKind, ManaStep};
+    let key = g.state_hash();
+    if let Some(known) = seen.get(&key) {
+        return *known;
+    }
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+    let d = g.pending().filter(|d| d.player == player)?;
+    let steps = match &d.kind {
+        // Paid: the player gets priority again (CR 601.2i, 602.2b).
+        DecisionKind::Priority { .. } => return Some(true),
+        DecisionKind::ManaStep { steps, .. } => steps,
+        _ => return None,
+    };
+    let found = if let Some(i) = steps.iter().position(|s| matches!(s, ManaStep::Spend(_))) {
+        let mut g = g.clone();
+        g.apply_option(u32::try_from(i).ok()?).ok()?;
+        pays_without(&g, player, land, seen, budget)
+    } else {
+        let mut unknown = false;
+        let mut paid = false;
+        for (i, s) in steps.iter().enumerate() {
+            let ManaStep::Activate { source, .. } = s else {
+                continue;
+            };
+            if *source == land {
+                continue;
+            }
+            let mut g = g.clone();
+            g.apply_option(u32::try_from(i).ok()?).ok()?;
+            match pays_without(&g, player, land, seen, budget) {
+                Some(true) => {
+                    paid = true;
+                    break;
+                }
+                Some(false) => {}
+                None => unknown = true,
+            }
+        }
+        if paid {
+            Some(true)
+        } else {
+            (!unknown).then_some(false)
+        }
+    };
+    seen.insert(key, found);
+    found
+}
+
+/// Whether the stack item `top` puts a card onto the battlefield tapped by
+/// its card IR (CR 110.5b), read in the old pool by its name: a spell's
+/// spell ability, or the ability at its place among the card's printed
+/// abilities. Every `battlefield_tapped` in the IR is a destination.
+fn puts_onto_battlefield_tapped(pool: &kiln_engine::CardPool, top: &StackSummary) -> bool {
+    fn holds(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::String(s) => s == "battlefield_tapped",
+            serde_json::Value::Array(xs) => xs.iter().any(holds),
+            serde_json::Value::Object(m) => m.values().any(holds),
+            _ => false,
+        }
+    }
+    let Some(def) = pool.by_name(&top.name).map(|id| pool.get(id)) else {
+        return false;
+    };
+    let ability = |a: &Ability| serde_json::to_value(a).is_ok_and(|v| holds(&v));
+    match top.ability {
+        Some(i) => def
+            .printed_abilities()
+            .get(usize::from(i))
+            .is_some_and(ability),
+        None => def
+            .abilities
+            .iter()
+            .any(|a| matches!(a, Ability::Spell(_)) && ability(a)),
+    }
+}
+
 /// [`Divergence::old_colored_costs`] of the old game `g`.
 fn colored_costs(g: &kiln_engine::Game) -> Vec<bool> {
     use kiln_engine::{Action, DecisionKind};
@@ -893,9 +1339,17 @@ fn manual_steps(
 }
 
 /// [`Divergence::new_phased_creatures`] of the games `old` and `new`: the
-/// permanents that phased out in `new`'s log and are phased out now.
+/// permanents that phased out in `new`'s log and are phased out now. A token
+/// is looked up among the old pool's tokens, which its names do not list.
 fn phased_creatures(old: &kiln_engine::Game, new: &mettle_core::Game) -> Vec<u32> {
     let pool = old.card_pool();
+    let def_named = |name: &str| {
+        pool.by_name(name).map(|c| pool.get(c)).or_else(|| {
+            pool.iter()
+                .find(|(_, d)| d.token && d.name == name)
+                .map(|(_, d)| d)
+        })
+    };
     let ids: ObjectIds = new
         .events()
         .iter()
@@ -909,14 +1363,106 @@ fn phased_creatures(old: &kiln_engine::Game, new: &mettle_core::Game) -> Vec<u32
         let (Some(o), Some(def)) = (new.state().object(id), new.copiable_def(id)) else {
             continue;
         };
-        let creature = pool
-            .by_name(new.pool().card_name(def))
-            .is_some_and(|c| pool.get(c).type_line.has_type(CardType::Creature));
+        let creature = def_named(new.pool().card_name(def))
+            .is_some_and(|c| c.type_line.has_type(CardType::Creature));
         if let Some(n) = counts
             .get_mut(usize::from(o.controller().0))
             .filter(|_| creature)
         {
             *n += 1;
+        }
+    }
+    counts
+}
+
+/// [`Divergence::old_only_sacrificed`] of the games `old` and `new`.
+fn old_only_sacrificed(old: &kiln_engine::Game, new: &mettle_core::Game) -> Vec<(String, u8)> {
+    let mut olds: Vec<(String, u8)> = Vec::new();
+    let mut pending = Vec::new();
+    for e in old.events() {
+        match e {
+            kiln_engine::Event::Sacrificed { object } => pending.push(*object),
+            kiln_engine::Event::ZoneChange {
+                def,
+                owner,
+                from: kiln_engine::ZoneId::Battlefield,
+                old: id,
+                ..
+            } if pending.contains(id) => {
+                pending.retain(|x| x != id);
+                let name = old.card_pool().get(*def).name.clone();
+                olds.push((name, owner.0));
+            }
+            _ => {}
+        }
+    }
+    let mut pending = Vec::new();
+    for e in new.events() {
+        match e {
+            mettle_core::Event::Sacrificed { object } => pending.push(*object),
+            mettle_core::Event::ZoneChange {
+                card,
+                owner,
+                from: mettle_core::ZoneId::Battlefield,
+                old: id,
+                ..
+            } if pending.contains(id) => {
+                pending.retain(|x| x != id);
+                let name = new.pool().card_name(*card).to_owned();
+                let owner = owner.0;
+                if let Some(i) = olds.iter().position(|x| x.0 == name && x.1 == owner) {
+                    olds.remove(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    olds.sort();
+    olds
+}
+
+/// [`Divergence::new_artifact_counts`] of the games `old` and `new`.
+fn artifact_counts(old: &kiln_engine::Game, new: &mettle_core::Game) -> Vec<(u32, u32)> {
+    let pool = old.card_pool();
+    let def_named = |name: &str| {
+        pool.by_name(name).map(|c| pool.get(c)).or_else(|| {
+            pool.iter()
+                .find(|(_, d)| d.token && d.name == name)
+                .map(|(_, d)| d)
+        })
+    };
+    let mut counts = vec![(0, 0); new.state().player_count()];
+    let s = new.state();
+    // The phased-out ones, from the log, as for `phased_creatures`.
+    let phased: ObjectIds = new
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            mettle_core::Event::PhasedOut { object } => Some(*object),
+            _ => None,
+        })
+        .filter(|id| phased_out(new, *id))
+        .collect();
+    let all = s
+        .zone(mettle_core::ZoneId::Battlefield)
+        .iter()
+        .copied()
+        .chain(phased.iter().copied());
+    for id in all {
+        let (Some(o), Some(def)) = (s.object(id), new.copiable_def(id)) else {
+            continue;
+        };
+        let artifact = def_named(new.pool().card_name(def))
+            .is_some_and(|c| c.type_line.has_type(CardType::Artifact));
+        if let Some((phased_in, phased)) = counts
+            .get_mut(usize::from(o.controller().0))
+            .filter(|_| artifact)
+        {
+            if phased_out(new, id) {
+                *phased += 1;
+            } else {
+                *phased_in += 1;
+            }
         }
     }
     counts
@@ -1369,13 +1915,22 @@ fn count_replacements(
     report: &mut GameReport,
 ) -> usize {
     use mettle_cards::ir::Trigger;
-    use mettle_core::{Event, ZoneId};
+    use mettle_core::{Event, Step, ZoneId};
     let events = new.events();
     let mut entered: Vec<mettle_core::ObjectId> = Vec::new();
     let copy_token = new.pool().by_name("Copy token");
-    for e in events.get(from..).unwrap_or_default() {
+    for (at, e) in events.iter().enumerate().skip(from) {
         if matches!(e, Event::TokenCreated { card, .. } if Some(*card) == copy_token) {
             report.copies += 1;
+        }
+        if let Event::ZoneChange {
+            from: ZoneId::Exile,
+            to: ZoneId::Battlefield,
+            old: back,
+            ..
+        } = e
+        {
+            report.flickered += u64::from(flickered(&events[..at], *back));
         }
         match e {
             Event::ZoneChange {
@@ -1400,11 +1955,31 @@ fn count_replacements(
                 if new.pool().card_name(ability.card) == SENTINEL {
                     report.sentinel_triggers += 1;
                 }
-                if matches!(printed_ir(old, new, *ability),
-                    Some(Ability::Triggered(t)) if matches!(t.trigger, Trigger::BecomesTapped(_)))
-                {
-                    report.tapped_triggers += 1;
+                let trigger = match printed_ir(old, new, *ability) {
+                    Some(Ability::Triggered(t)) => Some(&t.trigger),
+                    _ => None,
+                };
+                match trigger {
+                    Some(Trigger::BecomesTapped(_)) => report.tapped_triggers += 1,
+                    Some(Trigger::Attacks(_)) => report.attack_triggers += 1,
+                    Some(Trigger::Draws {
+                        second_each_turn: true,
+                        ..
+                    }) => report.second_draw_triggers += 1,
+                    _ => {}
                 }
+            }
+            Event::EnteredAttacking { .. } => report.entered_attacking += 1,
+            // CR 500.8: an additional combat phase begins right after the
+            // combat that added it ends.
+            Event::StepBegan {
+                step: Step::BeginCombat,
+            } => {
+                let before = events[..at].iter().rev().find_map(|e| match e {
+                    Event::StepBegan { step } => Some(*step),
+                    _ => None,
+                });
+                report.extra_combats += u64::from(before == Some(Step::EndCombat));
             }
             _ => {}
         }
@@ -1416,6 +1991,28 @@ fn count_replacements(
     });
     report.entered_tapped += tapped.count() as u64;
     events.len()
+}
+
+/// Whether the object `back`, which `events` end just before it returns from
+/// exile to the battlefield, was exiled from the battlefield with no
+/// `Resolved` since: one resolution exiled it and returns it
+/// ([`GameReport::flickered`]).
+fn flickered(events: &[mettle_core::Event], back: mettle_core::ObjectId) -> bool {
+    use mettle_core::{Event, ZoneId};
+    for e in events.iter().rev() {
+        match e {
+            Event::ZoneChange {
+                from: ZoneId::Battlefield,
+                to: ZoneId::Exile,
+                new,
+                ..
+            } if *new == back => return true,
+            Event::ZoneChange { new, .. } if *new == back => return false,
+            Event::Resolved { .. } => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The spell copies on mettle-core's stack now that are kicked (CR 702.33d):
@@ -1467,6 +2064,8 @@ struct Played {
     kicked_copies: Vec<mettle_core::ObjectId>,
     /// The length of mettle-core's log at that decision.
     logged: usize,
+    /// The length of the old engine's log then.
+    old_logged: usize,
     /// [`Divergence::new_departed_sentinel`] at that decision.
     departed_sentinel: Option<(u8, u32)>,
     /// [`Divergence::new_phased_upkeep`] at that decision.
@@ -1521,30 +2120,37 @@ fn printed_ir<'a>(
     def.abilities.get(usize::from(i))
 }
 
-/// What the answer `option` to mettle-core's pending decision activates,
-/// for [`GameReport::hand_activations`] and [`GameReport::restricted_mana`]:
-/// whether it is an ability of a card in a hand (CR 113.6b, 113.6m), and
-/// whether it is a mana ability whose mana can be spent only on some spells
-/// (CR 106.6). Only a priority action or a step of paying by hand activates
-/// one: a payment plan uses only abilities that cost {T} alone and add mana
-/// that pays for anything (J12 of plan E3b). Their options are the old
-/// engine's, in the same order.
-fn activation(old: &kiln_engine::CardPool, new: &mettle_core::Game, option: u32) -> (bool, bool) {
+/// What an answer to a decision activates, for
+/// [`GameReport::restricted_mana`] and [`GameReport::hand_activations`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Activation {
+    /// A mana ability whose mana can be spent only on some spells (CR 106.6).
+    pub restricted: bool,
+    /// An ability of a card in a hand (CR 113.6b, 113.6m).
+    pub from_hand: bool,
+}
+
+/// What the answer `option` to mettle-core's pending decision activates.
+/// Only a priority action or a step of paying by hand activates one: a
+/// payment plan uses only abilities that cost {T} alone and add mana that
+/// pays for anything (J12 of plan E3b). Their options are the old engine's,
+/// in the same order.
+fn activation(old: &kiln_engine::CardPool, new: &mettle_core::Game, option: u32) -> Activation {
     use mettle_core::{Action, DecisionKind, ManaStep, ZoneId};
     let i = option as usize;
     let (source, ability, mana) = match new.pending().map(|d| &d.kind) {
         Some(DecisionKind::Priority { actions }) => match actions.get(i) {
             Some(&Action::Activate { source, ability }) => (source, ability, false),
             Some(&Action::ActivateMana { source, ability }) => (source, ability, true),
-            _ => return (false, false),
+            _ => return Activation::default(),
         },
         Some(DecisionKind::ManaStep { steps, .. }) => match steps.get(i) {
             Some(&ManaStep::Activate {
                 source, ability, ..
             }) => (source, ability, true),
-            _ => return (false, false),
+            _ => return Activation::default(),
         },
-        _ => return (false, false),
+        _ => return Activation::default(),
     };
     let in_hand = matches!(new.state().zone_of(source), Some(ZoneId::Hand(_)));
     let restricted = mana
@@ -1555,7 +2161,10 @@ fn activation(old: &kiln_engine::CardPool, new: &mettle_core::Game, option: u32)
             });
             found
         });
-    (in_hand, restricted)
+    Activation {
+        restricted,
+        from_hand: in_hand,
+    }
 }
 
 /// Whether the card's own "instead" as it enters asks to pay 2 life.
@@ -1579,7 +2188,7 @@ fn pays_two_life_to_enter(def: &kiln_engine::CardDef) -> bool {
 /// and state in `played` for the divergence, and who is running in `owner`.
 /// The decks are new DefIds; the old engine gets [`CardSets::old_ids`].
 /// The commanders are those `spec.deck` names (only [`DeckKind::E4f`],
-/// [`DeckKind::E4g`] and [`DeckKind::Real`] have any).
+/// [`DeckKind::E4g`], [`DeckKind::E4h`] and [`DeckKind::Real`] have any).
 fn lockstep(
     cards: &CardSets,
     spec: &GameSpec,
@@ -1604,6 +2213,9 @@ fn lockstep(
     let commanders: Vec<Vec<u32>> = match spec.deck {
         DeckKind::E4f { .. } | DeckKind::E4g { .. } => (0..spec.players)
             .map(|seat| e4f_commanders(spec.seed, seat))
+            .collect(),
+        DeckKind::E4h { .. } => (0..spec.players)
+            .map(|seat| e4h_commanders(spec.seed, seat))
             .collect(),
         DeckKind::Real => (0..spec.players)
             .map(|seat| real_deck(cards, spec, seat).commanders.clone())
@@ -1754,6 +2366,7 @@ fn lockstep(
             count_replacements(&cards.old, new, logged, report)
         });
         played.logged = logged;
+        played.old_logged = old.events().len();
         played.departed_sentinel = calling(owner, MettleCore, || departed_sentinel(new));
         played.phased_upkeep = calling(owner, MettleCore, || phased_upkeep(new));
         played.departed_upkeep = calling(owner, MettleCore, || departed_upkeep(new));
@@ -1791,11 +2404,11 @@ fn lockstep(
             Input::Choose(calling(owner, KilnEngine, || ai_choice(old, &mut policies)))
         });
         let shock = calling(owner, MettleCore, || is_shock_question(&cards.old, new));
-        let (from_hand, restricted) = match input {
+        let activated = match input {
             Input::Choose(option) => {
                 calling(owner, MettleCore, || activation(&cards.old, new, option))
             }
-            Input::Concede | Input::ConcedeSeat(_) => (false, false),
+            Input::Concede | Input::ConcedeSeat(_) => Activation::default(),
         };
         report.inputs.push(input);
         played.previous = Some(decision.clone());
@@ -1880,6 +2493,21 @@ fn lockstep(
             {
                 report.opening_hand_actions += 1;
             }
+            match &decision.detail {
+                DecisionDetail::Priority { actions } => {
+                    report.graveyard_casts += u64::from(matches!(
+                        actions.get(option as usize),
+                        Some(ActionSnapshot::Cast(card)) if card.zone.starts_with("Graveyard")
+                    ));
+                }
+                DecisionDetail::Optional { kind, .. } => {
+                    report.tap_or_untap += u64::from(kind == "TapOrUntap");
+                }
+                DecisionDetail::ChooseMode { .. } => {
+                    report.trigger_modes += u64::from(decision.cr == "700.2b");
+                }
+                _ => {}
+            }
         }
         if let DecisionDetail::ChooseCard { purpose, cards, .. } = &decision.detail {
             let own = format!("Library({})", PlayerId(decision.player));
@@ -1897,8 +2525,8 @@ fn lockstep(
             report.commander_redirects += u64::from(decision.cr == "903.9b");
         }
         report.shock_questions += u64::from(shock);
-        report.hand_activations += u64::from(from_hand);
-        report.restricted_mana += u64::from(restricted);
+        report.hand_activations += u64::from(activated.from_hand);
+        report.restricted_mana += u64::from(activated.restricted);
         *report.tags.entry(decision.tag).or_default() += 1;
         report.decisions += 1;
     }
@@ -2110,6 +2738,11 @@ fn diverge(
         new_manual_steps: Vec::new(),
         new_dry_readers: Vec::new(),
         new_phased_creatures: Vec::new(),
+        new_artifact_counts: Vec::new(),
+        old_mox_bound: Vec::new(),
+        old_paid_entries: Vec::new(),
+        old_land_bound: Vec::new(),
+        old_only_sacrificed: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }
@@ -2944,5 +3577,179 @@ mod tests {
         };
         assert!(counted(0), "Test Shock");
         assert!(!counted(1), "Test Toll");
+    }
+
+    /// The first priority of P1's own main phase, its stack empty, at which
+    /// `ready` holds of its untapped permanents' names and its hand's, in an
+    /// E4h game of the old engine alone: P1's 40 cards cycle through `cycle`,
+    /// P2's are Test Swamps. Until then P1 plays `lands`, in that order of
+    /// preference, pays 2 life for a
+    /// shockland, and passes; the first seed that gets there is taken.
+    fn old_game_where(
+        cycle: &[&str],
+        lands: &[&str],
+        ready: impl Fn(&[String], &[String]) -> bool,
+    ) -> kiln_engine::Game {
+        let cards = crate::cards::card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
+        let deck = |cycle: &[&str]| -> Vec<kiln_engine::DefId> {
+            (0..40)
+                .map(|i| {
+                    let name = cycle[i % cycle.len()];
+                    let new = cards
+                        .new
+                        .by_name(name)
+                        .unwrap_or_else(|| panic!("no {name}"));
+                    cards.old_ids[new.0 as usize]
+                })
+                .collect()
+        };
+        for seed in 0..200 {
+            let mut g = kiln_engine::Game::new(
+                cards.old.clone(),
+                &kiln_engine::GameSetup {
+                    rules: kiln_engine::GameRules {
+                        starting_life: 20,
+                        starting_hand_size: 7,
+                        max_hand_size: 7,
+                        turn_limit: Some(20),
+                        log_events: true,
+                    },
+                    decks: vec![deck(cycle), deck(&["Test Swamp"])],
+                    seed,
+                    first_player: None,
+                    commanders: Vec::new(),
+                },
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+            while let Some(d) = DecisionSnapshot::of_old(&g) {
+                let s = PublicSummary::of_old(&g);
+                let own_main = d.player == 0
+                    && d.tag == "Priority"
+                    && s.active == 0
+                    && s.step.ends_with("Main")
+                    && s.stack.is_empty();
+                let untapped: Vec<String> = s
+                    .battlefield
+                    .iter()
+                    .filter(|p| p.controller == 0 && !p.tapped)
+                    .map(|p| p.name.clone())
+                    .collect();
+                let hand: Vec<String> = g
+                    .objects_in(kiln_engine::ZoneId::Hand(PlayerId(0)))
+                    .iter()
+                    .filter_map(|id| g.object(*id))
+                    .map(|o| g.card_pool().get(o.def).name.clone())
+                    .collect();
+                if own_main && ready(&untapped, &hand) {
+                    return g;
+                }
+                let option = if own_main {
+                    lands.iter().find_map(|l| {
+                        let has = s.battlefield.iter().any(|p| p.name == *l);
+                        // One of each but the last, the basic to repeat.
+                        (!has || Some(l) == lands.last())
+                            .then(|| starting(&d, &format!("Play {l}")))
+                            .flatten()
+                    })
+                } else if d.player == 0 {
+                    starting(&d, "Yes")
+                } else {
+                    None
+                };
+                g.apply_option(option.unwrap_or(0))
+                    .unwrap_or_else(|e| panic!("{e:?}"));
+            }
+        }
+        panic!("no seed reaches it")
+    }
+
+    fn times(names: &[String], name: &str) -> usize {
+        names.iter().filter(|n| *n == name).count()
+    }
+
+    /// The option of the old game `g`'s pending decision labelled `label`.
+    fn old_option(g: &kiln_engine::Game, label: &str) -> usize {
+        let d = DecisionSnapshot::of_old(g).unwrap_or_else(|| panic!("the game ended"));
+        d.labels
+            .iter()
+            .position(|l| l == label)
+            .unwrap_or_else(|| panic!("no {label:?}: {:?}", d.labels))
+    }
+
+    /// [`land_bound`] of the option `label`, the permanent being `name`.
+    fn bound_to(g: &kiln_engine::Game, name: &str, label: &str) -> bool {
+        let at = g
+            .objects_in(kiln_engine::ZoneId::Battlefield)
+            .iter()
+            .position(|id| {
+                g.object(*id)
+                    .is_some_and(|o| g.card_pool().get(o.def).name == name)
+            })
+            .unwrap_or_else(|| panic!("no {name}"));
+        land_bound(g, at)[old_option(g, label)]
+    }
+
+    #[test] // CR 118.9, CR 601.2b, CR 601.2h: each way to pay a cost
+    fn a_spell_with_an_alternative_cost_is_not_the_lands() {
+        // Test Will costs {3}{U}{U}, or 1 life and a blue card exiled from
+        // hand. With one Test Island, three Test Mountains and a Test Shock
+        // Grave untapped, its mana cost needs the Shock Grave for the second
+        // {U}; a Test Petal of P1's is on the stack for it to target.
+        let game = |blue_cards: usize| {
+            let mut g = old_game_where(
+                &[
+                    "Test Shock Grave",
+                    "Test Mountain",
+                    "Test Will",
+                    "Test Island",
+                    "Test Petal",
+                    "Test Mountain",
+                    "Test Probe",
+                    "Test Mountain",
+                ],
+                &["Test Shock Grave", "Test Island", "Test Mountain"],
+                |untapped, hand| {
+                    times(untapped, "Test Shock Grave") == 1
+                        && times(untapped, "Test Island") == 1
+                        && times(untapped, "Test Mountain") >= 3
+                        && times(hand, "Test Petal") >= 1
+                        && times(hand, "Test Will") == 1
+                        && times(hand, "Test Will") + times(hand, "Test Probe") == blue_cards
+                },
+            );
+            let petal = old_option(&g, "Cast Test Petal");
+            g.apply_option(u32::try_from(petal).unwrap_or_else(|e| panic!("{e}")))
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            g
+        };
+        // With another blue card the alternative cost needs no land.
+        assert!(!bound_to(&game(2), "Test Shock Grave", "Cast Test Will"));
+        // Without one there is only the mana cost, which needs it.
+        assert!(bound_to(&game(1), "Test Shock Grave", "Cast Test Will"));
+    }
+
+    #[test] // CR 107.4e, CR 601.2b, CR 601.2h: each way to pay a symbol
+    fn a_hybrid_symbol_needs_the_permanent_only_if_both_ways_do() {
+        // Test Flare costs {R/G}. P1's Test Brass, which adds any color, is
+        // its only source of either beside its Test Islands; with a Test
+        // Mountain the {R} way needs no Brass.
+        let game = |mountain: bool| {
+            let (lands, fourth): (&[&str], &str) = if mountain {
+                (
+                    &["Test Brass", "Test Mountain", "Test Island"],
+                    "Test Mountain",
+                )
+            } else {
+                (&["Test Brass", "Test Island"], "Test Island")
+            };
+            let cycle = ["Test Island", "Test Brass", "Test Flare", fourth];
+            old_game_where(&cycle, lands, |untapped, hand| {
+                times(untapped, "Test Brass") == 1
+                    && times(hand, "Test Flare") >= 1
+                    && (!mountain || times(untapped, "Test Mountain") >= 1)
+            })
+        };
+        assert!(bound_to(&game(false), "Test Brass", "Cast Test Flare"));
+        assert!(!bound_to(&game(true), "Test Brass", "Cast Test Flare"));
     }
 }

@@ -6,6 +6,8 @@ mod input;
 mod lower;
 mod lower_effect;
 mod lower_static;
+#[cfg(test)]
+mod lower_tests;
 mod pool;
 pub(crate) mod tokens;
 
@@ -639,6 +641,9 @@ pub struct TriggeredDef {
     /// The target slots, in order (CR 603.3d, CR 601.2c).
     pub(crate) targets: Vec<TargetSpec>,
     pub(crate) effect: Eff,
+    /// Per mode, the target slots it uses; empty unless the effect is Modal
+    /// (CR 700.2b; decided 10 of plan E4h).
+    pub(crate) mode_masks: Vec<u32>,
     /// "It still resolves if its target becomes illegal" (an exception to
     /// CR 608.2b).
     pub(crate) resolves_anyway: bool,
@@ -663,10 +668,13 @@ pub(crate) enum TriggerWhen {
         first_each_turn: bool,
     },
     /// A player draws a card (CR 121.1), maybe not the first one of their
-    /// draw step (CR 504.1).
+    /// draw step (CR 504.1). With `second_each_turn`, only the second card
+    /// that player draws this turn: each card is its own draw (CR 121.2),
+    /// so drawing several triggers it once (decided 13 of plan E4h, S11).
     Draws {
         by: Rel,
         except_first_in_draw_step: bool,
+        second_each_turn: bool,
     },
     /// A player gains life (CR 119.9).
     GainsLife(Rel),
@@ -683,6 +691,19 @@ pub(crate) enum TriggerWhen {
     /// "this" (decided 9 of plan E4g, S9). Entering tapped is no becoming
     /// tapped (CR 110.5b).
     BecomesTapped(Filter),
+    /// A creature matching the filter is declared as an attacker, once for
+    /// each (CR 508.3a, CR 603.2c; decided 3 of plan E4h, S1): one put onto
+    /// the battlefield attacking never attacked (CR 508.4). Judged on the
+    /// attacker as it is, whoever controls it; "this" alone, as the old
+    /// engine reads it. A filter reading "attacking" is refused, and so is
+    /// an intervening "if this is tapped" (plan E4): the old engine judges
+    /// the trigger in the middle of the declaration (CR 508.1k, CR 508.1m).
+    Attacks(Filter),
+    /// A source matching the filter deals combat damage to a player, once
+    /// for each such damage event (CR 510.3a, CR 603.2c: in the first-strike
+    /// damage step and in the regular one each). "This" alone (decided 6 of
+    /// plan E4h, S4).
+    DealsCombatDamageToPlayer(Filter),
 }
 
 impl TriggerWhen {
@@ -699,6 +720,8 @@ impl TriggerWhen {
             TriggerWhen::BeginningOf { .. } => TriggerKinds::BEGINNING_OF,
             TriggerWhen::BecomesTarget { .. } => TriggerKinds::BECOMES_TARGET,
             TriggerWhen::BecomesTapped(_) => TriggerKinds::BECOMES_TAPPED,
+            TriggerWhen::Attacks(_) => TriggerKinds::ATTACKS,
+            TriggerWhen::DealsCombatDamageToPlayer(_) => TriggerKinds::COMBAT_DAMAGE_TO_PLAYER,
         }
     }
 }
@@ -733,6 +756,8 @@ impl TriggerKinds {
     pub(crate) const BEGINNING_OF: TriggerKinds = TriggerKinds(1 << 7);
     pub(crate) const BECOMES_TARGET: TriggerKinds = TriggerKinds(1 << 8);
     pub(crate) const BECOMES_TAPPED: TriggerKinds = TriggerKinds(1 << 9);
+    pub(crate) const ATTACKS: TriggerKinds = TriggerKinds(1 << 10);
+    pub(crate) const COMBAT_DAMAGE_TO_PLAYER: TriggerKinds = TriggerKinds(1 << 11);
 
     /// Whether every kind of `k` is here.
     pub(crate) fn has(self, k: TriggerKinds) -> bool {

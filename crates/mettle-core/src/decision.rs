@@ -65,7 +65,8 @@ pub enum ManaStep {
 }
 
 /// What a yes/no question while an effect resolves is about (CR 608.2d).
-/// Option 0 declines: "No", or "Don't pay".
+/// Option 0 declines: "No", or "Don't pay"; to tap or untap, option 0 is
+/// "Tap", which counts as the decline (as in the old engine).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum OptionalKind {
     /// "You may …".
@@ -77,6 +78,9 @@ pub enum OptionalKind {
     /// CR 702.33a: whether to pay a spell's kicker cost; option 0 is
     /// "Don't kick", option 1 "Kick".
     Kicker,
+    /// CR 701.26a: whether to tap or untap the objects an effect names
+    /// (decided 9 of plan E4h); option 0 taps, option 1 untaps.
+    TapOrUntap,
 }
 
 /// Why a card is chosen while an effect resolves (H6): the verb of the
@@ -109,6 +113,10 @@ pub enum Purpose {
     /// Take its action from an opening hand: begin the game with it on the
     /// battlefield (CR 103.6, CR 103.6a; decided 8 of plan E4g).
     BeginOnBattlefield,
+    /// Have the Aura that is the decision's source enter attached to it:
+    /// an Aura put onto the battlefield other than by resolving chooses
+    /// what it enchants as it enters (CR 303.4f; ruling R-5a of plan E4h).
+    Enchant,
 }
 
 /// One replacement effect that would apply to an event (CR 616.1): the
@@ -139,6 +147,7 @@ pub enum DecisionKind {
     },
     /// CR 700.2a, CR 601.2b: the next mode of modal `spell`; `None`
     /// (option 0, "No more modes") only once enough modes are chosen (H13).
+    /// For a modal triggered ability (CR 700.2b), `spell` is its source.
     ChooseMode {
         spell: ObjectId,
         modes: Vec<Option<u8>>,
@@ -284,6 +293,17 @@ pub enum DecisionKind {
         current: Target,
         options: Vec<Target>,
     },
+    /// CR 508.4: which player `creature`, put onto the battlefield
+    /// attacking, attacks; asked of the active player. `players` are their
+    /// opponents still in the game, in turn order from them (CR 802.3),
+    /// asked only while two or more can be (decided 4 of plan E4h, S2); there
+    /// is no decline. No planeswalker is offered: `lower` still refuses
+    /// planeswalker cards (plan E4h, decided 1); the old engine lists them
+    /// after the players.
+    ChooseAttacked {
+        creature: ObjectId,
+        players: Vec<PlayerId>,
+    },
 }
 
 impl DecisionKind {
@@ -315,6 +335,7 @@ impl DecisionKind {
             DecisionKind::RespondShortcut { .. } => "RespondShortcut",
             DecisionKind::ChooseReplacement { .. } => "ChooseReplacement",
             DecisionKind::ChangeTarget { .. } => "ChangeTarget",
+            DecisionKind::ChooseAttacked { .. } => "ChooseAttacked",
         }
     }
 }
@@ -362,6 +383,7 @@ impl PendingDecision {
             DecisionKind::ChooseReplacement { options } => options.len(),
             // Option 0 keeps the target.
             DecisionKind::ChangeTarget { options, .. } => options.len() + 1,
+            DecisionKind::ChooseAttacked { players, .. } => players.len(),
         }
     }
 
@@ -372,6 +394,8 @@ impl PendingDecision {
         match &self.kind {
             DecisionKind::Mulligan { .. }
             | DecisionKind::Priority { .. }
+            // Tapping or untapping too: the old engine's `has_decline` is
+            // true for any yes/no question (decided 9 of plan E4h).
             | DecisionKind::Optional { .. }
             // Option 0 leaves the commander to go where it was going.
             | DecisionKind::CommanderZone { .. }
@@ -395,6 +419,7 @@ impl PendingDecision {
             | DecisionKind::OrderTriggers { .. }
             | DecisionKind::RespondShortcut { .. }
             | DecisionKind::ChooseReplacement { .. }
+            | DecisionKind::ChooseAttacked { .. }
             // Option 0 keeps the target; it declines nothing (the old
             // engine's `has_decline` is false for it too).
             | DecisionKind::ChangeTarget { .. } => false,
@@ -662,6 +687,15 @@ mod tests {
                 },
                 "ChangeTarget",
                 3,
+                false,
+            ),
+            (
+                DecisionKind::ChooseAttacked {
+                    creature: id,
+                    players: vec![PlayerId(1), PlayerId(3)],
+                },
+                "ChooseAttacked",
+                2,
                 false,
             ),
         ];

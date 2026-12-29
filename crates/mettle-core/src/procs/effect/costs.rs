@@ -207,7 +207,7 @@ impl Game {
     }
 
     /// CR 701.26b: `id` untaps if it is tapped, with `Untapped`.
-    fn untap_object(&mut self, id: ObjectId) {
+    pub(super) fn untap_object(&mut self, id: ObjectId) {
         if self.state().object(id).is_some_and(GameObject::tapped) {
             self.state_mut().set_tapped(id, false);
             self.log(Event::Untapped { object: id });

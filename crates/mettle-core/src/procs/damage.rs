@@ -65,9 +65,12 @@ impl Game {
                     });
                     return;
                 }
-                // CR 903.10a: combat damage from a commander is tallied,
-                // whether or not it costs life; prevented damage is not.
+                // CR 510.2: the turn's record of the players dealt combat
+                // damage, whatever the source (decided 6 of plan E4h, S4);
+                // and CR 903.10a: combat damage from a commander is tallied,
+                // whether or not it costs life; prevented damage is neither.
                 if combat {
+                    self.state_mut().turn_mut().mark_combat_damaged(p);
                     self.state_mut()
                         .commanders_mut()
                         .record_damage(source, p, amount);

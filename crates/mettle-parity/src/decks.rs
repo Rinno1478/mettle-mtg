@@ -2,9 +2,9 @@
 //! [`crate::cards::E2_CARDS`], [`crate::cards::E3_CARDS`],
 //! [`crate::cards::E4A_CARDS`], [`crate::cards::E4B_CARDS`],
 //! [`crate::cards::E4C_CARDS`], [`crate::cards::E4D_CARDS`],
-//! [`crate::cards::E4E_CARDS`], [`crate::cards::E4F_CARDS`] and
-//! [`crate::cards::E4G_CARDS`]; the old engine gets
-//! [`crate::cards::CardSets::old_ids`]).
+//! [`crate::cards::E4E_CARDS`], [`crate::cards::E4F_CARDS`],
+//! [`crate::cards::E4G_CARDS`] and [`crate::cards::E4H_CARDS`]; the old
+//! engine gets [`crate::cards::CardSets::old_ids`]).
 
 use kiln_engine::rng::{GameRng, splitmix64};
 
@@ -298,6 +298,56 @@ pub fn e4g_deck(game_seed: u64, seat: usize, size: usize, land_permille: u64) ->
             }
         })
         .collect()
+}
+
+/// The nineteen lands of the E4h pool (new DefIds): E4g's eighteen, then
+/// Test Shock Grave (163).
+pub const E4H_LANDS: [u32; 19] = [
+    0, 1, 2, 3, 4, 5, 52, 53, 55, 108, 121, 140, 142, 143, 147, 148, 153, 154, 163,
+];
+
+/// The 144 other cards of the E4h decks, ascending: the 134 of E4g, then the
+/// ten E4h cards that are no lands (156 to 162 and 164 to 166). The E4f
+/// commander creatures (136 to 139) are in no deck; the E4h commanders
+/// (plan E4h, decided 15) are.
+fn e4h_spells() -> Vec<u32> {
+    let mut spells = e4g_spells();
+    spells.extend((156..167).filter(|i| !E4H_LANDS.contains(i)));
+    spells
+}
+
+/// `size` cards of the E4h pool ([`crate::cards::E4H_CARDS`]): lands from
+/// E4H_LANDS, spells from the other 144 cards. Per card: below(1000) <
+/// land_permille picks `E4H_LANDS[index(19)]`, else one of the 144 others,
+/// ascending, by index(144). Its own stream per seat:
+/// splitmix64(game_seed ^ (0xDE48_0000 + seat)). New DefIds; no token.
+pub fn e4h_deck(game_seed: u64, seat: usize, size: usize, land_permille: u64) -> Vec<u32> {
+    let mut rng = GameRng::new(splitmix64(game_seed ^ (0xDE48_0000 + seat as u64)));
+    let spells = e4h_spells();
+    (0..size)
+        .map(|_| {
+            if rng.below(1000) < land_permille {
+                E4H_LANDS[rng.index(E4H_LANDS.len())]
+            } else {
+                spells[rng.index(spells.len())]
+            }
+        })
+        .collect()
+}
+
+/// The commanders of seat `seat` in an E4h game (new DefIds; plan E4h,
+/// decided 15): none, Test Blossom (156), the partners Test Triton and Test
+/// Weaver (159 and 157) or the partners Test Seeker and Test Partner Red
+/// (158 and 138), by index(4) of the stream splitmix64(game_seed ^
+/// (0xC480_0000 + seat)).
+pub fn e4h_commanders(game_seed: u64, seat: usize) -> Vec<u32> {
+    let mut rng = GameRng::new(splitmix64(game_seed ^ (0xC480_0000 + seat as u64)));
+    match rng.index(4) {
+        0 => Vec::new(),
+        1 => vec![156],
+        2 => vec![159, 157],
+        _ => vec![158, 138],
+    }
 }
 
 /// The commanders of seat `seat` in an E4f game (new DefIds): none, Test
@@ -696,6 +746,59 @@ mod tests {
         let mut expected: Vec<u32> = vec![140, 141];
         expected.extend(142..156);
         assert_eq!(seen.into_iter().collect::<Vec<_>>(), expected);
+    }
+
+    #[test] // plan E4h, decided 15
+    fn e4h_decks_are_deterministic_and_use_the_new_cards() {
+        let a = e4h_deck(3, 1, 800, 450);
+        assert_eq!(a, e4h_deck(3, 1, 800, 450));
+        assert_ne!(a, e4h_deck(3, 0, 800, 450));
+        assert_ne!(e4h_deck(3, 1, 40, 450), e4g_deck(3, 1, 40, 450));
+        // E4g's eighteen lands and Test Shock Grave (163).
+        let mut lands = E4G_LANDS.to_vec();
+        lands.push(163);
+        assert_eq!(E4H_LANDS[..], lands[..]);
+        // E4g's 134 other cards and the ten E4h cards that are no lands.
+        let mut spells = e4g_spells();
+        spells.extend([156, 157, 158, 159, 160, 161, 162, 164, 165, 166]);
+        assert_eq!(e4h_spells(), spells);
+        assert_eq!(spells.len(), 144);
+        // The first card follows the formula (the seed of seat 1).
+        let mut rng = GameRng::new(splitmix64(3 ^ 0xDE48_0001));
+        let first = if rng.below(1000) < 450 {
+            E4H_LANDS[rng.index(19)]
+        } else {
+            spells[rng.index(144)]
+        };
+        assert_eq!(Some(first), a.first().copied());
+        let all_lands = e4h_deck(3, 0, 400, 1000);
+        assert!(all_lands.iter().all(|i| E4H_LANDS.contains(i)));
+        assert!(E4H_LANDS.iter().all(|l| all_lands.contains(l)));
+        assert!(e4h_deck(3, 0, 400, 0).iter().all(|i| spells.contains(i)));
+        // The E4f commander creatures (136 to 139) are never in a deck;
+        // every E4h card comes up.
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..1000 {
+            seen.extend(e4h_deck(seed, 0, 40, 400).into_iter().filter(|i| *i >= 136));
+        }
+        let mut expected: Vec<u32> = vec![140, 141];
+        expected.extend(142..167);
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), expected);
+    }
+
+    #[test] // plan E4h, decided 15
+    fn e4h_commanders_cover_the_four_shapes() {
+        let shapes: [&[u32]; 4] = [&[], &[156], &[159, 157], &[158, 138]];
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..100 {
+            for seat in 0..4 {
+                let mut rng = GameRng::new(splitmix64(seed ^ (0xC480_0000 + seat as u64)));
+                let shape = rng.index(4);
+                assert_eq!(e4h_commanders(seed, seat), shapes[shape]);
+                seen.insert(shape);
+            }
+        }
+        assert_eq!(seen.len(), 4);
     }
 
     #[test] // plan E4f, decided 2
