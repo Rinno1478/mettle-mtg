@@ -415,10 +415,8 @@ impl Game {
     /// engine.
     pub(super) fn untap_set(&mut self, ctx: &EffectCtx, set: &ObjSet) {
         for id in self.set_now(ctx, set) {
-            let tapped = self.state().object(id).is_some_and(GameObject::tapped);
-            if tapped && self.on_battlefield(id) {
-                self.state_mut().set_tapped(id, false);
-                self.log(Event::Untapped { object: id });
+            if self.on_battlefield(id) {
+                self.untap_object(id);
             }
         }
     }
@@ -427,11 +425,12 @@ impl Game {
     /// `Tapped` only for those that change (decided 9 of plan E4h, S8). A
     /// phased-out one is treated as though it does not exist (CR 702.26b).
     pub(super) fn tap_set(&mut self, ctx: &EffectCtx, set: &ObjSet) {
-        for id in self.set_now(ctx, set) {
-            if self.on_battlefield(id) {
-                self.tap_now(id);
-            }
-        }
+        let ids: SmallVec<[ObjectId; 2]> = self
+            .set_now(ctx, set)
+            .into_iter()
+            .filter(|&id| self.on_battlefield(id))
+            .collect();
+        self.tap_all(&ids);
     }
 
     /// CR 608.2d: the effect's controller is asked whether to tap or untap
@@ -452,26 +451,17 @@ impl Game {
     /// option 1 untaps each of `ids` still on the battlefield, in order,
     /// logging only those that change.
     pub(super) fn tapped_or_untapped(&mut self, ids: &[ObjectId], untap: bool) {
-        for &id in ids {
-            if !self.on_battlefield(id) {
-                continue;
+        let ids: SmallVec<[ObjectId; 2]> = ids
+            .iter()
+            .copied()
+            .filter(|&id| self.on_battlefield(id))
+            .collect();
+        if untap {
+            for id in ids {
+                self.untap_object(id);
             }
-            if untap {
-                if self.state().object(id).is_some_and(GameObject::tapped) {
-                    self.state_mut().set_tapped(id, false);
-                    self.log(Event::Untapped { object: id });
-                }
-            } else {
-                self.tap_now(id);
-            }
-        }
-    }
-
-    /// Taps `id` if it is untapped, logging `Tapped` (CR 701.26a).
-    fn tap_now(&mut self, id: ObjectId) {
-        if self.state().object(id).is_some_and(|o| !o.tapped()) {
-            self.state_mut().set_tapped(id, true);
-            self.log(Event::Tapped { object: id });
+        } else {
+            self.tap_all(&ids);
         }
     }
 
