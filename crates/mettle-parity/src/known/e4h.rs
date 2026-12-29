@@ -1,8 +1,8 @@
-//! KD-30 and KD-31, the known differences plan E4h found
+//! KD-30 to KD-32, the known differences plan E4h found
 //! ([`super::KNOWN`] lists them with the others).
 
-use super::e4g::labelled;
-use super::{KnownDifference, extras};
+use super::e4g::{CREATURE_COUNT_LANDS, labelled};
+use super::{KnownDifference, extra_places};
 use crate::run::{Divergence, DivergenceKind, Input};
 use crate::snapshot::{
     ActionSnapshot, DecisionDetail, PermanentSummary, PublicSummary, StackSummary,
@@ -36,9 +36,13 @@ use crate::snapshot::{
 /// turn, whose next decision does not change) that is all. In a decision
 /// divergence (seen in the real-card smokes) both decisions are priority
 /// with the same id, asker and rule, for the land's controller, and the old
-/// engine's options are mettle-core's with extras, in order, each a mana
-/// ability of that land (the untapped land's, labelled `Tap <land> for
-/// ...`).
+/// engine's options are mettle-core's with extras, in order: at least one a
+/// mana ability of that land (the untapped land's, labelled `Tap <land> for
+/// ...`), and each either that or (seen in the E4h gates, Task 9) a spell
+/// or ability whose mana cost the player can pay only with that land
+/// ([`Divergence::old_land_bound`]: every way the old engine offers to pay
+/// it taps the land), which mettle-core, the land tapped, does not offer
+/// (CR 601.2h, 602.2b).
 pub const KD_30: KnownDifference = KnownDifference {
     id: "KD-30",
     cr: "614.1c, 616.1f",
@@ -82,8 +86,9 @@ fn kd_30(d: &Divergence) -> bool {
 
 /// Whether both engines ask the controller of `land` (at `at` in the
 /// battlefield) for priority, with the same id, asker and rule, and the old
-/// engine's options are mettle-core's with extras, in order, each a mana
-/// ability of that land (KD-30).
+/// engine's options are mettle-core's with extras, in order, at least one a
+/// mana ability of that land and each either that or an option whose mana
+/// only that land can pay ([`Divergence::old_land_bound`]) (KD-30).
 fn its_mana_abilities(d: &Divergence, at: usize, land: &PermanentSummary) -> bool {
     let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
         return false;
@@ -94,19 +99,29 @@ fn its_mana_abilities(d: &Divergence, at: usize, land: &PermanentSummary) -> boo
         return false;
     };
     let label = format!("Tap {} for ", land.name);
-    let of_land = |(l, a): &&(&String, &ActionSnapshot)| {
+    let of_land = |(l, a): &(&String, &ActionSnapshot)| {
         l.starts_with(&label)
             && matches!(a, ActionSnapshot::ActivateMana { source, .. }
                 if source.zone == "Battlefield" && source.index == at && source.name == land.name)
     };
+    let bound = |i: usize| d.old_land_bound.get(i) == Some(&true);
+    let Some((more, fewer)) = labelled(&o.labels, more).zip(labelled(&n.labels, fewer)) else {
+        return false;
+    };
+    let Some(places) = extra_places(&more, &fewer) else {
+        return false;
+    };
+    let lands = places
+        .iter()
+        .filter(|i| more.get(**i).is_some_and(of_land))
+        .count();
     (o.id, o.player, o.decider, &o.tag, &o.cr) == (n.id, n.player, n.decider, &n.tag, &n.cr)
         && o.tag == "Priority"
         && o.player == land.controller
-        && labelled(&o.labels, more)
-            .zip(labelled(&n.labels, fewer))
-            .is_some_and(|(more, fewer)| {
-                extras(&more, &fewer).is_some_and(|x| x.iter().all(of_land))
-            })
+        && lands > 0
+        && places
+            .iter()
+            .all(|i| more.get(*i).is_some_and(of_land) || bound(*i))
 }
 
 /// The cards with a triggered ability on a Warrior's attack that may make a
@@ -145,9 +160,11 @@ pub const BLOSSOM_TOKEN: &str = "Warrior Token";
 ///   seed 318): mettle-core asks the player which defending player the
 ///   token attacks as it enters (CR 508.4), the token attacking none yet
 ///   and the trigger, still resolving, on top of its stack (CR 608.2), the
-///   one more item there; the options are the player's opponents still in
-///   the game, at least two, in seat order, each labelled `<token> attacks
-///   P<n>`. The old engine, with no token, asks what comes next.
+///   one more item there; the player is the active one, and the options are
+///   its opponents still in the game, at least two, in turn order from it
+///   (seen with Najeela in seat 2 and 3 of the E4g real-card gate, Task 9),
+///   each labelled `<token> attacks P<n>`. The old engine, with no token,
+///   asks what comes next.
 pub const KD_31: KnownDifference = KnownDifference {
     id: "KD-31",
     cr: "608.2h, 113.7a",
@@ -187,10 +204,13 @@ fn kd_31(d: &Divergence) -> bool {
     let Some((at, attacking)) = one_token(old, new, player, resolving) else {
         return false;
     };
-    // The opponents of the player still in the game, in seat order.
-    let opponents: Vec<u8> = (0..old.players.len())
+    // The opponents of the player still in the game, in turn order from it
+    // (CR 103.1; the token attacks only for the active player, CR 506.3b).
+    let seats = old.players.len();
+    let opponents: Vec<u8> = (1..seats)
+        .map(|k| (usize::from(player) + k) % seats)
+        .filter(|p| old.players[*p].in_game)
         .filter_map(|p| u8::try_from(p).ok())
-        .filter(|p| *p != player && old.players[usize::from(*p)].in_game)
         .collect();
     match (d.kind, attacking) {
         // With two opponents or more, mettle-core asks (CR 508.4).
@@ -204,6 +224,7 @@ fn kd_31(d: &Divergence) -> bool {
                 .map(|p| format!("{BLOSSOM_TOKEN} attacks P{}", p + 1))
                 .collect();
             o.id == n.id
+                && old.active == player
                 && (n.tag.as_str(), n.cr.as_str(), n.player, n.decider)
                     == ("ChooseAttacked", "508.4", player, player)
                 && opponents.len() >= 2
@@ -251,4 +272,120 @@ fn one_token(
         && token.counters.is_empty()
         && token.blocking.is_none())
     .then_some((at, token.attacking))
+}
+
+/// KD-32. A phased-out permanent is treated as though it does not exist (CR
+/// 702.26b), so it can't be sacrificed (CR 701.21a), and a token that is
+/// phased out continues to exist and phases in with its controller's
+/// permanents in that player's untap step (CR 702.26d, 502.1). So the token
+/// a Test Mirror Breaker (or Kiki-Jiki, Mirror Breaker) makes, phased out
+/// by a Test Shelter (or Teferi's Protection) when the delayed trigger that
+/// sacrifices it resolves (CR 603.7b), stays in mettle-core and phases in
+/// later. The old engine sacrifices it: it finds the phased-out permanent
+/// still in the battlefield zone (plan E4h, Task 9a: the e4h gate,
+/// `p5-x100-land400-concede0-greedy` game 49).
+///
+/// Recognised only as that, when the states are the same but for tokens in
+/// mettle-core's battlefield that the old engine's has not, at least one:
+/// each phased in since the last decision both engines agreed on
+/// ([`Divergence::new_phased_in`]), and the old engine's log shows them, by
+/// name and owner, sacrificed once more each than mettle-core's does, and
+/// nothing else ([`Divergence::old_only_sacrificed`]). In a state divergence
+/// that is all. In a decision divergence (that game) both engines ask
+/// the same player for priority with the same id, asker, rule and options,
+/// and only the labels of the first mana ability of that player's
+/// [`CREATURE_COUNT_LANDS`] lands differ: mettle-core's adds `k` {G} more,
+/// `k` the tokens that are creatures the player controls.
+pub const KD_32: KnownDifference = KnownDifference {
+    id: "KD-32",
+    cr: "702.26b, 701.21a",
+    summary: "old engine sacrifices a phased-out token, which phases in later in mettle-core",
+    matches: kd_32,
+};
+
+fn kd_32(d: &Divergence) -> bool {
+    let (Some(old), Some(new)) = (&d.old_summary, &d.new_summary) else {
+        return false;
+    };
+    let Some(places) = extra_places(&new.battlefield, &old.battlefield) else {
+        return false;
+    };
+    let tokens: Vec<&PermanentSummary> = places
+        .iter()
+        .filter_map(|i| new.battlefield.get(*i))
+        .collect();
+    let mut named: Vec<(String, u8)> = tokens.iter().map(|t| (t.name.clone(), t.owner)).collect();
+    named.sort();
+    let mut rest = new.clone();
+    for i in places.iter().rev() {
+        rest.battlefield.remove(*i);
+    }
+    let phased_in = places.iter().all(|i| d.new_phased_in.contains(i));
+    if !phased_in || !tokens.iter().all(|t| t.token) || named != d.old_only_sacrificed {
+        return false;
+    }
+    if rest != *old {
+        return false;
+    }
+    match d.kind {
+        DivergenceKind::Summary => true,
+        DivergenceKind::Decision => counts_them(d, old, &tokens),
+        _ => false,
+    }
+}
+
+/// Whether both engines ask the same player for priority with the same id,
+/// asker, rule and options, and only the labels of the first mana ability of
+/// that player's [`CREATURE_COUNT_LANDS`] lands differ, each adding as many
+/// {G} more for mettle-core as `tokens` has creatures the player controls,
+/// at least one (KD-32).
+fn counts_them(d: &Divergence, old: &PublicSummary, tokens: &[&PermanentSummary]) -> bool {
+    let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+        return false;
+    };
+    let DecisionDetail::Priority { actions } = &o.detail else {
+        return false;
+    };
+    let same = (o.id, o.player, o.decider, &o.tag, &o.cr, &o.detail)
+        == (n.id, n.player, n.decider, &n.tag, &n.cr, &n.detail);
+    let k = tokens
+        .iter()
+        .filter(|t| t.controller == o.player && t.power.is_some())
+        .count();
+    if !same || k == 0 || o.labels.len() != n.labels.len() || o.labels.len() != actions.len() {
+        return false;
+    }
+    // The number of {G} a label `for {G}{G}…` names, 0 for `for mana`.
+    let greens = |text: &str| -> Option<usize> {
+        if text == "mana" {
+            return Some(0);
+        }
+        let m = text.len() / 3;
+        (m > 0 && text == "{G}".repeat(m)).then_some(m)
+    };
+    let mut counted = false;
+    for ((a, ol), nl) in actions.iter().zip(&o.labels).zip(&n.labels) {
+        if ol == nl {
+            continue;
+        }
+        let ActionSnapshot::ActivateMana { source, ability: 0 } = a else {
+            return false;
+        };
+        let cradle = source.zone == "Battlefield"
+            && CREATURE_COUNT_LANDS.contains(&source.name.as_str())
+            && old
+                .battlefield
+                .get(source.index)
+                .is_some_and(|p| p.name == source.name && p.controller == o.player);
+        let tap = format!("Tap {} for ", source.name);
+        let counts = ol
+            .strip_prefix(&tap)
+            .and_then(greens)
+            .zip(nl.strip_prefix(&tap).and_then(greens));
+        if !cradle || counts.is_none_or(|(m, more)| more != m + k) {
+            return false;
+        }
+        counted = true;
+    }
+    counted
 }

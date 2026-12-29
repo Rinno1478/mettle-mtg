@@ -1289,14 +1289,17 @@ fn kd_16_is_only_an_opals_enchantment_entering_tapped_under_an_orb() {
             s.battlefield[2].name = "Test Mountain".into();
         }
     });
-    refused_from(&opal_enchantment_entered(), |d| {
-        for s in [&mut d.old_summary, &mut d.new_summary]
-            .into_iter()
-            .flatten()
-        {
-            s.battlefield[2].token = true;
-        }
-    });
+    // A token is not KD-16's: the old engine applies no replacement effect
+    // to a token (KD-11), which the Opal makes a creature as it enters (plan
+    // E4h, Task 9).
+    let mut token = opal_enchantment_entered();
+    for s in [&mut token.old_summary, &mut token.new_summary]
+        .into_iter()
+        .flatten()
+    {
+        s.battlefield[2].token = true;
+    }
+    assert_eq!(explain(&token), Some("KD-11"));
     refused_from(&opal_enchantment_entered(), |d| {
         if let Some(b) = &mut d.previous_summary {
             b.battlefield.push(permanent("Test Abstainer", 1));

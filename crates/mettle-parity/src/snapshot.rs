@@ -1295,7 +1295,11 @@ pub struct EliminationSnapshot {
 /// The old engine's eliminations, read from its event log: the turn number
 /// and each player's own turns come from `TurnBegan`, and consecutive
 /// `PlayerLost` events are one group (the old `players_lose` logs every loss
-/// of a call before any `PlayerLeft`).
+/// of a call before any `PlayerLeft`). The losses of a group happen at once
+/// (CR 704.3), so a group is in seat order, as mettle-core records
+/// it; the old engine logs them in the order it found them (plan E4h, Task
+/// 9: a player at 0 life before one with 21 commander damage, in the
+/// e4h-real gate's `p4-real-pass300-keep700-concede0-random` game 106).
 pub fn old_eliminations(events: &[kiln_engine::Event]) -> Vec<EliminationSnapshot> {
     use kiln_engine::Event;
     let mut out = Vec::new();
@@ -1326,6 +1330,7 @@ pub fn old_eliminations(events: &[kiln_engine::Event]) -> Vec<EliminationSnapsho
             _ => in_group = false,
         }
     }
+    out.sort_by_key(|e| (e.group, e.player));
     out
 }
 

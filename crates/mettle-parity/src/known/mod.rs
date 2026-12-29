@@ -8,10 +8,11 @@ pub mod e4g;
 pub mod e4h;
 
 pub use e4g::{
-    ABOLISHERS, CONDITIONAL_MANA_LANDS, CREATURE_COUNT_LANDS, HAND_ABILITY_CARDS, KD_26, KD_27,
-    KD_28, KD_29, OPPONENT_LAND_COLOR_SOURCES, TAPPED_TRIGGERS,
+    ABOLISHERS, ARTIFACT_COUNT_MOXES, CONDITIONAL_MANA_LANDS, CREATURE_COUNT_LANDS,
+    HAND_ABILITY_CARDS, KD_26, KD_27, KD_28, KD_29, LIFE_LOSS_WATCHERS,
+    OPPONENT_LAND_COLOR_SOURCES, TAPPED_TRIGGERS,
 };
-pub use e4h::{BLOSSOM_TOKEN, BLOSSOMS, KD_30, KD_31};
+pub use e4h::{BLOSSOM_TOKEN, BLOSSOMS, KD_30, KD_31, KD_32};
 
 use mettle_types::PlayerId;
 use serde_json::Value;
@@ -35,7 +36,7 @@ pub struct KnownDifference {
 pub const KNOWN: &[KnownDifference] = &[
     KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10, KD_11, KD_12, KD_13, KD_14, KD_15,
     KD_16, KD_17, KD_18, KD_19, KD_20, KD_21, KD_22, KD_23, KD_24, KD_25, KD_26, KD_27, KD_28,
-    KD_29, KD_30, KD_31,
+    KD_29, KD_30, KD_31, KD_32,
 ];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
@@ -918,7 +919,11 @@ fn removed_after_leaving(events: &[String]) -> bool {
 /// Test Reflection: a token copy of a creature (CR 707.2) is a creature token
 /// (plan E4d, decided 15). Whether a token is a creature is read from the
 /// summaries, which show mettle-core's power and toughness after the layers
-/// (a token copy shows those of its copiable definition).
+/// (a token copy shows those of its copiable definition), or, for a token of
+/// an enchantment card that prints none ([`OPAL_ANIMATES`]), from a Test
+/// Opal on the battlefield, which makes it a creature as it enters (CR
+/// 614.12, 613.1d; a Test Shimmer's copy of a Parity Bloom, seen in the E4h
+/// gate, plan E4h Task 9).
 ///
 /// Recognised only as that: a state divergence where the states differ only
 /// in the tapped state of permanents, and each permanent that differs is a
@@ -965,6 +970,12 @@ fn kd_11(d: &Divergence) -> bool {
         .map(|p| p.controller)
         .collect();
     let entered = entered_since(d, before, old);
+    // A creature by its power and toughness, or an enchantment an Opal
+    // animates.
+    let opal = new.battlefield.iter().any(|p| p.name == OPAL);
+    let creature = |n: &PermanentSummary| {
+        n.power.is_some() || opal && OPAL_ANIMATES.contains(&n.name.as_str())
+    };
     let mut differing = new
         .battlefield
         .iter()
@@ -976,7 +987,7 @@ fn kd_11(d: &Divergence) -> bool {
         && differing.all(|(i, (n, _))| {
             n.tapped
                 && n.token
-                && n.power.is_some()
+                && creature(n)
                 && entered(i)
                 && orbs.iter().any(|c| *c != n.controller)
         })
@@ -1430,7 +1441,13 @@ fn kd_13_damage(d: &Divergence) -> bool {
 /// for a creature, with a Test Humbler there, and the divergence shows
 /// exactly those triggers ([`shows_only_triggers`]). That includes an order
 /// of triggers that only the extra ones make: the other engine put the same
-/// controller's other triggers on its stack (plan E4g, Task 8a).
+/// controller's other triggers on its stack (plan E4g, Task 8a). And an
+/// order of the active player's triggers, with those extra ones, while the
+/// other players' wait to be put on the stack after them (CR 603.3b): the
+/// other engine, at the active player's priority, put each player's one
+/// trigger, if any, on top of its stack, and only the active player's are
+/// compared; another player's extra ones are not shown yet (plan E4h, Task
+/// 9).
 pub const KD_14: KnownDifference = KnownDifference {
     id: "KD-14",
     cr: "603.10a",
@@ -1473,13 +1490,23 @@ pub const OPAL_ANIMATES: &[&str] = &[
 /// The items of `more` that are not in `fewer`, when `fewer` is `more` with
 /// some items taken out, in order; `None` if it is not.
 fn extras<'a, T: PartialEq>(more: &'a [T], fewer: &[T]) -> Option<Vec<&'a T>> {
+    Some(
+        extra_places(more, fewer)?
+            .into_iter()
+            .filter_map(|i| more.get(i))
+            .collect(),
+    )
+}
+
+/// The places in `more` of the items [`extras`] finds.
+fn extra_places<T: PartialEq>(more: &[T], fewer: &[T]) -> Option<Vec<usize>> {
     let mut kept = fewer.iter().peekable();
     let mut out = Vec::new();
-    for m in more {
+    for (i, m) in more.iter().enumerate() {
         if kept.peek() == Some(&m) {
             kept.next();
         } else {
-            out.push(m);
+            out.push(i);
         }
     }
     (kept.next().is_none() && !out.is_empty()).then_some(out)
@@ -1600,10 +1627,21 @@ fn shows_only_triggers(d: &Divergence, put_on_stack: bool) -> bool {
     // order, by name, ability and controller (the order numbers abilities
     // from 1). They are left out of both (plan E4g, Task 8a).
     let (mut put_old, mut put_new) = (Vec::new(), Vec::new());
+    // The active player, when the engine with the extra triggers asks them to
+    // order theirs and the other gives them priority: the other players'
+    // triggers wait in that engine to be put on the stack after them (CR
+    // 603.3b).
+    let mut apnap = None;
     if let (true, DivergenceKind::Decision, Some(o), Some(n)) =
         (put_on_stack, d.kind, &d.old_decision, &d.new_decision)
         && o.tag != n.tag
     {
+        let (order, other, state) = if old_has { (o, n, old) } else { (n, o, new) };
+        if (order.tag.as_str(), other.tag.as_str()) == ("OrderTriggers", "Priority")
+            && (order.player, order.decider) == (state.active, state.active)
+        {
+            apnap = Some(state.active);
+        }
         let (order, list, put) = if old_has {
             (o, listed(&d.old_decision), &mut put_new)
         } else {
@@ -1723,6 +1761,63 @@ fn shows_only_triggers(d: &Divergence, put_on_stack: bool) -> bool {
     );
     fewer.sort_unstable();
     more == fewer
+        || apnap.is_some_and(|x| {
+            let (with, without, list) = if old_has {
+                (old, new, &old_list)
+            } else {
+                (new, old, &new_list)
+            };
+            others_wait(d, with, without, list, x)
+        })
+}
+
+/// [`shows_only_triggers`]'s order of the active player `x`'s triggers
+/// (seen in the E4h gate, plan E4h Task 9). The engine with the extra
+/// triggers, in the state `with`, asks `x` to order theirs (`list`); the
+/// other, in the state `without`, put each player's one new trigger, if any,
+/// on top of its stack and gives `x` priority (CR 603.3b): its stack is
+/// `with`'s and then the watchers' triggers, at most one of each player.
+/// `x`'s in `list` are `x`'s one there, if any, and the logged extra ones of
+/// `x`; another player's extra ones are not shown yet.
+fn others_wait(
+    d: &Divergence,
+    with: &PublicSummary,
+    without: &PublicSummary,
+    list: &[(String, u16)],
+    x: u8,
+) -> bool {
+    let theirs = |name: &str| d.trigger_extras.iter().any(|t| t.watcher == name);
+    let Some(added) = without.stack.strip_prefix(with.stack.as_slice()) else {
+        return false;
+    };
+    let mut players: Vec<u8> = added.iter().map(|i| i.controller).collect();
+    players.sort_unstable();
+    let once = players.windows(2).all(|w| w[0] != w[1]);
+    let watchers = added
+        .iter()
+        .all(|i| i.triggered && theirs(&i.name) && i.targets.is_empty() && i.modes.is_empty());
+    if !once || !watchers {
+        return false;
+    }
+    let mut x_new: Vec<String> = added
+        .iter()
+        .filter(|i| i.controller == x)
+        .map(|i| i.name.clone())
+        .collect();
+    let mut ordered: Vec<String> = list
+        .iter()
+        .filter(|t| theirs(&t.0))
+        .map(|t| t.0.clone())
+        .collect();
+    ordered.sort_unstable();
+    x_new.extend(
+        d.trigger_extras
+            .iter()
+            .filter(|t| t.controller == x)
+            .map(|t| t.watcher.clone()),
+    );
+    x_new.sort_unstable();
+    !ordered.is_empty() && ordered == x_new
 }
 
 fn kd_14_in_the_states(d: &Divergence) -> bool {

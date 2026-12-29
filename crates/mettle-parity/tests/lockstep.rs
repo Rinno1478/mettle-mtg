@@ -75,6 +75,41 @@ fn old_eliminations_are_grouped_by_consecutive_player_lost_events() {
     assert_eq!(got, vec![(0, 1, 1, 0), (1, 1, 0, 0), (2, 2, 1, 1)]);
 }
 
+#[test] // CR 704.3: the losses of a group happen at once
+fn old_eliminations_list_a_group_in_seat_order() {
+    // The old engine logged P4's loss at 0 life before P2's to commander
+    // damage, both found by one check (e4h-real, Task 9); mettle-core
+    // records a group in seat order. Groups keep their order.
+    use kiln_engine::{Event, LossReason};
+    let p = mettle_types::PlayerId;
+    let lost = |player, reason| Event::PlayerLost {
+        player: p(player),
+        reason,
+    };
+    let events = vec![
+        Event::TurnBegan {
+            number: 5,
+            active: p(0),
+        },
+        lost(3, LossReason::ZeroLife),
+        lost(1, LossReason::CommanderDamage),
+        Event::PlayerLeft { player: p(3) },
+        lost(2, LossReason::ZeroLife),
+    ];
+    let got: Vec<(u8, String, u32)> = old_eliminations(&events)
+        .iter()
+        .map(|e| (e.player, e.reason.clone(), e.group))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (1, "CommanderDamage".to_owned(), 0),
+            (3, "ZeroLife".to_owned(), 0),
+            (2, "ZeroLife".to_owned(), 1)
+        ]
+    );
+}
+
 #[test]
 fn a_scripted_game_reports_its_inputs_and_matches() {
     let cards = card_sets().unwrap_or_else(|e| panic!("{e}"));

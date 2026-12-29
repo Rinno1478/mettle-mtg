@@ -3,11 +3,11 @@
 
 use mettle_types::PlayerId;
 
-use super::{CONTROL_COMMANDER, KnownDifference, MOON, extras};
+use super::{CONTROL_COMMANDER, KnownDifference, MOON, extra_places, extras};
 use crate::run::{Divergence, DivergenceKind, Input};
 use crate::snapshot::{
     ActionSnapshot, DecisionDetail, DecisionSnapshot, ObjRef, PermanentSummary, PlanSnapshot,
-    PublicSummary, StepSnapshot,
+    PublicSummary, StackSummary, StepSnapshot,
 };
 
 /// The E4h pool's and the real cards' permanents with a mana ability that
@@ -133,7 +133,12 @@ const COLOR_SYMBOLS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
 /// color, or, with the old engine's list below the cap (so it lists every
 /// plan), taps another source in a way that only those colors complete: some
 /// old plan makes it, and every old plan that does also makes one of those
-/// activations. Each plan only the old engine lists makes one of those
+/// activations; or (seen in the E4h gates, plan E4h Task 9) taps another
+/// permanent for one mana of a color other than the one bag mettle-core's
+/// steps tap it for, which one of those colors makes, and every old plan
+/// that makes it, if any, also makes one of those activations: mettle-core
+/// needs that permanent's mana to complete the payment, the old engine can
+/// take the reader's instead. Each plan only the old engine lists makes one of those
 /// activations; plans only mettle-core lists come only with the old list at
 /// the cap ([`paid_with_more_colors`]). Every such plan pays the cost from its
 /// engine's steps as in the fifth form, the plans both list come in the same
@@ -428,14 +433,50 @@ fn paid_with_more_colors(
     let (colors, others): (Vec<&StepSnapshot>, Vec<&StepSnapshot>) = extra
         .into_iter()
         .partition(|s| reader_color_step(reader, s));
-    let completed = |s: &&StepSnapshot| {
-        let with = || {
-            more.iter()
-                .filter(move |(_, p)| p.activations.iter().any(|a| step(a) == **s))
+    // A plan makes an activation.
+    let makes = |p: &PlanSnapshot, s: &StepSnapshot| p.activations.iter().any(|a| step(a) == *s);
+    // Every old plan that makes it makes one of those colors too: a plan of
+    // mettle-core's would make it otherwise.
+    let with_a_color = |s: &StepSnapshot| {
+        more.iter()
+            .filter(|(_, p)| makes(p, s))
+            .all(|(_, p)| p.activations.iter().any(|a| colors.contains(&&step(a))))
+    };
+    // The activations of a permanent for one mana of a color that
+    // mettle-core's steps tap it only for another bag of, which an extra
+    // reader color can make instead (seen in the E4h gates, plan E4h Task
+    // 9): mettle-core needs that permanent's mana of that bag to complete
+    // the payment, the old engine not.
+    let substituted = |s: &&StepSnapshot| {
+        let StepSnapshot::Activate { source, bag, .. } = s else {
+            return false;
         };
+        if !ONE_OF_EACH_COLOR.contains(bag) || !with_a_color(s) {
+            return false;
+        }
+        let mut bags = new_steps.iter().filter_map(|t| match t {
+            StepSnapshot::Activate {
+                source: x, bag: b, ..
+            } if (&x.zone, x.index, &x.name) == (&source.zone, source.index, &source.name) => {
+                Some(b)
+            }
+            _ => None,
+        });
+        let Some(only) = bags.next() else {
+            return false;
+        };
+        bags.all(|b| b == only)
+            && only != bag
+            && colors
+                .iter()
+                .any(|c| matches!(c, StepSnapshot::Activate { bag: b, .. } if b == only))
+    };
+    let (_, others): (Vec<&StepSnapshot>, Vec<&StepSnapshot>) =
+        others.into_iter().partition(substituted);
+    let completed = |s: &&StepSnapshot| {
         matches!(s, StepSnapshot::Activate { .. })
-            && with().next().is_some()
-            && with().all(|(_, p)| p.activations.iter().any(|a| colors.contains(&&step(a))))
+            && more.iter().any(|(_, p)| makes(p, s))
+            && with_a_color(s)
     };
     !colors.is_empty()
         && (others.is_empty() || more.len() < kiln_engine::mana::MAX_PLANS)
@@ -717,6 +758,12 @@ fn holds(s: &PublicSummary, player: u8, at: &ObjRef) -> bool {
 /// against that pool and `cards/defs`.
 pub const CREATURE_COUNT_LANDS: &[&str] = &["Test Cradle", "Gaea's Cradle"];
 
+/// The cards with a mana ability that may be activated only while its
+/// controller controls that many artifacts or more, with that
+/// number: the E4h pool's and the real one; a test checks the list against
+/// that pool and `cards/defs`.
+pub const ARTIFACT_COUNT_MOXES: &[(&str, u32)] = &[("Test Metal Mox", 3), ("Mox Opal", 3)];
+
 /// KD-27. A phased-out permanent is treated as though it does not exist (CR
 /// 702.26b), so a Test Cradle or Gaea's Cradle adds {G} for each creature
 /// its controller controls that is phased in. The old engine counts the
@@ -742,14 +789,80 @@ pub const CREATURE_COUNT_LANDS: &[&str] = &["Test Cradle", "Gaea's Cradle"];
 /// payable only with the `k` {G} more the old engine's Cradle adds, so
 /// another old-engine difference that adds such an option in exactly this
 /// state would be taken for KD-27.
+///
+/// In a second form (seen in the E4h gate, plan E4h Task 9), the same count
+/// in an activation's condition: a Test Metal Mox or Mox Opal,
+/// which the player may tap for mana only while controlling three artifacts
+/// or more. In a priority decision divergence between states that are the
+/// same, with the same id, asker, kind and rule, the player controls `a`
+/// artifacts phased in and `b` phased out in mettle-core
+/// ([`Divergence::new_artifact_counts`], by printed type line) with `a`
+/// under that number and `a + b` not. The old options are mettle-core's, in
+/// order, with extras: at least one a mana ability of an untapped
+/// [`ARTIFACT_COUNT_MOXES`] permanent of the player's, labelled `Tap <card>
+/// for ...`, and each either that or an option whose mana cost only that
+/// permanent can pay ([`Divergence::old_mox_bound`]).
 pub const KD_27: KnownDifference = KnownDifference {
     id: "KD-27",
     cr: "702.26b",
-    summary: "old engine counts phased-out creatures for a Cradle's mana",
+    summary: "old engine counts phased-out creatures for a Cradle's mana, and phased-out artifacts for a Metal Mox's",
     matches: kd_27,
 };
 
 fn kd_27(d: &Divergence) -> bool {
+    cradle_counts(d) || mox_counts(d)
+}
+
+/// KD-27's second form: a Mox whose condition counts artifacts.
+fn mox_counts(d: &Divergence) -> bool {
+    let Some((old, o, n)) = same_state_and_asker(d) else {
+        return false;
+    };
+    let (DecisionDetail::Priority { actions: more }, DecisionDetail::Priority { actions: fewer }) =
+        (&o.detail, &n.detail)
+    else {
+        return false;
+    };
+    let Some(&(phased_in, phased)) = d.new_artifact_counts.get(usize::from(o.player)) else {
+        return false;
+    };
+    if phased == 0 || (&o.tag, &o.cr) != (&n.tag, &n.cr) {
+        return false;
+    }
+    let Some((more, fewer)) = labelled(&o.labels, more).zip(labelled(&n.labels, fewer)) else {
+        return false;
+    };
+    let Some(places) = extra_places(&more, &fewer) else {
+        return false;
+    };
+    let mox = |(l, a): &(&String, &ActionSnapshot)| {
+        let ActionSnapshot::ActivateMana { source, .. } = a else {
+            return false;
+        };
+        let counts = ARTIFACT_COUNT_MOXES
+            .iter()
+            .find(|(name, _)| *name == source.name)
+            .is_some_and(|(_, at_least)| phased_in < *at_least && phased_in + phased >= *at_least);
+        counts
+            && source.zone == "Battlefield"
+            && l.starts_with(&format!("Tap {} for ", source.name))
+            && old
+                .battlefield
+                .get(source.index)
+                .is_some_and(|p| p.name == source.name && p.controller == o.player && !p.tapped)
+    };
+    let moxes = places
+        .iter()
+        .filter(|i| more.get(**i).is_some_and(mox))
+        .count();
+    moxes > 0
+        && places
+            .iter()
+            .all(|i| more.get(*i).is_some_and(mox) || d.old_mox_bound.get(*i) == Some(&true))
+}
+
+/// KD-27's first form: a Cradle.
+fn cradle_counts(d: &Divergence) -> bool {
     let Some((old, o, n)) = same_state_and_asker(d) else {
         return false;
     };
@@ -907,6 +1020,12 @@ fn kd_28(d: &Divergence) -> bool {
 /// against that pool and `cards/defs`.
 pub const TAPPED_TRIGGERS: &[(&str, u8)] = &[("Test Strongbox", 2), ("Mana Vault", 2)];
 
+/// The E4h pool's and the real cards with a triggered ability on an
+/// opponent of its controller losing life, with that ability's place among
+/// the card's abilities; a test checks the list against that pool and
+/// `cards/defs`.
+pub const LIFE_LOSS_WATCHERS: &[(&str, u8)] = &[("Test Blood", 0), ("Exquisite Blood", 0)];
+
 /// KD-29. A triggered ability with an intervening "if" checks the condition
 /// again as it resolves (CR 603.4), and an effect that needs information from
 /// its source once the source has left the battlefield uses the source's last
@@ -925,13 +1044,18 @@ pub const TAPPED_TRIGGERS: &[(&str, u8)] = &[("Test Strongbox", 2), ("Mana Vault
 /// decision both engines agreed on with that trigger on top, and not
 /// untapped in mettle-core since). Both stacks now are the stack then
 /// without it, and the states now are the same but for that controller's
-/// life: one less in mettle-core, and in the old engine what it was then. A
-/// source that was untapped when it left is not this: the CR has the ability
-/// do nothing then, as the old engine does, so mettle-core's damage would be
-/// its own error. The other shapes the same cause could give were not seen
-/// and stay unexplained (it fails closed): a source that phased out (Q55), a
-/// source never seen tapped with that trigger on top, and the trigger
-/// resolving with other things happening at once.
+/// life: one less in mettle-core, and in the old engine what it was then.
+/// mettle-core's stack may have one item more on top (seen with Exquisite
+/// Blood in the E4g real-card gate, plan E4h Task 9): the triggered ability
+/// of a [`LIFE_LOSS_WATCHERS`] card at its place, with no targets or modes,
+/// of an opponent of that controller still in the game, which that loss of
+/// life triggered (CR 603.2, 603.3). A source that was untapped when it left
+/// is not this: the CR has the ability do nothing then, as the old engine
+/// does, so mettle-core's damage would be its own error. The other shapes
+/// the same cause could give were not seen and stay unexplained (it fails
+/// closed): a source that phased out (Q55), a source never seen tapped with
+/// that trigger on top, and the trigger resolving with other things
+/// happening at once.
 pub const KD_29: KnownDifference = KnownDifference {
     id: "KD-29",
     cr: "603.4",
@@ -962,6 +1086,25 @@ fn kd_29(d: &Divergence) -> bool {
         return false;
     };
     p.life += 1;
+    // An opponent's trigger on that loss of life, on top of mettle-core's
+    // stack.
+    let watcher = |x: &StackSummary| {
+        x.triggered
+            && x.controller != *controller
+            && new
+                .players
+                .get(usize::from(x.controller))
+                .is_some_and(|p| p.in_game)
+            && x.targets.is_empty()
+            && x.modes.is_empty()
+            && x.ability
+                .is_some_and(|a| LIFE_LOSS_WATCHERS.contains(&(x.name.as_str(), a)))
+    };
+    let watched = new
+        .stack
+        .split_last()
+        .is_some_and(|(x, below)| below == rest && watcher(x));
+    rest.clone_into(&mut undone.stack);
     let life = |s: &PublicSummary| s.players.get(c).map(|p| p.life);
     d.kind == DivergenceKind::Summary
         && previous.tag == "Priority"
@@ -978,7 +1121,7 @@ fn kd_29(d: &Divergence) -> bool {
             .ability
             .is_some_and(|a| TAPPED_TRIGGERS.contains(&(name.as_str(), a)))
         && old.stack == rest
-        && new.stack == rest
+        && (new.stack == rest || watched)
         && undone == *old
         && life(then) == life(old)
 }

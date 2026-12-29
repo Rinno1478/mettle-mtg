@@ -23,8 +23,8 @@ use crate::decks::{
     spell_deck,
 };
 use crate::known::{
-    CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES, OPPONENT_LAND_COLOR_SOURCES,
-    SENTINEL, SHELTER, TAPPED_TRIGGERS, explain,
+    ARTIFACT_COUNT_MOXES, CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES,
+    OPPONENT_LAND_COLOR_SOURCES, SENTINEL, SHELTER, TAPPED_TRIGGERS, explain,
 };
 use crate::real::RealDeck;
 use crate::snapshot::{
@@ -356,6 +356,17 @@ pub struct Divergence {
     /// tokens included) is a creature by its printed type line (CR
     /// 702.26b). KD-27 reads it.
     pub new_phased_creatures: Vec<u32>,
+    /// For each seat, the numbers of mettle-core's permanents it controls
+    /// whose card (as for [`Divergence::new_phased_creatures`]) is an
+    /// artifact by its printed type line: phased in, and phased out (CR
+    /// 702.26b). KD-27 reads it.
+    pub new_artifact_counts: Vec<(u32, u32)>,
+    /// When the old engine's pending decision at the divergence is priority
+    /// and offers the mana abilities of one [`ARTIFACT_COUNT_MOXES`]
+    /// permanent: for each option, whether its mana cost only that
+    /// permanent can pay, read as [`Divergence::old_land_bound`] reads it for
+    /// a land. Empty otherwise. KD-27 reads it.
+    pub old_mox_bound: Vec<bool>,
     /// The lands the old engine put onto the battlefield since the last
     /// decision both engines agreed on by their own "instead" as they would
     /// enter (CR 614.1c), its 2 life paid: its log has the land's `Replaced`
@@ -367,6 +378,28 @@ pub struct Divergence {
     /// pool by name: a spell's spell ability, or its ability at that place
     /// among the card's printed abilities. KD-30 reads it.
     pub old_paid_entries: Vec<(usize, bool)>,
+    /// When [`Divergence::old_paid_entries`] holds one land and the old
+    /// engine's pending decision at the divergence is priority: for each
+    /// option, whether it casts a spell or activates an ability whose mana
+    /// cost that player can pay only with that land, read from a copy of the
+    /// old game that takes it, each other decision of that player answered
+    /// with its first option, until it asks to pay mana (CR 601.2g, 601.2h,
+    /// 602.2b): it offers at least one plan and fewer than its most
+    /// (`MAX_PLANS`, so the list is whole), and every plan activates the
+    /// land and each other untapped permanent of the land's card that the
+    /// player controls (the old engine's plans take those as one source, in
+    /// order: one that taps some of them could tap the land's twin in its
+    /// place). With the list at its most, paying by hand instead: no way of
+    /// taking the steps the old engine offers, the land's left out, pays
+    /// the cost ([`pays_without`]; seen in the E4h real-card gate, plan E4h
+    /// Task 9). Empty otherwise. KD-30 reads it.
+    pub old_land_bound: Vec<bool>,
+    /// The objects, as (card name, owner), that the old engine's log shows
+    /// sacrificed more times than mettle-core's: a `Sacrificed` of an
+    /// object, then its move from the battlefield, named by the card that
+    /// move names (CR 701.21a). Sorted, once for each sacrifice more; empty
+    /// when either game is missing. KD-32 reads it.
+    pub old_only_sacrificed: Vec<(String, u8)>,
     /// The dies triggers that only one engine's log holds, each with what
     /// the logs show made it ([`trigger_extras`]). KD-14 and KD-24 read it.
     pub trigger_extras: Vec<TriggerExtra>,
@@ -749,6 +782,13 @@ pub fn run_game_with_decks(
         d.old_paid_entries = old
             .map(|g| paid_entries(g, played.old_logged, d.previous_summary.as_ref()))
             .unwrap_or_default();
+        d.old_land_bound = match (old, &d.old_paid_entries[..]) {
+            // A copy of a game that panicked may panic too: under a guard.
+            (Some(g), [(at, _)]) => {
+                catch_unwind(AssertUnwindSafe(|| land_bound(g, *at))).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         d.new_departed_sentinel = played.departed_sentinel;
         if let Some(g) = new {
             d.new_cleanup_phased = cleanup_phased(g, played.logged);
@@ -771,6 +811,9 @@ pub fn run_game_with_decks(
             d.new_dry_readers =
                 catch_unwind(AssertUnwindSafe(|| dry_readers(n))).unwrap_or_default();
             d.new_phased_creatures = phased_creatures(o, n);
+            d.new_artifact_counts = artifact_counts(o, n);
+            d.old_mox_bound = catch_unwind(AssertUnwindSafe(|| mox_bound(o))).unwrap_or_default();
+            d.old_only_sacrificed = old_only_sacrificed(o, n);
         }
         d.explained = explain(d);
     }
@@ -953,6 +996,207 @@ fn paid_entries(
         .collect()
 }
 
+/// [`Divergence::old_mox_bound`] of the old game `g`.
+fn mox_bound(g: &kiln_engine::Game) -> Vec<bool> {
+    use kiln_engine::{Action, DecisionKind, ZoneId};
+    let Some(DecisionKind::Priority { actions }) = g.pending().map(|d| &d.kind) else {
+        return Vec::new();
+    };
+    let mut moxes: Vec<mettle_types::ObjectId> = actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::ActivateMana { source, .. } => Some(*source),
+            _ => None,
+        })
+        .filter(|id| {
+            g.object(*id).is_some_and(|o| {
+                let name = g.card_pool().get(o.def).name.as_str();
+                ARTIFACT_COUNT_MOXES.iter().any(|(n, _)| *n == name)
+            })
+        })
+        .collect();
+    moxes.dedup();
+    let [mox] = moxes[..] else {
+        return Vec::new();
+    };
+    match g
+        .objects_in(ZoneId::Battlefield)
+        .iter()
+        .position(|id| *id == mox)
+    {
+        Some(at) => land_bound(g, at),
+        None => Vec::new(),
+    }
+}
+
+/// [`Divergence::old_land_bound`] of the old game `g`, the land at `at` in
+/// its battlefield (or, for [`Divergence::old_mox_bound`], the permanent
+/// there).
+fn land_bound(g: &kiln_engine::Game, at: usize) -> Vec<bool> {
+    use kiln_engine::{Action, DecisionKind, ZoneId};
+    let Some(d) = g.pending() else {
+        return Vec::new();
+    };
+    let DecisionKind::Priority { actions } = &d.kind else {
+        return Vec::new();
+    };
+    let player = d.player;
+    let battlefield = g.objects_in(ZoneId::Battlefield);
+    let (Some(land), Some(def)) = (
+        battlefield.get(at).copied(),
+        battlefield
+            .get(at)
+            .and_then(|id| g.object(*id))
+            .map(|o| o.def),
+    ) else {
+        return Vec::new();
+    };
+    // The land and each other untapped permanent of its card that the player
+    // controls: the old engine's plans take such permanents as one group of
+    // the same source, in order, so a plan that taps the land and not all of
+    // them could tap another in its place.
+    let group: Vec<_> = battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            *id == land
+                || g.object(*id)
+                    .is_some_and(|o| o.def == def && o.controller == player && !o.tapped)
+        })
+        .collect();
+    // What a copy that takes option `i` asks to pay, if it asks that player
+    // before priority comes back.
+    let bound = |i: usize| {
+        let mut g = g.clone();
+        let Ok(option) = u32::try_from(i) else {
+            return false;
+        };
+        if g.apply_option(option).is_err() {
+            return false;
+        }
+        for _ in 0..16 {
+            let Some(p) = g.pending().filter(|p| p.player == player) else {
+                return false;
+            };
+            match &p.kind {
+                DecisionKind::PayMana { plans, .. }
+                    if plans.len() >= kiln_engine::mana::MAX_PLANS =>
+                {
+                    // The list is not whole: pay by hand (the option after
+                    // the plans) and search the steps.
+                    let Ok(by_hand) = u32::try_from(plans.len()) else {
+                        return false;
+                    };
+                    if g.apply_option(by_hand).is_err() {
+                        return false;
+                    }
+                    let mut budget = PAYS_WITHOUT_BUDGET;
+                    return pays_without(&g, player, land, &mut BTreeMap::new(), &mut budget)
+                        == Some(false);
+                }
+                DecisionKind::PayMana { plans, .. } => {
+                    return !plans.is_empty()
+                        && plans.iter().all(|p| {
+                            group
+                                .iter()
+                                .all(|x| p.activations.iter().any(|(s, ..)| s == x))
+                        });
+                }
+                DecisionKind::Priority { .. } => return false,
+                _ => {
+                    if g.apply_option(0).is_err() {
+                        return false;
+                    }
+                }
+            }
+        }
+        false
+    };
+    actions
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let acts = match a {
+                Action::Cast(_) | Action::Activate { .. } => true,
+                Action::ActivateMana { source, .. } => *source != land,
+                Action::Pass | Action::PlayLand(_) => false,
+            };
+            acts && bound(i)
+        })
+        .collect()
+}
+
+/// The most states [`pays_without`] looks at for one option.
+const PAYS_WITHOUT_BUDGET: u32 = 2048;
+
+/// Whether `player`, paying a cost by hand in the old game `g` (CR 601.2g,
+/// 601.2h), can finish without activating `land`: `Some(true)` if some way
+/// of taking the steps it offers does, `Some(false)` if none does, `None`
+/// if the search met another decision or looked at more than `budget`
+/// states. The old engine offers a step only if the cost stays payable
+/// after it, so a payment without the land is offered step by step. The
+/// search spends mana from the pool as soon as it can (spending one prefers
+/// a symbol of its own type, the old `pay_one`, so no order of spending
+/// pays less) and looks at each state once (`seen`, by the old state hash):
+/// mana stays in the pool, so the order of the activations does not matter.
+fn pays_without(
+    g: &kiln_engine::Game,
+    player: PlayerId,
+    land: mettle_types::ObjectId,
+    seen: &mut BTreeMap<u64, Option<bool>>,
+    budget: &mut u32,
+) -> Option<bool> {
+    use kiln_engine::{DecisionKind, ManaStep};
+    let key = g.state_hash();
+    if let Some(known) = seen.get(&key) {
+        return *known;
+    }
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+    let d = g.pending().filter(|d| d.player == player)?;
+    let steps = match &d.kind {
+        // Paid: the player gets priority again (CR 601.2i, 602.2b).
+        DecisionKind::Priority { .. } => return Some(true),
+        DecisionKind::ManaStep { steps, .. } => steps,
+        _ => return None,
+    };
+    let found = if let Some(i) = steps.iter().position(|s| matches!(s, ManaStep::Spend(_))) {
+        let mut g = g.clone();
+        g.apply_option(u32::try_from(i).ok()?).ok()?;
+        pays_without(&g, player, land, seen, budget)
+    } else {
+        let mut unknown = false;
+        let mut paid = false;
+        for (i, s) in steps.iter().enumerate() {
+            let ManaStep::Activate { source, .. } = s else {
+                continue;
+            };
+            if *source == land {
+                continue;
+            }
+            let mut g = g.clone();
+            g.apply_option(u32::try_from(i).ok()?).ok()?;
+            match pays_without(&g, player, land, seen, budget) {
+                Some(true) => {
+                    paid = true;
+                    break;
+                }
+                Some(false) => {}
+                None => unknown = true,
+            }
+        }
+        if paid {
+            Some(true)
+        } else {
+            (!unknown).then_some(false)
+        }
+    };
+    seen.insert(key, found);
+    found
+}
+
 /// Whether the stack item `top` puts a card onto the battlefield tapped by
 /// its card IR (CR 110.5b), read in the old pool by its name: a spell's
 /// spell ability, or the ability at its place among the card's printed
@@ -1078,6 +1322,99 @@ fn phased_creatures(old: &kiln_engine::Game, new: &mettle_core::Game) -> Vec<u32
             .filter(|_| creature)
         {
             *n += 1;
+        }
+    }
+    counts
+}
+
+/// [`Divergence::old_only_sacrificed`] of the games `old` and `new`.
+fn old_only_sacrificed(old: &kiln_engine::Game, new: &mettle_core::Game) -> Vec<(String, u8)> {
+    let mut olds: Vec<(String, u8)> = Vec::new();
+    let mut pending = Vec::new();
+    for e in old.events() {
+        match e {
+            kiln_engine::Event::Sacrificed { object } => pending.push(*object),
+            kiln_engine::Event::ZoneChange {
+                def,
+                owner,
+                from: kiln_engine::ZoneId::Battlefield,
+                old: id,
+                ..
+            } if pending.contains(id) => {
+                pending.retain(|x| x != id);
+                let name = old.card_pool().get(*def).name.clone();
+                olds.push((name, owner.0));
+            }
+            _ => {}
+        }
+    }
+    let mut pending = Vec::new();
+    for e in new.events() {
+        match e {
+            mettle_core::Event::Sacrificed { object } => pending.push(*object),
+            mettle_core::Event::ZoneChange {
+                card,
+                owner,
+                from: mettle_core::ZoneId::Battlefield,
+                old: id,
+                ..
+            } if pending.contains(id) => {
+                pending.retain(|x| x != id);
+                let name = new.pool().card_name(*card).to_owned();
+                let owner = owner.0;
+                if let Some(i) = olds.iter().position(|x| x.0 == name && x.1 == owner) {
+                    olds.remove(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    olds.sort();
+    olds
+}
+
+/// [`Divergence::new_artifact_counts`] of the games `old` and `new`.
+fn artifact_counts(old: &kiln_engine::Game, new: &mettle_core::Game) -> Vec<(u32, u32)> {
+    let pool = old.card_pool();
+    let def_named = |name: &str| {
+        pool.by_name(name).map(|c| pool.get(c)).or_else(|| {
+            pool.iter()
+                .find(|(_, d)| d.token && d.name == name)
+                .map(|(_, d)| d)
+        })
+    };
+    let mut counts = vec![(0, 0); new.state().player_count()];
+    let s = new.state();
+    // The phased-out ones, from the log, as for `phased_creatures`.
+    let phased: ObjectIds = new
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            mettle_core::Event::PhasedOut { object } => Some(*object),
+            _ => None,
+        })
+        .filter(|id| phased_out(new, *id))
+        .collect();
+    let all = s
+        .zone(mettle_core::ZoneId::Battlefield)
+        .iter()
+        .copied()
+        .chain(phased.iter().copied());
+    for id in all {
+        let (Some(o), Some(def)) = (s.object(id), new.copiable_def(id)) else {
+            continue;
+        };
+        let artifact = def_named(new.pool().card_name(def))
+            .is_some_and(|c| c.type_line.has_type(CardType::Artifact));
+        if let Some((phased_in, phased)) = counts
+            .get_mut(usize::from(o.controller().0))
+            .filter(|_| artifact)
+        {
+            if phased_out(new, id) {
+                *phased += 1;
+            } else {
+                *phased_in += 1;
+            }
         }
     }
     counts
@@ -2353,7 +2690,11 @@ fn diverge(
         new_manual_steps: Vec::new(),
         new_dry_readers: Vec::new(),
         new_phased_creatures: Vec::new(),
+        new_artifact_counts: Vec::new(),
+        old_mox_bound: Vec::new(),
         old_paid_entries: Vec::new(),
+        old_land_bound: Vec::new(),
+        old_only_sacrificed: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }

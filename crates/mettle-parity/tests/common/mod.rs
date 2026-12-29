@@ -113,7 +113,11 @@ pub fn divergence(kind: DivergenceKind, old: PublicSummary, new: PublicSummary) 
         new_manual_steps: Vec::new(),
         new_dry_readers: Vec::new(),
         new_phased_creatures: Vec::new(),
+        new_artifact_counts: Vec::new(),
+        old_mox_bound: Vec::new(),
         old_paid_entries: Vec::new(),
+        old_land_bound: Vec::new(),
+        old_only_sacrificed: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }
@@ -171,6 +175,7 @@ pub fn deck(cards: &CardSets, cycle: &[&str]) -> Vec<u32> {
 }
 
 /// `d` changed by `change`, which no known difference may explain.
+#[track_caller]
 pub fn refused_from(d: &Divergence, change: impl Fn(&mut Divergence)) {
     let mut d = d.clone();
     change(&mut d);
