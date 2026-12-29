@@ -382,9 +382,12 @@ pub struct Divergence {
     /// engine's pending decision at the divergence is priority: for each
     /// option, whether it casts a spell or activates an ability whose mana
     /// cost that player can pay only with that land, read from a copy of the
-    /// old game that takes it, each other decision of that player answered
-    /// with its first option, until it asks to pay mana (CR 601.2g, 601.2h,
-    /// 602.2b): it offers at least one plan and fewer than its most
+    /// old game that takes it, until it asks to pay mana (CR 601.2g, 601.2h,
+    /// 602.2b) ([`Walk::needs_land`]). Each way to pay a cost or a hybrid or
+    /// Phyrexian symbol (CR 118.9, 107.4e, 107.4f) is tried, and each must
+    /// need the land; each other decision of that player is answered with
+    /// its first option, the least to pay (the lowest X, no kicker). Asked
+    /// to pay mana, it offers at least one plan and fewer than its most
     /// (`MAX_PLANS`, so the list is whole), and every plan activates the
     /// land and each other untapped permanent of the land's card that the
     /// player controls (the old engine's plans take those as one source, in
@@ -1074,43 +1077,13 @@ fn land_bound(g: &kiln_engine::Game, at: usize) -> Vec<bool> {
         if g.apply_option(option).is_err() {
             return false;
         }
-        for _ in 0..16 {
-            let Some(p) = g.pending().filter(|p| p.player == player) else {
-                return false;
-            };
-            match &p.kind {
-                DecisionKind::PayMana { plans, .. }
-                    if plans.len() >= kiln_engine::mana::MAX_PLANS =>
-                {
-                    // The list is not whole: pay by hand (the option after
-                    // the plans) and search the steps.
-                    let Ok(by_hand) = u32::try_from(plans.len()) else {
-                        return false;
-                    };
-                    if g.apply_option(by_hand).is_err() {
-                        return false;
-                    }
-                    let mut budget = PAYS_WITHOUT_BUDGET;
-                    return pays_without(&g, player, land, &mut BTreeMap::new(), &mut budget)
-                        == Some(false);
-                }
-                DecisionKind::PayMana { plans, .. } => {
-                    return !plans.is_empty()
-                        && plans.iter().all(|p| {
-                            group
-                                .iter()
-                                .all(|x| p.activations.iter().any(|(s, ..)| s == x))
-                        });
-                }
-                DecisionKind::Priority { .. } => return false,
-                _ => {
-                    if g.apply_option(0).is_err() {
-                        return false;
-                    }
-                }
-            }
-        }
-        false
+        let mut budget = PAYS_WITHOUT_BUDGET;
+        let walk = Walk {
+            player,
+            land,
+            group: &group,
+        };
+        walk.needs_land(&g, 16, &mut BTreeMap::new(), &mut budget)
     };
     actions
         .iter()
@@ -1124,6 +1097,81 @@ fn land_bound(g: &kiln_engine::Game, at: usize) -> Vec<bool> {
             acts && bound(i)
         })
         .collect()
+}
+
+/// What [`land_bound`] asks of a copy of the old game: whether `player`
+/// can pay what it is asked only with `land` (and `group`, the land with its
+/// untapped twins).
+struct Walk<'a> {
+    player: PlayerId,
+    land: mettle_types::ObjectId,
+    group: &'a [mettle_types::ObjectId],
+}
+
+impl Walk<'_> {
+    /// Whether every way of answering the old game `g`'s decisions of the
+    /// player, up to `steps` of them, until it asks to pay mana, leads to a
+    /// payment that needs the land. A choice of cost or of how to pay a
+    /// hybrid or Phyrexian symbol (CR 118.9, 107.4e, 107.4f) is tried each
+    /// way, as another way may cost less of the land's mana (2 life, the
+    /// other color); any other decision is answered with its first option,
+    /// the least to pay (the lowest X, no kicker). Priority back without a
+    /// payment, another player's decision, or `budget` (shared with
+    /// [`pays_without`], as `seen` is) run out: not the land's.
+    fn needs_land(
+        &self,
+        g: &kiln_engine::Game,
+        steps: u32,
+        seen: &mut BTreeMap<u64, Option<bool>>,
+        budget: &mut u32,
+    ) -> bool {
+        use kiln_engine::DecisionKind;
+        if steps == 0 || *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let Some(p) = g.pending().filter(|p| p.player == self.player) else {
+            return false;
+        };
+        // The copy that answers `option`, and what it asks next.
+        let mut then = |option: usize, seen: &mut BTreeMap<u64, Option<bool>>| {
+            let mut g = g.clone();
+            u32::try_from(option)
+                .ok()
+                .is_some_and(|o| g.apply_option(o).is_ok())
+                && self.needs_land(&g, steps - 1, seen, budget)
+        };
+        match &p.kind {
+            DecisionKind::PayMana { plans, .. } if plans.len() >= kiln_engine::mana::MAX_PLANS => {
+                // The list is not whole: pay by hand (the option after the
+                // plans) and search the steps.
+                let mut g = g.clone();
+                let Ok(by_hand) = u32::try_from(plans.len()) else {
+                    return false;
+                };
+                if g.apply_option(by_hand).is_err() {
+                    return false;
+                }
+                pays_without(&g, self.player, self.land, seen, budget) == Some(false)
+            }
+            DecisionKind::PayMana { plans, .. } => {
+                !plans.is_empty()
+                    && plans.iter().all(|p| {
+                        self.group
+                            .iter()
+                            .all(|x| p.activations.iter().any(|(s, ..)| s == x))
+                    })
+            }
+            DecisionKind::Priority { .. } => false,
+            DecisionKind::ChooseCost { options, .. } => {
+                !options.is_empty() && (0..options.len()).all(|o| then(o, seen))
+            }
+            DecisionKind::ChooseSymbolPay { options, .. } => {
+                !options.is_empty() && (0..options.len()).all(|o| then(o, seen))
+            }
+            _ => then(0, seen),
+        }
+    }
 }
 
 /// The most states [`pays_without`] looks at for one option.

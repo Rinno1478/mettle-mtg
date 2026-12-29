@@ -430,6 +430,43 @@ fn kd_30_reproduces_with_what_only_the_land_pays() {
     });
 }
 
+/// P1's deck in [`kd_30_a_phyrexian_symbol_paid_with_life_is_not_the_lands`]:
+/// that of [`triton_game`] with a Test Probe.
+const TRITON_PROBE: &[&str] = &[TRITON, "Test Forest", "Test Island", SHOCK, "Test Probe"];
+
+#[test] // CR 107.4f, CR 601.2b, CR 601.2h: how a symbol is paid is chosen before the mana
+fn kd_30_a_phyrexian_symbol_paid_with_life_is_not_the_lands() {
+    // P1's Test Probe in hand costs {U/P}: {U}, which only the Shock Grave
+    // makes now, or 2 life. The old engine asks which before it asks for the
+    // mana, {U} first. Paid with 2 life it needs no land, so it is not the
+    // land's, and mettle-core, the land tapped, still offers it.
+    let d = divergence_of(
+        triton_game_with(TRITON_PROBE, 37, When::OwnTurn, true),
+        DivergenceKind::Decision,
+        "KD-30",
+    );
+    let at = the_tapped_land(&d);
+    let (Some(o), Some(n)) = (&d.old_decision, &d.new_decision) else {
+        panic!("{d:#?}")
+    };
+    let probe = |labels: &[String]| labels.iter().position(|l| l == "Cast Test Probe");
+    let (Some(i), Some(j)) = (probe(&o.labels), probe(&n.labels)) else {
+        panic!("{d:#?}")
+    };
+    assert_eq!(d.old_land_bound.get(i), Some(&false), "{d:#?}");
+    refused_outside_kd_30(&d, at);
+    // mettle-core does not offer it: an error of mettle-core's, which no
+    // known difference may explain.
+    refused_from(&d, |d| {
+        let Some(n) = &mut d.new_decision else { return };
+        let DecisionDetail::Priority { actions } = &mut n.detail else {
+            return;
+        };
+        actions.remove(j);
+        n.labels.remove(j);
+    });
+}
+
 #[test] // CR 601.2h, CR 602.2b: the twins of the land
 fn kd_30_reproduces_with_its_twins() {
     // P1 has two more Shock Graves untapped, which the old engine's plans take
