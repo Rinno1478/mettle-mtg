@@ -5,11 +5,13 @@
 //! mettle-core; its number is not used again.
 
 pub mod e4g;
+pub mod e4h;
 
 pub use e4g::{
     ABOLISHERS, CONDITIONAL_MANA_LANDS, CREATURE_COUNT_LANDS, HAND_ABILITY_CARDS, KD_26, KD_27,
     KD_28, KD_29, OPPONENT_LAND_COLOR_SOURCES, TAPPED_TRIGGERS,
 };
+pub use e4h::{BLOSSOM_TOKEN, BLOSSOMS, KD_30, KD_31};
 
 use mettle_types::PlayerId;
 use serde_json::Value;
@@ -33,7 +35,7 @@ pub struct KnownDifference {
 pub const KNOWN: &[KnownDifference] = &[
     KD_1, KD_2, KD_3, KD_4, KD_5, KD_6, KD_7, KD_9, KD_10, KD_11, KD_12, KD_13, KD_14, KD_15,
     KD_16, KD_17, KD_18, KD_19, KD_20, KD_21, KD_22, KD_23, KD_24, KD_25, KD_26, KD_27, KD_28,
-    KD_29,
+    KD_29, KD_30, KD_31,
 ];
 
 /// KD-1. The old engine begins turn 1 with the starting player even if they
@@ -1334,15 +1336,15 @@ pub const KD_14: KnownDifference = KnownDifference {
 pub const HUMBLER: &str = "Test Humbler";
 pub const OPAL: &str = "Test Opal";
 
-/// The creature cards of the E4g pool with a "dies: this" trigger (a test
+/// The creature cards of the E4h pool with a "dies: this" trigger (a test
 /// checks the list against the pool).
 pub const DIES_THIS: &[&str] = &["Test Martyr"];
 
-/// The cards of the E4g pool with a trigger on another creature dying (a
+/// The cards of the E4h pool with a trigger on another creature dying (a
 /// test checks the list against the pool).
 pub const DIES_OTHER_CREATURE: &[&str] = &["Test Mourner"];
 
-/// The non-Aura enchantments of the E4g pool other than Test Opal: what an
+/// The non-Aura enchantments of the E4h pool other than Test Opal: what an
 /// Opal makes a creature (a test checks the list against the pool). An
 /// Opal is one too while another Opal is on the battlefield.
 pub const OPAL_ANIMATES: &[&str] = &[
@@ -2346,7 +2348,7 @@ fn same_without(
     moved(&mut a, places, drop_options).is_some() && a == b
 }
 
-/// The E4g pool's spells with a Phyrexian mana symbol (CR 107.4f); a test
+/// The E4h pool's spells with a Phyrexian mana symbol (CR 107.4f); a test
 /// checks the list against the pool.
 ///
 /// The pool of real cards (`e4f-real`) needs no entry in this list or in the
@@ -2356,7 +2358,7 @@ fn same_without(
 /// that fail closed: a card not listed leaves a divergence unexplained.
 pub const PHYREXIAN_SPELLS: &[&str] = &["Test Probe"];
 
-/// The E4g pool's permanents, tokens included, with a mana ability that can
+/// The E4h pool's permanents, tokens included, with a mana ability that can
 /// make blue (CR 605.1a), each of which taps its source (CR 107.5); a test
 /// checks the list against the pool. Only the abilities [`MANA_SOURCES`]
 /// counts are read. A source is listed even when a condition or the game's
@@ -2379,9 +2381,10 @@ pub const BLUE_SOURCES: &[&str] = &[
     "Test Metal Mox",
     "Test Caverns",
     "Test Brass",
+    "Test Shock Grave",
 ];
 
-/// The E4g pool's permanents, tokens included, with a mana ability (CR
+/// The E4h pool's permanents, tokens included, with a mana ability (CR
 /// 605.1a), each with the most mana one activation adds; each of those
 /// abilities taps its source (CR 107.5). A test checks the list against the
 /// pool. Only the `{T}` abilities that pay for costs are counted: an
@@ -2418,22 +2421,23 @@ pub const MANA_SOURCES: &[(&str, u32)] = &[
     ("Test Caverns", 1),
     ("Test Brass", 1),
     ("Test Strongbox", 3),
+    ("Test Shock Grave", 1),
 ];
 
-/// The E4g pool's permanents whose mana ability adds one mana for each
+/// The E4h pool's permanents whose mana ability adds one mana for each
 /// creature its controller controls, counted as [`MANA_SOURCES`]' are; a
 /// test checks the list against the pool.
 pub const CREATURE_MANA_SOURCES: &[&str] = &["Test Cradle"];
 
-/// The E4g pool's lands without a mana ability of their own, which have one
+/// The E4h pool's lands without a mana ability of their own, which have one
 /// once a land type effect of [`LAND_TYPE_EFFECTS`] gives them a type (CR
 /// 305.6); a test checks the list against the pool.
 pub const TYPELESS_LANDS: &[&str] = &["Test Fetch", "Test Crypt"];
 
-/// The E4g pool's cards that give lands a basic land type (CR 305.7).
+/// The E4h pool's cards that give lands a basic land type (CR 305.7).
 pub const LAND_TYPE_EFFECTS: &[&str] = &["Test Moon", "Test Crypt"];
 
-/// The E4g pool's permanent that adds one more mana when its controller taps
+/// The E4h pool's permanent that adds one more mana when its controller taps
 /// a nonland for mana (CR 605.1b).
 pub const BONDER: &str = "Test Bonder";
 
@@ -2442,12 +2446,12 @@ pub const BONDER: &str = "Test Bonder";
 /// against the pool.
 pub const LIFE_COST_SOURCES: &[&str] = &["Test Confluence"];
 
-/// The E4g pool's cards with an ability that may be activated only as a
+/// The E4h pool's cards with an ability that may be activated only as a
 /// sorcery, by name and ability index (CR 602.5d, 702.6a); a test checks the
 /// list against the pool.
 pub const SORCERY_ABILITIES: &[(&str, u8)] = &[("Test Totem", 0), ("Test Sword", 2)];
 
-/// The E4g pool's cards whose casting is sorcery-speed: the cards, lands
+/// The E4h pool's cards whose casting is sorcery-speed: the cards, lands
 /// aside, that are no instants and have no flash (CR 117.1a, 307.1, 702.8a);
 /// a test checks the list against the pool. A card not listed is not taken
 /// for one.
@@ -2553,6 +2557,13 @@ pub const SORCERY_SPEED_SPELLS: &[&str] = &[
     "Test Lens",
     "Test Burrower",
     "Test Strongbox",
+    "Test Blossom",
+    "Test Weaver",
+    "Test Seeker",
+    "Test Triton",
+    "Test Kitten",
+    "Test Mirror Breaker",
+    "Test Shimmer",
 ];
 
 /// The names of `player`'s untapped permanents in `s`.

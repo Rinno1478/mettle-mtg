@@ -317,8 +317,7 @@ fn a_departed_blossom_that_attacked_still_makes_its_token() {
     // The attacker that triggered it is its source: what the source last
     // was names the token's controller, as for any effect of a source that
     // left. The old engine reads no source's last known information and
-    // makes no token (plan E4h, Task 3's report: a known-difference
-    // candidate).
+    // makes no token: known difference KD-31 (`mettle-parity`).
     let [token] = tokens_since(&g, from)[..] else {
         panic!("{:?}", &g.events()[from..]);
     };

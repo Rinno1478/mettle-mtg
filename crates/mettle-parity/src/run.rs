@@ -19,7 +19,8 @@ use serde_json::Value;
 use crate::cards::CardSets;
 use crate::decks::{
     e3_deck, e3b_deck, e3b_rod_deck, e4a_deck, e4b_deck, e4c_deck, e4d_deck, e4e_deck,
-    e4f_commanders, e4f_deck, e4g_deck, land_deck, policy_seed, spell_deck,
+    e4f_commanders, e4f_deck, e4g_deck, e4h_commanders, e4h_deck, land_deck, policy_seed,
+    spell_deck,
 };
 use crate::known::{
     CUMULATIVE_UPKEEP, DIES_OTHER_CREATURE, DIES_THIS, OPAL_ANIMATES, OPPONENT_LAND_COLOR_SOURCES,
@@ -27,8 +28,8 @@ use crate::known::{
 };
 use crate::real::RealDeck;
 use crate::snapshot::{
-    ActionSnapshot, DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, StepSnapshot,
-    new_option_for_old, old_eliminations,
+    ActionSnapshot, DecisionDetail, DecisionSnapshot, EndSnapshot, PublicSummary, StackSummary,
+    StepSnapshot, new_option_for_old, old_eliminations,
 };
 
 /// How many of each engine's last events a divergence carries.
@@ -85,6 +86,10 @@ pub enum DeckKind {
     /// each seat with its E4f commanders ([`e4f_commanders`], plan E4g,
     /// decided 12); needs [`crate::cards::card_sets_e4g`].
     E4g { land_permille: u64 },
+    /// The nineteen E4h lands and the 144 other E4h cards ([`e4h_deck`]),
+    /// each seat with its E4h commanders ([`e4h_commanders`], plan E4h,
+    /// decided 15); needs [`crate::cards::card_sets_e4h`].
+    E4h { land_permille: u64 },
     /// The verified decks of the real card sets with their commanders: seat
     /// s of game g ([`GameSpec::game`]) plays deck (s + g) mod their number
     /// ([`CardSets::decks`]), whatever [`GameSpec::deck_size`] says; needs
@@ -347,9 +352,21 @@ pub struct Divergence {
     /// priority again with the same mana pool (CR 117.3c). KD-26 reads it.
     pub new_dry_readers: Vec<usize>,
     /// For each seat, the number of mettle-core's phased-out permanents it
-    /// controls whose card (by name, in the old engine's card pool) is a
-    /// creature by its printed type line (CR 702.26b). KD-27 reads it.
+    /// controls whose card (by name, in the old engine's card pool, its
+    /// tokens included) is a creature by its printed type line (CR
+    /// 702.26b). KD-27 reads it.
     pub new_phased_creatures: Vec<u32>,
+    /// The lands the old engine put onto the battlefield since the last
+    /// decision both engines agreed on by their own "instead" as they would
+    /// enter (CR 614.1c), its 2 life paid: its log has the land's `Replaced`
+    /// by an ability that pays 2 life to enter, then a `LifeLost` of 2 by its
+    /// controller, then the land's move to the battlefield. Each is the
+    /// land's place in the old engine's battlefield, with whether the item on
+    /// top of the stack at that decision, the one resolving, puts a card onto
+    /// the battlefield tapped by its card IR (CR 110.5b), read in the old
+    /// pool by name: a spell's spell ability, or its ability at that place
+    /// among the card's printed abilities. KD-30 reads it.
+    pub old_paid_entries: Vec<(usize, bool)>,
     /// The dies triggers that only one engine's log holds, each with what
     /// the logs show made it ([`trigger_extras`]). KD-14 and KD-24 read it.
     pub trigger_extras: Vec<TriggerExtra>,
@@ -505,6 +522,49 @@ pub struct GameReport {
     /// report's bytes either.
     #[serde(skip)]
     pub tapped_triggers: u64,
+    /// Attack triggers (CR 508.3a, 603.2): the `Triggered` events in
+    /// mettle-core's log whose ability triggers on attacking in its card's IR
+    /// ([`printed_ir`]); each is put on the stack next (CR 603.3), as it has
+    /// no target. Not in the report's bytes; the E4h smoke test is to read
+    /// it, and the seven counts below.
+    #[serde(skip)]
+    pub attack_triggers: u64,
+    /// Tokens put onto the battlefield attacking (CR 508.4): the
+    /// `EnteredAttacking` events in mettle-core's log. Not in the report's
+    /// bytes either.
+    #[serde(skip)]
+    pub entered_attacking: u64,
+    /// Additional combat phases (CR 500.8): the beginning of combat steps
+    /// in mettle-core's log that begin right after an end of combat step.
+    /// Not in the report's bytes either.
+    #[serde(skip)]
+    pub extra_combats: u64,
+    /// Cards cast from a graveyard (CR 601.2a, 601.3): chosen priority
+    /// actions that cast a card in a graveyard. Not in the report's bytes
+    /// either.
+    #[serde(skip)]
+    pub graveyard_casts: u64,
+    /// Permanents flickered (CR 400.7): in mettle-core's log, a zone change
+    /// from exile to the battlefield of an object that came to exile from
+    /// the battlefield, with no `Resolved` between them, so in one
+    /// resolution. A token, which stays in exile (CR 111.8), is not counted.
+    /// Not in the report's bytes either.
+    #[serde(skip)]
+    pub flickered: u64,
+    /// `TapOrUntap` questions answered (CR 608.2d, 701.26a). Not in the
+    /// report's bytes either.
+    #[serde(skip)]
+    pub tap_or_untap: u64,
+    /// Modes chosen for a modal triggered ability (`ChooseMode` under CR
+    /// 700.2b). Not in the report's bytes either.
+    #[serde(skip)]
+    pub trigger_modes: u64,
+    /// Triggers on a player's second card drawn each turn (CR 121.2): the
+    /// `Triggered` events in mettle-core's log whose ability has such a
+    /// trigger in its card's IR ([`printed_ir`]). Not in the report's bytes
+    /// either.
+    #[serde(skip)]
+    pub second_draw_triggers: u64,
     pub end: Option<EndSnapshot>,
     pub divergence: Option<Divergence>,
 }
@@ -550,6 +610,9 @@ pub fn run_game(cards: &CardSets, spec: &GameSpec, script: &[Input]) -> GameRepo
             }
             DeckKind::E4g { land_permille } => {
                 e4g_deck(spec.seed, seat, spec.deck_size, land_permille)
+            }
+            DeckKind::E4h { land_permille } => {
+                e4h_deck(spec.seed, seat, spec.deck_size, land_permille)
             }
             DeckKind::Real => real_deck(cards, spec, seat).cards.clone(),
         })
@@ -613,6 +676,14 @@ pub fn run_game_with_decks(
         opening_hand_actions: 0,
         restricted_mana: 0,
         tapped_triggers: 0,
+        attack_triggers: 0,
+        entered_attacking: 0,
+        extra_combats: 0,
+        graveyard_casts: 0,
+        flickered: 0,
+        tap_or_untap: 0,
+        trigger_modes: 0,
+        second_draw_triggers: 0,
         end: None,
         divergence: None,
     };
@@ -675,6 +746,9 @@ pub fn run_game_with_decks(
         });
         d.old_trigger_leavers = old.map(|g| trigger_leavers(g, cards)).unwrap_or_default();
         d.old_colored_costs = old.map(colored_costs).unwrap_or_default();
+        d.old_paid_entries = old
+            .map(|g| paid_entries(g, played.old_logged, d.previous_summary.as_ref()))
+            .unwrap_or_default();
         d.new_departed_sentinel = played.departed_sentinel;
         if let Some(g) = new {
             d.new_cleanup_phased = cleanup_phased(g, played.logged);
@@ -828,6 +902,86 @@ fn departed_tapped(
     Some((name.to_owned(), top.controller().0, tapped))
 }
 
+/// [`Divergence::old_paid_entries`] of the old game `g`: its log from
+/// `from`, its length at the last decision both engines agreed on, and
+/// `before`, its state then. A land's `Replaced` comes before that decision
+/// (it asks the "if you do" there), so the log is read back from each move
+/// as far as the land's own `Replaced`, or the move that made the land the
+/// object it is.
+fn paid_entries(
+    g: &kiln_engine::Game,
+    from: usize,
+    before: Option<&PublicSummary>,
+) -> Vec<(usize, bool)> {
+    use kiln_engine::{Event, ZoneId};
+    let events = g.events();
+    let pool = g.card_pool();
+    let tapped = before
+        .and_then(|s| s.stack.last())
+        .is_some_and(|top| puts_onto_battlefield_tapped(pool, top));
+    // The land as it was before the move, and its controller now.
+    let paid = |at: usize, land: mettle_types::ObjectId, controller: PlayerId| {
+        let mut lost = false;
+        for e in events[..at].iter().rev() {
+            match e {
+                Event::LifeLost { player, amount: 2 } if *player == controller => lost = true,
+                Event::Replaced { source, def, .. } if *source == land => {
+                    return lost && pays_two_life_to_enter(pool.get(*def));
+                }
+                Event::ZoneChange { new, .. } if *new == land => return false,
+                _ => {}
+            }
+        }
+        false
+    };
+    events
+        .iter()
+        .enumerate()
+        .skip(from)
+        .filter_map(|(at, e)| match e {
+            Event::ZoneChange {
+                to: ZoneId::Battlefield,
+                old,
+                new,
+                ..
+            } if g.object(*new).is_some_and(|o| paid(at, *old, o.controller)) => {
+                let place = crate::snapshot::old_ref(g, *new);
+                (place.zone == "Battlefield").then_some((place.index, tapped))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the stack item `top` puts a card onto the battlefield tapped by
+/// its card IR (CR 110.5b), read in the old pool by its name: a spell's
+/// spell ability, or the ability at its place among the card's printed
+/// abilities. Every `battlefield_tapped` in the IR is a destination.
+fn puts_onto_battlefield_tapped(pool: &kiln_engine::CardPool, top: &StackSummary) -> bool {
+    fn holds(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::String(s) => s == "battlefield_tapped",
+            serde_json::Value::Array(xs) => xs.iter().any(holds),
+            serde_json::Value::Object(m) => m.values().any(holds),
+            _ => false,
+        }
+    }
+    let Some(def) = pool.by_name(&top.name).map(|id| pool.get(id)) else {
+        return false;
+    };
+    let ability = |a: &Ability| serde_json::to_value(a).is_ok_and(|v| holds(&v));
+    match top.ability {
+        Some(i) => def
+            .printed_abilities()
+            .get(usize::from(i))
+            .is_some_and(ability),
+        None => def
+            .abilities
+            .iter()
+            .any(|a| matches!(a, Ability::Spell(_)) && ability(a)),
+    }
+}
+
 /// [`Divergence::old_colored_costs`] of the old game `g`.
 fn colored_costs(g: &kiln_engine::Game) -> Vec<bool> {
     use kiln_engine::{Action, DecisionKind};
@@ -893,9 +1047,17 @@ fn manual_steps(
 }
 
 /// [`Divergence::new_phased_creatures`] of the games `old` and `new`: the
-/// permanents that phased out in `new`'s log and are phased out now.
+/// permanents that phased out in `new`'s log and are phased out now. A token
+/// is looked up among the old pool's tokens, which its names do not list.
 fn phased_creatures(old: &kiln_engine::Game, new: &mettle_core::Game) -> Vec<u32> {
     let pool = old.card_pool();
+    let def_named = |name: &str| {
+        pool.by_name(name).map(|c| pool.get(c)).or_else(|| {
+            pool.iter()
+                .find(|(_, d)| d.token && d.name == name)
+                .map(|(_, d)| d)
+        })
+    };
     let ids: ObjectIds = new
         .events()
         .iter()
@@ -909,9 +1071,8 @@ fn phased_creatures(old: &kiln_engine::Game, new: &mettle_core::Game) -> Vec<u32
         let (Some(o), Some(def)) = (new.state().object(id), new.copiable_def(id)) else {
             continue;
         };
-        let creature = pool
-            .by_name(new.pool().card_name(def))
-            .is_some_and(|c| pool.get(c).type_line.has_type(CardType::Creature));
+        let creature = def_named(new.pool().card_name(def))
+            .is_some_and(|c| c.type_line.has_type(CardType::Creature));
         if let Some(n) = counts
             .get_mut(usize::from(o.controller().0))
             .filter(|_| creature)
@@ -1369,13 +1530,22 @@ fn count_replacements(
     report: &mut GameReport,
 ) -> usize {
     use mettle_cards::ir::Trigger;
-    use mettle_core::{Event, ZoneId};
+    use mettle_core::{Event, Step, ZoneId};
     let events = new.events();
     let mut entered: Vec<mettle_core::ObjectId> = Vec::new();
     let copy_token = new.pool().by_name("Copy token");
-    for e in events.get(from..).unwrap_or_default() {
+    for (at, e) in events.iter().enumerate().skip(from) {
         if matches!(e, Event::TokenCreated { card, .. } if Some(*card) == copy_token) {
             report.copies += 1;
+        }
+        if let Event::ZoneChange {
+            from: ZoneId::Exile,
+            to: ZoneId::Battlefield,
+            old: back,
+            ..
+        } = e
+        {
+            report.flickered += u64::from(flickered(&events[..at], *back));
         }
         match e {
             Event::ZoneChange {
@@ -1400,11 +1570,31 @@ fn count_replacements(
                 if new.pool().card_name(ability.card) == SENTINEL {
                     report.sentinel_triggers += 1;
                 }
-                if matches!(printed_ir(old, new, *ability),
-                    Some(Ability::Triggered(t)) if matches!(t.trigger, Trigger::BecomesTapped(_)))
-                {
-                    report.tapped_triggers += 1;
+                let trigger = match printed_ir(old, new, *ability) {
+                    Some(Ability::Triggered(t)) => Some(&t.trigger),
+                    _ => None,
+                };
+                match trigger {
+                    Some(Trigger::BecomesTapped(_)) => report.tapped_triggers += 1,
+                    Some(Trigger::Attacks(_)) => report.attack_triggers += 1,
+                    Some(Trigger::Draws {
+                        second_each_turn: true,
+                        ..
+                    }) => report.second_draw_triggers += 1,
+                    _ => {}
                 }
+            }
+            Event::EnteredAttacking { .. } => report.entered_attacking += 1,
+            // CR 500.8: an additional combat phase begins right after the
+            // combat that added it ends.
+            Event::StepBegan {
+                step: Step::BeginCombat,
+            } => {
+                let before = events[..at].iter().rev().find_map(|e| match e {
+                    Event::StepBegan { step } => Some(*step),
+                    _ => None,
+                });
+                report.extra_combats += u64::from(before == Some(Step::EndCombat));
             }
             _ => {}
         }
@@ -1416,6 +1606,28 @@ fn count_replacements(
     });
     report.entered_tapped += tapped.count() as u64;
     events.len()
+}
+
+/// Whether the object `back`, which `events` end just before it returns from
+/// exile to the battlefield, was exiled from the battlefield with no
+/// `Resolved` since: one resolution exiled it and returns it
+/// ([`GameReport::flickered`]).
+fn flickered(events: &[mettle_core::Event], back: mettle_core::ObjectId) -> bool {
+    use mettle_core::{Event, ZoneId};
+    for e in events.iter().rev() {
+        match e {
+            Event::ZoneChange {
+                from: ZoneId::Battlefield,
+                to: ZoneId::Exile,
+                new,
+                ..
+            } if *new == back => return true,
+            Event::ZoneChange { new, .. } if *new == back => return false,
+            Event::Resolved { .. } => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The spell copies on mettle-core's stack now that are kicked (CR 702.33d):
@@ -1467,6 +1679,8 @@ struct Played {
     kicked_copies: Vec<mettle_core::ObjectId>,
     /// The length of mettle-core's log at that decision.
     logged: usize,
+    /// The length of the old engine's log then.
+    old_logged: usize,
     /// [`Divergence::new_departed_sentinel`] at that decision.
     departed_sentinel: Option<(u8, u32)>,
     /// [`Divergence::new_phased_upkeep`] at that decision.
@@ -1589,7 +1803,7 @@ fn pays_two_life_to_enter(def: &kiln_engine::CardDef) -> bool {
 /// and state in `played` for the divergence, and who is running in `owner`.
 /// The decks are new DefIds; the old engine gets [`CardSets::old_ids`].
 /// The commanders are those `spec.deck` names (only [`DeckKind::E4f`],
-/// [`DeckKind::E4g`] and [`DeckKind::Real`] have any).
+/// [`DeckKind::E4g`], [`DeckKind::E4h`] and [`DeckKind::Real`] have any).
 fn lockstep(
     cards: &CardSets,
     spec: &GameSpec,
@@ -1614,6 +1828,9 @@ fn lockstep(
     let commanders: Vec<Vec<u32>> = match spec.deck {
         DeckKind::E4f { .. } | DeckKind::E4g { .. } => (0..spec.players)
             .map(|seat| e4f_commanders(spec.seed, seat))
+            .collect(),
+        DeckKind::E4h { .. } => (0..spec.players)
+            .map(|seat| e4h_commanders(spec.seed, seat))
             .collect(),
         DeckKind::Real => (0..spec.players)
             .map(|seat| real_deck(cards, spec, seat).commanders.clone())
@@ -1764,6 +1981,7 @@ fn lockstep(
             count_replacements(&cards.old, new, logged, report)
         });
         played.logged = logged;
+        played.old_logged = old.events().len();
         played.departed_sentinel = calling(owner, MettleCore, || departed_sentinel(new));
         played.phased_upkeep = calling(owner, MettleCore, || phased_upkeep(new));
         played.departed_upkeep = calling(owner, MettleCore, || departed_upkeep(new));
@@ -1889,6 +2107,21 @@ fn lockstep(
                 && label.is_some_and(|l| l.starts_with("Begin the game with "))
             {
                 report.opening_hand_actions += 1;
+            }
+            match &decision.detail {
+                DecisionDetail::Priority { actions } => {
+                    report.graveyard_casts += u64::from(matches!(
+                        actions.get(option as usize),
+                        Some(ActionSnapshot::Cast(card)) if card.zone.starts_with("Graveyard")
+                    ));
+                }
+                DecisionDetail::Optional { kind, .. } => {
+                    report.tap_or_untap += u64::from(kind == "TapOrUntap");
+                }
+                DecisionDetail::ChooseMode { .. } => {
+                    report.trigger_modes += u64::from(decision.cr == "700.2b");
+                }
+                _ => {}
             }
         }
         if let DecisionDetail::ChooseCard { purpose, cards, .. } = &decision.detail {
@@ -2120,6 +2353,7 @@ fn diverge(
         new_manual_steps: Vec::new(),
         new_dry_readers: Vec::new(),
         new_phased_creatures: Vec::new(),
+        old_paid_entries: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }

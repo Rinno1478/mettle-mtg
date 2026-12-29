@@ -21,7 +21,7 @@ use mettle_cards::ir::{
     Ability, ActivatedAbility, CostPart, Effect, Keyword, ManaSpec, Quantity, StaticEffect, Timing,
     Trigger,
 };
-use mettle_parity::cards::{CardSets, card_sets_e4e, card_sets_e4g};
+use mettle_parity::cards::{CardSets, card_sets_e4e, card_sets_e4h};
 use mettle_parity::known::{
     BLUE_SOURCES, BONDER, CREATURE_MANA_SOURCES, LAND_TYPE_EFFECTS, LIFE_COST_SOURCES,
     MANA_SOURCES, PHYREXIAN_SPELLS, SORCERY_ABILITIES, SORCERY_SPEED_SPELLS, TYPELESS_LANDS,
@@ -466,7 +466,7 @@ fn the_pool_walks_reach_nested_effects() {
 /// and the sources that cost life are those listed.
 #[test] // CR 605.1a, CR 605.1b, CR 305.6, CR 119.8, CR 106.6, CR 113.6m
 fn mana_sources_are_the_pools() {
-    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
     let (mut sources, mut typeless, mut typing) = (Vec::new(), Vec::new(), Vec::new());
     let (mut bonders, mut for_life) = (Vec::new(), Vec::new());
     let (mut resolving, mut per_creatures) = (Vec::new(), Vec::new());
@@ -532,7 +532,7 @@ fn mana_sources_are_the_pools() {
 /// card, lands aside, that is no instant and has no flash.
 #[test] // CR 602.5d, CR 702.6a, CR 117.1a, CR 307.1, CR 702.8a
 fn sorcery_abilities_and_sorcery_speed_spells_are_the_pools() {
-    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
     let (mut abilities, mut spells) = (Vec::new(), Vec::new());
     for def in pool_defs(&cards) {
         for (i, ability) in def.abilities.iter().enumerate() {
@@ -1147,7 +1147,7 @@ fn kd_21_not_with_any_mana_under_an_overseer() {
 /// it make now.
 #[test] // CR 605.1a, CR 106.7
 fn blue_sources_are_the_pools() {
-    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
     let blue: Vec<&str> = pool_defs(&cards)
         .filter(|def| {
             tap_sources(def).iter().any(|(a, x)| {
@@ -1165,11 +1165,11 @@ fn blue_sources_are_the_pools() {
     assert_eq!(blue, BLUE_SOURCES);
 }
 
-/// The spells KD-21 is about are the E4g pool's cards with a Phyrexian mana
+/// The spells KD-21 is about are the E4h pool's cards with a Phyrexian mana
 /// symbol (CR 107.4f).
 #[test] // CR 107.4f
 fn the_phyrexian_spells_are_the_pools() {
-    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
     let phyrexian: Vec<&str> = cards
         .old_ids
         .iter()

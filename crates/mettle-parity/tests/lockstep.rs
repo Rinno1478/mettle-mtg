@@ -1,9 +1,9 @@
 //! Whole games in lockstep: the old engine and mettle-core with the same seeds
 //! and the old engine's AI streams (F1), stopping at the first divergence.
 
-use mettle_parity::cards::{card_sets, card_sets_e4f, card_sets_e4g};
+use mettle_parity::cards::{card_sets, card_sets_e4f, card_sets_e4g, card_sets_e4h};
 use mettle_parity::run::{
-    DEFAULT_MAX_DECISIONS, DeckKind, DivergenceKind, GameSpec, Input, Pilots, run_game,
+    DEFAULT_MAX_DECISIONS, DeckKind, DivergenceKind, GameReport, GameSpec, Input, Pilots, run_game,
 };
 use mettle_parity::snapshot::old_eliminations;
 use mettle_parity::suite::{run_suite, smoke};
@@ -370,6 +370,52 @@ fn an_e4g_game_agrees_to_the_end() {
         ),
         (1, 2, 1, 16)
     );
+}
+
+/// A 4-player E4h game, with the E4h commanders, to its end (plan E4h,
+/// Task 7). Seed 1063 stops at the turn limit; on the way attack triggers
+/// are put on the stack (CR 508.3a), tokens enter attacking (CR 508.4), a
+/// combat phase is added (CR 500.8), and a permanent is exiled and returns
+/// (CR 400.7). Of the four mechanisms the plan asks for, a cast from a
+/// graveyard (CR 601.3) is the one no seed of 1 to 1700 has together with
+/// the others; seed 855 has one with attack triggers and tokens entering
+/// attacking.
+#[test] // plan E4h, Task 7
+fn an_e4h_game_agrees_to_the_end() {
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
+    let spec = |seed| GameSpec {
+        players: 4,
+        deck_size: 60,
+        starting_life: 40,
+        max_turns: 60,
+        max_decisions: DEFAULT_MAX_DECISIONS,
+        pass_permille: 300,
+        keep_permille: 700,
+        concede_permille: 0,
+        checks: true,
+        seed,
+        deck: DeckKind::E4h { land_permille: 400 },
+        pilots: Pilots::Random,
+        concede_other_permille: 0,
+        game: 0,
+    };
+    let counts = |r: &GameReport| {
+        (
+            r.attack_triggers,
+            r.entered_attacking,
+            r.extra_combats,
+            r.graveyard_casts,
+            r.flickered,
+        )
+    };
+    let r = run_game(&cards, &spec(1063), &[]);
+    assert!(r.divergence.is_none(), "{:?}", r.divergence);
+    assert!(r.end.as_ref().is_some_and(|e| !e.is_capped()));
+    assert_eq!(counts(&r), (2, 2, 1, 0, 1));
+    let r = run_game(&cards, &spec(855), &[]);
+    assert!(r.divergence.is_none(), "{:?}", r.divergence);
+    assert!(r.end.as_ref().is_some_and(|e| !e.is_capped()));
+    assert_eq!(counts(&r), (2, 2, 0, 1, 0));
 }
 
 /// A game stopped by a divergence counts its casts from the command zone and

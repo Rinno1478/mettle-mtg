@@ -113,6 +113,7 @@ pub fn divergence(kind: DivergenceKind, old: PublicSummary, new: PublicSummary) 
         new_manual_steps: Vec::new(),
         new_dry_readers: Vec::new(),
         new_phased_creatures: Vec::new(),
+        old_paid_entries: Vec::new(),
         trigger_extras: Vec::new(),
     }
 }

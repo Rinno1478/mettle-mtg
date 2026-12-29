@@ -3,7 +3,7 @@
 //! reproduces it against the old engine (spec §5.9). Every input of those
 //! games comes from a [`Plan`] played on the old engine alone ([`steered`]),
 //! a concession added for KD-6, found by [`find_e4a_kd_scripts`]. Split from
-//! `known.rs` (plan E4b, decided 20).
+//! `known/` (plan E4b, decided 20).
 
 mod common;
 

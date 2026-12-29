@@ -20,7 +20,7 @@ use common::{
 };
 use mettle_cards::defs::CardFile;
 use mettle_cards::ir::{Ability, Condition, Effect, ManaSpec};
-use mettle_parity::cards::{CardSets, card_sets_e4g};
+use mettle_parity::cards::{CardSets, card_sets_e4g, card_sets_e4h};
 use mettle_parity::decks::e4f_commanders;
 use mettle_parity::known::{
     ABOLISHERS, CONDITIONAL_MANA_LANDS, CREATURE_COUNT_LANDS, HAND_ABILITY_CARDS, MOON,
@@ -1695,7 +1695,7 @@ fn counts_creatures(effect: &Effect) -> bool {
 
 #[test] // CR 702.26b, the card list KD-27 names
 fn the_cradles_are_the_synthetic_and_real_ones() {
-    let found = per_creature_lands(&card_sets_e4g().unwrap_or_else(|e| panic!("{e}")));
+    let found = per_creature_lands(&card_sets_e4h().unwrap_or_else(|e| panic!("{e}")));
     let listed: BTreeSet<String> = CREATURE_COUNT_LANDS
         .iter()
         .map(|n| (*n).to_owned())
@@ -1867,7 +1867,7 @@ fn hand_ability_cards(cards: &CardSets) -> BTreeSet<String> {
 
 #[test] // CR 109.2, CR 113.6m, the card lists KD-28 names
 fn the_abolishers_and_hand_abilities_are_the_synthetic_and_real_ones() {
-    let cards = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
+    let cards = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
     let listed = |l: &[&str]| -> BTreeSet<String> { l.iter().map(|n| (*n).to_owned()).collect() };
     assert_eq!(abolishers(&cards), listed(ABOLISHERS));
     // The synthetic one, and the real ones the verified decks' pool has.
@@ -2030,7 +2030,7 @@ fn tapped_triggers(cards: &CardSets) -> BTreeSet<(String, u8)> {
 
 #[test] // CR 603.4, the card list KD-29 names
 fn the_tapped_triggers_are_the_synthetic_and_real_ones() {
-    let found = tapped_triggers(&card_sets_e4g().unwrap_or_else(|e| panic!("{e}")));
+    let found = tapped_triggers(&card_sets_e4h().unwrap_or_else(|e| panic!("{e}")));
     let listed: BTreeSet<(String, u8)> = TAPPED_TRIGGERS
         .iter()
         .map(|(n, i)| ((*n).to_owned(), *i))
@@ -2664,11 +2664,14 @@ fn land_type_replacers(cards: &CardSets) -> Vec<&str> {
 
 #[test] // CR 305.7, CR 106.7
 fn moon_is_the_pools_only_card_that_replaces_land_types() {
-    let e4g = card_sets_e4g().unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(land_type_replacers(&e4g), [MOON]);
+    let e4h = card_sets_e4h().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(land_type_replacers(&e4h), [MOON]);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     match mettle_parity::real::load_real_cards(&root).unwrap_or_else(|e| panic!("{e}")) {
-        Some(real) => assert_eq!(land_type_replacers(&real.sets), [""; 0]),
+        Some(real) => {
+            let found = land_type_replacers(&real.sets);
+            assert!(found.is_empty(), "{found:?}");
+        }
         None => eprintln!("skipping the verified decks' pool: no card DB"),
     }
 }
@@ -2696,7 +2699,7 @@ fn the_walks_reach_nested_effects() {
     assert!(conditional(&charged) && !luck_conditional(&charged));
 }
 
-/// The cards KD-26 names are the E4g pool's and the real card files' (and,
+/// The cards KD-26 names are the E4h pool's and the real card files' (and,
 /// with a local card database, the verified decks' pool's) with the shapes
 /// [`readers_and_conditional_lands`] finds. A card file shows no type, so
 /// every card of `cards/defs` with a conditional mana ability counts: a
@@ -2704,7 +2707,7 @@ fn the_walks_reach_nested_effects() {
 #[test] // CR 106.7, the card lists KD-26 names
 fn the_listed_cards_are_the_synthetic_and_real_ones() {
     let (mut readers, mut lands) =
-        readers_and_conditional_lands(&card_sets_e4g().unwrap_or_else(|e| panic!("{e}")));
+        readers_and_conditional_lands(&card_sets_e4h().unwrap_or_else(|e| panic!("{e}")));
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let files =
         mettle_cards::defs::load_dir(&root.join("cards/defs")).unwrap_or_else(|e| panic!("{e}"));
@@ -2725,7 +2728,7 @@ fn the_listed_cards_are_the_synthetic_and_real_ones() {
     assert_eq!(listed(CONDITIONAL_MANA_LANDS), lands);
     // The condition of each is a luck counter (CR 122.1), which KD-26 reads.
     assert_eq!(
-        luck_lands(&card_sets_e4g().unwrap_or_else(|e| panic!("{e}")), &files),
+        luck_lands(&card_sets_e4h().unwrap_or_else(|e| panic!("{e}")), &files),
         lands
     );
     match mettle_parity::real::load_real_cards(&root).unwrap_or_else(|e| panic!("{e}")) {

@@ -10,7 +10,7 @@ use crate::snapshot::{
     PublicSummary, StepSnapshot,
 };
 
-/// The E4g pool's and the real cards' permanents with a mana ability that
+/// The E4h pool's and the real cards' permanents with a mana ability that
 /// adds one mana of any color a land an opponent controls could produce (CR
 /// 106.7), the only mana ability each prints, so the first of a permanent's
 /// mana abilities (a land type can add another after it, CR 305.6); a test
@@ -18,7 +18,7 @@ use crate::snapshot::{
 pub const OPPONENT_LAND_COLOR_SOURCES: &[&str] =
     &["Test Orchard", "Exotic Orchard", "Fellwar Stone"];
 
-/// The E4g pool's and the real cards' lands whose mana ability picks the
+/// The E4h pool's and the real cards' lands whose mana ability picks the
 /// mana it adds by a condition (plan E4g, decided 6): {C}, or one mana of any
 /// color while the land has a luck counter (CR 122.1); a test checks the
 /// list against the pools and `cards/defs`.
@@ -64,8 +64,12 @@ const COLOR_SYMBOLS: [char; 5] = ['W', 'U', 'B', 'R', 'G'];
 ///   single outcome without asking, so one would be its own error);
 /// - priority: an extra option casts a card the player holds or activates
 ///   an ability of one (CR 601.2h): a card in their hand, or a commander of
-///   theirs in the command zone (CR 903.8; ruling R-6b-1); whose mana cost
-///   has a colored mana symbol (CR 202.2, [`Divergence::old_colored_costs`]),
+///   theirs in the command zone (CR 903.8; ruling R-6b-1); or activates an
+///   ability of a permanent the player controls, of that name at that place
+///   in the battlefield (CR 602.2; ruling R-6b of plan E4h: Najeela's
+///   {W}{U}{B}{R}{G} ability with a Fellwar Stone, seen in the
+///   e4g-real-smoke suite); whose mana cost has a colored mana symbol (CR
+///   202.2, [`Divergence::old_colored_costs`]),
 ///   or any mana cost when such a permanent of the player's that the player
 ///   can tap `for mana` in both engines adds no mana in mettle-core
 ///   ([`Divergence::new_dry_readers`]; plan E4g, Task 8a), as the old engine
@@ -216,6 +220,15 @@ fn kd_26(d: &Divergence) -> bool {
                 .is_some_and(|p| p.name == at.name && p.controller == o.player)
     };
     let held = |at: &ObjRef| holds(old, o.player, at);
+    // A permanent of the player's whose ability the old engine offers to
+    // activate (ruling R-6b of plan E4h).
+    let controlled = |at: &ObjRef| {
+        at.zone == "Battlefield"
+            && old
+                .battlefield
+                .get(at.index)
+                .is_some_and(|p| p.name == at.name && p.controller == o.player)
+    };
     match (&o.detail, &n.detail) {
         (
             DecisionDetail::ChooseMana {
@@ -254,6 +267,7 @@ fn kd_26(d: &Divergence) -> bool {
                         more_colors_at_priority(
                             &reader,
                             &held,
+                            &controlled,
                             &dry,
                             &d.old_colored_costs,
                             &more,
@@ -523,7 +537,10 @@ fn plan_label(plan: &PlanSnapshot) -> String {
 }
 
 /// Each of `items` with its label, when there is one label for each.
-fn labelled<'a, T>(labels: &'a [String], items: &'a [T]) -> Option<Vec<(&'a String, &'a T)>> {
+pub(super) fn labelled<'a, T>(
+    labels: &'a [String],
+    items: &'a [T],
+) -> Option<Vec<(&'a String, &'a T)>> {
     (labels.len() == items.len()).then(|| labels.iter().zip(items).collect())
 }
 
@@ -549,8 +566,9 @@ fn opponent_counts_both_branches(s: &PublicSummary, player: u8) -> bool {
 
 /// KD-26's priority shape: the old options `more` are `fewer` with extras
 /// that each cast a card the player holds (`held`) or activate an ability of
-/// one, with a colored mana symbol in that mana cost (`colored`, by place
-/// among `more`) and no [`CONTROL_COMMANDER`] card; the label of tapping one
+/// one or of a permanent the player controls (`controlled`), with a colored
+/// mana symbol in that mana cost (`colored`, by place among `more`) and no
+/// [`CONTROL_COMMANDER`] card; the label of tapping one
 /// of the player's `reader` permanents for its first mana ability is `for
 /// mana` in the old engine where mettle-core may name one color, every other
 /// option the same; something differs, and one such permanent can be tapped
@@ -561,6 +579,7 @@ fn opponent_counts_both_branches(s: &PublicSummary, player: u8) -> bool {
 fn more_colors_at_priority(
     reader: &dyn Fn(&ObjRef) -> bool,
     held: &dyn Fn(&ObjRef) -> bool,
+    controlled: &dyn Fn(&ObjRef) -> bool,
     dry: &dyn Fn(&ObjRef) -> bool,
     colored: &[bool],
     more: &[(&String, &ActionSnapshot)],
@@ -609,7 +628,7 @@ fn more_colors_at_priority(
                 let payable = match action {
                     ActionSnapshot::Cast(c) => held(c) && **label == format!("Cast {}", c.name),
                     ActionSnapshot::Activate { source, ability } => {
-                        held(source)
+                        (held(source) || controlled(source))
                             && **label
                                 == format!(
                                     "Activate {} ability {}",
@@ -694,7 +713,7 @@ fn holds(s: &PublicSummary, player: u8, at: &ObjRef) -> bool {
 }
 
 /// The cards whose mana ability adds {G} for each creature its controller
-/// controls: the E4g pool's and the real one; a test checks the list
+/// controls: the E4h pool's and the real one; a test checks the list
 /// against that pool and `cards/defs`.
 pub const CREATURE_COUNT_LANDS: &[&str] = &["Test Cradle", "Gaea's Cradle"];
 
@@ -809,13 +828,13 @@ fn kd_27(d: &Divergence) -> bool {
     rest.next().is_none() && tapped
 }
 
-/// The E4g pool's and the real cards with a static ability that stops a
+/// The E4h pool's and the real cards with a static ability that stops a
 /// player's opponents from activating the abilities of artifacts, creatures
 /// and enchantments during that player's turn (CR 109.2); a test checks the
 /// list against that pool and `cards/defs`.
 pub const ABOLISHERS: &[&str] = &["Test Abolisher", "Grand Abolisher"];
 
-/// The E4g pool's and the real artifact, creature and enchantment cards with
+/// The E4h pool's and the real artifact, creature and enchantment cards with
 /// an activated ability that works from a hand, as its cost exiles the card
 /// from there (CR 113.6m); a test checks the list against that pool and,
 /// with a card database, the verified decks'.
@@ -882,7 +901,7 @@ fn kd_28(d: &Divergence) -> bool {
         .is_some_and(|(more, fewer)| extras(&more, &fewer).is_some_and(|x| x.iter().all(from_hand)))
 }
 
-/// The E4g pool's and the real cards with a triggered ability whose
+/// The E4h pool's and the real cards with a triggered ability whose
 /// intervening "if" asks whether the card is tapped (CR 603.4), with that
 /// ability's place among the card's abilities; a test checks the list
 /// against that pool and `cards/defs`.
