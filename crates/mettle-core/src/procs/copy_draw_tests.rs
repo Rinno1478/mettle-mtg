@@ -292,6 +292,35 @@ fn breaker_leaves_a_flickered_or_stolen_token_alone() {
     g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
 }
 
+#[test] // CR 702.26b, CR 702.26d, CR 701.21a, CR 502.1: plan E4h Task 9a
+fn breaker_leaves_a_phased_out_token_alone() {
+    // The token phases out before the end step: treated as though it does
+    // not exist, it can't be sacrificed (CR 702.26b), and nothing says it
+    // was (the e4h gate, `p5-x100-land400-concede0-greedy` game 49).
+    let mut g = game(2);
+    let breaker = permanent(&mut g, "Test Mirror Breaker", P1, true);
+    let bear = permanent(&mut g, "Test Bear", P1, false);
+    let token = breaker_copies(&mut g, bear);
+    g.phase_out_all(&[token]);
+    g.ask_again();
+    pass_until(&mut g, priority_in(1, Step::End, P1));
+    let from = g.events().len();
+    pass_until_resolved(&mut g);
+    assert!(breaker_resolved(&g, from, breaker));
+    assert_eq!(sacrificed(&g, from), []);
+    assert_eq!(g.state().zone_of(token), Some(BF));
+    assert!(g.state().phased_out().iter().any(|p| p.id == token));
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+    // It phases in at P1's next untap step, the same object (CR 702.26d),
+    // and stays: the delayed trigger has triggered its once (CR 603.7b).
+    pass_until(&mut g, priority_in(3, Step::Upkeep, P1));
+    assert!(g.state().phased_out().is_empty());
+    assert!(g.state().zone(BF).contains(&token));
+    pass_until(&mut g, priority_in(3, Step::End, P1));
+    assert!(g.state().zone(BF).contains(&token));
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+}
+
 #[test] // CR 603.7b, CR 607.2a; decided 12 of plan E4h, S10
 fn breaker_twice_remembers_each_token_apart() {
     let mut g = game(2);

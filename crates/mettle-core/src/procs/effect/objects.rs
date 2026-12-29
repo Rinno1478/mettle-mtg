@@ -261,7 +261,8 @@ impl Game {
     /// H9: `who` sacrifices (CR 701.21a). Chosen permanents come from those
     /// they control matching the filter, in battlefield order, as many as
     /// asked or all there are (H5); as in the old engine, the effect's
-    /// `who` chooses. Any other set: its permanents that `who` controls.
+    /// `who` chooses. Any other set: its permanents that `who` controls,
+    /// none phased out (CR 702.26b).
     pub(super) fn sacrifice(&mut self, t: &mut EffectTask, who: &PlayerSel, what: &ObjSet) {
         let Some(p) = self.player_ref(&t.ctx, who) else {
             return;
@@ -281,7 +282,7 @@ impl Game {
             .set_now(&t.ctx, what)
             .into_iter()
             .filter(|id| {
-                self.state().zone_of(*id) == Some(ZoneId::Battlefield)
+                self.on_battlefield(*id)
                     && self
                         .state()
                         .object(*id)
@@ -293,11 +294,12 @@ impl Game {
 
     /// CR 701.21a: each permanent still on the battlefield goes to its
     /// owner's graveyard, in this order, with `Sacrificed` before its move
-    /// (H9). They leave together (CR 603.10a, L3).
+    /// (H9). They leave together (CR 603.10a, L3). One phased out is treated
+    /// as though it does not exist (CR 702.26b): it is not sacrificed.
     pub(super) fn sacrifice_all(&mut self, ctx: &mut EffectCtx, ids: &[ObjectId]) {
         self.begin_leaving(ids);
         for &id in ids {
-            if self.state().zone_of(id) != Some(ZoneId::Battlefield) {
+            if !self.on_battlefield(id) {
                 continue;
             }
             let Some(owner) = self.state().object(id).map(GameObject::owner) else {
