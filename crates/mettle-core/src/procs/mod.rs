@@ -19,6 +19,8 @@ mod combat_damage_tests;
 mod commander_tests;
 mod continuous;
 mod copy;
+#[cfg(test)]
+mod copy_draw_tests;
 mod costs;
 mod creatures;
 mod damage;

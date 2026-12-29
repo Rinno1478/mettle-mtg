@@ -152,3 +152,64 @@
             action: { pay: { who: you, cost: [{ pay_life: 2 }] } }
             then: { move: { what: { one: this }, to: battlefield } }
             otherwise: { move: { what: { one: this }, to: battlefield_tapped } }
+
+# The abilities of `cards/defs/kiki-jiki-mirror-breaker.yaml`: a token copy
+# with haste (CR 707.9a) that the ability remembers, and a delayed
+# triggered ability that sacrifices it at the beginning of the next end
+# step (CR 603.7b; decided 12 of plan E4h, S10). Not "Test Breaker", the
+# plan's name: the E4b pool has a Test Breaker already.
+- name: Test Mirror Breaker
+  cost: "{2}{R}{R}{R}"
+  types: Legendary Creature — Goblin Shaman
+  pt: [2, 2]
+  abilities:
+    - keyword: haste
+    - activated:
+        cost: [tap]
+        targets: [{ what: { object: { types: [creature], not_supertypes: [legendary], controller: you } } }]
+        effect:
+          seq:
+            - create_token_copy:
+                of: { one: { target: 0 } }
+                except: { abilities: [{ keyword: haste }] }
+                remember: token
+            - delayed:
+                at: { beginning_of: { step: end, whose: any } }
+                effect: { sacrifice: { who: you, what: { one: { remembered: token } } } }
+
+# The abilities of `cards/defs/heat-shimmer.yaml`: a token copy granted
+# haste and a triggered ability that exiles it at the beginning of each end
+# step (CR 707.9a; decided 12 of plan E4h, S10).
+- name: Test Shimmer
+  cost: "{2}{R}"
+  types: Sorcery
+  abilities:
+    - spell:
+        targets: [{ what: { object: { types: [creature] } } }]
+        effect:
+          create_token_copy:
+            of: { one: { target: 0 } }
+            except:
+              abilities:
+                - keyword: haste
+                - triggered:
+                    trigger: { beginning_of: { step: end, whose: any } }
+                    effect: { exile: { what: { one: this } } }
+
+# The abilities of `cards/defs/faerie-mastermind.yaml`: a trigger on an
+# opponent's second card drawn each turn (CR 121.2; decided 13 of plan E4h,
+# S11), and each player drawing a card in turn order from the active player
+# (CR 121.2c).
+- name: Test Mastermind
+  cost: "{1}{U}"
+  types: Creature — Faerie Rogue
+  pt: [2, 1]
+  abilities:
+    - keyword: flash
+    - keyword: flying
+    - triggered:
+        trigger: { draws: { by: opponent, second_each_turn: true } }
+        effect: { draw: { who: you, amount: 1 } }
+    - activated:
+        cost: [{ mana: "{3}{U}" }]
+        effect: { for_each_player: { players: any, effect: { draw: { who: each, amount: 1 } } } }

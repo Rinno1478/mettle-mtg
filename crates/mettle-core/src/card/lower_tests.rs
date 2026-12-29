@@ -7,7 +7,8 @@ use smallvec::SmallVec;
 
 use crate::ZoneId;
 use crate::card::effect::{
-    Cond, Dest, DiscardSel, DynMana, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty, Recipient,
+    Cond, CopyExcept, Dest, DiscardSel, DynMana, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty,
+    Recipient,
 };
 use crate::card::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
 use crate::card::lower_effect::lower_cost;
@@ -1870,7 +1871,8 @@ fn triggered_abilities_lower_with_their_slots() {
         trigger_of("Test Archer Lord").when,
         TriggerWhen::Draws {
             by: Rel::Opponent,
-            except_first_in_draw_step: true
+            except_first_in_draw_step: true,
+            second_each_turn: false,
         }
     );
     let bond = trigger_of("Test Bond");
@@ -2254,14 +2256,6 @@ fn unsupported_trigger_kinds_name_the_plan() {
         (
             cast(creature, true, true),
             "trigger on the second spell each turn",
-        ),
-        (
-            ir::Trigger::Draws {
-                by: any,
-                except_first_in_draw_step: false,
-                second_each_turn: true,
-            },
-            "trigger on the second card drawn each turn",
         ),
     ] {
         assert_eq!(
@@ -3253,6 +3247,151 @@ fn the_top_of_library_condition_drops_the_filters_zone() {
                 types: type_bit(CardType::Land),
                 ..Filter::default()
             },
+        }
+    );
+}
+
+#[test] // decided 2, 12 and 13 of plan E4h, CR 707.9a, CR 603.7b, CR 121.2, CR 121.2c
+fn the_copy_and_draw_cards_lower() {
+    let pool = e4h();
+    let names = ["Test Mirror Breaker", "Test Shimmer", "Test Mastermind"];
+    for (i, name) in names.iter().enumerate() {
+        let id = DefId(164 + u32::try_from(i).unwrap_or_else(|e| panic!("{e}")));
+        assert_eq!(def_e4h(name), id, "{name}");
+    }
+    let copy_token = pool.copy_token().unwrap_or_else(|| panic!("no copy token"));
+    let target = || ObjSet::One(ObjRef::Target(0));
+    let end_step = TriggerWhen::BeginningOf {
+        step: StepName::End,
+        whose: Rel::Any,
+    };
+    // Test Mirror Breaker: haste; {T}: a token that is a copy of target
+    // nonlegendary creature its controller controls, with haste, which the
+    // ability remembers; at the beginning of the next end step, its
+    // controller sacrifices it (CR 603.7b).
+    let breaker = pool.get(DefId(164));
+    assert_eq!(breaker.creates(), [copy_token]);
+    let face = breaker.front();
+    assert!(face.keywords.has(Keywords::HASTE));
+    let [a] = face.activated.as_slice() else {
+        panic!("{:?}", face.activated);
+    };
+    assert_eq!(a.slot, AbilitySlot::Printed(1));
+    assert_eq!(
+        a.targets,
+        [TargetSpec {
+            kind: TargetKind::Object(Filter {
+                types: type_bit(CardType::Creature),
+                not_supertypes: supertype_bit(Supertype::Legendary),
+                controller: Some(Rel::You),
+                ..Filter::default()
+            }),
+            up_to: None,
+        }]
+    );
+    let token = pool
+        .remember_name("token")
+        .unwrap_or_else(|| panic!("no remembered name token"));
+    let steps: Box<[Eff]> = vec![
+        Eff::CreateTokenCopy {
+            of: target(),
+            except: CopyExcept {
+                keywords: Keywords::HASTE,
+                ..CopyExcept::default()
+            },
+            remember: Some(token),
+        },
+        Eff::Delayed {
+            when: end_step.clone(),
+            effect: Box::new(Eff::Sacrifice {
+                who: PlayerSel::You,
+                what: ObjSet::One(ObjRef::Remembered(token)),
+            }),
+        },
+    ]
+    .into();
+    assert_eq!(a.effect, Eff::Seq(steps));
+    // Its haste exception grants no triggered ability: nothing is kept.
+    assert!(face.granted().is_empty());
+    // Test Shimmer: a token that is a copy of target creature, with haste
+    // and "at the beginning of the end step, exile this" (CR 707.9a). Its
+    // one printed ability is index 0, so the exception's abilities number
+    // from 1, as the old engine's hidden ones: haste takes 1 (a mark, not
+    // kept) and the triggered ability 2.
+    let shimmer = pool.get(DefId(165));
+    assert_eq!(shimmer.creates(), [copy_token]);
+    let face = shimmer.front();
+    let spell = face.spell.as_ref().unwrap_or_else(|| panic!("no spell"));
+    assert_eq!(
+        spell.effect,
+        Eff::CreateTokenCopy {
+            of: target(),
+            except: CopyExcept {
+                keywords: Keywords::HASTE,
+                granted: SmallVec::from_elem(AbilitySlot::Granted(2), 1),
+                ..CopyExcept::default()
+            },
+            remember: None,
+        }
+    );
+    let [granted] = face.granted() else {
+        panic!("{:?}", face.granted());
+    };
+    assert_eq!(granted.slot, AbilitySlot::Granted(2));
+    assert_eq!(granted.when, end_step);
+    assert_eq!(granted.when.kind(), TriggerKinds::BEGINNING_OF);
+    assert_eq!(
+        granted.effect,
+        Eff::Exile {
+            what: ObjSet::One(ObjRef::This),
+            face_down: false,
+            remember: None,
+        }
+    );
+    let granted_ref = AbilityRef {
+        card: DefId(165),
+        face: 0,
+        slot: AbilitySlot::Granted(2),
+    };
+    assert_eq!(pool.triggered_ability(granted_ref), Some(granted));
+    // A game with Test Shimmer looks for the granted trigger's kind.
+    assert!(shimmer.trigger_kinds().has(TriggerKinds::BEGINNING_OF));
+    // Test Mastermind: flash, flying; whenever an opponent draws their
+    // second card each turn, its controller draws a card; {3}{U}: each
+    // player draws a card (CR 121.2c).
+    let face = pool.get(DefId(166)).front();
+    assert!(face.keywords.has(Keywords::FLASH) && face.keywords.has(Keywords::FLYING));
+    let [t] = face.triggered.as_slice() else {
+        panic!("{:?}", face.triggered);
+    };
+    assert_eq!(t.slot, AbilitySlot::Printed(2));
+    assert_eq!(
+        t.when,
+        TriggerWhen::Draws {
+            by: Rel::Opponent,
+            except_first_in_draw_step: false,
+            second_each_turn: true,
+        }
+    );
+    assert_eq!(
+        t.effect,
+        Eff::Draw {
+            who: PlayerSel::You,
+            amount: Qty::Fixed(1),
+        }
+    );
+    let [a] = face.activated.as_slice() else {
+        panic!("{:?}", face.activated);
+    };
+    assert_eq!(a.slot, AbilitySlot::Printed(3));
+    assert_eq!(
+        a.effect,
+        Eff::ForEachPlayer {
+            players: Rel::Any,
+            effect: Box::new(Eff::Draw {
+                who: PlayerSel::Each,
+                amount: Qty::Fixed(1),
+            }),
         }
     );
 }

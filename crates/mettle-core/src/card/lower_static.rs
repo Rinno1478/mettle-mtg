@@ -14,12 +14,12 @@ use mettle_types::types::BASIC_LAND_TYPES;
 use super::effect::{CopyExcept, Eff};
 use super::lower::{Plan, words};
 use super::lower_effect::{
-    card_type_bits, layer_filter, player_rule, rel, replacement_cond, replacement_effect,
-    replacement_qty, static_filter, triggered_def,
+    Grants, card_type_bits, layer_filter, player_rule, rel, replacement_cond, replacement_effect,
+    replacement_qty, static_filter,
 };
 use super::{
     AbilitySlot, BasePt, EnterFilter, LAND_TYPES, LayerChange, LayerPart, LayerStaticDef, ManaType,
-    Names, Replacement, ReplacementDef, RuleStatic, StaticDef, TriggeredDef,
+    Names, Replacement, ReplacementDef, RuleStatic, StaticDef,
 };
 use crate::counters::CounterKind;
 
@@ -301,15 +301,13 @@ pub(super) enum ReplacementLowered {
 
 /// Compiles replacement effect `ability` (its index on the face) of a land
 /// or not, whose abilities are `face`, or says why it can't yet (CR 614.1,
-/// decided 4). The abilities a copy effect grants go to `granted`, numbered
-/// from `first_granted`.
+/// decided 4). The abilities a copy effect grants go to `grants`.
 pub(super) fn replacement_def(
     ability: usize,
     r: &ReplacementAbility,
     is_land: bool,
     face: &[Ability],
-    first_granted: usize,
-    granted: &mut Vec<TriggeredDef>,
+    grants: Grants<'_>,
     names: &mut Names,
 ) -> Result<ReplacementLowered, String> {
     let ReplacementAbility {
@@ -337,7 +335,7 @@ pub(super) fn replacement_def(
                 enter_filter(ability, f, names)?;
                 Replacement::EnterInstead(Eff::EnterAsCopy {
                     of: static_filter(ability, of, names)?,
-                    except: copy_except(ability, except, first_granted, granted, names)?,
+                    except: copy_except(ability, except, grants, names)?,
                 })
             }
             _ => enter_replacement(ability, f, instead, condition.as_ref(), names)?,
@@ -390,13 +388,12 @@ fn search_exile(
 }
 
 /// The exceptions of an entering copy (CR 707.9): subtypes and triggered
-/// abilities, the latter compiled into `granted`, the first one numbered
-/// `first` (the old engine's hidden index).
+/// abilities, the latter compiled into the face's granted slots (the old
+/// engine's hidden indexes).
 fn copy_except(
     ability: usize,
     except: &IrCopyExcept,
-    first: usize,
-    granted: &mut Vec<TriggeredDef>,
+    mut grants: Grants<'_>,
     names: &mut Names,
 ) -> Result<CopyExcept, String> {
     const OTHER: &str = "entering as a copy with other exceptions";
@@ -412,18 +409,13 @@ fn copy_except(
     }
     let mut out = CopyExcept {
         subtypes: subtypes.iter().map(|s| names.subtype(s)).collect(),
-        granted: Default::default(),
+        ..CopyExcept::default()
     };
-    for (j, a) in abilities.iter().enumerate() {
+    for a in abilities {
         let Ability::Triggered(t) = a else {
             return refuse(ability, OTHER);
         };
-        let mut t = triggered_def(ability, t, names)?;
-        let index = u16::try_from(first + j)
-            .map_err(|_| format!("ability {ability}: too many abilities"))?;
-        t.slot = AbilitySlot::Granted(index);
-        out.granted.push(t.slot);
-        granted.push(t);
+        out.granted.push(grants.trigger(ability, t, names)?);
     }
     Ok(out)
 }
@@ -470,7 +462,7 @@ mod tests {
     use mettle_cards::ir::{self, Ability, Condition, Effect, ObjectFilter, ReplaceEvent};
     use mettle_types::{CardType, Color, Supertype};
 
-    use crate::card::effect::{Cond, Dest, Eff, ObjRef, ObjSet, PlayerSel, Qty};
+    use crate::card::effect::{Cond, CopyExcept, Dest, Eff, ObjRef, ObjSet, PlayerSel, Qty};
     use crate::card::filter::{Filter, Rel, TargetKind, TargetSpec};
     use crate::card::{
         AbilitySlot, CardInput, CardPool, EnterFilter, Keywords, Replacement, RuleStatic,
@@ -1322,7 +1314,11 @@ mod tests {
             spell("Test Reflection"),
             Some(Eff::CreateTokenCopy {
                 of: target(),
-                keywords: Keywords::HASTE,
+                except: CopyExcept {
+                    keywords: Keywords::HASTE,
+                    ..CopyExcept::default()
+                },
+                remember: None,
             })
         );
         let triggers = |name: &str| alone_pool(name).get(DefId(0)).front().triggered.clone();
@@ -1413,10 +1409,6 @@ mod tests {
         let named = ObjectFilter {
             named: Some("chosen".into()),
             ..ObjectFilter::default()
-        };
-        let keyword_copy = ir::CopyExcept {
-            abilities: vec![Ability::Keyword(ir::Keyword::Haste)],
-            ..ir::CopyExcept::default()
         };
         for (what, input, reason) in [
             (
@@ -1543,25 +1535,6 @@ mod tests {
                 "ability 0: a token copy exception with counters (plan E4)",
             ),
             (
-                "a copy exception that isn't a keyword",
-                effect_card(copy_of(
-                    ir::CopyExcept {
-                        abilities: vec![Ability::Static(ir::StaticAbility {
-                            effect: ir::StaticEffect::Rule(ir::RuleMod::CantBeCountered),
-                            condition: None,
-                        })],
-                        ..ir::CopyExcept::default()
-                    },
-                    None,
-                )),
-                "ability 0: a token copy exception that isn't a keyword (plan E4)",
-            ),
-            (
-                "a copy that is remembered",
-                effect_card(copy_of(keyword_copy, Some("copy".into()))),
-                "ability 0: remembering a token copy (plan E4)",
-            ),
-            (
                 "gain control for another player",
                 effect_card(Effect::GainControl {
                     what: this_set(),
@@ -1618,6 +1591,57 @@ mod tests {
         ] {
             assert_eq!(refusal(input), reason, "{what}");
         }
+    }
+
+    #[test] // decided 12 of plan E4h, CR 707.9a: a token copy grants keywords and triggered abilities only
+    fn a_static_copy_exception_is_still_refused() {
+        let cant_be_countered = Ability::Static(ir::StaticAbility {
+            effect: ir::StaticEffect::Rule(ir::RuleMod::CantBeCountered),
+            condition: None,
+        });
+        let copy = copy_of(
+            ir::CopyExcept {
+                abilities: vec![Ability::Keyword(ir::Keyword::Haste), cant_be_countered],
+                ..ir::CopyExcept::default()
+            },
+            Some("copy".into()),
+        );
+        assert_eq!(
+            refusal(effect_card(copy)),
+            "ability 0: a token copy exception that isn't a keyword or a triggered ability (plan E4)"
+        );
+        // A triggered one, where the ability has no granted slots to give
+        // (a replacement effect's "instead"), is refused too.
+        let exile_this = ir::TriggeredAbility {
+            trigger: ir::Trigger::BeginningOf {
+                step: ir::StepName::End,
+                whose: ir::PlayerRel::Any,
+            },
+            condition: None,
+            targets: Vec::new(),
+            effect: Effect::Exile {
+                what: this_set(),
+                face_down: false,
+                remember: None,
+            },
+            resolves_anyway: false,
+        };
+        let granting = copy_of(
+            ir::CopyExcept {
+                abilities: vec![Ability::Triggered(exile_this)],
+                ..ir::CopyExcept::default()
+            },
+            None,
+        );
+        let instead = only(
+            "Artifact",
+            replacement(ReplaceEvent::WouldEnter(ir_this()), granting, None),
+        );
+        assert_eq!(
+            refusal(instead),
+            "ability 0: a token copy exception with a triggered ability in this kind of ability \
+             (plan E4)"
+        );
     }
 
     #[test] // ruling R-k: a multi layer static ability with equal filters still lowers

@@ -713,13 +713,12 @@ impl Game {
                 }
             }
             // CR 707.2, CR 111.2: a token that is a copy of each object (decided
-            // 11), with the exception's keywords (CR 707.9a).
-            Eff::CreateTokenCopy { of, keywords } => {
-                let you = t.ctx.controller;
-                for id in self.set_now(&t.ctx, of) {
-                    self.create_token_copy(id, you, *keywords);
-                }
-            }
+            // 11), with what the exception grants (CR 707.9a).
+            Eff::CreateTokenCopy {
+                of,
+                except,
+                remember,
+            } => self.token_copies(&mut t.ctx, of, except, *remember),
             // CR 707.10: a copy of each spell, on top of the stack (decided
             // 12). With new targets, its controller then chooses them, copy
             // by copy (CR 707.10c, N15): the frames go the other way, the

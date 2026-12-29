@@ -15,8 +15,8 @@ use mettle_types::{CardType, Color, Colors, ManaCost, ManaSymbol, Supertype};
 use smallvec::SmallVec;
 
 use super::effect::{
-    Cond, Dest, DiscardSel, DynMana, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty, Recipient,
-    RestOrder, Take,
+    Cond, CopyExcept, Dest, DiscardSel, DynMana, Eff, ManaCount, ObjRef, ObjSet, PlayerSel, Qty,
+    Recipient, RestOrder, Take,
 };
 use super::filter::{Filter, FilterZone, Rel, TargetKind, TargetSpec};
 use super::lower::{Plan, cost_req, keyword_bit, lower, mana_shape, words};
@@ -32,23 +32,26 @@ use crate::procs::escapes;
 use crate::state::PlayerRule;
 
 /// Compiles spell ability `ability` (its index on the face), or says why it
-/// can't yet.
+/// can't yet. The triggered abilities its token copies grant go to `grants`.
 pub(super) fn spell_def(
     ability: usize,
     s: &SpellAbility,
+    grants: Grants<'_>,
     names: &mut Names,
 ) -> Result<SpellDef, String> {
-    Lowering::new(ability, names).spell(s)
+    Lowering::granting(ability, grants, names).spell(s)
 }
 
 /// Compiles activated ability `ability` (its index on the face) that uses
-/// the stack, or says why it can't yet.
+/// the stack, or says why it can't yet. The triggered abilities its token
+/// copies grant go to `grants`.
 pub(super) fn activated_def(
     ability: usize,
     a: &ActivatedAbility,
+    grants: Grants<'_>,
     names: &mut Names,
 ) -> Result<ActivatedDef, String> {
-    Lowering::new(ability, names).activated(a)
+    Lowering::granting(ability, grants, names).activated(a)
 }
 
 /// Compiles mana ability `ability` (its index on the face), or says why it
@@ -62,17 +65,69 @@ pub(super) fn mana_ability_def(
 }
 
 /// Compiles triggered ability `ability` (its index on the face), or says why
-/// it can't yet (decided 4).
+/// it can't yet (decided 4). The triggered abilities its token copies grant
+/// go to `grants`; with none (a keyword's ability, or one a copy grants), a
+/// token copy may grant none.
 pub(super) fn triggered_def(
     ability: usize,
     t: &TriggeredAbility,
+    grants: Option<Grants<'_>>,
     names: &mut Names,
 ) -> Result<TriggeredDef, String> {
+    let lowering = match grants {
+        Some(grants) => Lowering::granting(ability, grants, names),
+        None => Lowering::new(ability, names),
+    };
     Lowering {
         trigger: true,
-        ..Lowering::new(ability, names)
+        ..lowering
     }
     .triggered(t)
+}
+
+/// Where the triggered abilities a copy's exception grants go (CR 707.9a;
+/// decided 12 of plan E4h): the face's `granted`, each in slot `Granted(n)`
+/// for the next number `n`. Every ability an exception grants takes a
+/// number, a keyword too though it is kept as a mark, as the old engine
+/// numbers its hidden abilities (`card.rs` 1025-1056).
+#[derive(Debug)]
+pub(super) struct Grants<'g> {
+    next: usize,
+    granted: &'g mut Vec<TriggeredDef>,
+}
+
+impl<'g> Grants<'g> {
+    /// The grants of an ability whose copy effects' first granted ability
+    /// takes number `first`.
+    pub(super) fn new(first: usize, granted: &'g mut Vec<TriggeredDef>) -> Grants<'g> {
+        Grants {
+            next: first,
+            granted,
+        }
+    }
+
+    /// A keyword ability granted takes the next number.
+    fn keyword(&mut self) {
+        self.next += 1;
+    }
+
+    /// Compiles triggered ability `t` that ability `ability`'s copy effect
+    /// grants into the face's `granted`, in the slot of the next number.
+    pub(super) fn trigger(
+        &mut self,
+        ability: usize,
+        t: &TriggeredAbility,
+        names: &mut Names,
+    ) -> Result<AbilitySlot, String> {
+        let mut def = triggered_def(ability, t, None, names)?;
+        let slot = u16::try_from(self.next)
+            .map(AbilitySlot::Granted)
+            .map_err(|_| format!("ability {ability}: too many abilities"))?;
+        self.next += 1;
+        def.slot = slot;
+        self.granted.push(def);
+        Ok(slot)
+    }
 }
 
 /// Compiles the action from an opening hand of ability `ability` (its index
@@ -264,6 +319,9 @@ struct Lowering<'a> {
     /// A replacement effect's "instead": the replaced event isn't kept for
     /// it (Minor 5).
     replacement: bool,
+    /// Where the triggered abilities its token copies grant go; `None` where
+    /// a token copy may grant none.
+    grants: Option<Grants<'a>>,
 }
 
 impl<'a> Lowering<'a> {
@@ -274,6 +332,16 @@ impl<'a> Lowering<'a> {
             stores: Vec::new(),
             trigger: false,
             replacement: false,
+            grants: None,
+        }
+    }
+
+    /// The lowering of an ability whose token copies may grant triggered
+    /// abilities, to `grants`.
+    fn granting(ability: usize, grants: Grants<'a>, names: &'a mut Names) -> Lowering<'a> {
+        Lowering {
+            grants: Some(grants),
+            ..Lowering::new(ability, names)
         }
     }
 
@@ -558,18 +626,16 @@ impl<'a> Lowering<'a> {
                     first_each_turn: *first_each_turn,
                 });
             }
-            Trigger::Draws {
-                second_each_turn: true,
-                ..
-            } => "trigger on the second card drawn each turn",
+            // Decided 13 of plan E4h (S11): "their second card each turn".
             Trigger::Draws {
                 by,
                 except_first_in_draw_step,
-                ..
+                second_each_turn,
             } => {
                 return Ok(TriggerWhen::Draws {
                     by: rel(*by),
                     except_first_in_draw_step: *except_first_in_draw_step,
+                    second_each_turn: *second_each_turn,
                 });
             }
             Trigger::GainsLife { by } => return Ok(TriggerWhen::GainsLife(rel(*by))),
@@ -1252,17 +1318,16 @@ impl<'a> Lowering<'a> {
                 what: self.set(what)?,
                 until_end_of_turn: *until_end_of_turn,
             },
-            Effect::CreateTokenCopy {
-                remember: Some(_), ..
-            } => return self.refuse("remembering a token copy", Plan::E4),
-            // CR 707.2, CR 707.9a
+            // CR 707.2, CR 707.9a; decided 12 of plan E4h (S10): the tokens
+            // may be remembered.
             Effect::CreateTokenCopy {
                 of,
                 except,
-                remember: None,
+                remember,
             } => Eff::CreateTokenCopy {
                 of: self.set(of)?,
-                keywords: self.copy_exception(except)?,
+                except: self.copy_exception(except)?,
+                remember: remember.as_deref().map(|n| self.remember(n)).transpose()?,
             },
             Effect::CopySpell { count: Some(_), .. } => {
                 return self.refuse("a spell copy with a count", Plan::E4);
@@ -1297,9 +1362,11 @@ impl<'a> Lowering<'a> {
     }
 
     /// What a token copy's exception gives it (CR 707.9a): keyword abilities
-    /// the engine marks. A card type, a subtype, "isn't legendary" or counters
+    /// the engine marks, and triggered abilities, compiled into the face's
+    /// granted slots (decided 12 of plan E4h). Another kind of ability (a
+    /// static one), a card type, a subtype, "isn't legendary" or counters
     /// are plan E4's.
-    fn copy_exception(&self, except: &ir::CopyExcept) -> Lowered<Keywords> {
+    fn copy_exception(&mut self, except: &ir::CopyExcept) -> Lowered<CopyExcept> {
         let ir::CopyExcept {
             types,
             subtypes,
@@ -1317,12 +1384,35 @@ impl<'a> Lowering<'a> {
                 return self.refuse(what, Plan::E4);
             }
         }
-        abilities.iter().try_fold(Keywords::default(), |k, a| {
-            let Ability::Keyword(keyword) = a else {
-                return self.refuse("a token copy exception that isn't a keyword", Plan::E4);
-            };
-            Ok(k.with(self.marked(keyword, "a token copy exception with keyword")?))
-        })
+        let mut out = CopyExcept::default();
+        for a in abilities {
+            match a {
+                Ability::Keyword(keyword) => {
+                    let mark = self.marked(keyword, "a token copy exception with keyword")?;
+                    out.keywords = out.keywords.with(mark);
+                    if let Some(grants) = self.grants.as_mut() {
+                        grants.keyword();
+                    }
+                }
+                Ability::Triggered(t) => {
+                    let Some(grants) = self.grants.as_mut() else {
+                        return self.refuse(
+                            "a token copy exception with a triggered ability in this kind of ability",
+                            Plan::E4,
+                        );
+                    };
+                    out.granted
+                        .push(grants.trigger(self.ability, t, self.names)?);
+                }
+                _ => {
+                    return self.refuse(
+                        "a token copy exception that isn't a keyword or a triggered ability",
+                        Plan::E4,
+                    );
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Whether the pool can define the token `spec` makes: a predefined token
@@ -1941,7 +2031,7 @@ fn step_name(s: ir::StepName) -> StepName {
 mod tests {
     use mettle_cards::ir::{self, Ability, ObjectRef, ObjectSet};
 
-    use crate::card::effect::{Eff, ObjRef, ObjSet, PlayerSel, Qty};
+    use crate::card::effect::{CopyExcept, Eff, ObjRef, ObjSet, PlayerSel, Qty};
     use crate::card::{CardInput, CardPool};
     use crate::cost::ManaSym;
     use crate::counters::CounterKind;
@@ -2031,8 +2121,8 @@ mod tests {
         );
     }
 
-    #[test] // CR 508.4, CR 707.9, decided 7; decided 4 of plan E4h
-    fn attacking_tokens_lower_and_remembered_copies_name_plan_e4() {
+    #[test] // CR 508.4, CR 707.9, decided 7; decided 4 and 12 of plan E4h
+    fn attacking_tokens_and_remembered_copies_lower() {
         let beast = ir::TokenSpec::Creature {
             power: 1,
             toughness: 1,
@@ -2053,13 +2143,26 @@ mod tests {
                 attacking: true,
             })
         );
-        // A copy lowers (plan E4d); one whose token is remembered doesn't.
-        let copy = reason(maker_of(ir::Effect::CreateTokenCopy {
+        // A copy lowers (plan E4d), and one whose tokens are remembered
+        // (decided 12 of plan E4h).
+        let pool = CardPool::from_inputs(&[maker_of(ir::Effect::CreateTokenCopy {
             of: ObjectSet::One(ObjectRef::This),
             except: ir::CopyExcept::default(),
             remember: Some("copy".into()),
-        }));
-        assert!(copy.ends_with("(plan E4)"), "{copy}");
+        })])
+        .unwrap_or_else(|e| panic!("{e}"));
+        let copy = pool
+            .remember_name("copy")
+            .unwrap_or_else(|| panic!("no remembered name copy"));
+        let effect = pool.get(DefId(0)).front().spell.clone().map(|s| s.effect);
+        assert_eq!(
+            effect,
+            Some(Eff::CreateTokenCopy {
+                of: ObjSet::One(ObjRef::This),
+                except: CopyExcept::default(),
+                remember: Some(copy),
+            })
+        );
     }
 
     #[test] // CR 702.24a, CR 118.12a: the old engine pays each mana part on its own

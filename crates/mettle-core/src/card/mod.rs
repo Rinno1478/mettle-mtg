@@ -668,10 +668,13 @@ pub(crate) enum TriggerWhen {
         first_each_turn: bool,
     },
     /// A player draws a card (CR 121.1), maybe not the first one of their
-    /// draw step (CR 504.1).
+    /// draw step (CR 504.1). With `second_each_turn`, only the second card
+    /// that player draws this turn: each card is its own draw (CR 121.2),
+    /// so drawing several triggers it once (decided 13 of plan E4h, S11).
     Draws {
         by: Rel,
         except_first_in_draw_step: bool,
+        second_each_turn: bool,
     },
     /// A player gains life (CR 119.9).
     GainsLife(Rel),

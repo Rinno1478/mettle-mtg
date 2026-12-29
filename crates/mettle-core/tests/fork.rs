@@ -52,7 +52,7 @@ fn state_hash_of_a_fixed_game_is_pinned() {
         GameLimits::default(),
     ));
     until(&mut g, |g| g.state().turn().number() == 3);
-    assert_eq!(g.state_hash(), 3_260_202_675_728_630_526);
+    assert_eq!(g.state_hash(), 4_748_193_352_761_094_512);
 }
 
 // More pinned hashes, each over parts the first one leaves at their defaults,
@@ -761,22 +761,25 @@ fn islands_only(g: &mut Game, stop: impl Fn(&Game) -> bool) {
 // CastInfo.by_permission (whether a spell was cast by one), which every
 // stack item hashes (the version stays 13, decided 14): every value
 // changed, the first one's too.
-const PINNED_DEPARTED_SOURCE: u64 = 1_407_341_225_303_768_154;
-const PINNED_AT_PREGAME: u64 = 15_622_169_310_898_036_362;
-const PINNED_WITH_RESTRICTED_MANA: u64 = 13_946_209_453_130_009_382;
-const PINNED_COMMANDERS: u64 = 3_491_490_467_592_331_243;
-const PINNED_AT_DRAW_REPLACEMENT: u64 = 15_566_227_575_088_781_020;
-const PINNED_AFTER_IMPRINT: u64 = 17_387_816_238_450_974_363;
-const PINNED_AFTER_SHELTER: u64 = 4_483_053_746_883_910_644;
-const PINNED_WITH_EFFECTS: u64 = 10_791_843_288_807_622_674;
-const PINNED_AT_DIAMOND: u64 = 5_292_712_032_843_705_349;
-const PINNED_AT_MAY: u64 = 2_818_086_091_934_867_318;
-const PINNED_WITH_ACTIONS: u64 = 17_606_302_372_069_733_098;
-const PINNED_WITH_STACK: u64 = 10_870_654_779_093_534_086;
-const PINNED_MID_PAYMENT: u64 = 16_787_872_234_926_089_216;
-const PINNED_AFTER_CONCESSION: u64 = 7_349_099_695_957_065_978;
-const PINNED_AT_DISCARD: u64 = 14_292_244_170_423_468_531;
-const PINNED_WITH_MANA: u64 = 5_595_385_625_365_747_430;
+// Task 6 adds TurnState.drawn (CR 121.2, the cards each player has drawn
+// this turn), which every state hashes (the version stays 13, decided 14):
+// every value changed, the first one's too.
+const PINNED_DEPARTED_SOURCE: u64 = 11_948_315_309_695_714_111;
+const PINNED_AT_PREGAME: u64 = 10_573_592_990_891_611_940;
+const PINNED_WITH_RESTRICTED_MANA: u64 = 8_549_671_335_488_457_356;
+const PINNED_COMMANDERS: u64 = 1_498_098_714_726_797_628;
+const PINNED_AT_DRAW_REPLACEMENT: u64 = 2_361_410_779_530_276_167;
+const PINNED_AFTER_IMPRINT: u64 = 17_290_846_312_534_563_108;
+const PINNED_AFTER_SHELTER: u64 = 8_403_953_652_478_152_694;
+const PINNED_WITH_EFFECTS: u64 = 519_658_596_737_315_047;
+const PINNED_AT_DIAMOND: u64 = 6_820_605_994_030_145_179;
+const PINNED_AT_MAY: u64 = 3_786_942_039_186_753_196;
+const PINNED_WITH_ACTIONS: u64 = 2_675_628_560_965_583_296;
+const PINNED_WITH_STACK: u64 = 5_192_901_933_285_730_115;
+const PINNED_MID_PAYMENT: u64 = 6_235_423_883_837_852_431;
+const PINNED_AFTER_CONCESSION: u64 = 15_392_987_427_954_943_737;
+const PINNED_AT_DISCARD: u64 = 3_624_577_493_562_092_504;
+const PINNED_WITH_MANA: u64 = 8_279_525_623_069_107_108;
 
 /// Answers the pending decision with its first option whose label starts with `prefix`.
 fn choose(g: &mut Game, prefix: &str) {

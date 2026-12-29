@@ -2,14 +2,16 @@
 //! object, a token that is a copy of a permanent, a copy of a spell, and the
 //! choice of new targets for it.
 
-use crate::card::effect::CopyExcept;
+use smallvec::SmallVec;
+
+use crate::card::effect::{CopyExcept, ObjSet};
 use crate::card::{AbilityRef, Keywords};
 use crate::cr;
 use crate::decision::DecisionKind;
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
-use crate::procs::effect::{EffectTask, Flow, Frame};
+use crate::procs::effect::{EffectCtx, EffectTask, Flow, Frame};
 use crate::state::{CopyValues, GameObject, LayerEffect, Place, Target, ZoneId};
 
 impl Game {
@@ -60,9 +62,9 @@ impl Game {
     }
 
     /// CR 707.9a, CR 707.9b: the copiable values of `of`, plus the
-    /// subtypes `except` adds (once) and the abilities it grants, which are
-    /// `granter`'s on face `face` (a copy of a copy keeps its own, so both
-    /// are there).
+    /// subtypes `except` adds (once), the keywords it grants, and the
+    /// triggered abilities it grants, which are `granter`'s on face `face`
+    /// (a copy of a copy keeps its own, so both are there).
     pub(crate) fn copy_values_with(
         &self,
         of: ObjectId,
@@ -76,6 +78,7 @@ impl Game {
                 cv.subtypes.push(s);
             }
         }
+        cv.keywords = cv.keywords.with(except.keywords);
         cv.granted
             .extend(except.granted.iter().map(|&slot| AbilityRef {
                 card: granter,
@@ -86,24 +89,47 @@ impl Game {
     }
 
     /// CR 111.2, CR 707.2: a token under `controller`'s control that is a
-    /// copy of `of`, as `of` is now: its copiable values, and the keywords
-    /// `extra` as an exception (CR 707.9a; a copy of the token has them too,
-    /// CR 707.9b). Nothing if `of` is gone, `controller` has left the game
-    /// (CR 800.4d), or no card of the pool makes a token that is a copy.
+    /// copy of `of`, as `of` is now: its copiable values with what `except`
+    /// grants, its triggered abilities `granter`'s on face `face` (CR
+    /// 707.9a; a copy of the token has them too, CR 707.9b). Nothing if `of`
+    /// is gone, `controller` has left the game (CR 800.4d), or no card of
+    /// the pool makes a token that is a copy.
     pub(crate) fn create_token_copy(
         &mut self,
         of: ObjectId,
         controller: PlayerId,
-        extra: Keywords,
+        except: &CopyExcept,
+        granter: DefId,
+        face: u8,
     ) -> Option<ObjectId> {
         self.state().object(of)?;
         let def = self.pool().copy_token()?;
-        let cv = self.copiable_values(of);
-        let values = CopyValues {
-            keywords: cv.keywords.with(extra),
-            ..cv
-        };
+        let values = self.copy_values_with(of, except, granter, face);
         self.create_token(def, controller, Some(values))
+    }
+
+    /// CR 707.2, CR 111.2: a token under the effect's control that is a copy
+    /// of each object of `of`, with what `except` grants, its triggered
+    /// abilities those of the effect's ability's face (CR 707.9a). The
+    /// tokens made replace what this resolution remembers under `remember`,
+    /// even with none; the source's link is left alone (decided 12 of plan
+    /// E4h, S10), so each resolution of the ability keeps its own.
+    pub(crate) fn token_copies(
+        &mut self,
+        ctx: &mut EffectCtx,
+        of: &ObjSet,
+        except: &CopyExcept,
+        remember: Option<u8>,
+    ) {
+        let (you, granter, face) = (ctx.controller, ctx.ability.card, ctx.ability.face);
+        let made: SmallVec<[ObjectId; 2]> = self
+            .set_now(ctx, of)
+            .into_iter()
+            .filter_map(|id| self.create_token_copy(id, you, except, granter, face))
+            .collect();
+        if let Some(name) = remember {
+            ctx.set_remembered(name, made);
+        }
     }
 
     /// CR 707.10: a copy of the spell `of`, under `controller`'s control, put

@@ -225,10 +225,14 @@ pub(crate) enum Eff {
         until_end_of_turn: bool,
     },
     /// CR 707.2, CR 707.9a: for each object of the set, a token that is a
-    /// copy of it, with `keywords` besides (the copy's exception).
+    /// copy of it, with the keywords and abilities of `except` besides. The
+    /// tokens made replace what this resolution remembers under `remember`,
+    /// and nothing else does (decided 12 of plan E4h, S10: not the source's
+    /// link, so a second resolution keeps its own).
     CreateTokenCopy {
         of: ObjSet,
-        keywords: Keywords,
+        except: CopyExcept,
+        remember: Option<u8>,
     },
     /// CR 707.10, CR 707.10c: a copy of each spell of the set, its
     /// controller choosing new targets if `new_targets`.
@@ -289,11 +293,16 @@ pub(crate) enum Eff {
 }
 
 /// What a copy has besides what it copies (CR 707.9).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct CopyExcept {
     /// Subtypes added (CR 707.9b).
     pub(crate) subtypes: SmallVec<[u32; 1]>,
-    /// Abilities granted (CR 707.9a): slots of the face's `granted`.
+    /// Keyword abilities granted (CR 707.9a), as the marks the engine runs.
+    /// Each takes a number of the face's granted slots, though only the
+    /// triggered abilities are kept there (decided 12 of plan E4h).
+    pub(crate) keywords: Keywords,
+    /// Triggered abilities granted (CR 707.9a): slots of the face's
+    /// `granted`.
     pub(crate) granted: SmallVec<[AbilitySlot; 1]>,
 }
 

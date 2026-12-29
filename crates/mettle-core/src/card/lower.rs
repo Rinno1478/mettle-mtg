@@ -12,7 +12,7 @@ use smallvec::smallvec;
 
 use super::effect::{Cond, Eff, ObjRef};
 use super::lower_effect::{
-    activated_def, enchant_kind, equip_def, lower_cost, mana_ability_def, opening_hand_def,
+    Grants, activated_def, enchant_kind, equip_def, lower_cost, mana_ability_def, opening_hand_def,
     protection_filter, spell_def, triggered_def,
 };
 use super::lower_static::{ReplacementLowered, StaticLowered, replacement_def, static_def};
@@ -162,6 +162,10 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
     for (i, ability) in face.abilities.iter().enumerate() {
         let refuse =
             |what: &str, plan: Plan| Err(unsupported(format!("ability {i}: {what} (plan {plan})")));
+        // The old engine numbers every exception ability, a token copy's
+        // keywords too (`card.rs` 1025-1045): this ability's copy effects
+        // grant theirs from `first` on (decided 12 of plan E4h).
+        let first = granted_base + exception_abilities(&face.abilities[..i]);
         match ability {
             Ability::Keyword(_) => {}
             Ability::Activated(a) => {
@@ -176,7 +180,8 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
                     // CR 605.1a: it runs without the stack (J12).
                     mana_abilities.push(mana_ability_def(i, a, names).map_err(unsupported)?);
                 } else {
-                    activated.push(activated_def(i, a, names).map_err(unsupported)?);
+                    let grants = Grants::new(first, &mut granted);
+                    activated.push(activated_def(i, a, grants, names).map_err(unsupported)?);
                 }
             }
             Ability::Spell(s) => {
@@ -188,12 +193,14 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
                 if spell.is_some() {
                     return Err(unsupported(ONE_SPELL.into()));
                 }
-                spell = Some(spell_def(i, s, names).map_err(unsupported)?);
+                let grants = Grants::new(first, &mut granted);
+                spell = Some(spell_def(i, s, grants, names).map_err(unsupported)?);
             }
             // CR 603.1 (E4b decided 4): numbered by its place, as the old
             // engine numbers it (L1).
             Ability::Triggered(t) => {
-                triggered.push(triggered_def(i, t, names).map_err(unsupported)?);
+                let grants = Some(Grants::new(first, &mut granted));
+                triggered.push(triggered_def(i, t, grants, names).map_err(unsupported)?);
             }
             // CR 604.1, CR 614.1 (E4c decided 4): numbered by their place.
             Ability::Static(s) => match static_def(i, s, names).map_err(unsupported)? {
@@ -202,10 +209,8 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
                 StaticLowered::Layer(l) => layers.push(l),
             },
             Ability::Replacement(r) => {
-                // The old engine numbers every exception ability, a token
-                // copy's keywords too (`card.rs` 1025-1045).
-                let first = granted_base + exception_abilities(&face.abilities[..i]);
-                match replacement_def(i, r, is_land, &face.abilities, first, &mut granted, names)
+                let grants = Grants::new(first, &mut granted);
+                match replacement_def(i, r, is_land, &face.abilities, grants, names)
                     .map_err(unsupported)?
                 {
                     ReplacementLowered::Replacement(r) => replacements.push(*r),
@@ -255,7 +260,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
         };
         let (ability, cond) =
             cumulative_upkeep(cost).map_err(|why| unsupported(format!("ability {i}: {why}")))?;
-        let mut t = triggered_def(i, &ability, names).map_err(unsupported)?;
+        let mut t = triggered_def(i, &ability, None, names).map_err(unsupported)?;
         t.slot = keyword_slot(i, next)?;
         t.cond = cond;
         triggered.push(t);
@@ -275,7 +280,7 @@ pub(crate) fn lower(input: &CardInput, names: &mut Names) -> Result<CardDef, Uns
         let Keyword::Ward(cost) = k else {
             continue;
         };
-        let mut t = triggered_def(i, &ward(cost), names).map_err(unsupported)?;
+        let mut t = triggered_def(i, &ward(cost), None, names).map_err(unsupported)?;
         t.slot = keyword_slot(i, next)?;
         triggered.push(t);
         next += 1;

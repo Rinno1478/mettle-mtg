@@ -332,17 +332,25 @@ impl Game {
                             .count()
                             == 1)
             }
+            // CR 121.2, decided 13 of plan E4h (S11): "their second card
+            // each turn" is the `Drew` that makes the drawing player's count
+            // for the turn two, counted before it was logged.
             (
                 TriggerWhen::Draws {
                     by,
                     except_first_in_draw_step,
+                    second_each_turn,
                 },
                 Event::Drew {
                     player,
                     first_in_draw_step,
                     ..
                 },
-            ) => by.holds(you, *player) && !(*except_first_in_draw_step && *first_in_draw_step),
+            ) => {
+                by.holds(you, *player)
+                    && !(*except_first_in_draw_step && *first_in_draw_step)
+                    && (!*second_each_turn || self.state().turn().drawn(*player) == 2)
+            }
             (TriggerWhen::GainsLife(by), Event::LifeGained { player, .. })
             | (TriggerWhen::LosesLife(by), Event::LifeLost { player, .. }) => {
                 by.holds(you, *player)
@@ -388,7 +396,8 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
-    use crate::card::{AbilitySlot, CardDef, Keywords, TriggerKinds, type_bit};
+    use crate::card::effect::CopyExcept;
+    use crate::card::{AbilitySlot, CardDef, TriggerKinds, type_bit};
     use crate::chars::Chars;
     use crate::events::Event;
     use crate::game::Game;
@@ -874,7 +883,7 @@ mod tests {
         let mut g = game_d();
         let martyr = permanent_d(&mut g, "Test Martyr", P1);
         let token = g
-            .create_token_copy(martyr, P1, Keywords::default())
+            .create_token_copy(martyr, P1, &CopyExcept::default(), DefId(0), 0)
             .unwrap_or_else(|| panic!("no token copy"));
         kill(&mut g, token);
         let [t] = g.pending_triggers() else {

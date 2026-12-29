@@ -78,6 +78,10 @@ pub struct TurnState {
     /// moves (CR 400.7); all end in the cleanup step (CR 514.2), not as a
     /// turn begins (decided 14).
     cast_permissions: Vec<(ObjectId, PlayerId)>,
+    /// CR 121.2: per seat, the cards that player has drawn this turn, each
+    /// draw counted (decided 13 of plan E4h, S11). Zeroed as a turn begins,
+    /// the first one too, so an opening hand is not counted.
+    drawn: Vec<u32>,
 }
 
 impl TurnState {
@@ -102,6 +106,7 @@ impl TurnState {
             extra_combats: 0,
             combat_damaged: Vec::new(),
             cast_permissions: Vec::new(),
+            drawn: vec![0; seats],
         }
     }
 
@@ -155,6 +160,7 @@ impl TurnState {
         self.extra_cleanup = false;
         self.extra_combats = 0;
         self.combat_damaged.clear();
+        self.drawn.fill(0);
         if let Some(n) = self.own_turns.get_mut(usize::from(next.0)) {
             *n += 1;
         }
@@ -176,8 +182,10 @@ impl TurnState {
     /// Decided 13 (P16): hashes what a loop's key takes of the turn: all of
     /// it, with this turn's spells as a set of `(player, card)`, since a
     /// loop may cast them again, and without the extra combat phases to
-    /// come and the permissions to cast, as the old engine's `loops.rs`
-    /// (decided 14 of plan E4h); the players dealt combat damage are in it.
+    /// come, the permissions to cast and the cards drawn, as the old
+    /// engine's `loops.rs` (decided 14 of plan E4h): its `drawn_this_turn`
+    /// is no part of its loop hash. The players dealt combat damage are in
+    /// it.
     pub(crate) fn hash_loop_key<H: Hasher>(&self, h: &mut H) {
         // Every field named: a new one must be decided here.
         let TurnState {
@@ -200,6 +208,7 @@ impl TurnState {
             extra_combats: _,
             combat_damaged,
             cast_permissions: _,
+            drawn: _,
         } = self;
         (seats, number, active, starting, step, priority, passes).hash(h);
         (own_turns, last_turn, regular_owner, extra, upcoming).hash(h);
@@ -236,6 +245,19 @@ impl TurnState {
     /// "except the first one" when replacements are looked for.
     pub(crate) fn is_first_draw_in_draw_step(&self, p: PlayerId) -> bool {
         p == self.active && self.step == Step::Draw && !self.drew_in_draw_step
+    }
+
+    /// CR 121.2: the cards `p` has drawn this turn.
+    pub(crate) fn drawn(&self, p: PlayerId) -> u32 {
+        self.drawn.get(usize::from(p.0)).copied().unwrap_or(0)
+    }
+
+    /// CR 121.2: `p` drew a card (decided 13 of plan E4h): one card, one
+    /// draw.
+    pub(crate) fn count_draw(&mut self, p: PlayerId) {
+        if let Some(n) = self.drawn.get_mut(usize::from(p.0)) {
+            *n = n.saturating_add(1);
+        }
     }
 
     /// CR 500.8: the additional combat phases still to come this turn.
@@ -549,6 +571,29 @@ mod tests {
         assert_eq!(key(&a), key(&b));
         b.mark_combat_damaged(P2);
         assert_ne!(key(&a), key(&b));
+    }
+
+    #[test] // CR 121.2, decided 13 and 14 of plan E4h: as the old engine's `drawn_this_turn`
+    fn draws_are_counted_per_player_until_the_next_turn_outside_the_loop_key() {
+        let key = |t: &TurnState| {
+            let mut h = crate::hash::StableHasher::default();
+            t.hash_loop_key(&mut h);
+            h.finish()
+        };
+        // Drawn before the first turn (an opening hand): not counted.
+        let mut a = TurnState::new(3);
+        a.count_draw(P1);
+        a.begin(P1);
+        assert_eq!(a.drawn(P1), 0);
+        let mut b = a.clone();
+        for p in [P2, P1, P2] {
+            b.count_draw(p);
+        }
+        assert_eq!((b.drawn(P1), b.drawn(P2), b.drawn(P3)), (1, 2, 0));
+        assert_ne!(a, b);
+        assert_eq!(key(&a), key(&b));
+        b.begin(P2);
+        assert_eq!((b.drawn(P1), b.drawn(P2)), (0, 0));
     }
 
     #[test] // CR 500.9
