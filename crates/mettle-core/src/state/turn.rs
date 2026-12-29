@@ -260,11 +260,9 @@ impl TurnState {
         }
     }
 
-    /// CR 500.8: the additional combat phases still to come this turn.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "tests read it; the turn takes them one by one")
-    )]
+    /// CR 500.8: the additional combat phases still to come this turn. Only
+    /// tests read it; the turn takes them one by one.
+    #[cfg(test)]
     pub(crate) fn extra_combats(&self) -> u8 {
         self.extra_combats
     }
