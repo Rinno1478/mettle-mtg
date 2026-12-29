@@ -265,9 +265,32 @@ impl Game {
         self.commander_question(id, zone)
     }
 
+    /// CR 303.4f: the question to ask before `id` is put onto the
+    /// battlefield, if it is an Aura not cast with two or more permanents it
+    /// could enchant and no host in `chosen` yet: which one, in battlefield
+    /// order (the old engine's question).
+    fn host_question(
+        &self,
+        id: ObjectId,
+        to: Dest,
+        chosen: &[(ObjectId, ObjectId)],
+    ) -> Option<DecisionKind> {
+        if !matches!(to, Dest::Battlefield | Dest::BattlefieldTapped)
+            || chosen.iter().any(|&(aura, _)| aura == id)
+        {
+            return None;
+        }
+        let hosts = self.aura_hosts(id).filter(|h| h.len() > 1)?;
+        Some(DecisionKind::ChooseCard {
+            source: id,
+            purpose: Purpose::Enchant,
+            cards: hosts.into_iter().map(Some).collect(),
+        })
+    }
+
     /// [`Game::place`], unless a commander's owner must first answer
-    /// CR 903.9b: then a `Place` frame goes on top, which asks and moves it
-    /// after this step.
+    /// CR 903.9b or an Aura's host must be chosen (CR 303.4f): then a
+    /// `Place` frame goes on top, which asks and moves it after this step.
     pub(crate) fn place_or_defer(
         &mut self,
         t: &mut EffectTask,
@@ -275,11 +298,12 @@ impl Game {
         to: Dest,
         who: PlayerId,
     ) {
-        if self.place_question(id, to).is_some() {
+        if self.place_question(id, to).is_some() || self.host_question(id, to, &[]).is_some() {
             t.frames.push(Frame::Place {
                 ids: SmallVec::from_elem(id, 1),
                 to,
                 who,
+                hosts: SmallVec::new(),
             });
         } else {
             self.place(&mut t.ctx, id, to, who);
@@ -287,8 +311,9 @@ impl Game {
     }
 
     /// The objects of `ids` go to `to` as one move of an effect: in order,
-    /// once every commander's owner among them has answered CR 903.9b (a
-    /// `Place` frame asks, only when there is something to ask).
+    /// once every commander's owner among them has answered CR 903.9b and
+    /// every Aura's host is chosen (CR 303.4f; a `Place` frame asks, only
+    /// when there is something to ask).
     pub(super) fn place_all(
         &mut self,
         t: &mut EffectTask,
@@ -296,33 +321,83 @@ impl Game {
         to: Dest,
         who: PlayerId,
     ) {
-        if ids.iter().any(|&id| self.place_question(id, to).is_some()) {
-            t.frames.push(Frame::Place { ids, to, who });
+        if ids.iter().any(|&id| {
+            self.place_question(id, to).is_some() || self.host_question(id, to, &[]).is_some()
+        }) {
+            t.frames.push(Frame::Place {
+                ids,
+                to,
+                who,
+                hosts: SmallVec::new(),
+            });
         } else {
-            for id in ids {
-                self.place(&mut t.ctx, id, to, who);
-            }
+            self.place_in_order(t, ids, to, who, &[]);
         }
     }
 
     /// The `Place` frame: asks the first commander of `ids` still without an
-    /// answer, else places them all. A commander whose owner left is gone
-    /// and asks nothing (CR 800.4a).
+    /// answer, then `who` the host of the first Aura still without one (CR
+    /// 303.4f, "that player" being the one it enters under), else places
+    /// them all. A commander whose owner left is gone and asks nothing (CR
+    /// 800.4a).
     pub(super) fn place_frame(
         &mut self,
         t: &mut EffectTask,
         ids: SmallVec<[ObjectId; 2]>,
         to: Dest,
         who: PlayerId,
+        hosts: SmallVec<[(ObjectId, ObjectId); 1]>,
     ) -> Flow {
         if let Some((owner, kind)) = ids.iter().find_map(|&id| self.place_question(id, to)) {
-            let frame = Frame::Place { ids, to, who };
+            let frame = Frame::Place {
+                ids,
+                to,
+                who,
+                hosts,
+            };
             return self.effect_ask(t, frame, owner, kind, cr::COMMANDER_INSTEAD);
         }
-        for id in ids {
-            self.place(&mut t.ctx, id, to, who);
+        if let Some(kind) = ids
+            .iter()
+            .find_map(|&id| self.host_question(id, to, &hosts))
+        {
+            let frame = Frame::Place {
+                ids,
+                to,
+                who,
+                hosts,
+            };
+            return self.effect_ask(t, frame, who, kind, cr::AURA_HOST);
         }
+        self.place_in_order(t, ids, to, who, &hosts);
         Flow::Continue
+    }
+
+    /// Places `ids` at `to`, each Aura with the host chosen for it in
+    /// `hosts`. Onto the battlefield, the Auras whose hosts were not asked
+    /// about go first, the rest keeping their order: they choose among the
+    /// permanents already there, not those entering with them (the old
+    /// engine's order).
+    fn place_in_order(
+        &mut self,
+        t: &mut EffectTask,
+        mut ids: SmallVec<[ObjectId; 2]>,
+        to: Dest,
+        who: PlayerId,
+        hosts: &[(ObjectId, ObjectId)],
+    ) {
+        let chosen = |id: ObjectId| {
+            hosts
+                .iter()
+                .find(|&&(aura, _)| aura == id)
+                .map(|&(_, host)| host)
+        };
+        if matches!(to, Dest::Battlefield | Dest::BattlefieldTapped) && self.pool().has_auras() {
+            ids.sort_by_key(|&id| chosen(id).is_some() || self.aura_hosts(id).is_none());
+        }
+        for id in ids {
+            self.place_entering(&mut t.ctx, id, to, who, false, chosen(id));
+        }
     }
 
     /// Puts `id` at `to` (H9): into its owner's hand, graveyard or library
@@ -353,6 +428,22 @@ impl Game {
         who: PlayerId,
         face_down: bool,
     ) -> Option<ObjectId> {
+        self.place_entering(ctx, id, to, who, face_down, None)
+    }
+
+    /// [`Game::place_as`], an Aura put onto the battlefield enchanting
+    /// `host` if one was chosen, else the only permanent it could enchant
+    /// (CR 303.4f). With none it stays where it is (CR 303.4g, the move
+    /// refuses it); two or more are always asked about first.
+    fn place_entering(
+        &mut self,
+        ctx: &mut EffectCtx,
+        id: ObjectId,
+        to: Dest,
+        who: PlayerId,
+        face_down: bool,
+        host: Option<ObjectId>,
+    ) -> Option<ObjectId> {
         let owner = self.state().object(id).map(GameObject::owner)?;
         let (zone, place) = destination(to, owner);
         let reorder = matches!(zone, ZoneId::Library(_)) && self.state().zone_of(id) == Some(zone);
@@ -362,6 +453,16 @@ impl Game {
         let mut req = MoveRequest::new(id, zone).place(place).controller(who);
         if face_down {
             req = req.face_down();
+        }
+        if zone == ZoneId::Battlefield {
+            let host = host.or_else(|| {
+                let hosts = self.aura_hosts(id)?;
+                debug_assert!(hosts.len() < 2, "an Aura's host was not asked (CR 303.4f)");
+                hosts.first().copied().filter(|_| hosts.len() == 1)
+            });
+            if let Some(host) = host {
+                req = req.host(host);
+            }
         }
         let replaced_tapped = ctx.outer_tapped && id == ctx.source && zone == ZoneId::Battlefield;
         if to == Dest::BattlefieldTapped || replaced_tapped {

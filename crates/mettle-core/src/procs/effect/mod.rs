@@ -275,14 +275,17 @@ pub(crate) enum Frame {
     Draws { who: PlayerId, left: u32 },
     /// Puts `ids` at `to` (`who` controls what enters), once the owner of
     /// each commander among them has said whether it goes to the command
-    /// zone instead (CR 903.9b), asked in `ids` order; nothing moves before
-    /// the last answer. A later plan adds the "as it enters" choices
-    /// (CR 614.12) and an Aura's host (CR 303.4f) to this frame, asked after
-    /// that question.
+    /// zone instead (CR 903.9b), and then `who` has chosen what each Aura
+    /// among them with two or more possible hosts enchants (CR 303.4f;
+    /// ruling R-5a of plan E4h), each asked in `ids` order; nothing moves
+    /// before the last answer. `hosts` holds the hosts chosen, as (Aura,
+    /// host). A later plan adds the "as it enters" choices (CR 614.12),
+    /// asked between the two.
     Place {
         ids: SmallVec<[ObjectId; 2]>,
         to: Dest,
         who: PlayerId,
+        hosts: SmallVec<[(ObjectId, ObjectId); 1]>,
     },
     /// CR 707.10c: `chooser` keeps or changes target number `index` of the
     /// copy `copy` (decided 12). Asked, or passed over, one target at a
@@ -431,7 +434,12 @@ impl Game {
             }
             Frame::Escape(f) => (escapes::procedure(f.id).step)(self, t, f),
             Frame::Draws { who, left } => self.draws(t, who, left),
-            Frame::Place { ids, to, who } => self.place_frame(t, ids, to, who),
+            Frame::Place {
+                ids,
+                to,
+                who,
+                hosts,
+            } => self.place_frame(t, ids, to, who, hosts),
             Frame::ChangeTargets {
                 copy,
                 index,
@@ -825,6 +833,24 @@ impl Game {
                     .commanders_mut()
                     .answer(*commander, option == 1);
                 t.frames.push(frame);
+            }
+            // CR 303.4f: the host chosen is recorded, then the frame runs again.
+            (
+                Some(Frame::Place {
+                    ids,
+                    to,
+                    who,
+                    mut hosts,
+                }),
+                DecisionKind::ChooseCard { source, cards, .. },
+            ) => {
+                hosts.extend(cards[option].map(|host| (*source, host)));
+                t.frames.push(Frame::Place {
+                    ids,
+                    to,
+                    who,
+                    hosts,
+                });
             }
             (Some(Frame::ChooseName { who, store }), DecisionKind::ChooseName { names, .. }) => {
                 self.name_chosen(&mut t, who, store, names[option]);

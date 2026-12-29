@@ -3,9 +3,11 @@
 //! (CR 700.2b, CR 603.3c) and flicker under the owner's control (CR 400.7,
 //! CR 111.8): decided 8 to 11 of plan E4h, S7 to S9. Test Triton has
 //! Thrasios, Triton Hero's abilities, Test Pester Pestermite's, Test Exarch
-//! Deceiver Exarch's and Test Kitten Displacer Kitten's; Test Double Hex is
-//! made up here. Every decision answered is checked to be asked the same
-//! again (Q55).
+//! Deceiver Exarch's and Test Kitten Displacer Kitten's; Test Double Hex,
+//! Test Tether and Test Aura Recall are made up here. An Aura put onto the
+//! battlefield by an effect gets its host chosen as it enters (CR 303.4f,
+//! CR 303.4g; ruling R-5a). Every decision answered is checked to be asked
+//! the same again (Q55).
 
 use std::sync::{Arc, OnceLock};
 
@@ -17,7 +19,7 @@ use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::procs::MoveRequest;
 use crate::state::{GameObject, GameResult, LossReason, PlayerState, Target, ZoneId};
 use crate::testing::{
-    FOREST, ISLAND, MOUNTAIN, MURDER, WASTES, answer, asked, asks, cast, commander_main_in,
+    FOREST, ISLAND, MOUNTAIN, MURDER, PLAINS, WASTES, answer, asked, asks, cast, commander_main_in,
     commander_of, e4h_with, life, made_up, main_phase_in, move_unchecked, named, pass_until,
     pass_until_resolved, permanent, put, stack_library, tapped, zone_names,
 };
@@ -29,7 +31,9 @@ const BF: ZoneId = ZoneId::Battlefield;
 const ACTIVATE_TRITON: &str = "Activate Test Triton ability 1";
 
 /// A made-up creature with a modal enters trigger whose two modes each
-/// need a permanent of an opponent's (CR 700.2b, CR 603.3c).
+/// need a permanent of an opponent's (CR 700.2b, CR 603.3c); an Aura that
+/// enchants a creature its controller controls; and a sorcery that returns
+/// its caster's Auras from their graveyard to the battlefield (CR 303.4f).
 const CARDS: &str = r#"
 - name: Test Double Hex
   cost: "{U}"
@@ -48,6 +52,22 @@ const CARDS: &str = r#"
             modes:
               - { tap: { one: { target: 0 } } }
               - { untap: { one: { target: 1 } } }
+
+- name: Test Tether
+  cost: "{U}"
+  types: Enchantment — Aura
+  abilities:
+    - keyword: { enchant: { object: { types: [creature], controller: you } } }
+
+- name: Test Aura Recall
+  cost: "{1}"
+  types: Sorcery
+  abilities:
+    - spell:
+        effect:
+          move:
+            what: { all: { subtypes: [Aura], zone: graveyard, owner: you } }
+            to: battlefield
 "#;
 
 /// The E4h pool with [`CARDS`], built once.
@@ -732,5 +752,142 @@ fn a_flickered_commander_returns_without_an_offer() {
     assert_eq!(commander_of(&g, P1), back);
     assert_eq!(asked(&g).0, "Priority");
     assert_eq!(zone_names(&g, ZoneId::Stack), ["Test Petal"]);
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// P1's Test Kitten, P1's Test Blessing cast on it (the Kitten's trigger on
+/// the Blessing takes no target), and, if `bear`, P2's Test Flash Bear; then
+/// P1 casts Test Petal and the Kitten's trigger targets the Blessing.
+fn kitten_targets_blessing(bear: bool) -> (Game, ObjectId, Option<ObjectId>, ObjectId) {
+    let mut g = game(2);
+    let kitten = permanent(&mut g, "Test Kitten", P1, false);
+    let bear = bear.then(|| permanent(&mut g, "Test Flash Bear", P2, false));
+    give(&mut g, "Test Blessing", P1, ZoneId::Hand(P1));
+    put(&mut g, PLAINS, P1, BF);
+    cast(&mut g, "Test Blessing", &["Target Test Kitten (P1)"]);
+    answer(&mut g, "No more targets");
+    pass_until_resolved(&mut g);
+    let blessing = attached_to(&g, kitten).unwrap_or_else(|| panic!("no Blessing on the Kitten"));
+    cast_petal(&mut g);
+    answer(&mut g, "Target Test Blessing (P1)");
+    (g, kitten, bear, blessing)
+}
+
+/// The Aura attached to `host`, if one is.
+fn attached_to(g: &Game, host: ObjectId) -> Option<ObjectId> {
+    g.state()
+        .zone(BF)
+        .iter()
+        .copied()
+        .find(|&id| g.state().object(id).and_then(GameObject::attached_to) == Some(host))
+}
+
+#[test] // CR 303.4f, CR 400.7; ruling R-5a
+fn a_flickered_aura_with_one_host_returns_attached_unasked() {
+    let (mut g, kitten, _, blessing) = kitten_targets_blessing(false);
+    let since = g.events().len();
+    resolve_kitten(&mut g);
+    let exiled =
+        moved(&g, since, blessing, BF, ZoneId::Exile).unwrap_or_else(|| panic!("not exiled"));
+    let back =
+        moved(&g, since, exiled, ZoneId::Exile, BF).unwrap_or_else(|| panic!("not returned"));
+    assert_eq!(attached_to(&g, kitten), Some(back));
+    assert!(g.events()[since..].contains(&Event::Attached {
+        object: back,
+        to: kitten
+    }));
+    assert_eq!(asked(&g).0, "Priority");
+    assert_eq!(zone_names(&g, ZoneId::Stack), ["Test Petal"]);
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test] // CR 303.4f, CR 608.2d; ruling R-5a
+fn a_flickered_aura_with_two_hosts_asks_which() {
+    let (mut g, kitten, bear, blessing) = kitten_targets_blessing(true);
+    let bear = bear.unwrap_or_else(|| panic!("no bear"));
+    let since = g.events().len();
+    resolve_kitten(&mut g);
+    // Asked of the player it enters under, once it is in exile and before
+    // it moves: every legal host, in battlefield order, and no "Stop".
+    let exiled =
+        moved(&g, since, blessing, BF, ZoneId::Exile).unwrap_or_else(|| panic!("not exiled"));
+    assert_eq!(
+        kind(&g),
+        &DecisionKind::ChooseCard {
+            source: exiled,
+            purpose: Purpose::Enchant,
+            cards: vec![Some(kitten), Some(bear)],
+        }
+    );
+    assert_eq!(asked(&g), ("ChooseCard", P1, "303.4f".to_owned()));
+    assert_eq!(
+        g.option_labels(),
+        ["Enchant Test Kitten (P1)", "Enchant Test Flash Bear (P2)"]
+    );
+    assert_eq!(zone_names(&g, ZoneId::Exile), ["Test Blessing"]);
+    assert_eq!(g.state().stack().len(), 2);
+    answer(&mut g, "Enchant Test Flash Bear (P2)");
+    let back =
+        moved(&g, since, exiled, ZoneId::Exile, BF).unwrap_or_else(|| panic!("not returned"));
+    assert_eq!(attached_to(&g, bear), Some(back));
+    assert_eq!(attached_to(&g, kitten), None);
+    assert_eq!(controller(&g, back), Some(P1));
+    assert_eq!(zone_names(&g, ZoneId::Stack), ["Test Petal"]);
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test] // CR 303.4g, CR 110.2; ruling R-5a
+fn a_flickered_aura_with_no_host_stays_in_exile() {
+    // P2's Test Tether ("enchant creature you control") enchants P1's
+    // Kitten under P1's control: set up by a move, as no card of the pool
+    // makes it so. It returns under P2's control, and P2 controls no
+    // creature.
+    let mut g = game(2);
+    let kitten = permanent(&mut g, "Test Kitten", P1, false);
+    let in_hand = give(&mut g, "Test Tether", P2, ZoneId::Hand(P2));
+    let tether = g
+        .move_object(MoveRequest::new(in_hand, BF).controller(P1).host(kitten))
+        .moved()
+        .unwrap_or_else(|| panic!("no move"));
+    g.ask_again();
+    assert_eq!(attached_to(&g, kitten), Some(tether));
+    cast_petal(&mut g);
+    answer(&mut g, "Target Test Tether (P1)");
+    let since = g.events().len();
+    resolve_kitten(&mut g);
+    let exiled =
+        moved(&g, since, tether, BF, ZoneId::Exile).unwrap_or_else(|| panic!("not exiled"));
+    assert_eq!(g.state().zone_of(exiled), Some(ZoneId::Exile));
+    assert!(moved(&g, since, exiled, ZoneId::Exile, BF).is_none());
+    assert_eq!(asked(&g).0, "Priority");
+    assert_eq!(zone_names(&g, ZoneId::Stack), ["Test Petal"]);
+    g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test] // CR 303.4f; ruling R-5a: the same choice when an effect moves a set
+fn an_aura_returned_from_a_graveyard_asks_its_host() {
+    // No card of the pool puts an Aura onto the battlefield but by
+    // flickering it; Test Aura Recall (made up) moves a set.
+    let mut g = game(2);
+    let mine = permanent(&mut g, "Test Flash Bear", P1, false);
+    let theirs = permanent(&mut g, "Test Flash Bear", P2, false);
+    let blessing = give(&mut g, "Test Blessing", P1, ZoneId::Graveyard(P1));
+    give(&mut g, "Test Aura Recall", P1, ZoneId::Hand(P1));
+    put(&mut g, WASTES, P1, BF);
+    cast(&mut g, "Test Aura Recall", &[]);
+    pass_until_resolved(&mut g);
+    assert_eq!(
+        kind(&g),
+        &DecisionKind::ChooseCard {
+            source: blessing,
+            purpose: Purpose::Enchant,
+            cards: vec![Some(mine), Some(theirs)],
+        }
+    );
+    assert_eq!(asked(&g), ("ChooseCard", P1, "303.4f".to_owned()));
+    answer(&mut g, "Enchant Test Flash Bear (P2)");
+    let back = attached_to(&g, theirs).unwrap_or_else(|| panic!("not attached"));
+    assert_eq!(controller(&g, back), Some(P1));
+    assert!(g.state().stack().is_empty());
     g.check_invariants().unwrap_or_else(|e| panic!("{e}"));
 }

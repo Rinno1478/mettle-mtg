@@ -485,8 +485,9 @@ impl Game {
             return MoveOutcome::Refused;
         }
         // CR 303.4f, CR 303.4g (plan E4d, decided 10): an Aura enters
-        // attached to what its spell targeted. One put onto the battlefield
-        // with no host chosen is refused; plan E4e gives it the choice of one.
+        // attached to what its spell targeted, or to the host an effect
+        // chose (`effect/pick.rs`). One put onto the battlefield with no
+        // host stays where it is.
         if to == ZoneId::Battlefield
             && host.is_none()
             && self

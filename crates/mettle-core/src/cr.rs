@@ -31,6 +31,9 @@ pub(crate) const MODES: CrRef = CrRef::from_parts(700, Some(2), Some('a'));
 /// CR 700.2b: choosing the modes of a modal triggered ability as it is put
 /// on the stack.
 pub(crate) const TRIGGER_MODES: CrRef = CrRef::from_parts(700, Some(2), Some('b'));
+/// CR 303.4f: choosing what an Aura put onto the battlefield other than by
+/// resolving enchants.
+pub(crate) const AURA_HOST: CrRef = CrRef::from_parts(303, Some(4), Some('f'));
 /// CR 701.23a: finding a card while searching.
 pub(crate) const SEARCH: CrRef = CrRef::from_parts(701, Some(23), Some('a'));
 /// CR 701.9a: choosing a card to discard.
@@ -89,6 +92,7 @@ mod tests {
             (RESOLUTION_CHOICE, "608.2d"),
             (MODES, "700.2a"),
             (TRIGGER_MODES, "700.2b"),
+            (AURA_HOST, "303.4f"),
             (SEARCH, "701.23a"),
             (DISCARD, "701.9a"),
             (SACRIFICE, "701.21a"),

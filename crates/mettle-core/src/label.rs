@@ -158,6 +158,7 @@ impl Game {
                         Purpose::PutCounters => "Put counters on",
                         Purpose::Copy => "Copy",
                         Purpose::BeginOnBattlefield => "Begin the game with",
+                        Purpose::Enchant => "Enchant",
                     };
                     format!("{verb} {}", self.name_and_controller(id))
                 }
@@ -607,6 +608,7 @@ mod tests {
             (Purpose::PutCounters, "Put counters on"),
             (Purpose::Copy, "Copy"),
             (Purpose::BeginOnBattlefield, "Begin the game with"),
+            (Purpose::Enchant, "Enchant"),
         ] {
             assert_eq!(
                 ask(purpose, vec![Some(bolt)]),

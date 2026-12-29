@@ -501,6 +501,7 @@ impl Game {
                 ids: smallvec![new],
                 to: Dest::Battlefield,
                 who: owner,
+                hosts: SmallVec::new(),
             });
         }
     }

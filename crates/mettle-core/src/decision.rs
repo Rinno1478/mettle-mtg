@@ -113,6 +113,10 @@ pub enum Purpose {
     /// Take its action from an opening hand: begin the game with it on the
     /// battlefield (CR 103.6, CR 103.6a; decided 8 of plan E4g).
     BeginOnBattlefield,
+    /// Have the Aura that is the decision's source enter attached to it:
+    /// an Aura put onto the battlefield other than by resolving chooses
+    /// what it enchants as it enters (CR 303.4f; ruling R-5a of plan E4h).
+    Enchant,
 }
 
 /// One replacement effect that would apply to an event (CR 616.1): the
