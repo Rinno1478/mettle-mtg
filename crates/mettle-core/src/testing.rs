@@ -19,7 +19,7 @@ use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
 use crate::options::{GameOptions, GameRules, GameSetup};
 use crate::procs::{MoveCause, MoveRequest};
-use crate::state::{GameObject, Place, PlayerState, Step, ZoneId};
+use crate::state::{Commander, GameObject, Place, PlayerState, Step, ZoneId};
 
 pub(crate) fn tap_for(symbol: &str) -> Ability {
     Ability::Activated(ActivatedAbility {
@@ -1444,6 +1444,45 @@ pub(crate) fn permanent(
         g.ask_again();
     }
     id
+}
+
+/// Moves `p`'s commander to `zone` without asking the pending decision
+/// again: nothing has checked state-based actions yet. Into its owner's
+/// hand or library, its owner is taken to have said no to the command zone
+/// (CR 903.9b), so the move is not one made unasked.
+pub(crate) fn move_unchecked(g: &mut Game, p: PlayerId, zone: ZoneId) {
+    let id = commander_of(g, p);
+    decline_command_zone(g, id, zone);
+    g.move_object(MoveRequest::new(id, zone))
+        .moved()
+        .unwrap_or_else(|| panic!("no move"));
+}
+
+/// Records its owner's "no" for the set-up move of commander `id` to
+/// `zone`, if CR 903.9b would ask about it.
+pub(crate) fn decline_command_zone(g: &mut Game, id: ObjectId, zone: ZoneId) {
+    let Some(from) = g.state().zone_of(id) else {
+        return;
+    };
+    let owner = g
+        .state()
+        .object(id)
+        .map(GameObject::owner)
+        .unwrap_or_else(|| panic!("no object"));
+    if g.state().commanders().choice_needed(id, from, zone, owner) {
+        g.state_mut().commanders_mut().answer(id, false);
+    }
+}
+
+/// The object of the first commander `p` owns.
+pub(crate) fn commander_of(g: &Game, p: PlayerId) -> ObjectId {
+    g.state()
+        .commanders()
+        .list()
+        .iter()
+        .find(|c| c.owner() == p)
+        .and_then(Commander::object)
+        .unwrap_or_else(|| panic!("no commander"))
 }
 
 /// Whether the pending decision is of kind `tag`.

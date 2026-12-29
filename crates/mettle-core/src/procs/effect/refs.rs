@@ -237,6 +237,13 @@ impl Game {
                     | Step::CombatDamage
                     | Step::EndCombat
             ),
+            // Decided 8 of plan E4h, S7: the top card of the player's
+            // library matches (its filter has no zone); an empty library
+            // doesn't.
+            Cond::TopOfLibraryMatches { who, filter } => self
+                .player_ref(ctx, who)
+                .and_then(|p| self.state().zone(ZoneId::Library(p)).last().copied())
+                .is_some_and(|top| self.matches(filter, top, ctx.controller, Some(ctx))),
         }
     }
 

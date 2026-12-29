@@ -423,6 +423,88 @@ impl Game {
         }
     }
 
+    /// CR 701.26a: each untapped permanent of the set taps, in order;
+    /// `Tapped` only for those that change (decided 9 of plan E4h, S8). A
+    /// phased-out one is treated as though it does not exist (CR 702.26b).
+    pub(super) fn tap_set(&mut self, ctx: &EffectCtx, set: &ObjSet) {
+        for id in self.set_now(ctx, set) {
+            if self.on_battlefield(id) {
+                self.tap_now(id);
+            }
+        }
+    }
+
+    /// CR 608.2d: the effect's controller is asked whether to tap or untap
+    /// the objects of the set on the battlefield now, if there are any
+    /// (decided 9 of plan E4h, S8).
+    pub(super) fn tap_or_untap(&mut self, t: &mut EffectTask, set: &ObjSet) {
+        let ids: SmallVec<[ObjectId; 2]> = self
+            .set_now(&t.ctx, set)
+            .into_iter()
+            .filter(|&id| self.on_battlefield(id))
+            .collect();
+        if !ids.is_empty() {
+            t.frames.push(Frame::TapOrUntap { ids });
+        }
+    }
+
+    /// The answer to [`Frame::TapOrUntap`] (CR 701.26a): option 0 taps,
+    /// option 1 untaps each of `ids` still on the battlefield, in order,
+    /// logging only those that change.
+    pub(super) fn tapped_or_untapped(&mut self, ids: &[ObjectId], untap: bool) {
+        for &id in ids {
+            if !self.on_battlefield(id) {
+                continue;
+            }
+            if untap {
+                if self.state().object(id).is_some_and(GameObject::tapped) {
+                    self.state_mut().set_tapped(id, false);
+                    self.log(Event::Untapped { object: id });
+                }
+            } else {
+                self.tap_now(id);
+            }
+        }
+    }
+
+    /// Taps `id` if it is untapped, logging `Tapped` (CR 701.26a).
+    fn tap_now(&mut self, id: ObjectId) {
+        if self.state().object(id).is_some_and(|o| !o.tapped()) {
+            self.state_mut().set_tapped(id, true);
+            self.log(Event::Tapped { object: id });
+        }
+    }
+
+    /// CR 406.3, CR 400.7 (decided 11 of plan E4h, S9): each object of the
+    /// set on the battlefield is exiled, in order; then each one exiled
+    /// returns to the battlefield under its owner's control (CR 110.2), the
+    /// first first, through the `Place` frame. A token can't (CR 111.8): it
+    /// stays in exile, and ceases to exist at the next check of state-based
+    /// actions (CR 704.5d). A commander returns before any check, so its
+    /// owner is offered no command zone (CR 903.9a).
+    pub(super) fn flicker(&mut self, t: &mut EffectTask, set: &ObjSet) {
+        let you = t.ctx.controller;
+        let mut back: SmallVec<[(ObjectId, PlayerId); 2]> = SmallVec::new();
+        for id in self.set_now(&t.ctx, set) {
+            if !self.on_battlefield(id) {
+                continue;
+            }
+            let Some(owner) = self.state().object(id).map(GameObject::owner) else {
+                continue;
+            };
+            if let Some(new) = self.place(&mut t.ctx, id, Dest::Exile, you) {
+                back.push((new, owner));
+            }
+        }
+        for (new, owner) in back.into_iter().rev() {
+            t.frames.push(Frame::Place {
+                ids: smallvec![new],
+                to: Dest::Battlefield,
+                who: owner,
+            });
+        }
+    }
+
     /// CR 104.2b: the player wins and the game ends at once. The others are
     /// not recorded as losing (H9).
     pub(super) fn win_game(&mut self, ctx: &EffectCtx, who: &PlayerSel) {

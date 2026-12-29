@@ -296,6 +296,11 @@ pub(crate) enum Frame {
     /// active player chooses, asked while two or more can be attacked
     /// (decided 4 of plan E4h, S2).
     EnterAttacking { creature: ObjectId },
+    /// CR 608.2d: the effect's controller chooses whether `ids`, the
+    /// objects on the battlefield as the effect ran, tap or untap (CR
+    /// 701.26a; decided 9 of plan E4h, S8). The question is about the
+    /// first of them.
+    TapOrUntap { ids: SmallVec<[ObjectId; 2]> },
 }
 
 /// What running one frame did. `Asked`: the frame pushed itself back and
@@ -433,6 +438,18 @@ impl Game {
                 chooser,
             } => self.change_target_step(t, copy, index, chooser),
             Frame::EnterAttacking { creature } => self.enter_attacking_step(t, creature),
+            // Decided 9 of plan E4h: both are offered, whatever the objects'
+            // status; option 0 taps, option 1 untaps.
+            Frame::TapOrUntap { ids } => {
+                let source = ids[0];
+                let who = t.ctx.controller;
+                let kind = DecisionKind::Optional {
+                    source,
+                    kind: OptionalKind::TapOrUntap,
+                };
+                let frame = Frame::TapOrUntap { ids };
+                self.effect_ask(t, frame, who, kind, cr::RESOLUTION_CHOICE)
+            }
         }
     }
 
@@ -744,6 +761,13 @@ impl Game {
                     self.state_mut().turn_mut().permit_cast(id, you);
                 }
             }
+            // CR 701.20a, decided 8 of plan E4h (S7).
+            Eff::Reveal(what) => self.reveal(&t.ctx, what),
+            // CR 701.26a, decided 9 of plan E4h (S8).
+            Eff::Tap(what) => self.tap_set(&t.ctx, what),
+            Eff::TapOrUntap(what) => self.tap_or_untap(t, what),
+            // CR 400.7, CR 111.8, decided 11 of plan E4h (S9).
+            Eff::Flicker(what) => self.flicker(t, what),
         }
         Flow::Continue
     }
@@ -784,7 +808,13 @@ impl Game {
                     }
                     // CR 702.33a: asked as a spell is cast, never by an effect.
                     OptionalKind::Kicker => unreachable!("an effect asked for the kicker"),
+                    // Asked by its own frame, never by `Ask`.
+                    OptionalKind::TapOrUntap => unreachable!("a node asked to tap or untap"),
                 }
+            }
+            // CR 701.26a: option 0 taps, option 1 untaps.
+            (Some(Frame::TapOrUntap { ids }), DecisionKind::Optional { .. }) => {
+                self.tapped_or_untapped(&ids, option == 1);
             }
             (Some(Frame::Pick(p)), DecisionKind::ChooseCard { cards, .. }) => {
                 self.pick_answer(&mut t, p, cards[option]);

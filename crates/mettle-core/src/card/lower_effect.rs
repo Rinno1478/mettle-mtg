@@ -493,9 +493,10 @@ impl<'a> Lowering<'a> {
     }
 
     /// A triggered ability (CR 603.1) (decided 4): what it triggers on, its
-    /// intervening "if" (CR 603.4), its target slots and its effect. The
-    /// trigger kinds the E4b cards don't use, modes (L14 (10)) and X (L14
-    /// (8)) are plan E4's.
+    /// intervening "if" (CR 603.4), its target slots and its effect, with
+    /// the slots each mode uses when it is modal (CR 700.2b, decided 10 of
+    /// plan E4h). The trigger kinds the E4b cards don't use and X (L14 (8))
+    /// are plan E4's.
     fn triggered(&mut self, t: &TriggeredAbility) -> Lowered<TriggeredDef> {
         let TriggeredAbility {
             trigger,
@@ -508,10 +509,6 @@ impl<'a> Lowering<'a> {
         if targets.len() > 32 {
             return self.invalid("more than 32 target slots");
         }
-        // CR 603.3c: the modes are chosen as it is put on the stack.
-        if matches!(effect, Effect::Modal { .. }) {
-            return self.refuse("a modal triggered ability", Plan::E4);
-        }
         let cond = condition.as_ref().map(|c| self.cond(c)).transpose()?;
         // Decided 3 of plan E4h: the old engine judges an attack trigger in
         // the middle of the declaration, before the attackers tap and
@@ -520,13 +517,16 @@ impl<'a> Lowering<'a> {
         {
             return self.refuse("an attack trigger reading tapped", Plan::E4);
         }
-        let (targets, effect, _) = self.body(targets, effect)?;
+        // CR 603.3c: a modal one's modes are chosen as it is put on the
+        // stack; each mode keeps the target slots it uses.
+        let (targets, effect, mode_masks) = self.body(targets, effect)?;
         Ok(TriggeredDef {
             slot: self.slot(),
             when,
             cond,
             targets,
             effect,
+            mode_masks,
             resolves_anyway: *resolves_anyway,
         })
     }
@@ -931,6 +931,28 @@ impl<'a> Lowering<'a> {
                 );
             }
             Effect::Untap(s) => Eff::Untap(self.set(s)?),
+            // Decided 8, 9 and 11 of plan E4h: none of these picks what it
+            // acts on (a chosen set is picked, H5).
+            Effect::Reveal(ObjectSet::ChosenFrom { .. }) => {
+                return self.refuse("revealing chosen objects", Plan::E4);
+            }
+            Effect::Tap(ObjectSet::ChosenFrom { .. }) => {
+                return self.refuse("tapping chosen objects", Plan::E4);
+            }
+            Effect::TapOrUntap(ObjectSet::ChosenFrom { .. }) => {
+                return self.refuse("tapping or untapping chosen objects", Plan::E4);
+            }
+            Effect::Flicker(ObjectSet::ChosenFrom { .. }) => {
+                return self.refuse("flickering chosen objects", Plan::E4);
+            }
+            // CR 701.20a (decided 8 of plan E4h, S7)
+            Effect::Reveal(s) => Eff::Reveal(self.set(s)?),
+            // CR 701.26a (decided 9 of plan E4h, S8)
+            Effect::Tap(s) => Eff::Tap(self.set(s)?),
+            // CR 608.2d, CR 701.26a (decided 9 of plan E4h, S8)
+            Effect::TapOrUntap(s) => Eff::TapOrUntap(self.set(s)?),
+            // CR 400.7, CR 111.8 (decided 11 of plan E4h, S9)
+            Effect::Flicker(s) => Eff::Flicker(self.set(s)?),
             // CR 111.2: the token's definition is the pool's (decided 7).
             // CR 508.4: maybe tapped and attacking (decided 4 of plan E4h).
             Effect::CreateToken {
@@ -1331,6 +1353,16 @@ impl<'a> Lowering<'a> {
             Condition::ThisTapped => Ok(Cond::ThisTapped),
             // CR 506.1, decided 5 of plan E4h
             Condition::InCombat => Ok(Cond::InCombat),
+            // Decided 8 of plan E4h: the old engine's `matches_card` reads
+            // no zone, so the filter keeps none.
+            Condition::TopOfLibraryMatches { who, filter } => {
+                let mut filter = self.filter(filter)?;
+                filter.zone = None;
+                Ok(Cond::TopOfLibraryMatches {
+                    who: self.player(who)?,
+                    filter,
+                })
+            }
             Condition::Not(c) => Ok(Cond::Not(Box::new(self.cond(c)?))),
             other => self.refuse(&format!("condition {}", words(other)), Plan::E4),
         }

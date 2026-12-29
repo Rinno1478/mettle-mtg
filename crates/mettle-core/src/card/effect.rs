@@ -51,7 +51,8 @@ pub(crate) enum Eff {
         players: Rel,
         effect: Box<Eff>,
     },
-    /// "Choose N —" (CR 700.2); only at the root of a spell's effect.
+    /// "Choose N —" (CR 700.2); only at the root of a spell's or an
+    /// ability's effect (a triggered one's from plan E4h, decided 10).
     Modal {
         min: u8,
         max: u8,
@@ -269,6 +270,22 @@ pub(crate) enum Eff {
     /// permission ends as the card moves (CR 400.7) and in the cleanup step
     /// (CR 514.2). Lowering takes a target alone.
     MayCastThisTurn(ObjSet),
+    /// CR 701.20a: the cards are revealed (decided 8 of plan E4h, S7): one
+    /// `Revealed` event, by the owner of the first, nothing if there are
+    /// none; no card moves.
+    Reveal(ObjSet),
+    /// CR 701.26a: each object on the battlefield taps, in order; one that
+    /// is tapped already logs nothing (decided 9 of plan E4h, S8).
+    Tap(ObjSet),
+    /// CR 608.2d, CR 701.26a: the effect's controller chooses to tap or to
+    /// untap the objects (decided 9 of plan E4h, S8), asked when one of
+    /// them is on the battlefield.
+    TapOrUntap(ObjSet),
+    /// CR 406.3, CR 400.7: each object on the battlefield is exiled, then
+    /// returned to the battlefield under its owner's control as a new
+    /// object (decided 11 of plan E4h, S9). A token stays in exile
+    /// (CR 111.8).
+    Flicker(ObjSet),
 }
 
 /// What a copy has besides what it copies (CR 707.9).
@@ -473,6 +490,10 @@ pub(crate) enum Cond {
     /// "Activate only during combat": the step is one of the combat phase's
     /// (CR 506.1), in anyone's turn (decided 5 of plan E4h, S3).
     InCombat,
+    /// "If the top card of [who]'s library is [filter]" (decided 8 of plan
+    /// E4h, S7): false with an empty library. The filter has no zone (the
+    /// old engine's `matches_card` reads none).
+    TopOfLibraryMatches { who: PlayerSel, filter: Filter },
 }
 
 impl Eff {
@@ -609,7 +630,11 @@ impl Eff {
             | Eff::PhaseOut(s)
             | Eff::CopyCard { what: s, .. }
             | Eff::Cast(s)
-            | Eff::MayCastThisTurn(s) => s.target_mask(),
+            | Eff::MayCastThisTurn(s)
+            | Eff::Reveal(s)
+            | Eff::Tap(s)
+            | Eff::TapOrUntap(s)
+            | Eff::Flicker(s) => s.target_mask(),
             Eff::PlayerRule { who, .. } => who.target_mask(),
             Eff::EnterAsCopy { .. } | Eff::AdditionalCombatPhase => 0,
             Eff::PutCounters { what, amount, .. } | Eff::RemoveCounters { what, amount, .. } => {
@@ -690,7 +715,8 @@ impl Cond {
             | Cond::ControlCommander
             | Cond::UnusedThisTurn
             | Cond::OnBattlefield(_)
-            | Cond::InCombat => false,
+            | Cond::InCombat
+            | Cond::TopOfLibraryMatches { .. } => false,
         }
     }
 
@@ -699,6 +725,7 @@ impl Cond {
             Cond::AtLeast(a, b) => a.target_mask() | b.target_mask(),
             Cond::OnBattlefield(r) => r.target_mask(),
             Cond::Not(c) => c.target_mask(),
+            Cond::TopOfLibraryMatches { who, .. } => who.target_mask(),
             Cond::Kicked
             | Cond::ControlCommander
             | Cond::UnusedThisTurn

@@ -135,6 +135,8 @@ impl Game {
                 (OptionalKind::PayUnless, _) => "Pay",
                 (OptionalKind::Kicker, 0) => "Don't kick",
                 (OptionalKind::Kicker, _) => "Kick",
+                (OptionalKind::TapOrUntap, 0) => "Tap",
+                (OptionalKind::TapOrUntap, _) => "Untap",
             }
             .to_owned(),
             // H16: a permanent with its controller; `Stop` declines.
@@ -450,6 +452,7 @@ mod tests {
             (OptionalKind::IfDoes, ["No", "Yes"]),
             (OptionalKind::PayUnless, ["Don't pay", "Pay"]),
             (OptionalKind::Kicker, ["Don't kick", "Kick"]),
+            (OptionalKind::TapOrUntap, ["Tap", "Untap"]),
         ] {
             g.decide(
                 P1,

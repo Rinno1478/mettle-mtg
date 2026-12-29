@@ -28,6 +28,9 @@ pub(crate) const MANA_STEP: CrRef = CrRef::from_parts(601, Some(2), Some('g'));
 pub(crate) const RESOLUTION_CHOICE: CrRef = CrRef::from_parts(608, Some(2), Some('d'));
 /// CR 700.2a: choosing the modes of a modal spell as it is cast.
 pub(crate) const MODES: CrRef = CrRef::from_parts(700, Some(2), Some('a'));
+/// CR 700.2b: choosing the modes of a modal triggered ability as it is put
+/// on the stack.
+pub(crate) const TRIGGER_MODES: CrRef = CrRef::from_parts(700, Some(2), Some('b'));
 /// CR 701.23a: finding a card while searching.
 pub(crate) const SEARCH: CrRef = CrRef::from_parts(701, Some(23), Some('a'));
 /// CR 701.9a: choosing a card to discard.
@@ -85,6 +88,7 @@ mod tests {
             (MANA_STEP, "601.2g"),
             (RESOLUTION_CHOICE, "608.2d"),
             (MODES, "700.2a"),
+            (TRIGGER_MODES, "700.2b"),
             (SEARCH, "701.23a"),
             (DISCARD, "701.9a"),
             (SACRIFICE, "701.21a"),

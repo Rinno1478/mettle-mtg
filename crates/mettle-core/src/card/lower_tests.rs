@@ -2270,16 +2270,6 @@ fn unsupported_trigger_kinds_name_the_plan() {
         );
     }
     let enters = || ir::Trigger::Enters(ir_this());
-    // Modes (L14 (10)).
-    let modal = ir::Effect::Modal {
-        min: 1,
-        max: 1,
-        modes: vec![draw_one(), draw_one()],
-    };
-    assert_eq!(
-        reason(trigger_card(triggered(enters(), modal))),
-        "ability 0: a modal triggered ability (plan E4)"
-    );
     // CR 107.3m: X in a triggered ability (L14 (8)).
     let x = || ir::Quantity::Expr(ir::QuantityExpr::X);
     let draw_x = ir::Effect::Draw {
@@ -3056,5 +3046,213 @@ fn graveyard_targets_lower_but_other_zones_do_not() {
     assert_eq!(
         reason(remembered),
         "ability 0: permission to cast a card that is not a target (plan E4)"
+    );
+}
+
+#[test] // decided 2 and 8 to 11 of plan E4h, CR 701.20a, CR 701.26a, CR 700.2b, CR 400.7
+fn the_permanent_effect_cards_lower() {
+    let pool = e4h();
+    let names = [
+        "Test Triton",
+        "Test Pester",
+        "Test Exarch",
+        "Test Kitten",
+        "Test Shock Grave",
+    ];
+    for (i, name) in names.iter().enumerate() {
+        let id = DefId(159 + u32::try_from(i).unwrap_or_else(|e| panic!("{e}")));
+        assert_eq!(def_e4h(name), id, "{name}");
+    }
+    let target = |n| ObjSet::One(ObjRef::Target(n));
+    let top = || ObjSet::TopOfLibrary {
+        owner: PlayerSel::You,
+        count: Qty::Fixed(1),
+    };
+    // Test Triton: {4}: scry 1, then reveal the top card of the library;
+    // a land goes onto the battlefield tapped, else a card is drawn.
+    let triton = pool.get(DefId(159)).front();
+    let [a] = triton.activated.as_slice() else {
+        panic!("{:?}", triton.activated);
+    };
+    assert_eq!(a.slot, AbilitySlot::Printed(0));
+    assert!(a.mode_masks.is_empty());
+    let steps: Box<[Eff]> = vec![
+        Eff::Scry {
+            who: PlayerSel::You,
+            amount: Qty::Fixed(1),
+        },
+        Eff::Reveal(top()),
+        Eff::If {
+            cond: Cond::TopOfLibraryMatches {
+                who: PlayerSel::You,
+                filter: Filter {
+                    types: type_bit(CardType::Land),
+                    ..Filter::default()
+                },
+            },
+            then: Box::new(Eff::Move {
+                what: top(),
+                to: Dest::BattlefieldTapped,
+            }),
+            otherwise: Some(Box::new(Eff::Draw {
+                who: PlayerSel::You,
+                amount: Qty::Fixed(1),
+            })),
+        },
+    ]
+    .into();
+    assert_eq!(a.effect, Eff::Seq(steps));
+    // Test Pester: flash, flying; as it enters, its controller may tap or
+    // untap target permanent.
+    let pester = pool.get(DefId(160)).front();
+    assert!(pester.keywords.has(Keywords::FLASH) && pester.keywords.has(Keywords::FLYING));
+    let [t] = pester.triggered.as_slice() else {
+        panic!("{:?}", pester.triggered);
+    };
+    assert_eq!(t.slot, AbilitySlot::Printed(2));
+    assert_eq!(t.when, TriggerWhen::Enters(this()));
+    assert_eq!(
+        t.targets,
+        [TargetSpec {
+            kind: TargetKind::Object(Filter::default()),
+            up_to: None,
+        }]
+    );
+    assert_eq!(t.effect, Eff::May(Box::new(Eff::TapOrUntap(target(0)))));
+    assert!(t.mode_masks.is_empty());
+    // Test Exarch: as it enters, untap target permanent its controller
+    // controls, or tap target permanent an opponent controls (CR 700.2b):
+    // each mode keeps the slot it uses.
+    let exarch = pool.get(DefId(161)).front();
+    assert!(exarch.keywords.has(Keywords::FLASH));
+    let [t] = exarch.triggered.as_slice() else {
+        panic!("{:?}", exarch.triggered);
+    };
+    assert_eq!(t.slot, AbilitySlot::Printed(1));
+    let controlled_by = |r| TargetSpec {
+        kind: TargetKind::Object(Filter {
+            controller: Some(r),
+            ..Filter::default()
+        }),
+        up_to: None,
+    };
+    assert_eq!(
+        t.targets,
+        [controlled_by(Rel::You), controlled_by(Rel::Opponent)]
+    );
+    assert_eq!(
+        t.effect,
+        Eff::Modal {
+            min: 1,
+            max: 1,
+            modes: vec![Eff::Untap(target(0)), Eff::Tap(target(1))].into(),
+        }
+    );
+    assert_eq!(t.mode_masks, [0b01, 0b10]);
+    // Test Kitten: whenever its controller casts a noncreature spell, up to
+    // one target nonland permanent they control flickers.
+    let kitten = pool.get(DefId(162)).front();
+    let [t] = kitten.triggered.as_slice() else {
+        panic!("{:?}", kitten.triggered);
+    };
+    assert_eq!(t.slot, AbilitySlot::Printed(0));
+    assert_eq!(
+        t.when,
+        TriggerWhen::Cast {
+            by: Rel::You,
+            spell: Filter {
+                not_types: type_bit(CardType::Creature),
+                ..Filter::default()
+            },
+            first_each_turn: false,
+        }
+    );
+    assert_eq!(
+        t.targets,
+        [TargetSpec {
+            kind: TargetKind::Object(Filter {
+                not_types: type_bit(CardType::Land),
+                controller: Some(Rel::You),
+                ..Filter::default()
+            }),
+            up_to: Some(1),
+        }]
+    );
+    assert_eq!(t.effect, Eff::Flicker(target(0)));
+    assert!(t.mode_masks.is_empty());
+    // Test Shock Grave: an Island Swamp (two mana abilities, CR 305.6) with
+    // its own "instead" (CR 614.1a, CR 614.12).
+    let grave = pool.get(DefId(163)).front();
+    assert_eq!(grave.types, type_bit(CardType::Land));
+    assert_eq!(grave.mana_abilities.len(), 2);
+    let [r] = grave.replacements() else {
+        panic!("{:?}", grave.replacements());
+    };
+    assert!(matches!(
+        &r.kind,
+        Replacement::EnterInstead(Eff::IfDoes { .. })
+    ));
+}
+
+#[test] // decided 8 to 11 of plan E4h: none of them picks what it acts on
+fn tapping_revealing_and_flickering_chosen_objects_are_refused() {
+    let chosen = || ir::ObjectSet::ChosenFrom {
+        who: ir::PlayerRef::You,
+        zone: ir::ZoneName::Battlefield,
+        filter: ir::ObjectFilter::default(),
+        count: ir::Quantity::Fixed(1),
+    };
+    for (effect, what) in [
+        (ir::Effect::Tap(chosen()), "tapping chosen objects"),
+        (
+            ir::Effect::TapOrUntap(chosen()),
+            "tapping or untapping chosen objects",
+        ),
+        (ir::Effect::Flicker(chosen()), "flickering chosen objects"),
+        (ir::Effect::Reveal(chosen()), "revealing chosen objects"),
+    ] {
+        assert_eq!(
+            reason(spell_with(|s| s.effect = effect)),
+            format!("ability 0: {what} (plan E4)")
+        );
+    }
+}
+
+#[test] // decided 8 of plan E4h: the old engine's `matches_card` drops the zone
+fn the_top_of_library_condition_drops_the_filters_zone() {
+    let in_graveyard = ir::ObjectFilter {
+        types: vec!["land".into()],
+        zone: Some(ir::ZoneName::Graveyard),
+        ..ir::ObjectFilter::default()
+    };
+    let input = spell_with(|s| {
+        s.effect = ir::Effect::If {
+            condition: ir::Condition::TopOfLibraryMatches {
+                who: ir::PlayerRef::You,
+                filter: in_graveyard,
+            },
+            then: Box::new(draw_one()),
+            otherwise: None,
+        };
+    });
+    let pool = CardPool::from_inputs(&[input]).unwrap_or_else(|e| panic!("{e}"));
+    let spell = pool
+        .get(DefId(0))
+        .front()
+        .spell
+        .clone()
+        .unwrap_or_else(|| panic!("no spell"));
+    let Eff::If { cond, .. } = spell.effect else {
+        panic!("{:?}", spell.effect);
+    };
+    assert_eq!(
+        cond,
+        Cond::TopOfLibraryMatches {
+            who: PlayerSel::You,
+            filter: Filter {
+                types: type_bit(CardType::Land),
+                ..Filter::default()
+            },
+        }
     );
 }

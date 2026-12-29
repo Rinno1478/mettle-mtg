@@ -641,6 +641,9 @@ pub struct TriggeredDef {
     /// The target slots, in order (CR 603.3d, CR 601.2c).
     pub(crate) targets: Vec<TargetSpec>,
     pub(crate) effect: Eff,
+    /// Per mode, the target slots it uses; empty unless the effect is Modal
+    /// (CR 700.2b; decided 10 of plan E4h).
+    pub(crate) mode_masks: Vec<u32>,
     /// "It still resolves if its target becomes illegal" (an exception to
     /// CR 608.2b).
     pub(crate) resolves_anyway: bool,

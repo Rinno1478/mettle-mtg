@@ -254,7 +254,8 @@ impl Game {
         };
         match t.stage {
             // H13, CR 601.2b, CR 700.2a: one mode per decision, asked again
-            // after each.
+            // after each; a triggered ability's as it is put on the stack
+            // (CR 700.2b, decided 10 of plan E4h).
             CastStage::Modes => {
                 let casting = self.casting(item);
                 let modal = casting.as_ref().and_then(|c| match c.effect {
@@ -295,13 +296,18 @@ impl Game {
                         ..t
                     }));
                 }
+                let rule = if matches!(item.kind(), StackItemKind::Triggered { .. }) {
+                    cr::TRIGGER_MODES
+                } else {
+                    cr::MODES
+                };
                 self.decide(
                     t.caster,
                     DecisionKind::ChooseMode {
                         spell: t.spell,
                         modes,
                     },
-                    cr::MODES,
+                    rule,
                     Task::Cast(t),
                 );
             }
@@ -960,14 +966,14 @@ impl Game {
                     mode_masks: &a.mode_masks,
                 })
             }
-            // A modal triggered ability is not lowered yet (plan E4), so it
-            // has no mode masks.
+            // CR 700.2b: a modal triggered ability's modes (decided 10 of
+            // plan E4h).
             StackItemKind::Triggered { ability } => {
                 let a = self.triggered_def(ability)?;
                 Some(Casting {
                     targets: Cow::Borrowed(&a.targets),
                     effect: Some(&a.effect),
-                    mode_masks: &[],
+                    mode_masks: &a.mode_masks,
                 })
             }
         }

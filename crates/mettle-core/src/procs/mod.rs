@@ -32,6 +32,8 @@ mod mana;
 mod mana_tests;
 mod mulligan;
 mod pay;
+#[cfg(test)]
+mod permanent_tests;
 mod phasing;
 mod pregame;
 mod priority;

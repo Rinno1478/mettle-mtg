@@ -1,22 +1,23 @@
 //! Library effects, as the old engine does them (H11): searching
 //! (CR 701.23), shuffling (CR 701.24), scrying (CR 701.22), looking at the
 //! top of a library with or without taking cards (CR 701.20e), revealing
-//! cards until one is found (CR 701.20a), and naming a card (CR 201.4).
+//! cards (CR 701.20a), until one is found or not, and naming a card
+//! (CR 201.4).
 //! The cards an effect looks at come from the library itself (R6). A
 //! library's top is the last element of its list.
 
 use smallvec::SmallVec;
 
 use super::pick::{AfterPick, Pick};
-use super::{EffectTask, Flow, Frame};
-use crate::card::effect::{Dest, PlayerSel, Qty, RestOrder, Take};
+use super::{EffectCtx, EffectTask, Flow, Frame};
+use crate::card::effect::{Dest, ObjSet, PlayerSel, Qty, RestOrder, Take};
 use crate::card::filter::Filter;
 use crate::cr;
 use crate::decision::{DecisionKind, Purpose};
 use crate::events::Event;
 use crate::game::Game;
 use crate::ids::{DefId, ObjectId, PlayerId};
-use crate::state::ZoneId;
+use crate::state::{GameObject, ZoneId};
 
 impl Game {
     /// The top `n` cards of `p`'s library (as many as there are), top first.
@@ -260,6 +261,22 @@ impl Game {
         let then = AfterPick::Place(to);
         t.frames
             .push(Frame::Pick(Pick::exact(who, purpose, rest, n, then)));
+    }
+
+    /// CR 701.20a: the objects of the set are revealed (decided 8 of plan
+    /// E4h, S7), by the owner of the first (the controller if it has none
+    /// now), in one `Revealed` event; nothing is logged if there are none.
+    /// No card moves.
+    pub(super) fn reveal(&mut self, ctx: &EffectCtx, set: &ObjSet) {
+        let objects = self.set_now(ctx, set);
+        let Some(&first) = objects.first() else {
+            return;
+        };
+        let player = self
+            .state()
+            .object(first)
+            .map_or(ctx.controller, GameObject::owner);
+        self.log(Event::Revealed { player, objects });
     }
 
     /// H11, CR 701.20a: `who` reveals cards from the top of their library
